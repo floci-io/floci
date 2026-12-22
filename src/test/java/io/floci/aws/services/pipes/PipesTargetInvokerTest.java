@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -257,7 +258,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         String sent = captor.getValue();
         assertEquals("{\"id\": \"msg-123\", \"content\": \"hello world\"}", sent);
     }
@@ -280,7 +281,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"g\":\"other\"}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"g\":\"other\"}"), eq(0), eq("grp"), eq("dup"),
+        verify(sqsService).sendMessage(anyString(), eq("{\"g\":\"other\"}"), isNull(), eq("grp"), eq("dup"),
                 eq("us-east-1"));
     }
 
@@ -292,7 +293,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"body\":{\"g\":\"grp\",\"d\":7}}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"t\": \"grp\"}"), eq(0), eq("grp"), eq("7"),
+        verify(sqsService).sendMessage(anyString(), eq("{\"t\": \"grp\"}"), isNull(), eq("grp"), eq("7"),
                 eq("us-east-1"));
     }
 
@@ -302,7 +303,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"body\":{\"o\":{\"a\":1,\"b\":\"c\"}}}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), anyString(), eq(0), eq("{\"a\":1,\"b\":\"c\"}"), isNull(),
+        verify(sqsService).sendMessage(anyString(), anyString(), isNull(), eq("{\"a\":1,\"b\":\"c\"}"), isNull(),
                 eq("us-east-1"));
     }
 
@@ -423,7 +424,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals("{\"id\": \"\"}", captor.getValue());
     }
 
@@ -436,7 +437,27 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, payload, region);
 
-        verify(sqsService).sendMessage(anyString(), eq(payload), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), eq(payload), isNull(), isNull(), isNull(), eq(region));
+    }
+
+    @Test
+    void targetAndEnrichmentKeepTheAliasOfAFunctionNamedFunction() {
+        String region = "us-east-1";
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:function:live";
+        Pipe pipe = createPipe(arn, null);
+        pipe.setEnrichment(arn);
+        when(lambdaService.invoke(eq(region), anyString(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, "[{}]".getBytes(StandardCharsets.UTF_8), null, "req"));
+
+        invoker.invoke(pipe, invoker.applyEnrichment(pipe, "[]", region), region);
+
+        ArgumentCaptor<String> references = ArgumentCaptor.forClass(String.class);
+        verify(lambdaService, times(2)).invoke(eq(region), references.capture(), any(byte[].class),
+                eq(InvocationType.RequestResponse));
+        for (String reference : references.getAllValues()) {
+            assertEquals(new LambdaArnUtils.ResolvedFunctionRef("function", "live", null, null),
+                    LambdaArnUtils.resolve(reference));
+        }
     }
 
     @Test
@@ -447,7 +468,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{}", "us-east-1");
 
-        verify(lambdaService).invoke(eq("us-east-1"), eq("my-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse));
+        verify(lambdaService).invoke(eq("us-east-1"), eq("function:my-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test
@@ -491,7 +512,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals("{\"data\": {\"key\":\"value\"}}", captor.getValue());
     }
 
@@ -769,7 +790,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals(
                 "{\"message\": \"user registered\", \"messageType\": \"REGISTRATION\"}",
                 captor.getValue());
@@ -788,14 +809,14 @@ class PipesTargetInvokerTest {
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
         byte[] resp = "{\"systemId\":\"S1\"}".getBytes(StandardCharsets.UTF_8);
-        when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, resp, null, "req"));
 
         String out = invoker.applyEnrichment(pipe, "[{\"body\":\"{}\"}]", region);
 
         assertEquals("{\"systemId\":\"S1\"}", out);
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService).invoke(eq(region), eq("enrich-fn"), payloadCaptor.capture(), eq(InvocationType.RequestResponse));
+        verify(lambdaService).invoke(eq(region), eq("function:enrich-fn"), payloadCaptor.capture(), eq(InvocationType.RequestResponse));
         assertEquals("[{\"body\":\"{}\"}]",
                 new String(payloadCaptor.getValue(), StandardCharsets.UTF_8));
     }
@@ -804,12 +825,12 @@ class PipesTargetInvokerTest {
     void applyEnrichment_keepsTheQualifierOfTheFunctionArn() {
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn:PROD");
-        when(lambdaService.invoke(eq(region), eq("enrich-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:enrich-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, "{}".getBytes(), null, "req"));
 
         invoker.applyEnrichment(pipe, "[]", region);
 
-        verify(lambdaService).invoke(eq(region), eq("enrich-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse));
+        verify(lambdaService).invoke(eq(region), eq("function:enrich-fn:PROD"), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test
@@ -824,7 +845,7 @@ class PipesTargetInvokerTest {
     void applyEnrichment_emptyResponseReturnsNull() {
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
-        when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, new byte[0], null, "req"));
         assertNull(invoker.applyEnrichment(pipe, "[]", region));
     }
@@ -835,7 +856,7 @@ class PipesTargetInvokerTest {
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
         for (String body : new String[]{"{}", "[]", "  { }  ", "[ ]", "\"\""}) {
-            when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+            when(lambdaService.invoke(eq(region), eq("function:enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                     .thenReturn(new InvokeResult(
                             200, null, body.getBytes(StandardCharsets.UTF_8), null, "req"));
             assertNull(invoker.applyEnrichment(pipe, "[]", region),
@@ -848,7 +869,7 @@ class PipesTargetInvokerTest {
         // [{}] is the explicit "invoke the target with an empty-payload element" form — not skipped.
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
-        when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(
                         200, null, "[{}]".getBytes(StandardCharsets.UTF_8), null, "req"));
         assertEquals("[{}]", invoker.applyEnrichment(pipe, "[]", region));
@@ -868,7 +889,7 @@ class PipesTargetInvokerTest {
     void applyEnrichment_lambdaFunctionErrorThrows() {
         String region = "us-east-1";
         Pipe pipe = enrichmentPipe(region, "arn:aws:lambda:" + region + ":000000000000:function:enrich-fn");
-        when(lambdaService.invoke(eq(region), eq("enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:enrich-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, "Unhandled", "boom".getBytes(), null, "req"));
         assertThrows(RuntimeException.class, () -> invoker.applyEnrichment(pipe, "[]", region));
     }
@@ -879,7 +900,7 @@ class PipesTargetInvokerTest {
         // poller routes the source record to the DLQ instead of silently deleting it.
         String region = "us-east-1";
         Pipe pipe = createPipe("arn:aws:lambda:" + region + ":000000000000:function:my-fn", null);
-        when(lambdaService.invoke(eq(region), eq("my-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invoke(eq(region), eq("function:my-fn"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, "Unhandled", "boom".getBytes(), null, "req"));
         assertThrows(RuntimeException.class, () -> invoker.invoke(pipe, "{}", region));
     }

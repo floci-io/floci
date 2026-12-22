@@ -10,14 +10,19 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigValue;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.UnknownHostException;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
  * Refuses to start Floci on an address outside loopback unless
  * {@code floci.security.allow-unsafe-network-exposure} is set: anyone who can reach Floci's port
- * can call its APIs.
+ * can call its APIs. The same consent covers {@code floci.docker.published-port-bind-address}, the
+ * address container ports Floci publishes bind, since anyone who can reach those reaches the engines
+ * and consoles behind them.
  *
  * <p>The check runs before every other startup observer and before Quarkus opens its HTTP socket.
  * In TLS mode {@link TlsProxyServer} owns the public port and applies the same check before it binds.
@@ -46,6 +51,24 @@ public class NetworkExposureGuard {
 
     void onStart(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
         requireConsent(publicHost(mpConfig), config.security());
+        requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
+        requireImdsConsent(configuredImdsHost(config), config.security());
+        requireTaskCredentialsConsent(configuredTaskCredentialsHost(config), config.security());
+    }
+
+    private static String configuredImdsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.Ec2ServiceConfig ec2 = services == null ? null : services.ec2();
+        Optional<String> host = ec2 == null ? null : ec2.imdsHost();
+        return host == null ? null : host.orElse(null);
+    }
+
+    private static String configuredTaskCredentialsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.EcsServiceConfig ecs = services == null ? null : services.ecs();
+        EmulatorConfig.EcsTaskRoleCredentialsConfig credentials = ecs == null ? null : ecs.taskRoleCredentials();
+        Optional<String> host = credentials == null ? null : credentials.host();
+        return host == null ? null : host.orElse(null);
     }
 
     /**
@@ -81,12 +104,110 @@ public class NetworkExposureGuard {
                 + " to true to allow it.");
     }
 
+    /**
+     * Refuses a configured published-port address that is not an IP address, which is all Docker binds, or one
+     * outside loopback without consent. Null, the key unset, needs nothing: published ports then follow Floci's own
+     * listener, which {@link #requireConsent} already judged.
+     */
+    static void requirePublishConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        if (configured == null) {
+            return;
+        }
+        String address = configured.strip();
+        if (!isIpLiteral(address)) {
+            throw new IllegalStateException("Refusing to publish container ports on malformed address: " + configured
+                    + ". floci.docker.published-port-bind-address (FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS)"
+                    + " takes an IP address, such as 127.0.0.1 or 0.0.0.0.");
+        }
+        if (isLoopback(address) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to publish container ports on " + address
+                + ": it is not a loopback address, so anyone who can reach it can reach the engines and consoles"
+                + " Floci starts. Set floci.docker.published-port-bind-address"
+                + " (FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS) to 127.0.0.1, or set"
+                + " floci.security.allow-unsafe-network-exposure (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE)"
+                + " to true to allow it.");
+    }
+
+    /**
+     * Refuses a configured {@code floci.services.ec2.imds-host} that is malformed, or outside loopback without
+     * consent: anyone who can reach the metadata server can read the instance credentials it serves. Null, the key
+     * unset, needs nothing: the server then follows Floci's own listener, which {@link #requireConsent} already judged.
+     */
+    public static void requireImdsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        requireServiceHostConsent(configured, security, "serve instance metadata", "the instance credentials it serves",
+                "floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's own listener");
+    }
+
+    /**
+     * Refuses a configured {@code floci.services.ecs.task-role-credentials.host} that is malformed, or outside loopback
+     * without consent: the credentials server has no authentication of its own, so anyone who can reach it and learns
+     * a task's path can read that task's role credentials. Null, the key unset, needs nothing: the server then
+     * listens only where the task networks' proxies forward to.
+     */
+    public static void requireTaskCredentialsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        requireServiceHostConsent(configured, security, "serve ECS task-role credentials",
+                "the task-role credentials it serves", "floci.services.ecs.task-role-credentials.host"
+                        + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks'"
+                        + " proxies forward");
+    }
+
+    /**
+     * Refuses the address a credential-serving listener is configured with when it is malformed, or outside loopback
+     * without consent. {@code serve} says what the listener does, {@code reads} what anyone reaching it can read, and
+     * {@code unset} names its key and what leaving it unset does.
+     */
+    private static void requireServiceHostConsent(String configured, EmulatorConfig.SecurityConfig security,
+                                                  String serve, String reads, String unset) {
+        if (configured == null) {
+            return;
+        }
+        if (!isValidHost(configured)) {
+            throw new IllegalStateException("Refusing to " + serve + " on malformed host: " + configured);
+        }
+        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to " + serve + " on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read " + reads + "."
+                + " Unset " + unset + ", set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+    }
+
+    /** True for {@code 0.0.0.0}, {@code ::} and the bracketed {@code [::]}: a host that binds every address. */
+    public static boolean isWildcard(String host) {
+        String literal = unbracket(host.strip());
+        if (IPV4.matcher(literal).matches()) {
+            return isValidHost(literal) && literal.matches("0+\\.0+\\.0+\\.0+");
+        }
+        if (!IPV6.matcher(literal).matches()) {
+            return false;
+        }
+        try {
+            return InetAddress.getByName(literal).isAnyLocalAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /** Whether {@code address}, an IP literal, is assigned to one of this host's network interfaces. */
+    public static boolean isAddressOfThisHost(String address) {
+        try {
+            return NetworkInterface.getByInetAddress(InetAddress.getByName(address)) != null;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** {@code host} without the brackets of a bracketed IPv6 literal such as {@code [::1]}; any other host as is. */
+    public static String unbracket(String host) {
+        return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+    }
+
     /** True for 127.0.0.0/8, ::1 and localhost. Only IP literals are parsed; no name is resolved. */
     public static boolean isLoopback(String host) {
-        String literal = host.strip();
-        if (literal.startsWith("[") && literal.endsWith("]")) {
-            literal = literal.substring(1, literal.length() - 1);
-        }
+        String literal = unbracket(host.strip());
         if (literal.equalsIgnoreCase("localhost")) {
             return true;
         }
@@ -101,6 +222,32 @@ public class NetworkExposureGuard {
         } catch (UnknownHostException e) {
             return false;
         }
+    }
+
+    /**
+     * An IPv4 or unbracketed IPv6 literal, the forms Docker takes as a binding's host address. A dotted part with a
+     * leading zero is refused: Docker does not read it as the address it seems to be, so {@code 127.000.000.001}
+     * would pass as loopback here and bind elsewhere there.
+     */
+    public static boolean isIpLiteral(String address) {
+        if (hasLeadingZeroOctet(address)) {
+            return false;
+        }
+        if (IPV4.matcher(address).matches()) {
+            return isValidHost(address);
+        }
+        return !address.startsWith("[") && address.indexOf(':') >= 0 && isValidHost(address);
+    }
+
+    /** Whether the dotted IPv4 form, alone or ending an IPv6 literal, has a part such as {@code 01}. */
+    private static boolean hasLeadingZeroOctet(String address) {
+        String dotted = address.substring(address.lastIndexOf(':') + 1);
+        for (String part : dotted.split("\\.", -1)) {
+            if (dotted.indexOf('.') >= 0 && part.length() > 1 && part.charAt(0) == '0') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isValidHost(String host) {

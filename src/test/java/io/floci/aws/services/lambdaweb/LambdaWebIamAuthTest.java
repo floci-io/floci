@@ -2,6 +2,7 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -51,6 +52,8 @@ class LambdaWebIamAuthTest {
     private static final String USER_SECRET = "user-secret";
     private static final String SESSION_KEY = "ASIASESSIONKEY000001";
     private static final String DISTRIBUTION_ARN = "arn:aws:cloudfront::" + ACCOUNT + ":distribution/E2EXAMPLE";
+    // A documentation address (RFC 5737).
+    private static final String CLIENT = "198.51.100.7";
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final IamService iamService = mock(IamService.class);
@@ -282,6 +285,19 @@ class LambdaWebIamAuthTest {
     }
 
     @Test
+    void underEnforcementTheConnectionGivesTheSourceIpAndSecureTransportKeys() {
+        enforceFor(ACCOUNT);
+        function.policy = connectionPolicy("IpAddress", "aws:SourceIp", CLIENT + "/32");
+        assertTrue(allowsUserOver(new RequestConnection(CLIENT, false, Map.of())));
+        assertFalse(allowsUserOver(new RequestConnection("127.0.0.1", false, Map.of())));
+        assertFalse(allowsUserOver(null), "a check made off a request has no address");
+
+        function.policy = connectionPolicy("Bool", "aws:SecureTransport", "true");
+        assertTrue(allowsUserOver(new RequestConnection(CLIENT, true, Map.of())));
+        assertFalse(allowsUserOver(new RequestConnection(CLIENT, false, Map.of())));
+    }
+
+    @Test
     void theTestKeyIsNotEvaluated() {
         enforceFor(ACCOUNT);
         assertTrue(allows(signer().sign("GET", HOST, "/")));
@@ -341,7 +357,7 @@ class LambdaWebIamAuthTest {
 
     private boolean allowsCloudFront(Map<String, String> signature, String host, String servingRegion) {
         MultiMap headers = MultiMap.caseInsensitiveMultiMap().add("Host", host).addAll(signature);
-        return iamAuth.allows(new Inbound("POST", "/", null, headers, MultiMap.caseInsensitiveMultiMap()),
+        return iamAuth.allows(new Inbound("POST", "/", null, headers, MultiMap.caseInsensitiveMultiMap(), null),
                 new WebFunctionTarget(ACCOUNT, "us-east-1", function, endpoint, servingRegion));
     }
 
@@ -373,6 +389,21 @@ class LambdaWebIamAuthTest {
         return allows(signer().credentials(USER_KEY, USER_SECRET, null).sign("GET", HOST, "/"));
     }
 
+    private boolean allowsUserOver(RequestConnection connection) {
+        when(iamService.resolveCallerContext(eq(USER_KEY), any(Instant.class)))
+                .thenReturn(CallerContext.of(List.of()));
+        return allows(signer().credentials(USER_KEY, USER_SECRET, null).sign("GET", HOST, "/"), HOST, "us-east-1",
+                connection);
+    }
+
+    private static String connectionPolicy(String operator, String conditionKey, String conditionValue) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/caller"},
+                 "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s",
+                 "Condition":{"%s":{"%s":"%s"}}}]}"""
+                .formatted(ACCOUNT, ENDPOINT_ARN, operator, conditionKey, conditionValue);
+    }
+
     private static String resourcePolicy(String effect, String callerAccount) {
         return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"arn:aws:iam::%s:user/caller"},
@@ -402,6 +433,11 @@ class LambdaWebIamAuthTest {
     }
 
     private boolean allows(LambdaWebRequestSigner.Signed signed, String host, String servingRegion) {
+        return allows(signed, host, servingRegion, null);
+    }
+
+    private boolean allows(LambdaWebRequestSigner.Signed signed, String host, String servingRegion,
+                           RequestConnection connection) {
         String pathAndQuery = signed.pathAndQuery();
         int question = pathAndQuery.indexOf('?');
         String path = question < 0 ? pathAndQuery : pathAndQuery.substring(0, question);
@@ -414,7 +450,7 @@ class LambdaWebIamAuthTest {
         } catch (IllegalArgumentException expected) {
             // The data plane keeps going with no parameters when the query does not decode.
         }
-        return iamAuth.allows(new Inbound(signed.method(), path, query, headers, params),
+        return iamAuth.allows(new Inbound(signed.method(), path, query, headers, params, connection),
                 new WebFunctionTarget(ACCOUNT, "us-east-1", function, endpoint, servingRegion));
     }
 }

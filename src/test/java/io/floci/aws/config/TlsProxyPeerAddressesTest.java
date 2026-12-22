@@ -313,7 +313,7 @@ class TlsProxyPeerAddressesTest {
     private int startProxy(int plain, int secure, int port, int extra) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(true);
-        when(config.tls().awsHttpsPort()).thenReturn(extra);
+        when(config.tls().httpsPort()).thenReturn(extra);
         when(config.port()).thenReturn(port);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         proxy = new TlsProxyServer(vertx, config, "127.0.0.1", plain, secure, peers);

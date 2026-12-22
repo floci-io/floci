@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * Parses the many forms AWS Lambda accepts for a {@code FunctionName} path
- * parameter: bare name, partial ARN ({@code ACCT:function:NAME}), or full ARN
+ * parameter: bare name, {@code function:NAME}, partial ARN ({@code ACCT:function:NAME}), or full ARN
  * ({@code arn:aws:lambda:REGION:ACCT:function:NAME}), each optionally suffixed
  * with {@code :qualifier} (version or alias).
  */
@@ -49,6 +49,36 @@ public final class LambdaArnUtils {
     /** {@code arn:<partition>:lambda:<region>:<account>:event-source-mapping:<uuid>}. */
     public static String eventSourceMappingArn(String region, String accountId, String uuid) {
         return AwsArnUtils.Arn.of("lambda", region, accountId, EVENT_SOURCE_MAPPING_PREFIX + uuid).toString();
+    }
+
+    /**
+     * What Invoke takes as {@code FunctionName} out of a function reference: {@code name[:qualifier]} of a full or
+     * partial function ARN ({@code arn:aws:lambda:region:account:function:name[:qualifier]},
+     * {@code account:function:name}) or {@code function:name}, and a bare name or {@code name:qualifier} as it is.
+     * The qualifier stays, so the version or alias it names is the one invoked. Null for null.
+     */
+    public static String invokeReference(String reference) {
+        if (reference == null) {
+            return null;
+        }
+        // In function:$LATEST, $LATEST is a qualifier and cannot be the name.
+        if (reference.startsWith("function:")) {
+            return reference.equals("function:$LATEST") ? reference : reference.substring("function:".length());
+        }
+        int at = reference.indexOf(":function:"); // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
+        return at >= 0 ? reference.substring(at + ":function:".length()) : reference;
+    }
+
+    /** A function ARN without its version or alias: {@code ...:function:name} of {@code ...:function:name:7}. */
+    public static String unqualifiedArn(String functionArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
+        String name = arn.resourceAfterType();
+        int qualifier = name.indexOf(':');
+        if (qualifier < 0) {
+            return functionArn;
+        }
+        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
+                arn.resourceType() + ":" + name.substring(0, qualifier)).toString();
     }
 
     /**
@@ -109,8 +139,7 @@ public final class LambdaArnUtils {
 
     /**
      * Parses Lambda's broader {@code NamespacedFunctionName} shape. Unlike {@link #resolve}, this
-     * accepts dotted names, optional region/account prefixes without {@code function:}, and the
-     * {@code function:NAME} namespace used by the code-signing attachment APIs.
+     * accepts dotted names and optional region/account prefixes without {@code function:}.
      */
     public static ResolvedFunctionRef resolveNamespacedFunctionName(String input) {
         if (input == null || input.isEmpty() || input.length() > 256) {
@@ -169,7 +198,10 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        if (input.contains(":function:")) {
+        if (input.startsWith("function:")) {
+            return parseNameWithOptionalQualifier(invokeReference(input));
+        }
+        if (input.contains(":function:")) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
             return parsePartialArn(input);
         }
         return parseNameWithOptionalQualifier(input);

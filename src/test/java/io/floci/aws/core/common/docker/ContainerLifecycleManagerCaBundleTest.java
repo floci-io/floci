@@ -6,13 +6,22 @@ import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.ListVolumesCmd;
+import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.command.RemoveVolumeCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
+import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Mount;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
@@ -203,6 +212,69 @@ class ContainerLifecycleManagerCaBundleTest {
         manager().create(new ContainerSpec("busybox:stable"));
 
         assertEquals(5, capturedEnv(createCmd).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recoveredSeedKeepsTaskTrustAndRetriesCleanupAfterLostRemoval(boolean targetRemoved) throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        Map<String, String> ownership = Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs",
+                ContainerStorageHelper.OWNER_LABEL, "test-owner");
+        ContainerSpec spec = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
+                .withName("task").withReadonlyRootfs().withLabels(ownership).build();
+        CreateContainerCmd task = stubCreateContainer();
+        CreateContainerCmd seed = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(task, seed);
+        ArgumentCaptor<HostConfig> host = ArgumentCaptor.forClass(HostConfig.class);
+        String volumeName = ContainerLifecycleManager.trustVolumeName("task");
+        Container helper = mock(Container.class);
+        when(seed.withName(anyString())).thenAnswer(inv -> {
+            when(helper.getNames()).thenReturn(new String[]{"/" + inv.getArgument(0)});
+            return seed;
+        });
+        when(seed.withLabels(any())).thenAnswer(inv -> {
+            Map<String, String> labels = inv.getArgument(0);
+            assertTrue(labels.entrySet().containsAll(ownership.entrySet()));
+            when(helper.getLabels()).thenReturn(labels);
+            return seed;
+        });
+        when(helper.getId()).thenReturn("helper-id");
+        when(seed.exec()).thenThrow(new RuntimeException(new IOException("Connection reset")));
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(list);
+        when(list.exec()).thenReturn(List.of(helper));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("helper-id")).thenReturn(copy);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(remove);
+        when(remove.exec()).thenThrow(new RuntimeException("Docker unavailable")).thenAnswer(inv -> null);
+
+        ContainerLifecycleManager lifecycle = manager();
+        assertEquals("container-id", lifecycle.create(spec));
+        verify(copy).exec();
+        verify(task).exec();
+        verify(task).withHostConfig(host.capture());
+        Mount mount = host.getValue().getMounts().getFirst();
+        assertEquals(volumeName, mount.getSource());
+        assertTrue(mount.getReadOnly());
+        assertTrue(mount.getVolumeOptions().getLabels().entrySet().containsAll(ownership.entrySet()));
+        verify(dockerClient, never()).removeContainerCmd("container-id");
+        ListVolumesCmd volumes = mock(ListVolumesCmd.class, RETURNS_SELF);
+        when(dockerClient.listVolumesCmd()).thenReturn(volumes);
+        ListVolumesResponse inventory = mock(ListVolumesResponse.class);
+        when(volumes.exec()).thenReturn(inventory);
+        if (targetRemoved) {
+            when(dockerClient.removeVolumeCmd(volumeName)).thenReturn(mock(RemoveVolumeCmd.class));
+        } else {
+            InspectVolumeResponse active = mock(InspectVolumeResponse.class);
+            when(active.getName()).thenReturn(volumeName);
+            when(inventory.getVolumes()).thenReturn(List.of(active));
+        }
+        lifecycle.retryTrustSeedCleanup();
+        lifecycle.retryTrustSeedCleanup();
+        verify(remove, times(2)).exec();
+        verify(dockerClient, times(targetRemoved ? 1 : 0)).removeVolumeCmd(volumeName);
     }
 
     @Test

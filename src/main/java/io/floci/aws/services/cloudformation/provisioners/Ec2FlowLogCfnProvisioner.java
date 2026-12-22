@@ -127,12 +127,13 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
     /**

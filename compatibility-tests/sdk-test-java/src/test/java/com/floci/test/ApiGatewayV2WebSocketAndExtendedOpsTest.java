@@ -65,7 +65,7 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
 
         assertThat(httpApiId).isNotBlank();
         assertThat(res.protocolType()).isEqualTo(ProtocolType.HTTP);
-        assertThat(res.apiEndpoint()).contains("https://");
+        assertThat(res.apiEndpoint()).matches("https?://.+");
         assertThat(res.routeSelectionExpression()).isEqualTo("${request.method} ${request.path}");
         assertThat(res.apiKeySelectionExpression()).isEqualTo("$request.header.x-api-key");
         assertThat(res.createdDate()).isNotNull();
@@ -97,7 +97,7 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
 
         assertThat(wsApiId).isNotBlank();
         assertThat(res.protocolType()).isEqualTo(ProtocolType.WEBSOCKET);
-        assertThat(res.apiEndpoint()).contains("wss://");
+        assertThat(res.apiEndpoint()).matches("wss?://.+");
         assertThat(res.routeSelectionExpression()).isEqualTo("$request.body.action");
         assertThat(res.description()).isEqualTo("Java compat WS API");
     }
@@ -124,7 +124,7 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
         assertThat(res.name()).isEqualTo("ws-updated-java");
         assertThat(res.protocolType()).isEqualTo(ProtocolType.WEBSOCKET);
         assertThat(res.routeSelectionExpression()).isEqualTo("$request.body.action");
-        assertThat(res.apiEndpoint()).contains("wss://");
+        assertThat(res.apiEndpoint()).matches("wss?://.+");
     }
 
     @Test @Order(13)

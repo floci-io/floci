@@ -351,8 +351,12 @@ class DocDbServiceTest {
     private static final String KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/k1";
 
     private void knownReferences() {
-        when(rdsService.getDbSubnetGroup(eq("sng"), any())).thenReturn(new DbSubnetGroup());
+        // RDS stores the name in lower case, so a mixed-case request comes back as the lower-case group.
+        DbSubnetGroup sng = new DbSubnetGroup();
+        sng.setDbSubnetGroupName("sng");
+        when(rdsService.getDbSubnetGroup(eq("SNG"), any())).thenReturn(sng);
         when(rdsService.getDbSubnetGroup(eq("nope"), any())).thenThrow(new AwsException("DBSubnetGroupNotFoundFault", "x", 404));
+        when(rdsService.getDbSubnetGroup(eq("NOPE"), any())).thenThrow(new AwsException("DBSubnetGroupNotFoundFault", "x", 404));
         when(rdsService.getDbClusterParameterGroup(eq("pg"), any())).thenReturn(new DbClusterParameterGroup("pg", "docdb5.0", "d"));
         when(rdsService.getDbClusterParameterGroup(eq("nope"), any())).thenThrow(new AwsException("DBClusterParameterGroupNotFound", "x", 404));
         when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-1")), any(), any()))
@@ -371,7 +375,7 @@ class DocDbServiceTest {
     void createDbClusterStoresPlacementEncryptionBackupSettingsAndTags() {
         knownReferences();
         DocDbCluster created = docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false,
-                new DocDbClusterSettings("sng", "pg", List.of("sg-1"), true, "alias/docs", 5,
+                new DocDbClusterSettings("SNG", "pg", List.of("sg-1"), true, "alias/docs", 5,
                         "23:30-00:00", "Sun:03:00-Sun:04:00", true, null),
                 Map.of("Name", "c1"));
 
@@ -761,6 +765,8 @@ class DocDbServiceTest {
         assertEquals("The specified KMS key [alias/nope] does not exist, is not enabled or you do not have permissions to access it.", e.getMessage());
         e = refused(new DocDbClusterSettings("nope", null, null, null, null, null, null, null, null, null));
         assertEquals("DBSubnetGroupNotFoundFault", e.getErrorCode());
+        assertEquals("DB subnet group 'nope' does not exist.", e.getMessage());
+        e = refused(new DocDbClusterSettings("NOPE", null, null, null, null, null, null, null, null, null));
         assertEquals("DB subnet group 'nope' does not exist.", e.getMessage());
         e = refused(new DocDbClusterSettings(null, "nope", null, null, null, null, null, null, null, null));
         assertEquals("DBClusterParameterGroupNotFound", e.getErrorCode());

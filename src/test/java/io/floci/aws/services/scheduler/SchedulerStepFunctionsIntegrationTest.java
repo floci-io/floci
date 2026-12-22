@@ -3,6 +3,7 @@ package io.floci.aws.services.scheduler;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +12,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -20,8 +23,11 @@ import java.util.Map;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SchedulerStepFunctionsIntegrationTest {
@@ -71,6 +77,75 @@ class SchedulerStepFunctionsIntegrationTest {
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
         assertEquals(input, execution.jsonPath().getString("input"));
         assertEquals(input, execution.jsonPath().getString("output"));
+    }
+
+    @Test
+    void executionIsNamedWithTheExecutionId() {
+        String stateMachineArn = createPassStateMachine();
+        String scheduleName = uniqueName("sfn-name");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", stateMachineArn,
+                "{\"id\":\"<aws.scheduler.execution-id>\"}");
+
+        harness.dispatcherFor(scheduleName).tick(fireAt);
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        String name = (String) executions.get(0).get("name");
+        assertTrue(name.matches(UUID_PATTERN), name);
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("{\"id\":\"" + name + "\"}", execution.jsonPath().getString("input"));
+    }
+
+    @Test
+    void universalStartExecutionStartsTheNamedExecutionWithTheInput() {
+        String stateMachineArn = createPassStateMachine();
+        String name = uniqueName("uni-run");
+        String executionInput = "{\"order\":{\"id\":7}}";
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\",\"Name\":\"" + name
+                        + "\",\"Input\":\"{\\\"order\\\":{\\\"id\\\":7}}\"}");
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        assertEquals(name, executions.get(0).get("name"));
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
+        assertEquals(executionInput, execution.jsonPath().getString("input"));
+    }
+
+    @Test
+    void universalStartExecutionWithoutNameAndInputUsesAUuidName() {
+        String stateMachineArn = createPassStateMachine();
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\"}");
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        assertTrue(((String) executions.get(0).get("name")).matches(UUID_PATTERN));
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '"', value = {
+            "bad name, InvalidName, Invalid Name: 'bad name'",
+            "\"\", ValidationException, 1 validation error detected: Value '' at 'name' failed to satisfy constraint:"
+                    + " Member must have length greater than or equal to 1"})
+    void aRefusedUniversalExecutionNameGoesToTheDeadLetterQueue(String name, String code, String message) {
+        String stateMachineArn = createPassStateMachine();
+        String dlqName = uniqueName("uni-name-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\",\"Name\":\"" + name + "\"}", dlqName);
+
+        Message dead = harness.deadLetter(dlqUrl);
+        assertEquals(code, attribute(dead, "ERROR_CODE"));
+        assertEquals(message, attribute(dead, "ERROR_MESSAGE"));
+        assertEquals(0, harness.listExecutions(stateMachineArn).size());
     }
 
     @Test

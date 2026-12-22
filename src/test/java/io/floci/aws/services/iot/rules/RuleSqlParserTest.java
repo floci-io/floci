@@ -8,6 +8,7 @@ import io.floci.aws.services.iot.rules.RuleSql.Disjunction;
 import io.floci.aws.services.iot.rules.RuleSql.Negation;
 import io.floci.aws.services.iot.rules.RuleSql.Operator;
 import io.floci.aws.services.iot.rules.RuleSql.Path;
+import io.floci.aws.services.iot.rules.RuleSql.Payload;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +35,16 @@ class RuleSqlParserTest {
         assertEquals("devices/+/telemetry", query.topicFilter());
         assertNull(query.where());
         assertTrue(query.isSelectAllOnly());
+    }
+
+    @Test
+    void parsesSelectAllUnderAnAliasAsTheWholePayload() {
+        RuleSql query = RuleSqlParser.parse("SELECT * as payload, topic(2) AS device_id FROM 'devices/+/events'");
+
+        assertEquals(List.of(new Aliased(new Payload(), "payload"),
+                new Aliased(new Call("topic", List.of(RuleSql.number(2))), "device_id")), query.projections());
+        assertFalse(query.isSelectAllOnly());
+        assertFalse(RuleSqlParser.parse("SELECT * AS payload FROM 'a/b'").isSelectAllOnly());
     }
 
     @Test

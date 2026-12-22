@@ -9,6 +9,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.*;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,35 +25,26 @@ class S3TablesTest {
     private static String versionToken;
     private static String tableArn;
     private static final String NAMESPACE = "analytics";
+    private static final Deque<Runnable> CLEANUP = new ArrayDeque<>();
 
     @BeforeAll
     static void setup() {
         client = TestFixtures.s3tablesClient();
+        CLEANUP.addFirst(client::close);
         bucketName = TestFixtures.uniqueName("table-bucket");
         tableName = TestFixtures.uniqueName("events");
     }
 
     @AfterAll
     static void cleanup() {
-        if (client == null) {
-            return;
-        }
-        if (bucketArn != null) {
-            cleanup("table " + tableName, () -> client.deleteTable(DeleteTableRequest.builder()
-                    .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName).build()));
-            cleanup("namespace " + NAMESPACE, () -> client.deleteNamespace(DeleteNamespaceRequest.builder()
-                    .tableBucketARN(bucketArn).namespace(NAMESPACE).build()));
-            cleanup("table bucket " + bucketArn, () -> client.deleteTableBucket(DeleteTableBucketRequest.builder()
-                    .tableBucketARN(bucketArn).build()));
-        }
-        client.close();
+        FixtureCleanup.run(CLEANUP, null);
     }
 
-    private static void cleanup(String resource, Runnable deletion) {
+    private static void deleteUnlessGone(Runnable deletion) {
         try {
             deletion.run();
-        } catch (Exception exception) {
-            System.err.printf("S3 Tables SDK test cleanup failed for %s: %s%n", resource, exception.getMessage());
+        } catch (NotFoundException expected) {
+            // deletesPoliciesAndResourceHierarchy deletes every resource itself when the run gets that far.
         }
     }
 
@@ -66,6 +59,8 @@ class S3TablesTest {
                         .storageClassConfiguration(StorageClassConfiguration.builder().storageClass(StorageClass.STANDARD).build())
                         .build());
         bucketArn = created.arn();
+        CLEANUP.addFirst(() -> deleteUnlessGone(() -> client.deleteTableBucket(DeleteTableBucketRequest.builder()
+                .tableBucketARN(bucketArn).build())));
         assertThat(bucketArn).contains("arn:" + TestFixtures.partition() + ":s3tables:")
                 .endsWith("bucket/" + bucketName);
 
@@ -81,6 +76,8 @@ class S3TablesTest {
     void createsNamespaceAndTable() {
         CreateNamespaceResponse namespace = client.createNamespace(
                 CreateNamespaceRequest.builder().tableBucketARN(bucketArn).namespace(NAMESPACE).build());
+        CLEANUP.addFirst(() -> deleteUnlessGone(() -> client.deleteNamespace(DeleteNamespaceRequest.builder()
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).build())));
         assertThat(namespace.namespace()).containsExactly(NAMESPACE);
 
         CreateTableResponse table = client.createTable(CreateTableRequest.builder()
@@ -96,6 +93,8 @@ class S3TablesTest {
                 .storageClassConfiguration(StorageClassConfiguration.builder().storageClass(StorageClass.STANDARD).build())
                 .tags(Map.of("suite", "sdk-java"))
                 .build());
+        CLEANUP.addFirst(() -> deleteUnlessGone(() -> client.deleteTable(DeleteTableRequest.builder()
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName).build())));
         versionToken = table.versionToken();
         // AWS ends a table's ARN in an id it mints, not the table's name.
         tableArn = table.tableARN();
@@ -213,11 +212,13 @@ class S3TablesTest {
     @Test
     @Order(7)
     void renamesTableAndRotatesItsVersionToken() {
+        String originalName = tableName;
         String originalToken = versionToken;
-        String renamedTableName = tableName + "-renamed";
+        String renamedTableName = originalName + "-renamed";
         client.renameTable(RenameTableRequest.builder()
-                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName)
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(originalName)
                 .newName(renamedTableName).versionToken(originalToken).build());
+        tableName = renamedTableName;
 
         GetTableResponse renamed = client.getTable(GetTableRequest.builder()
                 .tableBucketARN(bucketArn).namespace(NAMESPACE).name(renamedTableName).build());
@@ -225,9 +226,8 @@ class S3TablesTest {
         assertThat(renamed.tableARN()).isEqualTo(tableArn);
         assertThat(renamed.versionToken()).isNotEqualTo(originalToken);
         assertThatThrownBy(() -> client.getTable(GetTableRequest.builder()
-                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName).build()))
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(originalName).build()))
                 .isInstanceOf(NotFoundException.class);
-        tableName = renamedTableName;
         versionToken = renamed.versionToken();
     }
 

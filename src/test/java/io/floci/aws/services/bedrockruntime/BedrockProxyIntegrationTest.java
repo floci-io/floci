@@ -470,7 +470,8 @@ class BedrockProxyIntegrationTest {
                 .contentType("application/json")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                    {"messages":[
+                    {"toolConfig":{"tools":[{"toolSpec":{"name":"get_image","inputSchema":{"json":{"type":"object"}}}}]},
+                     "messages":[
                         {"role":"assistant","content":[{"toolUse":{"toolUseId":"call_1","name":"get_image","input":{}}}]},
                         {"role":"user","content":[{"toolResult":{"toolUseId":"call_1","content":%s}}]}
                     ]}
@@ -501,7 +502,8 @@ class BedrockProxyIntegrationTest {
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"messages":[
+                {"toolConfig":{"tools":[{"toolSpec":{"name":"get_result","inputSchema":{"json":{"type":"object"}}}}]},
+                "messages":[
                     {"role":"assistant","content":[{"toolUse":{"toolUseId":"call_1","name":"get_result","input":{}}}]},
                     {"role":"user","content":[{"toolResult":{"toolUseId":"call_1","content":[
                         {"text":"result"},{"json":{"ok":true}},{"text":"done"}
@@ -697,6 +699,7 @@ class BedrockProxyIntegrationTest {
             .header("Authorization", AUTH_HEADER)
             .body("""
                 {
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}]},
                   "messages": [
                     {"role": "user", "content": [{"text": "weather in Berlin?"}]},
                     {"role": "assistant", "content": [{"toolUse": {"toolUseId": "call_1", "name": "get_weather", "input": {"city": "Berlin"}}}]},
@@ -743,6 +746,7 @@ class BedrockProxyIntegrationTest {
             .header("Authorization", AUTH_HEADER)
             .body("""
                 {
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}]},
                   "messages": [
                     {"role": "user", "content": [{"text": "weather in Berlin?"}]},
                     {"role": "assistant", "content": [{"toolUse": {"toolUseId": "call_1", "name": "get_weather", "input": {"city": "Berlin"}}}]}
@@ -1080,15 +1084,9 @@ class BedrockProxyIntegrationTest {
     }
 
     @Test
-    void converse_nullOrMissingToolChoiceNameIsIgnored() throws IOException {
+    void converse_toolChoiceToolWithoutNameIsRefused() {
         nextResponseBody.set("""
-            {
-              "choices": [{
-                "finish_reason": "stop",
-                "message": {"role": "assistant", "content": "ok"}
-              }],
-              "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-            }
+            {"choices":[{"finish_reason":"stop","message":{"content":"unexpected"}}]}
             """);
 
         given()
@@ -1111,10 +1109,10 @@ class BedrockProxyIntegrationTest {
         .when()
             .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/converse")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
 
-        JsonNode sentRequest = objectMapper.readTree(received.get().body());
-        assertFalse(sentRequest.has("tool_choice"));
+        assertNull(received.get());
     }
 
     @Test
@@ -1327,5 +1325,21 @@ class BedrockProxyIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_notSupportedByProxyBackend_returns501() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "hi"}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/invoke-with-response-stream")
+        .then()
+            .statusCode(501)
+            .body("__type", equalTo("UnsupportedOperationException"));
     }
 }

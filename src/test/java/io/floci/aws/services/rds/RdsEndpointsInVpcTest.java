@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -27,6 +26,7 @@ import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -119,10 +119,10 @@ class RdsEndpointsInVpcTest {
         when(ec2Service.resolveDefaultVpcId(any())).thenReturn("vpc-default");
         when(ec2Service.describeSubnets(any(), anyList(), any())).thenAnswer(invocation -> {
             List<String> ids = invocation.getArgument(1);
-            // The default VPC's subnets are a and b; c and d are only reached by naming them.
+            // Both groups cover the primary zones, but their subnet IDs do not overlap.
             List<Subnet> defaults = List.of(subnet(SUBNET_A, "us-east-1a"), subnet(SUBNET_B, "us-east-1b"));
-            List<Subnet> all = List.of(defaults.get(0), defaults.get(1), subnet(SUBNET_C, "us-east-1c"),
-                    subnet(SUBNET_D, "us-east-1d"), subnet(SUBNET_E, "us-east-1a", "vpc-other"),
+            List<Subnet> all = List.of(defaults.get(0), defaults.get(1), subnet(SUBNET_C, "us-east-1a"),
+                    subnet(SUBNET_D, "us-east-1b"), subnet(SUBNET_E, "us-east-1a", "vpc-other"),
                     subnet(SUBNET_F, "us-east-1b", "vpc-other"));
             return ids == null || ids.isEmpty() ? defaults
                     : all.stream().filter(subnet -> ids.contains(subnet.getSubnetId())).toList();
@@ -1649,7 +1649,8 @@ class RdsEndpointsInVpcTest {
     }
 
     private DbInstance createMember(String id, String clusterId, Integer port) {
-        return rdsService.createDbInstance(id, "aurora-postgresql", "16.3", null, null, "app", "db.r6g.large", 20,
+        DbCluster cluster = rdsService.getDbCluster(clusterId);
+        return rdsService.createDbInstance(id, cluster.getEngineIdentifier(), cluster.getEngineVersion(), null, null, "app", "db.r6g.large", 20,
                 false, null, null, clusterId, null, false, false, null, Map.of(), List.of(), null, null, true,
                 DbInstanceSettings.defaults(), null, port);
     }

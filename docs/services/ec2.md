@@ -11,6 +11,16 @@ its botocore shape each comes from, are generated from the Service Reference and
 every interface is checked against its own keys and tags before any tag changes; another
 interface's VPC or tags cannot authorize it. Authorization reads do not create default resources.
 
+A request acting on an instance, volume, snapshot, VPC, subnet, security group, route table,
+network ACL, internet gateway, DHCP options set, launch template, Capacity Reservation,
+transit gateway or transit gateway route table carries the same generated keys, read from the
+record Floci holds for it: `StopInstances` on an instance carries its `ec2:InstanceType`,
+`CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
+`AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
+does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
+Floci holds. A transit gateway attachment is read from either side of it and carries none of
+its keys yet.
+
 A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
 `ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
 so a cross-account or cross-Region peering can be scoped by either side.
@@ -51,8 +61,10 @@ so policies can scope release to that allocation or its stored tags.
 
 `RunInstances` launches a **real Docker container** for each instance. By default, the container is kept alive with `tail -f /dev/null` so any base image works regardless of its default CMD. Catalog entries that opt into the `systemd` guest runtime start `/sbin/init` instead, with the Docker mounts needed for a systemd-based cloud-image guest. Those guests also get the Docker host's `/lib/modules/<KernelVersion>` (the running kernel's directory only, so the guest's own package manager keeps a writable `/lib/modules`) read-only, so `modprobe` finds modules the shared kernel already has (for example `br_netfilter`, which Kubernetes node setup loads). The mount is read-only, but it is not a boundary for a privileged guest: one can remount that directory read-write and load any module built for the shared kernel (see the warning below). On Docker Desktop or OrbStack, that directory is the Linux VM's, which may not hold modules matching the kernel that VM is running. If `/lib/modules/<KernelVersion>` does not exist on the Docker daemon's host, Docker creates an empty root-owned directory there and `modprobe` still fails. The bind is read-only, so a guest that installs the `linux-modules` package for the host's exact kernel version cannot write into it.
 
+An instance container runs unprivileged, with Docker's default capabilities: guest code cannot change the host's network, load kernel modules or open the host's devices. `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` runs instance containers privileged when security-group enforcement is off; with enforcement on, an instance joins a Floci-protected network namespace and stays unprivileged either way. Privileged guest code controls the Docker host, so turn the setting on only for workloads you would run on that host yourself. An image whose catalog entry boots systemd (`guestRuntime: systemd`, such as `ami-ubuntu2404-cloud`) or registers a kubelet (`kubeletRegistersNode: true`) needs it: without it, `RunInstances` refuses the image with `UnsupportedOperation` (HTTP 400). The same setting covers a systemd guest under security-group enforcement, which gets the host's cgroup tree read-write. Docker fixes a container's privilege when it creates it, so an instance whose container was created privileged by an earlier Floci keeps that privilege through stops, starts and restarts until it is terminated.
+
 !!! warning "Systemd guests can load modules into the host kernel"
-    An instance container runs privileged exactly when `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED` is off; with it on, the container joins a Floci-protected network namespace unprivileged, without Docker's `CAP_SYS_MODULE`, and a launch whose namespace cannot be created fails rather than falling back to privileged. A privileged systemd guest with the host's `/lib/modules/<KernelVersion>` mounted can `modprobe` any module that tree holds. The module loads into the **shared** kernel of the Docker host (or Docker Desktop / OrbStack VM), not into the guest. User data or an AMI that loads modules therefore changes the machine Floci runs on. Run systemd catalog images only with user data you would run on that host yourself, and prefer a disposable VM or CI runner for untrusted workloads.
+    An instance container runs privileged only when `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is on and `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED` is off; with enforcement on, the container joins a Floci-protected network namespace unprivileged, without Docker's `CAP_SYS_MODULE`, and a launch whose namespace cannot be created fails rather than falling back to privileged. A privileged systemd guest with the host's `/lib/modules/<KernelVersion>` mounted can `modprobe` any module that tree holds. The module loads into the **shared** kernel of the Docker host (or Docker Desktop / OrbStack VM), not into the guest. User data or an AMI that loads modules therefore changes the machine Floci runs on. Run systemd catalog images only with user data you would run on that host yourself, and prefer a disposable VM or CI runner for untrusted workloads.
 
 Floci masks systemd's getty units to prevent accidental disruption of the Docker host's virtual consoles.
 It also mounts `/dev/null` read-only over `/dev/console` and `/dev/tty0` through `/dev/tty63`.
@@ -100,17 +112,96 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
-The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
-The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
-4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
-local storage, reported as one NVMe SSD. Spot price history excludes both Windows
-product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+The catalog includes the `large` and `xlarge` sizes of the memory-optimized Graviton2
+families R6g and R6gd. The `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` sizes have 4 vCPUs and
+32 GiB. Both R6g sizes use EBS only. Each R6gd size has one local NVMe SSD,
+118 GB for `r6gd.large` and 237 GB for `r6gd.xlarge`. Spot price history excludes
+both Windows product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+
+`DescribeInstanceTypes` accepts the `instance-type` filter with exact names
+such as `r6gd.large` or wildcard patterns such as `r6gd.*`. If you also supply
+explicit instance types, only those matching the filter are returned.
+
+`current-generation` and `burstable-performance-supported` each accept
+`true` or `false`. Use both to select, for example, current-generation types
+that support burstable performance.
+
+Use `network-info.ipv4-addresses-per-interface` to match the maximum number of
+private IPv4 addresses per network interface. Use `network-info.encryption-in-transit-supported`
+to match whether a type automatically encrypts traffic between instances. For example,
+`i4i.large` matches a capacity of `10` and encryption support of `true`.
+
+Use `network-info.maximum-network-cards` to select types by the number of physical
+network cards. For example, `c8gn.48xlarge` reports two cards and `p4d.24xlarge`
+reports four in `NetworkInfo.MaximumNetworkCards`.
+
+Use `network-info.maximum-network-interfaces` to filter on the instance-wide
+limit returned in `NetworkInfo.MaximumNetworkInterfaces`. For example,
+`c8gn.48xlarge` supports 24 network interfaces across its two cards, 12 per card.
+
+`DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
+to select instance types by their default vCPU count and memory size in MiB.
+For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
+
+`processor-info.supported-architecture` matches any architecture an instance
+type supports. For example, `t2.small` matches both `i386` and `x86_64`.
+
+Use `supported-usage-class` to select types by the purchase options listed in
+`SupportedUsageClasses`. For example, `t3.small` matches `spot` and `on-demand`.
+
+`DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
+or without local disks and `instance-storage-info.total-size-in-gb` to select
+types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
+
+Use `instance-storage-info.disk.count`, `instance-storage-info.disk.size-in-gb`,
+and `instance-storage-info.disk.type` to filter by the count, individual size in
+GB, and medium of the reported disks. For example, `m5d.4xlarge` has two
+300 GB SSDs and matches a disk size of `300` and a total size of `600`.
+
+The `instance-storage-info.nvme-support` filter matches the NVMe support
+reported in `InstanceStorageInfo`. For example, `m5d.large` matches `required`.
+EBS-only types have no instance store and do not match this filter.
 
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
 [AWS storage optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html).
 Both describe APIs and the existing container resource limits use this entry.
+
+The catalog also includes the M5 general purpose types `m5.xlarge`, `m5.2xlarge`, `m5.4xlarge`, `m5.8xlarge`, `m5.12xlarge`, `m5.16xlarge`, `m5.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the T3 and T3a burstable general purpose types `t3.large`, `t3.xlarge`, `t3.2xlarge`, `t3a.micro`, `t3a.small`, `t3a.medium`, `t3a.large`, `t3a.xlarge`, `t3a.2xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the C4, C5 and C6i compute optimized types `c5.large`, `c5.xlarge`, `c5.2xlarge`, `c5.4xlarge`, `c5.9xlarge`, `c5.12xlarge`, `c5.18xlarge`, `c5.24xlarge`, `c4.large`, `c6i.large`, `c6i.xlarge`, `c6i.2xlarge`, `c6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS co instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the M5d and M6i general purpose types `m5d.large`, `m5d.xlarge`, `m5d.2xlarge`, `m5d.4xlarge`, `m6i.large`, `m6i.xlarge`, `m6i.2xlarge`, `m6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the storage optimized, GPU and accelerated computing types `i3.large`, `i4i.metal`, `g4dn.2xlarge`, `p4d.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS so instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
+as checked on 2026-11-14. The accelerated computing types follow the [AWS accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html). They were not captured from the API.
 
 ### Processor manufacturer metadata
 
@@ -119,7 +210,7 @@ instance types. For Graviton, T2, T3, M5, R5 and `t3a.nano`, the values were
 captured from AWS in `us-east-1` on 2026-11-04: `AWS` for Graviton, `Intel` for
 T2, T3, M5 and R5, and `AMD` for `t3a.nano`.
 
-For the three R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
+For these R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
 it reports `Intel`. Both values come from the instance specifications linked above.
 
 The catalog stores these values explicitly; architecture alone
@@ -193,19 +284,36 @@ floci:
 | --- | --- |
 | `enabled` | Off by default. While off, every instance container is CPU-only, exactly as before, whatever its type. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
-| `devices` | The devices Floci may use, for `cdi` and `device-ids`, each one device: a device listed twice counts once, and `all` or a CDI name ending `=all` is refused. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`, each one device, given to one instance at a time: a device listed twice counts once, and `all` or a CDI name ending `=all` is refused. Name every device the same way, all by index or all by GPU UUID: Floci cannot ask the host which index goes with which UUID, so a list that mixes them could name one card twice and is refused. For the same reason a list does not mix whole cards with slices of cards (`MIG-` UUIDs), and an index written two ways (`0` and `00`) is refused as one device listed twice. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Floci does not detect this: against Podman, `count` or `device-ids` can start an instance with no GPU. Choosing CDI means a misconfiguration fails the launch rather than quietly running on CPU. Use `count` or `device-ids` against Docker only.
 
 With the feature on, `RunInstances` refuses the request before any instance exists, rather than launching an instance without the GPU it asked for, when:
 
 - the instance type belongs to an accelerated family (`g*`, `gr*`, `p*`, `inf*`, `trn*`) but the table does not list it: `Unsupported`. AMD (`g4ad`), fractional GPU (`g6f`, `gr6f`) and Arm (`g5g`) types are among these, as are all Inferentia and Trainium types, which Floci has no device for; this matches SageMaker's `ml.inf*` and `ml.trn*`. The Arm types are left out because RunInstances can check an AMI's architecture only against the full instance type catalog, which does not list them.
-- fewer devices are allowed than the instance type needs, `cdi` or `device-ids` is selected with no `devices` configured, or `devices` lists an all-devices selector: `InsufficientInstanceCapacity`
+- fewer devices are allowed than the instance type needs, `cdi` or `device-ids` is selected with no `devices` configured, or `devices` lists an all-devices selector or names its devices in more than one way: `InsufficientInstanceCapacity`
+- in `cdi` or `device-ids` mode, too few of the allowed devices are free because other instances hold them (see below): `InsufficientInstanceCapacity`
 - no Docker daemon is reachable: `InsufficientInstanceCapacity`. An ordinary instance still runs as metadata only in that case, but a GPU instance would run without its GPU. A daemon lost during the launch fails the GPU instance (it ends `terminated`) for the same reason.
 
 In mock mode (`floci.services.ec2.mock`) no instance has a container, so the GPU settings are not consulted at all.
 
-The device is part of the instance's container, so it stays with the instance through `StopInstances`, `StartInstances` and `RebootInstances`. Docker cannot change it afterwards, so with the feature on, `ModifyInstanceAttribute` refuses an `InstanceType` change that would change the instance's GPU count (a CPU type to a GPU type, a GPU type to a CPU type, or one GPU count to another) with `UnsupportedOperation`; launch a new instance of the type instead. A change between sizes with the same count, such as `g5.xlarge` to `g5.2xlarge`, is allowed, and keeps the container's CPU and memory limits as they were, as for any type change. Each instance of a launch with `MaxCount` above one is its own container with its own device request. Floci does not reserve configured devices across instances: in `cdi` and `device-ids` modes, each instance takes the first devices it needs from the allowlist, so two running one-GPU instances can target the same local card and contend for its memory. The allowlist chooses what is requested, not what a guest can reach: an instance container runs privileged unless security-group enforcement is on, and a privileged container can open every device node on the host.
+The device is part of the instance's container, so it stays with the instance through `StopInstances`, `StartInstances` and `RebootInstances`. Docker cannot change it afterwards, so with the feature on, `ModifyInstanceAttribute` refuses an `InstanceType` change that would change the instance's GPU count (a CPU type to a GPU type, a GPU type to a CPU type, or one GPU count to another) with `UnsupportedOperation`; launch a new instance of the type instead. A change between sizes with the same count, such as `g5.xlarge` to `g5.2xlarge`, is allowed, and keeps the container's CPU and memory limits as they were, as for any type change. Each instance of a launch with `MaxCount` above one is its own container with its own device request.
+
+In `cdi` and `device-ids` modes each device goes to one instance at a time. A launch takes the first devices in `devices` that no other instance holds, in the order they are listed, so two one-GPU instances get different cards. The devices are the host's, so instances of every account and region draw on the same list, and the devices each instance holds are stored with it, so they stay held across a Floci restart.
+
+When too few are free, `RunInstances` refuses the launch with `InsufficientInstanceCapacity` before any instance exists, saying how many the type needs, how many are free, and that other instances hold the rest; terminate one of them or add devices. A launch of several instances gives each its own devices. Free devices do not change how many instances a launch starts, which is the number a launch of any other type would start; when they run short of that number it launches fewer, never fewer than `MinCount`, as AWS does when capacity runs short.
+
+An instance holds its devices from `RunInstances` until its container is gone, not just until it is `terminated`:
+
+- A stopped instance keeps them, since its container keeps the request.
+- They are still held while the instance is `shutting-down`, so a launch made straight after `TerminateInstances` can be refused until the instance reaches `terminated`.
+- If Docker refuses to remove the container, or cannot be asked, the terminated instance keeps its devices. Each later GPU launch tries the removal again, and its record is kept past the hour after which terminated instances are removed, until the container is gone. A launch that fails frees its devices the same way.
+
+A GPU instance stored with no devices recorded, because it was launched before Floci recorded them or in `count` mode, is asked of its container the first time a launch needs to know. The devices the container was created with are recorded on the instance, whether it is running or stopped. When the container cannot say, because it was given its GPUs by count or the daemon cannot be reached, Floci does not guess: any free device may be that instance's, so no device is given out while its container exists, and every launch that needs one is refused with `InsufficientInstanceCapacity`, naming the instance to terminate. The same goes for an instance recorded with a device `devices` no longer names, and for a `count` mode instance whose container could not be removed when it was terminated.
+
+In `count` mode the daemon picks the devices, so Floci cannot know which an instance holds and reserves nothing: two instances can be given the same card there and contend for its memory.
+
+The allowlist chooses what is requested, not what a guest can reach: with `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` on and security-group enforcement off, an instance container runs privileged, and a privileged container can open every device node on the host.
 
 Any glibc-based AMI works, which is every catalog image but `ami-alpine`, because the NVIDIA container runtime injects the driver: `nvidia-smi` and the driver libraries appear in the guest alongside the device, whichever `mode` requested it. A workload that needs the CUDA toolkit itself can run on a CUDA image, mapped to an AMI id with an [image catalog overlay](#external-image-catalog):
 
@@ -305,8 +413,10 @@ entries do, has none, so `Owners=amazon` leaves it out.
 
 The `ami-ubuntu2404-cloud` entry is an experimental Ubuntu 24.04 guest image built from Canonical cloud-image artifacts, not from the Docker-library `ubuntu:24.04` image. It is intended for EC2 workflows that need packages such as `systemd` and `cloud-init` to match a real Ubuntu cloud image more closely.
 
-This mode is opt-in by AMI selection, not by a global configuration switch.
-Existing catalog entries, including `ami-ubuntu2404`, keep their current
+This mode is opt-in by AMI selection. The image boots systemd, so it also needs
+`FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` (see
+[Instance Execution Model](#instance-execution-model)); without it, `RunInstances`
+refuses it with `UnsupportedOperation`. Existing catalog entries, including `ami-ubuntu2404`, keep their current
 Docker-library image mapping and default `tail -f /dev/null` container
 lifecycle. The cloud-image-derived entry is a separate AMI ID and alias, so
 `DescribeImages` can advertise it while existing callers continue to get the
@@ -335,7 +445,7 @@ The Java metadata-driven builder lives at `io.floci.aws.tools.ami.AmiImageTool`.
 
 ## SSH Key Injection
 
-If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. As an AMI's init does on every boot, Floci starts `sshd` again each time the container comes back up: after `StartInstances`, `RebootInstances`, and the restart Floci gives a running instance whose container stopped while Floci was down. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299).
+If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. As an AMI's init does on every boot, Floci starts `sshd` again each time the container comes back up: after `StartInstances`, `RebootInstances`, and the restart Floci gives a running instance whose container stopped while Floci was down. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299), only as widely as Floci's own API is reachable (see [Published Port Address](../configuration/docker.md#published-port-address)).
 
 Key pairs created with `CreateKeyPair` return real RSA or ED25519 private key material (see [Key Pairs](#key-pairs)), and the matching public key is injected at launch, so either a created or an imported key pair works for SSH.
 
@@ -347,9 +457,9 @@ With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, Floci prepares a s
 
 An ENI's IPv6 addresses are part of its identity too. A rule naming an IPv6 range matches a managed peer on any IPv6 address its ENI holds, and admits that peer's traffic only on its helper's Docker IPv6 address, never on its IPv4 one. On a Docker network without IPv6 the helper has no IPv6 address, so such a rule has nothing to match. `AssignIpv6Addresses` and `UnassignIpv6Addresses` update the ENI's firewall identity at once.
 
-Security-group permissions on a host-published port use the source visible inside Docker, and Docker can replace the original client address (Docker Desktop shows every host client as its gateway). So while enforcement is enabled, host-published access counts as traffic from outside the VPC: Floci publishes an application port only when an ingress rule opens it to every address, `0.0.0.0/0` or `::/0`, since such a rule admits a client whatever address it arrives with. A client's family is still seen on the host, so a port only `0.0.0.0/0` opens is published on the host's IPv4 addresses, one only `::/0` opens on its IPv6 addresses, and one both open on every address. The socat sidecar described below dials the instance through its protected namespace, on the instance's IPv4 address, or on its Docker IPv6 address when only `::/0` opens the port; on a Docker network without IPv6 such a port is not published. A port that only a narrower CIDR, a prefix list or a referenced group opens stays reachable on the direct container path, where the firewall sees the peer's own ENI identity. Authorizing a world-open rule after launch publishes the port. Revoking the last world-open rule closes the host listener. If egress permits TCP to every address and port in the address family the relay uses to reach the guest, revocation also closes existing connections immediately. With narrower egress, established connections can finish until the instance stops or terminates. SSH is published directly by the protected namespace.
+Security-group permissions on a host-published port use the source visible inside Docker, and Docker can replace the original client address (Docker Desktop shows every host client as its gateway). So while enforcement is enabled, host-published access counts as traffic from outside the VPC: Floci publishes an application port only when an ingress rule opens it to every address, `0.0.0.0/0` or `::/0`, since such a rule admits a client whatever address it arrives with. A client's family is still seen on the host, so a port only `0.0.0.0/0` opens is published on the host's IPv4 addresses, one only `::/0` opens on its IPv6 addresses, and one both open on every address. While Floci publishes its container ports on loopback (see [Published Port Address](../configuration/docker.md#published-port-address)), a port is published on `127.0.0.1` instead, or on `::1` when only `::/0` opens it. The socat sidecar described below dials the instance through its protected namespace, on the instance's IPv4 address, or on its Docker IPv6 address when only `::/0` opens the port; on a Docker network without IPv6 such a port is not published. A port that only a narrower CIDR, a prefix list or a referenced group opens stays reachable on the direct container path, where the firewall sees the peer's own ENI identity. Authorizing a world-open rule after launch publishes the port. Revoking the last world-open rule closes the host listener. If egress permits TCP to every address and port in the address family the relay uses to reach the guest, revocation also closes existing connections immediately. With narrower egress, established connections can finish until the instance stops or terminates. SSH is published directly by the protected namespace.
 
-When enforcement is disabled, an instance's security groups can open a TCP port to any CIDR source and Floci publishes that port on the host so you can reach the app from `localhost`. For each opened port Floci starts a small `alpine/socat` sidecar container that binds an allocated host port (default range 30000–30999) and forwards it to the instance container's IP, with `TCP_NODELAY` on both sockets so a request the client sends as two small writes is not held for the first write's delayed ACK (about 40 ms per round trip otherwise). The listen socket also takes a `backlog` of 4096 (socat's default is 5), so a burst of connections is queued rather than silently dropped from a full accept queue; the kernel caps the backlog at `net.core.somaxconn`. This works both for rules present at launch and for rules added later with `authorize-security-group-ingress`; revoking the rule removes the forward. The mapping (`app port -> host port`) is written to the logs:
+When enforcement is disabled, an instance's security groups can open a TCP port to any CIDR source and Floci publishes that port on the host so you can reach the app from `localhost`. For each opened port Floci starts a small `alpine/socat` sidecar container that binds an allocated host port (default range 30000–30999, on the address described in [Published Port Address](../configuration/docker.md#published-port-address)) and forwards it to the instance container's IP, with `TCP_NODELAY` on both sockets so a request the client sends as two small writes is not held for the first write's delayed ACK (about 40 ms per round trip otherwise). The listen socket also takes a `backlog` of 4096 (socat's default is 5), so a burst of connections is queued rather than silently dropped from a full accept queue; the kernel caps the backlog at `net.core.somaxconn`. This works both for rules present at launch and for rules added later with `authorize-security-group-ingress`; revoking the rule removes the forward. The mapping (`app port -> host port`) is written to the logs:
 
 ```
 Published EC2 instance i-0abc... app port 80 on host port 30000 (socat -> 172.17.0.3:80)
@@ -380,6 +490,28 @@ An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the 
 
 Floci runs an IMDS-compatible HTTP server on port `9169` of the host. Each launched container receives the environment variable `AWS_EC2_METADATA_SERVICE_ENDPOINT` pointing to this server.
 
+The server is never reachable from anywhere Floci's API is not. With `floci.services.ec2.imds-host`
+(`FLOCI_SERVICES_EC2_IMDS_HOST`) unset it follows `quarkus.http.host`: when the API listens on a wildcard
+address (`0.0.0.0`, as the Floci image sets), so does IMDS; otherwise IMDS listens on the API's host plus only
+the addresses Floci's metadata relays forward to. Natively that is the `docker0` bridge address, the same
+listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`), and
+`floci.docker.host-override` (`FLOCI_DOCKER_HOST_OVERRIDE`) when it is an IP address of this host (one outside
+loopback, unless it is the API's host or the bridge address, needs
+`floci.security.allow-unsafe-network-exposure`); in a container it is
+Floci's address on each Docker network it is on, opened when Floci joins a network (an EC2 VPC's among them)
+and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
+opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
+Set `imds-host` to listen on one address instead; one outside loopback needs
+`floci.security.allow-unsafe-network-exposure`, as the API's does. With `floci.dns.bridge-listener-enabled=false`
+and the API on loopback, IMDS natively listens on loopback only, so the containers Floci launches cannot reach it.
+An API on `::` listens on every IPv6 address as well as every IPv4 one, and so does IMDS.
+
+IMDS answers a request only for the instance its source address is registered to: the address Floci gave the
+instance's container, helper namespace or relay. A source registered to no instance gets no token from
+`PUT /latest/api/token` and no metadata, even with a token another source obtained, so a token is honoured only from
+the source registered to the instance it was issued for. Such a source gets 404; the text explaining why goes only to
+a source on loopback, on a Docker `bridge` network or on a network Floci made, and any other source gets an empty 404.
+
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,
 `PYTHONPATH` and `PYTHONHOME` before running system tools, so an application's library search
@@ -390,11 +522,19 @@ instance ID. The check bypasses any HTTP proxy the image configures, a failed or
 response does not fall back to a tokenless request, and the check passes on an instance that
 requires tokens.
 
-For EC2 guests, a working `iptables` or `nft` NAT backend routes link-local port `80` to the IMDS
-relay on port `42169`, leaving the guest's wildcard port `80` available. If no NAT backend works
-(for example, an offline image without firewall tools), Floci uses the older link-local port `80`
-listener to preserve IMDS access. That fallback can still conflict with a guest server binding
-`0.0.0.0:80`.
+For EC2 guests, a NAT rule routes link-local port `80` to the IMDS relay on port `42169`, leaving
+the guest's wildcard port `80` available. An unprivileged instance container has no capability to
+add the link-local address or that rule, so a short-lived container of the network helper image
+(`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE`) joins the instance's network namespace
+with `CAP_NET_ADMIN`, adds both when they are missing (with `nft`, or `iptables` where `nft`
+cannot), and exits. The instance itself runs only the `socat` relay, installing `socat` and `curl`
+when its image lacks them. If the helper adds the address but neither tool can add the rule, the
+relay listens on link-local port `80` itself, as Floci's older relay did, which can conflict with a
+guest server binding `0.0.0.0:80`. If the helper cannot add the address, for example because its
+image cannot be built or pulled, the instance runs without IMDS and Floci logs a warning. A
+privileged instance container sets all of this up itself, as before. Under security-group
+enforcement, the instance's own helper container sets up the address, the rule and the relay, with
+the same port `80` fallback.
 
 `iam/info` returns the ARN and ID that IAM holds for the attached profile, and 404 when that
 profile is missing, has no role or does not match the attached ARN. An EKS cluster node, whose
@@ -430,6 +570,8 @@ User data is returned as the original base64-decoded bytes, without decompressin
 | `GET /latest/meta-data/local-hostname` | Private DNS name |
 | `GET /latest/meta-data/hostname` | Private DNS name |
 | `GET /latest/meta-data/mac` | MAC address of first ENI |
+| `GET /latest/meta-data/block-device-mapping[/]` | `ami`, `ebs1` and on, `root`: one `ebsN` for each EBS volume other than the root attached when the instance launched or last started; a volume attached or detached since changes the list at the next start. An instance Floci doesn't launch or start through EC2 (an EKS cluster node or an EMR node), and one stored before Floci recorded the list until its next start, lists `ami` and `root` only |
+| `GET /latest/meta-data/block-device-mapping/{entry}` | The entry's device: `ami` and `ebsN` without `/dev/` (`xvda`, `sdf`), `root` with it (`/dev/xvda`) |
 | `GET /latest/meta-data/network/interfaces/macs[/]` | MAC addresses of the instance's current attached interfaces |
 | `GET /latest/meta-data/network/interfaces/macs/{mac}[/]` | Available fields for that attached interface |
 | `GET /latest/meta-data/network/interfaces/macs/{mac}/{field}` | IPv4 interface identity, addresses, security groups, subnet and VPC CIDRs |
@@ -529,7 +671,7 @@ naming different VPCs find nothing.
 |--------|-------------|
 | RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
-| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
 | StopInstances | Stops running instances and updates their stored lifecycle state. |
@@ -577,6 +719,11 @@ Endpoint services are configuration only: no traffic is forwarded, other account
 them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpointConnections`,
 `RejectVpcEndpointConnections`) are not served, and deleting a load balancer an endpoint service uses is
 not refused.
+
+With IAM enforcement on, an `available` gateway endpoint for S3 or DynamoDB routes the requests of the instances in
+the subnets of its route tables: such a request carries the endpoint's condition keys (`aws:SourceVpce`,
+`aws:SourceVpc` and the rest) instead of `aws:SourceIp`, and the endpoint's `PolicyDocument` decides beside the
+caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 
 ### Subnets
 
@@ -971,6 +1118,8 @@ and `DescribeTransitGateways` include it.
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 | DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
+| AcceptTransitGatewayVpcAttachment | The gateway's owner accepts another account's VPC attachment waiting in `pendingAcceptance`; it becomes `available`, takes up the gateway's default association and propagation, and carries traffic. `DryRun=true` is answered with `DryRunOperation` once the id is well formed, before the attachment is looked up, and accepts nothing. |
+| RejectTransitGatewayVpcAttachment | The gateway's owner rejects another account's VPC attachment waiting in `pendingAcceptance`; it becomes `rejected` and never carries traffic. `DryRun=true` is answered as for accept. |
 
 An attachment's option defaults are its own rather than the gateway's: `dnsSupport` and
 `securityGroupReferencingSupport` enabled, `ipv6Support` and `applianceModeSupport` disabled. Note
@@ -985,10 +1134,18 @@ nor the options in exchange.
 
 `CreateTransitGatewayVpcAttachment` also accepts a gateway shared through an accepted AWS RAM
 share: the consumer supplies its own VPC and subnets, and the attachment is stored in the consumer's
-account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
-unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
-`AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
-attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
+account. A pending share still reports `InvalidTransitGatewayID.NotFound`. As on AWS, such an
+attachment waits in `pendingAcceptance` for the gateway's owner unless the gateway has
+`AutoAcceptSharedAttachments` enabled (it defaults to `disable`); an attachment of the owner's own
+VPC is `available` at once. A pending attachment has no association or propagation and carries no
+traffic: until it is `available` it can't be modified, and the owner can't associate it, propagate it
+or route to it (`IncorrectState`). Only the gateway's owner accepts or rejects it, and only while it is pending: anyone else,
+the VPC's owner included, gets `InvalidTransitGatewayAttachmentID.NotFound`, and an attachment in any
+other state `IncorrectState`. The VPC's owner can delete a pending attachment. A rejected one stays
+describable, cannot be modified or deleted, and holds nothing: the VPC can be attached again and the
+gateway deleted. AWS stops showing a rejected attachment after 2 hours; Floci keeps it, as it keeps
+deleted attachments. The owner sees the attachments other accounts made to its gateways in both
+describes, with its own tags rather than theirs, tags them in its own account, and `DeleteTransitGateway` counts attachments
 from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
@@ -1021,7 +1178,21 @@ from its side and accept it, and accepting checks that the peer gateway exists i
 account and region, returning `InvalidTransitGatewayID.NotFound` otherwise. Each account keeps its
 own tags on the attachment. A pending peering does not stop the peer gateway's owner deleting it;
 that rejects the peering instead. Peering attachments do not yet appear in
-`DescribeTransitGatewayAttachments` and cannot be associated with a route table.
+`DescribeTransitGatewayAttachments`.
+
+An `available` peering attachment is associated on each side with a route table of that side's
+gateway (`AssociateTransitGatewayRouteTable`, from that side's account and region; one table per
+side, refused with `Resource.AlreadyAssociated` for a second, and with `IncorrectState` while the
+attachment isn't available), and is the target of static routes there (`CreateTransitGatewayRoute`,
+`ReplaceTransitGatewayRoute`). Both report resource type `peering` and, as the resource, the other
+side's gateway. A request naming a gateway under another account than the gateway's owner isn't
+found from that gateway's tables (`InvalidTransitGatewayAttachmentID.NotFound`). Accepting
+associates a peering attachment with no table: each side associates it itself (whether AWS
+associates it with a default table is unmeasured). Nothing propagates over a peering, so
+`EnableTransitGatewayRouteTablePropagation` doesn't find a peering attachment. Deleting it takes
+away both sides' associations and turns both sides' routes to it into blackholes, as for a deleted
+VPC attachment. How it carries traffic: see [Traffic through a transit
+gateway](#traffic-through-a-transit-gateway).
 
 ### Transit Gateway Route Tables
 
@@ -1030,13 +1201,13 @@ that rejects the peering instead. Peering attachments do not yet appear in
 | CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and well formed; as on AWS, the gateway isn't looked up first. |
 | DescribeTransitGatewayRouteTables | Lists or returns stored transit gateway route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table isn't looked up first. |
-| AssociateTransitGatewayRouteTable | Associates an attachment with a route table. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
+| AssociateTransitGatewayRouteTable | Associates an attachment with a route table: a VPC attachment, or a peering attachment on the table's gateway's side. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
 | DisassociateTransitGatewayRouteTable | Removes an attachment's association. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
 | GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
 | EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table and attachment aren't looked up first. |
 | DisableTransitGatewayRouteTablePropagation | Stops an attachment propagating into a route table. `DryRun=true` is answered with `DryRunOperation` and leaves the propagation enabled. |
 | GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
-| CreateTransitGatewayRoute | Adds a static or blackhole route to a route table. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
+| CreateTransitGatewayRoute | Adds a static or blackhole route to a route table, to a VPC attachment or a peering attachment of the table's gateway. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
 | DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
@@ -1085,19 +1256,20 @@ Route table ids follow the live API's own inconsistency: an id that does not exi
 
 #### Traffic through a transit gateway
 
-With `floci.services.ec2.vpc-route-programming` on and VPC networks enabled, a transit gateway with two or more VPC attachments carries traffic between them, the same way a [peering connection](#traffic-between-peered-vpcs) does.
+With `floci.services.ec2.vpc-route-programming` on and VPC networks enabled, a transit gateway with two or more VPC attachments carries traffic between them, the same way a [peering connection](#traffic-between-peered-vpcs) does, and to the VPCs of a gateway it is peered with.
 
-- **The router**: a gateway gets one router, a container of the network helper image named after the gateway and joined to the Docker network of every VPC with an `available` attachment, at an address no instance of that VPC is given. Attaching, detaching, associating, propagating and changing a static route bring it up to date; a gateway left with fewer than two attachments to route between has none. A restarted Floci adopts the routers of the gateways still attached, and removes the others.
+- **The router**: a gateway gets one router, a container of the network helper image named after the gateway and joined to the Docker network of every VPC with an `available` attachment, at an address no instance of that VPC is given. Attaching, detaching, associating, propagating and changing a static route bring it up to date; a gateway left with neither two attachments to route between nor one and a peering has none. A restarted Floci adopts the routers of the gateways still attached, and removes the others.
 - **Routes in the VPCs**: a VPC route to the gateway goes, in each instance and EKS cluster container of a subnet whose table has it, to the router's address on that VPC's network, through the same IP-in-IP device a route to a peering connection takes. While the gateway has no available attachment in the VPC the route is a `blackhole`, as `DescribeRouteTables` shows it.
-- **Route tables**: what comes out of an attachment's tunnel is routed by the route table it is associated with, and only that one: its static routes, into the named attachment's tunnel or dropped for a blackhole, and the CIDR block of each attachment propagating into it. The longest prefix wins, and a static route beats a propagated one to the same destination. A tunnel reaches its own VPC's CIDR block only, so a static route to an attachment goes into its tunnel for the part of its destination that block covers (unless a more specific route of the table covering the block takes it, as on AWS), and drops the rest (a `0.0.0.0/0` route to an attachment reaches that VPC's block alone; an appliance VPC forwarding on to the internet isn't modelled). An attachment with no association routes nothing. The router forwards from one tunnel to another only, from the sending attachment's block, and translates nothing, so security groups see the sender's own address.
+- **Route tables**: what comes out of an attachment's tunnel is routed by the route table it is associated with, and only that one: its static routes, into the named attachment's tunnel or dropped for a blackhole, and the CIDR block of each attachment propagating into it. The longest prefix wins, and a static route beats a propagated one to the same destination. A tunnel reaches its own VPC's CIDR block only, so a static route to an attachment goes into its tunnel for the part of its destination that block covers (unless a more specific route of the table covering the block takes it, as on AWS), and drops the rest (a `0.0.0.0/0` route to an attachment reaches that VPC's block alone; an appliance VPC forwarding on to the internet isn't modelled). An attachment with no association routes nothing. The router forwards from one tunnel to another only, from the sending attachment's block, and translates nothing, so security groups see the sender's own address. A tunnel takes in only the packets that reach the router's address on its own VPC's network (for a peering, on the link), so a workload can't pass its traffic off as another attachment's by addressing it to the router on another network or nesting it in its own tunnel.
 - **Across accounts**: a consumer's attachment to a gateway shared through AWS RAM is routed like the owner's own, by the owner's route table it is associated with.
-- **Not modelled**: the Availability Zones of an attachment's subnets (an attachment reaches its whole VPC, whichever subnets it names), appliance mode, peering attachments to another gateway as route targets, Connect, VPN and Direct Connect attachments, and multicast. A VPC route `0.0.0.0/0` to the gateway isn't programmed, as no default route of a VPC is: the default route is a container's way to Floci and the internet, so a VPC that reaches the gateway only through its default route reaches nothing through it; give it a route to each block it reaches. As for peering: an attachment whose VPC's CIDR block overlaps one routed already, or whose VPC has a Docker network with another block than it declares, is left out and logged (the attachments the router routes already keep their place, so a new overlapping one waits; after a restart, those are the ones whose networks the router is on); a VPC's secondary CIDR blocks, IPv6, and instances under security group enforcement aren't routed.
+- **Peered gateways**: an `available` [peering attachment](#transit-gateway-peering-attachments) links the two gateways' routers, in any accounts and Regions, through a Docker network of its own (internal to the daemon, on a free `/29` of `169.254.0.0/17`, link-local addresses no VPC can have), which both routers join, the requester's at the block's second address and the accepter's at its third, with an IP-in-IP tunnel between them. A static route to the peering attachment sends into that tunnel, whatever its destination, and what comes out of it on the other side is routed by the route table that side associated the attachment with, into that gateway's VPC attachments only: not on over another peering, nor back (the same on AWS is unmeasured). With no association on a side, nothing arriving there is routed. Nothing propagates over a peering. A gateway with one VPC attachment and a peering gets a router too. Accepting and deleting the attachment, and associating it or routing to it on either side, bring the routers up to date; once it is deleted, its network is removed, and a restarted Floci removes the networks of peering attachments deleted meanwhile.
+- **Not modelled**: the Availability Zones of an attachment's subnets (an attachment reaches its whole VPC, whichever subnets it names), appliance mode, Connect, VPN and Direct Connect attachments, and multicast. A VPC route `0.0.0.0/0` to the gateway isn't programmed, as no default route of a VPC is: the default route is a container's way to Floci and the internet, so a VPC that reaches the gateway only through its default route reaches nothing through it; give it a route to each block it reaches. As for peering: an attachment whose VPC's CIDR block overlaps one routed already, or whose VPC has a Docker network with another block than it declares, is left out and logged (the attachments the router routes already keep their place, so a new overlapping one waits; after a restart, those are the ones whose networks the router is on); a VPC's secondary CIDR blocks, IPv6, and instances under security group enforcement aren't routed.
 
 ### NAT Gateways
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -1136,11 +1308,11 @@ back, and a new address that is already held fails the update and leaves the gat
 
 | Action | Description |
 |--------|-------------|
-| CreateInstanceConnectEndpoint | Creates an endpoint in a subnet, `create-complete` at once, with a private address from the subnet. |
+| CreateInstanceConnectEndpoint | Creates an endpoint in a subnet, `create-complete` at once, with a private address from the subnet. An unspecified `IpAddressType` follows the subnet's address families (both IPv4 and IPv6 is `dualstack`, IPv6 only is `ipv6`, otherwise `ipv4`), as on AWS. |
 | DescribeInstanceConnectEndpoints | Lists endpoints; filters `instance-connect-endpoint-id`, `state`, `vpc-id`, `subnet-id`, `tag:<key>`, `tag-key`, `tag-value`. |
 | DeleteInstanceConnectEndpoint | Deletes an endpoint and answers with it in `delete-in-progress`. |
 
-A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries only the `ipv4` names. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
+A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries the `ipv4` names, plus `dualstack` names (`<id>-dualstack` and `<id>-fips-dualstack`), as AWS gives the `dualstack` member to `ipv4` endpoints too. AWS publishes no pattern for the dualstack hostname, so that pattern is Floci's own; it stays under `*.localhost.floci.io` so TLS and DNS keep working. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
 
 ### Capacity Reservations
 
@@ -1296,7 +1468,7 @@ allocated address.
 | Action | Description |
 |--------|-------------|
 | DescribeAvailabilityZones | Returns the configured local availability zones. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DescribeRegions | Returns the regions known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation`. |
+| DescribeRegions | Returns the regions known to the local EC2 service, narrowed by `RegionName` and the `endpoint`, `opt-in-status` and `region-name` filters. `DryRun=true` is answered with `DryRunOperation`. |
 | DescribeAccountAttributes | Returns local account-level EC2 attributes. `DryRun=true` is answered with `DryRunOperation`. |
 
 The modeled zones are standard Availability Zones. Each reports `NetworkBorderGroup` as its
@@ -1366,9 +1538,9 @@ Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read
 three of its timeout members.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
-request's, field by field: a request entry for a `DeviceName` the template maps, spelled `xvdf` or
-`/dev/xvdf`, changes only the members it sets, and the rest keep the template's values; devices
-only one side maps apply as given. A request entry that makes the device something else, an EBS
+request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
+template maps, spelled `xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep
+the template's values; devices only one side maps apply as given. A request entry that makes the device something else, an EBS
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
@@ -1402,8 +1574,9 @@ launch creates one EBS volume for each device left, attached at that device:
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
   `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
   to `gp3`, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A volume is encrypted when its entry or its snapshot says so, or when encryption
-  by default is on.
+  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  IOPS and 125 MiB/s, as `CreateVolume` and `ModifyVolume` give one. A volume is encrypted when
+  its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them
@@ -1525,7 +1698,7 @@ profile.
 |--------|-------------|
 | CreateNetworkInterface | Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
 | DescribeNetworkInterfaces | Lists network interfaces, including primary interfaces for EC2 instances and EKS nodes, standalone ENIs created with `CreateNetworkInterface`, and ENIs for interface VPC endpoints. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
+| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. An interface a service holds, such as an ECS `awsvpc` task's, is refused; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents the refusal but no error code). `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
 | DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |
 | UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) from an interface; `unassignedIpv6Addresses` lists only the ones it held. `Ipv6Prefix` answers `UnsupportedOperation`. |
@@ -1542,7 +1715,7 @@ aws --endpoint-url http://localhost:4566 ec2 describe-network-interfaces \
   --query 'NetworkInterfaces[].NetworkInterfaceId'
 ```
 
-A standalone ENI created via `CreateNetworkInterface` can also be handed to `RunInstances` as an instance's primary interface (`NetworkInterface.1.NetworkInterfaceId` / `NetworkInterface.1.DeviceIndex`) instead of letting the instance create its own implicit one, the pattern Terraform's `aws_instance` resource uses for `network_interface { network_interface_id = ... }`. AWS only allows this for a single instance per launch call; `RunInstances` rejects it otherwise with `InvalidParameterCombination`.
+A standalone ENI created via `CreateNetworkInterface` can also be handed to `RunInstances` as an instance's primary interface (`NetworkInterface.1.NetworkInterfaceId` / `NetworkInterface.1.DeviceIndex`) instead of letting the instance create its own implicit one, the pattern Terraform's `aws_instance` resource uses for `network_interface { network_interface_id = ... }`. AWS only allows this for a single instance per launch call; `RunInstances` rejects it otherwise with `InvalidParameterCombination`. An interface a service holds, such as an ECS `awsvpc` task's, is refused too, since AWS does not allow launching with a requester-managed interface; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents no error code for this).
 
 AWS takes one attribute per `ModifyNetworkInterfaceAttribute` call; Floci applies every attribute a call names. A route table's `CreateRoute` with a `NetworkInterfaceId` target is accepted but not recorded, since `Route` does not yet model an ENI target; a subsequent `plan` against such a route may show drift.
 
@@ -1587,7 +1760,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 
 | Action | Description |
 |--------|-------------|
-| CreateVolume | Creates an EBS volume record. |
+| CreateVolume | Creates an EBS volume record. With `SnapshotId`, the volume takes the snapshot's size unless `Size` names a larger one (a smaller `Size` is raised to the snapshot's, as AWS does, rather than refused), and is encrypted when the snapshot is; `Encrypted=false` for an encrypted snapshot fails with `InvalidParameterCombination`, a dry run included, and makes no volume. A snapshot the Region does not hold fails with `InvalidSnapshot.NotFound` ("Snapshot does not exist"), a dry run included. |
 | DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |
@@ -1595,14 +1768,14 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 | AttachVolume | Attaches a volume to an instance at the requested device; returns the attachment in `attaching` state. |
 | DetachVolume | Detaches a volume from an instance, optionally forced; returns the attachment in `detaching` state. |
 
-An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). Keys are kept as given (a key id, key ARN, alias name or alias ARN) and are not checked against KMS; AWS reports the key's ARN, and fails the volume later when the key cannot be used. A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. A launch volume encrypted only by its snapshot and naming no key gets the region's default key, where AWS keeps the snapshot's: snapshots record no key. Volumes stored before Floci kept keys report none.
+An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). As on AWS, the volume reports the key's ARN however it was named (a key id, key ARN, alias name or alias ARN, the AWS-managed `alias/aws/ebs` included), resolved through Floci's KMS in the volume's account and Region. A key KMS doesn't know is kept as given; AWS fails such a volume later, when the key cannot be used. A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. A launch volume encrypted only by its snapshot and naming no key gets the region's default key, where AWS keeps the snapshot's: snapshots record no key. Volumes stored before Floci kept keys report none.
 
 When `floci.services.ec2.volume-block-devices` is enabled (the default), attached EBS volumes are backed by real Linux loop devices inside running instance containers and synthesized EKS cluster node containers:
-- **Storage mechanism**: Backing sparse raw image files are allocated in Floci storage under `floci-aws-ec2-volumes` (named volume or host path). A privileged helper container (`floci-aws-ec2-volume-helper`, running `floci.services.ec2.volume-helper-image`, default `alpine:3.21`) manages Linux loop devices via `losetup`. It starts on the first volume operation and is removed when Floci shuts down; the backing files stay in storage.
-- **Target device nodes**: Inside privileged target instance containers, the corresponding device node is created at the requested path (for example `/dev/xvdf` or `/dev/sdf`) using `mknod` or a symlink to the loop device, matching the exact size specified during volume creation. Target containers can format filesystems (such as ext4 or xfs), mount them, and persist data across detach and reattach. The data volumes a launch creates from its block device mappings have their device nodes by the time the instance is running, before its UserData runs.
+- **Storage mechanism**: Backing sparse raw image files are allocated in Floci storage under `floci-aws-ec2-volumes` (named volume or host path). A privileged helper container (`floci-aws-ec2-volume-helper`, running `floci.services.ec2.volume-helper-image`, default `alpine:3.21`) manages Linux loop devices via `losetup`. It starts on the first volume operation and is removed when Floci shuts down; the backing files stay in storage. Shutting down releases the loop devices, except those of volumes attached to an instance whose container is still running, such as an EKS node or cluster container left running with `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` ([EKS: Clusters survive a restart](eks.md#clusters-survive-a-restart)): a loop device released while the instance has it mounted would go on its next unmount, leaving its device node with nothing behind it, so it stays bound and the restarted Floci reuses it. A container whose state Docker cannot tell counts as running, and a shutdown that could not list the attachments keeps every loop device. A reset releases them all. A loop device detached while it was in use, as an earlier release's shutdown did, is not protected: it is still released on its instance's next unmount, and Floci logs a warning naming the loop device, the volume and the instance when it restores such a device. When upgrading from such a release with instances or EKS clusters kept running, stop them before the upgrade, so their loop devices are released and the new release binds new ones. A volume that loses its device after such an upgrade gets a new loop device when Floci restarts once more.
+- **Target device nodes**: Inside target instance containers, the corresponding device node is created at the requested path (for example `/dev/xvdf` or `/dev/sdf`) using `mknod` or a symlink to the loop device, matching the exact size specified during volume creation. Target containers can format filesystems (such as ext4 or xfs), mount them, and persist data across detach and reattach. The data volumes a launch creates from its block device mappings have their device nodes by the time the instance is running, before its UserData runs.
 - **Restart reconciliation**: When an instance container stops and starts, or when Floci restarts, attached volume device nodes are automatically restored inside the target container. Backing raw files remain preserved across reboots in persistent storage.
 - **Metadata-only tracking**: Disabling `floci.services.ec2.volume-block-devices`, EC2 mock mode, unavailable Docker, or a missing or stopped target container retains metadata-only attachment without failing the API call. Stopped instances have their device nodes restored when started. Once physical attachment is attempted, helper, loop-device, or guest device-creation failures return `InternalError` without recording a successful attachment; partial guest devices and loop devices allocated by the failed attempt are cleaned up on a best-effort basis so attachment can be retried. Reused loop devices are retained on failure. Insufficient privileges can cause these failures. Restart reconciliation logs device-restoration failures and keeps the existing attachment records for a later retry.
-- **Platform requirements**: Requires a Linux Docker environment (native Linux Docker daemon, or Colima / Docker Desktop with a Linux virtual machine) and privileged instance containers.
+- **Platform requirements**: Requires a Linux Docker environment (native Linux Docker daemon, or Colima / Docker Desktop with a Linux virtual machine). The guest opens the device node only from a privileged instance container, which needs `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` with security-group enforcement off; in an unprivileged container the node is created, but Docker's device rules refuse to open it.
 - **Unmodeled aspects**: Multi-attach is tracked at metadata level only. Automated filesystem formatting (volumes start unformatted like real EBS block devices) and volume encryption at the block layer are not modeled. Root volume backing is logical (container rootfs); when `DeleteOnTermination` is enabled, termination removes its metadata and tags without invoking a raw block-device helper. Failed-launch rollback also skips that helper when deleting a logical root that termination preserved. Data volumes still use their backing-storage cleanup; `ModifyVolume` updates recorded root volume metadata without modifying container storage, while EBS data volume size increases expand the underlying raw backing file and refresh any attached loop device. Volume type, IOPS, and throughput changes remain recorded metadata without altering device characteristics.
 
 Validation matches AWS behavior:
@@ -1615,7 +1788,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name that is not one of AWS's snapshot filters (`tag:<key>`, `tag-key` and `tag-value` included) is `InvalidParameterValue`. |
 | CreateSnapshot | Snapshots a volume. The snapshot takes the volume's size and encryption, is owned by the caller and accepts `snapshot` tags from `TagSpecification`. |
 | DeleteSnapshot | Deletes a snapshot and its tags. A snapshot a registered AMI still uses fails with `InvalidSnapshot.InUse`. |
 | CopySnapshot | Copies a snapshot from `SourceRegion` into the request's region as a new snapshot the caller owns. |
@@ -1811,6 +1984,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EC2_IMDS_PORT` | `9169` | Host port for the IMDS server |
+| `FLOCI_SERVICES_EC2_IMDS_HOST` | unset (follows the API) | The one address the IMDS server listens on; unset, the API's host, or every address when that is a wildcard, plus the relay targets (see [IMDS](#instance-metadata-service-imds)). Outside loopback it needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | Start of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | End of SSH host port range |
 | `FLOCI_SERVICES_EC2_PUBLISH_SECURITY_GROUP_PORTS` | `true` | Publish security-group TCP ingress ports on the host via socat sidecars |
@@ -1821,6 +1995,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
+| `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` | `false` | Run instance containers privileged when security groups are not enforced, and launch images that boot systemd or register a kubelet (see [Instance Execution Model](#instance-execution-model)). Privileged guest code controls the Docker host |
 | `FLOCI_SERVICES_EC2_GPU_ENABLED` | `false` | Attach local GPUs to the containers of GPU instance types (see [GPU instance types](#gpu-instance-types)) |
 | `FLOCI_SERVICES_EC2_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
 | `FLOCI_SERVICES_EC2_GPU_DEVICES` | unset | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
@@ -2066,6 +2241,11 @@ Each launch reads an image entry's `dockerImage` tag again and starts the instan
 from the image it names locally then, pulling it only when it is missing. A worker
 image rebuilt and tagged under the same name is what the next instance runs; one
 already running keeps the image it started from.
+
+A kubelet needs a privileged instance container, so an image with this capability
+launches only with `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` (see
+[Instance Execution Model](#instance-execution-model)); without it, `RunInstances`
+refuses it with `UnsupportedOperation`.
 
 This setting does not install, start or authenticate kubelet, or set up worker
 networking. The image and its bootstrap configuration must do that. If kubelet

@@ -21,6 +21,10 @@ public final class ExternalReferenceScanner {
     /** Keywords after which the following names are table sources. */
     private static final Set<String> TABLE_INTRODUCERS = Set.of("from", "join", "using", "into", "update");
 
+    /** Keywords after which {@code TABLE name} is a query that reads {@code name}. */
+    private static final Set<String> TABLE_QUERY_PREDECESSORS = Set.of("union", "intersect", "except", "all",
+            "distinct", "as");
+
     /** Functions whose argument list uses FROM as an expression separator, not to start a table list. */
     private static final Set<String> EXPRESSION_FROM_FUNCTIONS = Set.of("extract", "substring", "trim", "overlay", "position");
 
@@ -69,7 +73,9 @@ public final class ExternalReferenceScanner {
         Deque<Boolean> expressionFromParens = new ArrayDeque<>();
         boolean tableContext = false;
         String previousKeyword = null;
-        for (Token token : tokenize(sql)) {
+        List<Token> tokens = tokenize(sql);
+        for (int index = 0; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
             if (!token.isChain()) {
                 switch (token.symbol()) {
                     case '(' -> {
@@ -101,7 +107,9 @@ public final class ExternalReferenceScanner {
             if (expressionFrom) {
                 continue;
             }
-            if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
+            if (startsTableQuery(tokens, index)) {
+                tableContext = true;
+            } else if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
                 tableContext = true;
             } else if (keyword != null && CLAUSE_ENDERS.contains(keyword)) {
                 tableContext = false;
@@ -235,6 +243,7 @@ public final class ExternalReferenceScanner {
         Deque<Boolean> expressionFromParens = new ArrayDeque<>();
         boolean tableContext = false;
         boolean expectName = false;
+        boolean inCopyStatement = false;
         String previousKeyword = null;
         for (int index = 0; index < tokens.size(); index++) {
             Token token = tokens.get(index);
@@ -254,6 +263,7 @@ public final class ExternalReferenceScanner {
                     }
                     case ';' -> {
                         tableContext = false;
+                        inCopyStatement = false;
                         outerContexts.clear();
                         expressionFromParens.clear();
                     }
@@ -266,13 +276,20 @@ public final class ExternalReferenceScanner {
                 continue;
             }
             String keyword = token.keyword();
+            if (isStatementStart(tokens, index) && "copy".equals(keyword)) {
+                inCopyStatement = true;
+            }
             boolean expressionFrom = "from".equals(keyword)
-                    && ("distinct".equals(previousKeyword) || !expressionFromParens.isEmpty() && expressionFromParens.peek());
+                    && ((inCopyStatement && outerContexts.isEmpty()) || "distinct".equals(previousKeyword)
+                    || !expressionFromParens.isEmpty() && expressionFromParens.peek());
             if (expressionFrom) {
                 previousKeyword = keyword;
                 continue;
             }
-            if ("into".equals(keyword) && !"insert".equals(previousKeyword) && !"merge".equals(previousKeyword)) {
+            if (startsTableQuery(tokens, index)) {
+                tableContext = true;
+                expectName = true;
+            } else if ("into".equals(keyword) && !"insert".equals(previousKeyword) && !"merge".equals(previousKeyword)) {
                 tableContext = false;
                 expectName = false;
             } else if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
@@ -290,9 +307,200 @@ public final class ExternalReferenceScanner {
                 }
                 expectName = false;
             }
+            if (!tableContext) {
+                collectUnqualifiedDdlTargets(tokens, index, cteNames, result);
+            }
             previousKeyword = keyword;
         }
         return result;
+    }
+
+    /**
+     * True when any statement in {@code sql} creates a view or materialized view
+     * ({@code CREATE [OR REPLACE] [TEMP|TEMPORARY|LOCAL|RECURSIVE|MATERIALIZED]* VIEW}).
+     */
+    public static boolean createsView(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!keywordAt(tokens, i, "create")) {
+                continue;
+            }
+            int index = i + 1;
+            while (index < tokens.size() && tokens.get(index).keyword() != null
+                    && CREATE_MODIFIERS.contains(tokens.get(index).keyword())) {
+                index++;
+            }
+            if (keywordAt(tokens, index, "view")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when {@code sql} contains no transaction-control commands, so the proxy can safely wrap a single- or
+     * multi-statement Simple Query in an implicit transaction block.
+     */
+    public static boolean hasNoTransactionControl(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            String keyword = token.keyword();
+            if ((isStatementStart(tokens, i) && ("end".equals(keyword) || "abort".equals(keyword)))
+                    || "begin".equals(keyword) || "commit".equals(keyword) || "rollback".equals(keyword)
+                    || "savepoint".equals(keyword) || "release".equals(keyword)
+                    || ("start".equals(keyword) && keywordAt(tokens, i + 1, "transaction"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True when a statement of {@code sql} is {@code COPY ... FROM STDIN}, whose data the client sends only after the
+     * backend asks for it.
+     */
+    public static boolean hasCopyFromStdin(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!isStatementStart(tokens, i) || !keywordAt(tokens, i, "copy")) {
+                continue;
+            }
+            int depth = 0;
+            for (int index = i + 1; index < tokens.size(); index++) {
+                Token token = tokens.get(index);
+                if (!token.isChain() && token.symbol() == '(') {
+                    depth++;
+                } else if (!token.isChain() && token.symbol() == ')') {
+                    depth--;
+                } else if (!token.isChain() && token.symbol() == ';' && depth == 0) {
+                    break;
+                } else if (depth == 0 && keywordAt(tokens, index, "from") && keywordAt(tokens, index + 1, "stdin")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStatementStart(List<Token> tokens, int index) {
+        return index == 0 || (!tokens.get(index - 1).isChain() && tokens.get(index - 1).symbol() == ';');
+    }
+
+    /**
+     * True when the {@code TABLE} keyword at {@code index} starts a {@code TABLE name} query, the PostgreSQL
+     * shorthand for {@code SELECT * FROM name}: at a statement start, as a subquery or CTE body, after a set
+     * operator, after {@code CREATE TABLE ... AS}, or as the source of {@code INSERT INTO target [(columns)]}.
+     * {@code CREATE TABLE}, {@code DROP TABLE} and other DDL keep their own preceding keyword and do not match.
+     */
+    private static boolean startsTableQuery(List<Token> tokens, int index) {
+        if (!tokens.get(index).isKeyword("table")) {
+            return false;
+        }
+        if (isStatementStart(tokens, index)) {
+            return true;
+        }
+        Token previous = tokens.get(index - 1);
+        if (!previous.isChain()) {
+            if (previous.symbol() == '(') {
+                return true;
+            }
+            return previous.symbol() == ')' && isInsertTarget(tokens, matchingOpenParen(tokens, index - 1) - 1);
+        }
+        String keyword = previous.keyword();
+        if (keyword != null && TABLE_QUERY_PREDECESSORS.contains(keyword)) {
+            return true;
+        }
+        return isInsertTarget(tokens, index - 1);
+    }
+
+    private static boolean isInsertTarget(List<Token> tokens, int target) {
+        return target >= 2 && tokens.get(target).isChain()
+                && keywordAt(tokens, target - 1, "into") && keywordAt(tokens, target - 2, "insert");
+    }
+
+    private static int matchingOpenParen(List<Token> tokens, int close) {
+        int depth = 0;
+        for (int i = close; i >= 0; i--) {
+            Token token = tokens.get(i);
+            if (token.isChain()) {
+                continue;
+            }
+            if (token.symbol() == ')') {
+                depth++;
+            } else if (token.symbol() == '(') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static void collectUnqualifiedDdlTargets(List<Token> tokens, int i, Set<String> cteNames,
+                                                     Set<String> result) {
+        if (!isStatementStart(tokens, i)) {
+            return;
+        }
+        if (keywordAt(tokens, i, "truncate")) {
+            int target = skipOnly(tokens, keywordAt(tokens, i + 1, "table") ? i + 2 : i + 1);
+            collectUnqualifiedTargetList(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "drop") && keywordAt(tokens, i + 1, "table")) {
+            int target = i + 2;
+            if (keywordAt(tokens, target, "if") && keywordAt(tokens, target + 1, "exists")) {
+                target += 2;
+            }
+            collectUnqualifiedTargetList(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "alter") && keywordAt(tokens, i + 1, "table")) {
+            int target = skipOnly(tokens, i + 2);
+            if (keywordAt(tokens, target, "if") && keywordAt(tokens, target + 1, "exists")) {
+                target += 2;
+            }
+            target = skipOnly(tokens, target);
+            addUnqualifiedChain(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "copy")) {
+            addUnqualifiedChain(tokens, i + 1, cteNames, result);
+        }
+    }
+
+    private static void collectUnqualifiedTargetList(List<Token> tokens, int target, Set<String> cteNames,
+                                                     Set<String> result) {
+        while (target < tokens.size() && tokens.get(target).isChain()) {
+            addUnqualifiedChain(tokens, target, cteNames, result);
+            int comma = target + 1;
+            if (comma >= tokens.size() || tokens.get(comma).isChain() || tokens.get(comma).symbol() != ',') {
+                return;
+            }
+            target = skipOnly(tokens, comma + 1);
+        }
+    }
+
+    private static void addUnqualifiedChain(List<Token> tokens, int index, Set<String> cteNames, Set<String> result) {
+        if (index < tokens.size() && tokens.get(index).isChain() && tokens.get(index).chain().size() == 1) {
+            String name = tokens.get(index).chain().getFirst().value();
+            if (!cteNames.contains(name)) {
+                result.add(name);
+            }
+        }
     }
 
     /**

@@ -183,6 +183,7 @@ floci:
       enabled: true
       ephemeral: false                        # true = remove container after each invocation
       docker-flags: ""                        # Extra Docker create flags for Lambda containers
+      scale-cpu-with-memory: false             # Set Lambda Docker CPU quota from function memory
       ecr-base-uri: public.ecr.aws            # Registry for Lambda runtime images (legacy: floci.ecr-base-uri / FLOCI_ECR_BASE_URI)
       runtime-images:                         # Optional per-runtime image references
         "python3.12": "registry.example/lambda-python:3.12"
@@ -203,9 +204,8 @@ floci:
       unreserved-concurrency-min: 100         # Minimum unreserved capacity PutFunctionConcurrency must leave
       hot-reload:
         enabled: false                        # true = enable bind-mount hot-reload via S3Bucket=hot-reload
-        # allowed-paths:                      # Optional allowlist of host paths that may be bind-mounted
+        # allowed-paths:                      # Required with enabled: true; host paths that may be bind-mounted
         #   - /home/user/projects
-        #   - /tmp
       reactive-s3-sync:
         enabled: true                         # Re-deploy a function when the S3 object it was deployed from is overwritten
         async: false                          # true = re-deploy in the background so the upload does not wait
@@ -305,7 +305,7 @@ floci:
 
     acm:
       enabled: true
-      validation-wait-seconds: 0              # Seconds before transitioning PENDING_VALIDATION → ISSUED
+      validation-wait-seconds: 0              # Seconds before PENDING_VALIDATION → ISSUED (0 = at once, -1 = never, as on AWS)
 
     ses:
       enabled: true
@@ -326,7 +326,7 @@ floci:
         enabled: false                        # true = Security plugin in domains with fine-grained access control
         proxy-base-port: 9500                 # SigV4 fronts of those domains, served by Floci
         proxy-max-port: 9599
-      # docker network is inherited from floci.services.docker-network
+      # docker network is inherited from floci.docker.network
 
     ec2:
       enabled: true
@@ -343,6 +343,7 @@ floci:
         enabled: false                        # vend real task IAM role credentials to task containers
         ttl-seconds: 21600                    # six hours, matching AWS
         port: 51679                           # Floci-side port; containers always use 169.254.170.2:80
+        # host: 127.0.0.1                     # unset: only where the per-network proxies forward, never 0.0.0.0 natively
 
     appsync:
       enabled: true
@@ -383,7 +384,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 |----------------------------------------------------|------------------|---------------------------------------------------------------|
 | `FLOCI_PROTOCOLS_MAX_REQUEST_SIZE`                 | `2048`           | Max HTTP request body size in MB (legacy: `FLOCI_MAX_REQUEST_SIZE`) |
 | `FLOCI_DEFAULT_REGION`                             | `us-east-1`      | Default AWS region used in ARNs and response URLs             |
-| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ reported by EC2, RDS, and other AZ-aware services  |
+| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ of `FLOCI_DEFAULT_REGION`, reported by RDS, Neptune, DocumentDB and the EC2 instance metadata for a resource with no zone; other regions default to their first zone |
 | `FLOCI_DEFAULT_ACCOUNT_ID`                         | `000000000000`   | Default AWS account ID used in ARNs                           |
 | `FLOCI_SERVICES_LAMBDA_ECR_BASE_URI`               | `public.ecr.aws` | Registry used when pulling Lambda runtime images (legacy: `FLOCI_ECR_BASE_URI`) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_IMAGES__PYTHON3_12__` | *(unset)* | Image reference for `python3.12`; double underscores quote the dotted runtime key |
@@ -396,7 +397,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 | `FLOCI_SERVICES_SQS_ENDPOINT_STRATEGY` | `floci` | Shape of the returned `QueueUrl`. `floci` gives `<FLOCI_BASE_URL>/<account>/<name>` and `aws` gives `https://sqs.<region>.<dns-suffix>/<account>/<name>`. Both forms are accepted as input |
 | `FLOCI_SERVICES_SQS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/SQS` metrics of active queues to CloudWatch once a minute |
 | `FLOCI_SERVICES_S3_DEFAULT_PRESIGN_EXPIRY_SECONDS` | `3600`           | Pre-signed URL expiry                                         |
-| `FLOCI_SERVICES_DOCKER_NETWORK`                    | *(unset)*        | Shared Docker network for Lambda, RDS, ElastiCache containers |
+| `FLOCI_DOCKER_NETWORK`                    | *(unset)*        | Shared Docker network for Lambda, RDS, ElastiCache containers |
 | `FLOCI_SERVICES_RDS_DATA_ENABLED`                  | `true`           | Enable the RDS Data API service                               |
 | `FLOCI_SERVICES_RDS_DATA_TRANSACTION_TTL_SECONDS`  | `180`            | Idle timeout, in seconds, before leaked RDS Data API transactions expire |
 | `FLOCI_SERVICES_RDS_DATA_DATABASE_RESUMING_EXCEPTION_ENABLED` | `false` | Return HTTP 400 `DatabaseResumingException` during Aurora resume instead of waiting |
@@ -419,7 +420,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 | `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES`       | `false`          | Select the declared Lambda architecture for Docker image pulls and containers |
 | `FLOCI_SERVICES_LAMBDA_ZIP_MAX_ENTRIES`            | `100000`         | Maximum number of entries accepted in a Lambda ZIP archive |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED`         | `false`          | Enable bind-mount hot-reload mode (`S3Bucket=hot-reload`)     |
-| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; unset = any absolute path |
+| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; required with hot-reload on, unset = every path refused |
 
 Enable `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES` only when the Docker host can run the
 function architecture. Foreign architectures require Docker Desktop support or host emulation

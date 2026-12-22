@@ -57,6 +57,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -320,7 +321,7 @@ class PipesPollerTest {
         poller.pollSqs(pipe, "us-east-1");
 
         verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"messageId\":\"m1\""), eq("us-east-1"));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         verify(sqsService).deleteMessage(anyString(), eq("rh1"), eq("us-east-1"));
     }
 
@@ -614,7 +615,7 @@ class PipesPollerTest {
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), anyString(), eq(0), eq("us-east-1"));
+        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), anyString(), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -623,7 +624,7 @@ class PipesPollerTest {
         streams.shard.add(ddbRecord("001", "active"));
         failDeliveriesOf(pipe, "001");
         doThrow(new RuntimeException("dlq down")).doReturn(null)
-                .when(sqsService).sendMessage(anyString(), anyString(), anyInt(), anyString());
+                .when(sqsService).sendMessage(anyString(), anyString(), any(), anyString());
 
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
@@ -632,7 +633,7 @@ class PipesPollerTest {
 
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "the refused batch is dropped, as the Lambda event source mapping drops one, and the next record follows");
-        verify(sqsService, times(1)).sendMessage(contains("pipe-dlq"), anyString(), eq(0), eq("us-east-1"));
+        verify(sqsService, times(1)).sendMessage(contains("pipe-dlq"), anyString(), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -649,8 +650,8 @@ class PipesPollerTest {
 
         assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "002 neither joins the failing batch nor takes on its retries");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
-        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), anyInt(), anyString());
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), any(), anyString());
     }
 
     @Test
@@ -666,8 +667,8 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
-        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), anyInt(), anyString());
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), any(), anyString());
     }
 
     @Test
@@ -687,7 +688,7 @@ class PipesPollerTest {
         verify(targetInvoker, times(3)).invoke(eq(pipe), contains("\"001\""), eq("us-east-1"));
         verify(targetInvoker, times(3)).invoke(eq(pipe), contains("\"002\""), eq("us-east-1"));
         ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), isNull(), eq("us-east-1"));
         JsonNode batch = MAPPER.readTree(dead.getValue()).path("DDBStreamBatchInfo");
         assertEquals("001", batch.path("startSequenceNumber").asString());
         assertEquals("002", batch.path("endSequenceNumber").asString());
@@ -707,7 +708,7 @@ class PipesPollerTest {
         streams.shard.add(ddbRecord("002", "active"));
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "002 is delivered on the poll that reads it, not a poll later");
     }
@@ -726,7 +727,7 @@ class PipesPollerTest {
         pollDynamoDbAfterBackoff(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "002 gets its own first delivery and retry, not the trimmed batch's last one");
     }
@@ -750,7 +751,7 @@ class PipesPollerTest {
 
         assertEquals(List.of(List.of("001", "002"), List.of("001", "002"), List.of("002")), deliveredSequences(pipe),
                 "001 is retried until it is 24 hours old, then skipped, and 002 follows as a new batch at once");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -765,7 +766,7 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -781,7 +782,7 @@ class PipesPollerTest {
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(2, deliveredSequences(pipe).size());
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RetryAttemptsExhausted"), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RetryAttemptsExhausted"), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -795,7 +796,7 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"startSequenceNumber\":\"001\""), eq("us-east-1"));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -834,7 +835,7 @@ class PipesPollerTest {
         assertEquals(List.of(List.of("001", "003", "004"), List.of("003", "004"), List.of("005")),
                 deliveredSequences(pipe), "the carried batch is retried once, as its limit allows, then 005 follows");
         ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), dead.capture(), isNull(), eq("us-east-1"));
         assertTrue(dead.getAllValues().get(0).contains("\"001\"") && !dead.getAllValues().get(0).contains("\"003\""));
         assertTrue(dead.getAllValues().get(1).contains("\"003\"") && dead.getAllValues().get(1).contains("\"004\""));
     }
@@ -851,12 +852,12 @@ class PipesPollerTest {
         poller.stopPolling(pipe);
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(3, deliveredSequences(pipe).size(),
                 "the restart delivers at once, without the backoff, and the record gets a first delivery and a retry again");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -874,11 +875,11 @@ class PipesPollerTest {
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         assertEquals(2, deliveredSequences(pipe).size(), "the restart delivers at once, without the old backoff");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(3, deliveredSequences(pipe).size());
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -931,7 +932,7 @@ class PipesPollerTest {
 
         assertEquals(3, deliveredSequences(pipe).size(),
                 "the failure of the poll that ran past the stop leaves no backoff for the restarted pipe");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -949,13 +950,13 @@ class PipesPollerTest {
         streams.shard.remove(0);
         pollDynamoDbAfterBackoff(pipe);
         pollDynamoDbAfterBackoff(pipe);
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(List.of(List.of("001"), List.of("002"), List.of("002"), List.of("002"), List.of("002")),
                 deliveredSequences(pipe), "002 gets its first attempt and 3 retries in all, the trim in between");
         verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"002\""),
-                eq(0), eq("us-east-1"));
+                isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -970,7 +971,7 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         verify(targetInvoker, never()).publishDeadLetter(anyString(), anyString(), anyString());
     }
 
@@ -1003,13 +1004,13 @@ class PipesPollerTest {
         pollDynamoDbAfterBackoff(pipe);
         pollDynamoDbAfterBackoff(pipe);
         pollDynamoDbAfterBackoff(pipe);
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(List.of(List.of("001"), List.of("002"), List.of("003"), List.of("003")), deliveredSequences(pipe),
                 "003 gets a first attempt and its own retry, not the trimmed batch's last one");
         verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"003\""),
-                eq(0), eq("us-east-1"));
+                isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1060,7 +1061,7 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1076,7 +1077,7 @@ class PipesPollerTest {
         pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(2, deliveredSequences(pipe).size(), "the new target's delivery is the batch's one retry");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1093,7 +1094,7 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), isNull(), eq("us-east-1"));
         assertEquals("{\"context\":{\"partnerResourceArn\":\"arn:aws:pipes:us-east-1:000000000000:pipe/orders-stream-pipe\","
                 + "\"condition\":\"RetryAttemptsExhausted\"},\"version\":\"1.0\",\"timestamp\":\"2026-11-30T00:53:20.166Z\","
                 + "\"DDBStreamBatchInfo\":{\"shardId\":\"" + SHARD_ID + "\",\"startSequenceNumber\":\"001\","
@@ -1117,12 +1118,12 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         clock.addAndGet(600L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         clock.addAndGet(600L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(3, deliveredSequences(pipe).size(), "no delivery once the record expired");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RecordAgeExceeded"), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RecordAgeExceeded"), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1138,7 +1139,7 @@ class PipesPollerTest {
         }
 
         assertEquals(10, deliveredSequences(pipe).size());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1189,7 +1190,7 @@ class PipesPollerTest {
         assertEquals(List.of(List.of("001"), List.of("001"), List.of("001"), List.of("001"), List.of("002")),
                 deliveredSequences(pipe), "a first delivery and 3 retries, then the next record");
         ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), isNull(), eq("us-east-1"));
         JsonNode message = MAPPER.readTree(dead.getValue());
         assertEquals("RetryAttemptsExhausted", message.path("context").path("condition").asString());
         assertEquals("001", message.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
@@ -1239,7 +1240,7 @@ class PipesPollerTest {
         }
 
         assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1255,7 +1256,7 @@ class PipesPollerTest {
         }
 
         assertEquals(25, deliveredSequences(pipe).size());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1271,9 +1272,9 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), isNull(), eq("us-east-1"));
         verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"condition\":\"RecordAgeExceeded\""),
-                eq(0), eq("us-east-1"));
+                isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1288,13 +1289,13 @@ class PipesPollerTest {
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         clock.addAndGet(59_000L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         clock.addAndGet(1_000L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
         assertEquals(2, deliveredSequences(pipe).size(), "an expired batch is not delivered again");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1610,7 +1611,7 @@ class PipesPollerTest {
 
         List<String> inputs = enrichmentInputs(pipe);
         assertEquals(1, inputs.size(), "a batch the queue took is committed");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), isNull(), eq("us-east-1"));
         verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
     }
 
@@ -1629,7 +1630,7 @@ class PipesPollerTest {
         verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
         List<String> inputs = enrichmentInputs(pipe);
         assertEquals(1, inputs.size(), "the batch the queue took is committed");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -1884,12 +1885,12 @@ class PipesPollerTest {
                 "49545115243490985018280067714973144582180062593244413954",
                 Instant.ofEpochMilli(1545084650987L));
 
-        List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "us-east-1");
+        List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "shardId-000000000006", "us-east-1");
         assertEquals(1, nodes.size());
         ObjectNode node = nodes.get(0);
         assertEquals("aws:kinesis", node.get("eventSource").asString());
         assertEquals("1.0", node.get("eventVersion").asString());
-        assertEquals("shardId-000000000000:49545115243490985018280067714973144582180062593244413954",
+        assertEquals("shardId-000000000006:49545115243490985018280067714973144582180062593244413954",
                 node.get("eventID").asString());
         assertEquals("aws:kinesis:record", node.get("eventName").asString());
         assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asString());

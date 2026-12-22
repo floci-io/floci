@@ -30,6 +30,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -478,6 +479,61 @@ class CloudFrontIamIntegrationTest {
             }
             assertEquals(List.of(), distributionsWithReference(reference));
         }
+    }
+
+    /**
+     * Copying a distribution is checked as {@code cloudfront:GetDistribution} and {@code cloudfront:CreateDistribution}
+     * too: botocore's documentation of CopyDistribution says "This API operation requires the following IAM
+     * permissions" of GetDistribution, CreateDistribution and CopyDistribution. GetDistribution is checked on the
+     * distribution it copies, and CreateDistribution on {@code *}, as the Service Reference gives it no resource type
+     * and the create is itself checked, so a grant of it on the copied distribution alone does not allow the copy. A
+     * caller missing either is refused before a copy is made.
+     */
+    @Test
+    void copyingADistributionNeedsTheReadAndTheCreateItsDocumentationRequires() throws Exception {
+        String reference = "cf-copy-" + UUID.randomUUID();
+        Response created = send(admin, "POST", API + "/distribution", "<DistributionConfig><CallerReference>"
+                + reference + "</CallerReference><Comment>copied</Comment><Enabled>false</Enabled>"
+                + "</DistributionConfig>");
+        created.then().statusCode(201);
+        String primary = created.xmlPath().getString("Distribution.Id");
+        String arn = "arn:aws:cloudfront::000000000000:distribution/" + primary;
+        String copy = "<CopyDistributionRequest><CallerReference>" + reference
+                + "-copy</CallerReference></CopyDistributionRequest>";
+        String path = API + "/distribution/" + primary + "/copy";
+        String reading = "[\"cloudfront:CopyDistribution\",\"cloudfront:GetDistribution\"]";
+        List<String> made = new ArrayList<>(List.of(primary));
+        try {
+            try (SignedIamUsers.User user = copier(arn, "[\"cloudfront:CopyDistribution\"]", "*")) {
+                denied(send(user.signer("cloudfront"), "POST", path, copy), "cloudfront:GetDistribution");
+            }
+            try (SignedIamUsers.User user = copier(arn, reading, arn)) {
+                denied(send(user.signer("cloudfront"), "POST", path, copy), "cloudfront:CreateDistribution");
+            }
+            assertEquals(List.of(), distributionsWithReference(reference + "-copy"));
+            try (SignedIamUsers.User user = copier(arn, reading, "*")) {
+                made.add(send(user.signer("cloudfront"), "POST", path, copy).then().statusCode(201).extract()
+                        .xmlPath().getString("Distribution.Id"));
+            }
+            send(admin, "GET", API + "/distribution/" + made.getLast(), null).then().statusCode(200);
+        } finally {
+            for (String id : made) {
+                Distribution distribution = service.getDistribution(id);
+                send(admin, "DELETE", API + "/distribution/" + id, null,
+                        Map.of("if-match", distribution.getEtag())).then().statusCode(204);
+            }
+        }
+    }
+
+    /**
+     * A user allowed {@code actions} on the distribution {@code arn}, and cloudfront:CreateDistribution on
+     * {@code created}.
+     */
+    private SignedIamUsers.User copier(String arn, String actions, String created) throws Exception {
+        return SignedIamUsers.createUser(endpoint, "cf-copy-", "access", "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":" + actions + ",\"Resource\":\"" + arn + "\"},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"cloudfront:CreateDistribution\",\"Resource\":\"" + created
+                + "\"}]}");
     }
 
     private List<Distribution> distributionsWithReference(String reference) {

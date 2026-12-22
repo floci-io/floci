@@ -1,6 +1,8 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -11,6 +13,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -28,8 +31,38 @@ public final class StoredPolicyForm {
     public static final Set<String> VERSIONS = Set.of("2012-10-17", "2008-10-17");
     private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+    static final String PRINCIPAL_TYPES_RESOURCE = "aws/iam-principal-types.json";
+
+    /**
+     * The principal types a Principal or NotPrincipal may name, read once from {@code aws/iam-principal-types.json},
+     * which {@code tools/aws/regen_iam_principal_types.py} generates from the IAM User Guide's policy grammar as
+     * {@code tools/aws/fetch_iam_principal_types.py} vendors it, and nothing else writes.
+     */
+    private static final class PrincipalTypes {
+        static final Set<String> TYPES = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE, "principal types",
+                in -> principalTypes(JacksonConfig.jsonMapper().readTree(in)));
+    }
 
     private StoredPolicyForm() {
+    }
+
+    public static Set<String> principalTypes() {
+        return PrincipalTypes.TYPES;
+    }
+
+    static Set<String> principalTypes(JsonNode file) {
+        JsonNode types = file.path("principalTypes");
+        List<String> names = new ArrayList<>();
+        for (JsonNode type : types) {
+            if (!type.isString() || type.stringValue().isEmpty()) {
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " names a principal type that is not text");
+            }
+            names.add(type.stringValue());
+        }
+        if (names.isEmpty()) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " carries no principal types");
+        }
+        return Set.copyOf(names);
     }
 
     public static ObjectReader readerKeepingDecimalScale(ObjectMapper mapper) {

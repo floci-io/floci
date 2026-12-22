@@ -11,6 +11,9 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,16 +21,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -307,6 +316,165 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     @Test
+    void daemonRolloutEmitsInProgressThenCompletedOnce() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        startDaemonService(service, "daemon-events", 1);
+        service.reconcileServices();
+        EcsTask old = runningTasks(service).getFirst();
+
+        registerTaskDef(service);
+        service.updateService("daemon-events", "daemon-svc", "daemon-fam:2", null, null, REGION);
+        String deploymentId = service.describeServices("daemon-events", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        // The stale task is stuck STOPPING, so the instance has no current daemon yet.
+        assertEquals("STOPPING", old.getLastStatus());
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                contains(deploymentId), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                contains(deploymentId), eq(REGION));
+
+        old.setLastStatus("STOPPED");
+        service.reconcileServices();
+        service.reconcileServices();
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                contains(deploymentId), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                contains(deploymentId), eq(REGION));
+    }
+
+    @Test
+    void protectedStaleDaemonTaskDoesNotCompleteTheNewDeployment() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        startDaemonService(service, "daemon-protected", 1);
+        service.reconcileServices();
+        EcsTask old = runningTasks(service).getFirst();
+        service.updateTaskProtection("daemon-protected", List.of(old.getTaskArn()), true, 60, REGION);
+
+        registerTaskDef(service);
+        service.updateService("daemon-protected", "daemon-svc", "daemon-fam:2", null, null, REGION);
+        String deploymentId = service.describeServices("daemon-protected", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        // The protected previous-deployment task keeps running and stays in runningCount,
+        // but it is not the current deployment's coverage of the instance.
+        assertEquals("RUNNING", old.getLastStatus());
+        assertEquals(1, service.describeServices("daemon-protected", List.of("daemon-svc"), REGION)
+                .getFirst().getRunningCount());
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(deploymentId),
+                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq(deploymentId),
+                eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
+    }
+
+    @Test
+    void daemonConvergingInOneTickStillAnnouncesInProgressBeforeCompleted() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        startDaemonService(service, "daemon-one-tick", 1);
+        service.reconcileServices();
+        service.reconcileServices();
+
+        InOrder order = inOrder(publisher);
+        order.verify(publisher).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+        order.verify(publisher).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+    }
+
+    @Test
+    void instanceRegisteredAfterVacuousCompletionDoesNotReannounceInProgress() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        startDaemonService(service, "daemon-late", 0);
+        service.reconcileServices();
+        service.registerContainerInstance("daemon-late", null, List.of(), REGION);
+        service.reconcileServices();
+
+        assertEquals(1, runningTasks(service).size());
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+    }
+
+    @Test
+    void failedLaunchAfterVacuousCompletionDoesNotAnnounceInProgress() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        when(manager.startTask(any(), any(), any(), anyString())).thenThrow(new RuntimeException("no docker"));
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
+                .eventPublisher(publisher).build();
+        startDaemonService(service, "daemon-late-fail", 0);
+        service.reconcileServices();
+        service.registerContainerInstance("daemon-late-fail", null, List.of(), REGION);
+        service.reconcileServices();
+
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+    }
+
+    @Test
+    void daemonTickRetainsTheConvergedRevisionForRollback() {
+        EcsService service = newDockerModeServiceWhoseStopsFail(mock(EcsEventPublisher.class));
+        startDaemonService(service, "daemon-retain", 1);
+        service.reconcileServices();
+
+        // The completion marker is set by this tick, so no later read may be needed to keep the revision.
+        EcsServiceModel svc = service.describeServices("daemon-retain", List.of("daemon-svc"), REGION).getFirst();
+        assertNotNull(svc.getLastSuccessfulServiceRevision());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void forcedUpdateDuringALaunchDoesNotCompleteTheReplacedDeployment(int instances) {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
+                .eventPublisher(publisher).build();
+        String cluster = "daemon-race-" + instances;
+        AtomicBoolean updated = new AtomicBoolean();
+        when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(inv -> {
+            if (updated.compareAndSet(false, true)) {
+                // A forced update lands during the first launch of the pass.
+                service.updateService(cluster, "daemon-svc", null, null, null, null, true, REGION);
+            }
+            return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
+        });
+        startDaemonService(service, cluster, instances);
+        String evaluated = service.describeServices(cluster, List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
+                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
+                eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
+    }
+
+    @Test
+    void daemonWithNoInstancesCompletesVacuously() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newMockModeService(publisher);
+        startDaemonService(service, "daemon-empty", 0);
+        service.reconcileServices();
+        service.reconcileServices();
+
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+    }
+
+    @Test
     void daemonIsRejectedForFargateAndForNonEcsDeploymentControllers() {
         EcsService service = EcsServiceFixtures.mockModeService();
         service.createCluster("daemon-reject", REGION);
@@ -356,6 +524,16 @@ class EcsServiceDaemonSchedulingTest {
                 .toList();
     }
 
+    private static void startDaemonService(EcsService service, String cluster, int instances) {
+        service.createCluster(cluster, REGION);
+        for (int i = 0; i < instances; i++) {
+            service.registerContainerInstance(cluster, null, List.of(), REGION);
+        }
+        registerTaskDef(service);
+        service.createService(cluster, "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+    }
+
     private static TaskDefinition registerTaskDef(EcsService service) {
         ContainerDefinition cd = new ContainerDefinition();
         cd.setName("agent");
@@ -364,12 +542,21 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static EcsService newDockerModeServiceWhoseStopsFail() {
+        return newDockerModeServiceWhoseStopsFail(null);
+    }
+
+    private static EcsService newDockerModeServiceWhoseStopsFail(EcsEventPublisher publisher) {
         EcsContainerManager containerManager = mock(EcsContainerManager.class);
         when(containerManager.removeLeftoverContainers()).thenReturn(true);
         when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(inv ->
                 new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of()));
         when(containerManager.stopTaskAndCollectExitCodes(any()))
                 .thenThrow(new RuntimeException("docker unavailable"));
-        return EcsServiceFixtures.builder().dockerMode().containerManager(containerManager).build();
+        return EcsServiceFixtures.builder().dockerMode().containerManager(containerManager)
+                .eventPublisher(publisher).build();
+    }
+
+    private static EcsService newMockModeService(EcsEventPublisher publisher) {
+        return EcsServiceFixtures.builder().eventPublisher(publisher).build();
     }
 }

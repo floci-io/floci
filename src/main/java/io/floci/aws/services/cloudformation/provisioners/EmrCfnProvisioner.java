@@ -214,7 +214,10 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         switch (r.getResourceType()) {
             case SECURITY_CONFIGURATION -> provisionSecurityConfiguration(r, props, ctx, stub);
-            case CLUSTER -> provisionCluster(r, props, ctx, stub);
+            case CLUSTER -> {
+                provisionCluster(r, props, ctx, stub);
+                return;
+            }
             case STEP -> provisionStep(r, props, ctx, stub);
             case INSTANCE_GROUP -> provisionInstanceGroup(r, props, ctx, stub);
             case INSTANCE_FLEET -> provisionInstanceFleet(r, props, ctx, stub);

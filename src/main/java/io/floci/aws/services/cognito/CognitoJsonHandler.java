@@ -29,10 +29,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class CognitoJsonHandler {
@@ -181,10 +185,11 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUserPools(JsonNode request) {
-        List<UserPool> pools = service.listUserPools();
+        PaginatedResult<UserPool> page = service.listUserPools(maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("UserPools");
-        pools.forEach(p -> items.add(userPoolToDescriptionNode(p)));
+        page.items().forEach(p -> items.add(userPoolToDescriptionNode(p)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -360,10 +365,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUserPoolClients(JsonNode request) {
-        List<UserPoolClient> clients = service.listUserPoolClients(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<UserPoolClient> page = service.listUserPoolClients(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("UserPoolClients");
-        clients.forEach(c -> items.add(clientToDescriptionNode(c)));
+        page.items().forEach(c -> items.add(clientToDescriptionNode(c)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -437,10 +444,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListResourceServers(JsonNode request) {
-        List<ResourceServer> servers = service.listResourceServers(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<ResourceServer> page = service.listResourceServers(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("ResourceServers");
-        servers.forEach(server -> items.add(resourceServerToNode(server)));
+        page.items().forEach(server -> items.add(resourceServerToNode(server)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -489,10 +498,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListIdentityProviders(JsonNode request) {
-        List<IdentityProvider> providers = service.listIdentityProviders(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<IdentityProvider> page = service.listIdentityProviders(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Providers");
-        providers.forEach(provider -> items.add(providerDescriptionToNode(provider)));
+        page.items().forEach(provider -> items.add(providerDescriptionToNode(provider)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -600,28 +611,36 @@ public class CognitoJsonHandler {
         return node;
     }
 
-    /**
-     * Absent or null yields null so the service can reject it. A value of the wrong JSON type is
-     * a deserialization failure, which AWS reports as SerializationException, and a null element
-     * inside the array is dropped, which is what AWS does with it.
-     */
+    /** Absent or null yields null so the service can reject it. */
     private List<Map<String, Object>> readObjectList(JsonNode request, String member) {
+        return readList(request, member, JsonNode::isObject,
+                element -> objectMapper.convertValue(element, new TypeReference<Map<String, Object>>() {}),
+                "Expected list or null", "Expected null");
+    }
+
+    /**
+     * Reads a list member element by element. Absent or null yields null. A value that is not an array,
+     * or an element that fails {@code elementCheck}, is a deserialization failure, which AWS reports as
+     * SerializationException; a null element inside the array is dropped, which is what AWS does with it.
+     */
+    private static <T> List<T> readList(JsonNode request, String member, Predicate<JsonNode> elementCheck,
+            Function<JsonNode, T> convert, String notListMessage, String badElementMessage) {
         JsonNode node = request.get(member);
         if (node == null || node.isNull()) {
             return null;
         }
         if (!node.isArray()) {
-            throw new AwsException("SerializationException", "Expected list or null", 400);
+            throw new AwsException("SerializationException", notListMessage, 400);
         }
-        List<Map<String, Object>> values = new ArrayList<>();
+        List<T> values = new ArrayList<>();
         for (JsonNode element : node) {
             if (element.isNull()) {
                 continue;
             }
-            if (!element.isObject()) {
-                throw new AwsException("SerializationException", "Expected null", 400);
+            if (!elementCheck.test(element)) {
+                throw new AwsException("SerializationException", badElementMessage, 400);
             }
-            values.add(objectMapper.convertValue(element, new TypeReference<Map<String, Object>>() {}));
+            values.add(convert.apply(element));
         }
         return values;
     }
@@ -909,12 +928,13 @@ public class CognitoJsonHandler {
 
     private Response handleListUsers(JsonNode request) {
         String filter = request.path("Filter").isMissingNode() ? null : JsonNodes.asText(request.path("Filter"), null);
+        Set<String> attributesToGet = readAttributesToGet(request);
         PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
                 Pagination.parseMaxResults(request, "Limit", "SerializationException"),
                 Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        page.items().forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u, attributesToGet)));
         if (page.nextToken() != null) {
             response.put("PaginationToken", page.nextToken());
         }
@@ -1435,7 +1455,18 @@ public class CognitoJsonHandler {
         return values;
     }
 
+    /** Absent, null or empty yields null: every attribute is returned, as when the member is not sent. */
+    private static Set<String> readAttributesToGet(JsonNode request) {
+        List<String> names = readList(request, "AttributesToGet", JsonNode::isString, JsonNode::asString,
+                "Unexpected field type", "Unexpected value type in payload");
+        return names == null || names.isEmpty() ? null : new HashSet<>(names);
+    }
+
     private ObjectNode userToNode(CognitoUser u) {
+        return userToNode(u, null);
+    }
+
+    private ObjectNode userToNode(CognitoUser u, Set<String> attributesToGet) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Username", u.getUsername());
         node.put("UserStatus", u.getUserStatus());
@@ -1444,6 +1475,9 @@ public class CognitoJsonHandler {
         node.put("UserLastModifiedDate", u.getLastModifiedDate());
         ArrayNode attrs = node.putArray("Attributes");
         u.getAttributes().forEach((k, v) -> {
+            if (attributesToGet != null && !attributesToGet.contains(k)) {
+                return;
+            }
             ObjectNode attr = attrs.addObject();
             attr.put("Name", k);
             attr.put("Value", v);
@@ -1474,10 +1508,13 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListGroups(JsonNode request) {
-        List<CognitoGroup> groups = service.listGroups(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<CognitoGroup> page = service.listGroups(JsonNodes.asText(request.path("UserPoolId")),
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Groups");
-        groups.forEach(g -> items.add(groupToNode(g)));
+        page.items().forEach(g -> items.add(groupToNode(g)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -1530,11 +1567,28 @@ public class CognitoJsonHandler {
     private Response handleListUsersInGroup(JsonNode request) {
         String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
         String groupName = JsonNodes.asText(request.path("GroupName"));
-        List<CognitoUser> users = service.listUsersInGroup(userPoolId, groupName);
+        PaginatedResult<CognitoUser> page = service.listUsersInGroup(userPoolId, groupName,
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        users.forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u)));
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static Integer maxResults(JsonNode request) {
+        return Pagination.parseMaxResults(request, "MaxResults", "SerializationException");
+    }
+
+    private static String nextToken(JsonNode request) {
+        return Pagination.parseNextToken(request, "NextToken", "SerializationException");
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
     }
 
     private ObjectNode groupToNode(CognitoGroup g) {

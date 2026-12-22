@@ -17,7 +17,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -57,7 +56,6 @@ public class CloudWatchResourceMetricsConfigurationCfnProvisioner implements Cfn
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT);
-        Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
         CfnExceptions.refuseReadOnly(resolved, READ_ONLY);
         String arn = JsonNodes.asText(resolved.path("ResourceArn"));
@@ -83,7 +81,6 @@ public class CloudWatchResourceMetricsConfigurationCfnProvisioner implements Cfn
         }
         resource.setPhysicalId(arn);
         putTimestamps(resource, configuration);
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
     private static void putTimestamps(StackResource resource, ResourceMetricsConfiguration configuration) {

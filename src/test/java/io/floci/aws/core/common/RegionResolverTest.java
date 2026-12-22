@@ -205,6 +205,16 @@ class RegionResolverTest {
         assertEquals("us-east-1", resolver.resolveRegionFromPresignedCredential("only-two/parts"));
     }
 
+    /**
+     * A pin of today's behaviour, not a requirement: a credential whose Region segment is there but blank answers
+     * with that blank label rather than the default Region, unlike a credential with too few segments.
+     */
+    @Test
+    void resolveRegionFromPresignedCredential_blankRegionSegment_pinsTheBlankLabel() {
+        assertEquals("", resolver.resolveRegionFromPresignedCredential("AKID/20260617//s3/aws4_request"));
+        assertEquals(" ", resolver.resolveRegionFromPresignedCredential("AKID/20260617/ /s3/aws4_request"));
+    }
+
     // --- resolveRegionFromHost(String host) tests (issue #1871) ---
 
     @Test
@@ -313,6 +323,16 @@ class RegionResolverTest {
         assertEquals("arn:aws-cn:sqs:xx-nowhere-9:000000000000:q", china.buildArn("sqs", "xx-nowhere-9", "q"));
         assertEquals("arn:aws:sqs:us-east-1:000000000000:q", china.buildArn("sqs", "us-east-1", "q"));
         assertEquals("arn:aws:sqs:xx-nowhere-9:000000000000:q", resolver.buildArn("sqs", "xx-nowhere-9", "q"));
+    }
+
+    @Test
+    void inRegionPartitionAgreesWithTheArnsItMints() {
+        RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse(china.buildArn("sqs", "xx-nowhere-9", "q"))));
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:us-east-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:cn-north-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:xx-nowhere-9:000000000000:q")));
+        assertFalse(resolver.inRegionPartition(AwsArnUtils.parse("arn:aws-cn:sqs:us-east-1:000000000000:q")));
     }
 
     @Test

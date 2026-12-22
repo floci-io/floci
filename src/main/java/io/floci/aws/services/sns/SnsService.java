@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -12,7 +13,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -23,6 +24,8 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -35,6 +38,8 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
@@ -67,6 +72,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -88,6 +94,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -120,8 +127,8 @@ public class SnsService implements Resettable, ResourceProvider {
             "de-DE", "fr-CA", "fr-FR", "it-IT", "ja-JP", "pt-BR", "kr-KR", "zh-CN", "zh-TW");
     /** An AWS account ID, the only principal {@code AddPermission} takes. */
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
-    /** The {@code MaxItems} ceiling on {@code ListSMSSandboxPhoneNumbers}, which is also its page size. */
-    private static final int SANDBOX_PAGE_SIZE = 100;
+    /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
+    private static final int PAGE_SIZE = 100;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -146,11 +153,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SNS_POLICY_ACTIONS_LOWER_CASE = SNS_POLICY_ACTIONS.stream()
             .map(action -> action.toLowerCase(Locale.ROOT))
             .collect(Collectors.toUnmodifiableSet());
-    /** What the default statement of a topic's policy grants its owner. */
-    private static final List<String> DEFAULT_TOPIC_POLICY_ACTIONS = List.of(
-            "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
-            "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
-            "SNS:ListSubscriptionsByTopic", "SNS:Publish");
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
@@ -179,8 +181,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
 
-    /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
-    private static final int MAX_BODY_POLICY_DEPTH = 1000;
+    /** The most levels a body policy can descend: how deep a parsed body nests, the limit floci-core sets. */
+    private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
@@ -207,6 +209,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
+    // Decides whether an endpoint's resource policy lets SNS deliver to it; null in unit tests, which allow every delivery.
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -219,7 +223,8 @@ public class SnsService implements Resettable, ResourceProvider {
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
-                      ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+                      ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -250,7 +255,8 @@ public class SnsService implements Resettable, ResourceProvider {
                 objectMapper,
                 messageSigner,
                 ContainerCaBundle.sslContext(config).orElse(null),
-                RetryScheduler.daemon()
+                RetryScheduler.daemon(),
+                serviceCallAuthorizer
         );
     }
 
@@ -308,6 +314,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
         this.retryScheduler = RetryScheduler.daemon();
+        this.serviceCallAuthorizer = null;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -374,7 +381,7 @@ public class SnsService implements Resettable, ResourceProvider {
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon());
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null);
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -390,7 +397,7 @@ public class SnsService implements Resettable, ResourceProvider {
                RetryScheduler retryScheduler) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -403,7 +410,8 @@ public class SnsService implements Resettable, ResourceProvider {
                        RegionResolver regionResolver, SqsService sqsService,
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext, RetryScheduler retryScheduler) {
+                       SSLContext sslContext, RetryScheduler retryScheduler,
+                       ServiceCallAuthorizer serviceCallAuthorizer) {
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -420,6 +428,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
         this.retryScheduler = retryScheduler;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -613,7 +622,7 @@ public class SnsService implements Resettable, ResourceProvider {
                                                                              String region) {
         String prefix = smsAttributesKey(region) + "::";
         return Pagination.paginate(smsSandboxStore.scan(key -> key.startsWith(prefix)),
-                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, SANDBOX_PAGE_SIZE,
+                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, PAGE_SIZE,
                 "InvalidParameter");
     }
 
@@ -724,9 +733,11 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void deleteTopic(String topicArn, String region) {
+        requireSnsArn(topicArn);
         String key = topicKey(region, topicArn);
+        // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (topicStore.get(key).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+            return;
         }
         Set<String> deleted = new HashSet<>();
         // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
@@ -744,6 +755,10 @@ public class SnsService implements Resettable, ResourceProvider {
     public List<Topic> listTopics(String region) {
         String prefix = "topic::" + region + "::";
         return topicStore.scan(k -> k.startsWith(prefix));
+    }
+
+    public PaginatedResult<Topic> listTopics(String nextToken, String region) {
+        return pageOfList(listTopics(region), Topic::getTopicArn, nextToken, "topics");
     }
 
     public boolean topicExists(String topicArn, String region) {
@@ -806,23 +821,12 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * The policy a topic has until one is set, as AWS returns it for a new topic: its owner may
-     * manage it, subscribe to it and publish to it.
+     * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
+     * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
+     * topic and its owner.
      */
-    private ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.put("Version", "2008-10-17");
-        policy.put("Id", "__default_policy_ID");
-        ObjectNode statement = policy.putArray("Statement").addObject();
-        statement.put("Sid", "__default_statement_ID");
-        statement.put("Effect", "Allow");
-        statement.putObject("Principal").put("AWS", "*");
-        ArrayNode actions = statement.putArray("Action");
-        DEFAULT_TOPIC_POLICY_ACTIONS.forEach(actions::add);
-        statement.put("Resource", topicArn);
-        statement.putObject("Condition").putObject("StringEquals")
-                .put("AWS:SourceOwner", ownerAccountId);
-        return policy;
+    private static ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
+        return SnsDefaultTopicPolicy.policy(topicArn, ownerAccountId);
     }
 
     public synchronized void setTopicAttributes(String topicArn, String attributeName,
@@ -1314,8 +1318,26 @@ public class SnsService implements Resettable, ResourceProvider {
         return subscriptionStore.scan(k -> k.startsWith(prefix));
     }
 
+    public PaginatedResult<Subscription> listSubscriptions(String nextToken, String region) {
+        return pageOfList(listSubscriptions(region), Subscription::getSubscriptionArn, nextToken, "subscriptions");
+    }
+
     public List<Subscription> listSubscriptionsByTopic(String topicArn, String region) {
         return subscriptionsByTopic(topicArn, region);
+    }
+
+    public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
+        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
+            throw new AwsException("NotFound", "Topic does not exist.", 404);
+        }
+        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
+                "subscriptions:" + topicArn);
+    }
+
+    private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken,
+                                                     String namespace) {
+        return Pagination.paginate(all, cursorOf, PAGE_SIZE, nextToken, namespace,
+                token -> new AwsException("InvalidParameter", "Invalid parameter: NextToken", 400));
     }
 
     // Since this method is called by S3 and EventBridge, this doesn't need "phoneNumber" parameter.
@@ -2141,13 +2163,15 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Whether {@code body} satisfies the compiled policy. {@code dottedObjects} remembers, for each
-     * body object met, whether it has a key with a dot, so each object's keys are read once.
+     * Whether {@code body} satisfies the compiled policy. {@code dottedIndexes} keeps, for each body
+     * object met, its dotted keys by first segment, so each object's keys are read once however many
+     * fields the policy names.
      */
-    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body, Map<JsonNode, Boolean> dottedObjects) {
+    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body,
+                                      Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
-                if (matchesBodyPolicy(policy, element, dottedObjects)) {
+                if (matchesBodyPolicy(policy, element, dottedIndexes)) {
                     return true;
                 }
             }
@@ -2162,13 +2186,13 @@ public class SnsService implements Resettable, ResourceProvider {
             }
         }
         for (Map.Entry<String, BodyPolicy> field : policy.nested().entrySet()) {
-            JsonNode value = nestedBodyValue(body, field.getKey(), dottedObjects);
-            if (!matchesBodyPolicy(field.getValue(), value, dottedObjects)) {
+            JsonNode value = nestedBodyValue(body, field.getKey(), dottedIndexes);
+            if (!matchesBodyPolicy(field.getValue(), value, dottedIndexes)) {
                 return false;
             }
         }
         for (List<BodyPolicy> clauses : policy.anyOf()) {
-            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedObjects))) {
+            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedIndexes))) {
                 return false;
             }
         }
@@ -2182,25 +2206,15 @@ public class SnsService implements Resettable, ResourceProvider {
      * array's, and stands for the field when it holds neither. The field's own value is never
      * changed, so a rule on {@code field} itself still reads it as sent.
      */
-    private JsonNode nestedBodyValue(JsonNode body, String field, Map<JsonNode, Boolean> dottedObjects) {
+    private JsonNode nestedBodyValue(JsonNode body, String field,
+                                     Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body == null || !body.isObject()) {
             return null;
         }
         JsonNode value = body.get(field);
-        if (!dottedObjects.computeIfAbsent(body, SnsService::hasDottedKey)) {
-            return value;
-        }
-        String prefix = field + ".";
-        ObjectNode dotted = null;
-        for (Map.Entry<String, JsonNode> entry : body.properties()) {
-            String key = entry.getKey();
-            if (key.length() > prefix.length() && key.startsWith(prefix)) {
-                if (dotted == null) {
-                    dotted = objectMapper.createObjectNode();
-                }
-                dotted.set(key.substring(prefix.length()), entry.getValue());
-            }
-        }
+        ObjectNode dotted = field.indexOf('.') < 0
+                ? remaindersOf(dottedIndexes.computeIfAbsent(body, this::dottedKeysByFirstSegment).get(field), field)
+                : dottedKeysUnder(body, field);
         if (dotted == null) {
             return value;
         }
@@ -2222,27 +2236,82 @@ public class SnsService implements Resettable, ResourceProvider {
         return dotted;
     }
 
-    private static boolean hasDottedKey(JsonNode object) {
-        for (String key : object.propertyNames()) {
-            if (key.indexOf('.') >= 0) {
-                return true;
+    /**
+     * A body object's dotted keys by their first segment: {@code {"a.b.c":1}} is in the group of
+     * {@code a}. The index is built once per object, so a policy naming many fields finds each
+     * field's keys by lookup rather than by scanning the object again, and a group holds its keys as
+     * the object does, so a segment no policy reads costs no copy.
+     */
+    private Map<String, DottedGroup> dottedKeysByFirstSegment(JsonNode object) {
+        Map<String, DottedGroup> byFirstSegment = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            int dot = key.indexOf('.');
+            if (dot >= 0 && dot < key.length() - 1) {
+                if (byFirstSegment == null) {
+                    byFirstSegment = new HashMap<>();
+                }
+                byFirstSegment.computeIfAbsent(key.substring(0, dot), segment -> new DottedGroup()).entries.add(entry);
             }
         }
-        return false;
+        return byFirstSegment == null ? Map.of() : byFirstSegment;
     }
 
-    /** The segments of a dot-joined key. A key with an empty segment is kept whole. */
-    private static List<String> pathSegments(String key) {
-        if (key.indexOf('.') < 0) {
-            return List.of(key);
+    /**
+     * What follows {@code field.} in a group's keys, as an object: {@code {"a.b.c":1}} gives
+     * {@code {"b.c":1}} for {@code a}, which a policy that descends into {@code a} indexes by its own
+     * first dot in turn. It is built when a policy first reads the segment and kept, so each key is cut
+     * once per level.
+     */
+    private ObjectNode remaindersOf(DottedGroup group, String field) {
+        if (group == null) {
+            return null;
         }
-        String[] segments = key.split("\\.", -1);
-        for (String segment : segments) {
-            if (segment.isEmpty()) {
-                return List.of(key);
+        if (group.remainders == null) {
+            ObjectNode remainders = objectMapper.createObjectNode();
+            for (Map.Entry<String, JsonNode> entry : group.entries) {
+                remainders.set(entry.getKey().substring(field.length() + 1), entry.getValue());
+            }
+            group.remainders = remainders;
+        }
+        return group.remainders;
+    }
+
+    /** A body object's keys that share a first segment, and what follows it once a policy reads it. */
+    private static final class DottedGroup {
+        private final List<Map.Entry<String, JsonNode>> entries = new ArrayList<>();
+        private ObjectNode remainders;
+    }
+
+    /**
+     * The dotted keys under {@code field} when the field's own name has a dot, which only a policy key
+     * ending with a dot keeps: the keys that start with {@code field.} and go on past it.
+     */
+    private ObjectNode dottedKeysUnder(JsonNode object, String field) {
+        String prefix = field + ".";
+        ObjectNode dotted = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            if (key.length() > prefix.length() && key.startsWith(prefix)) {
+                if (dotted == null) {
+                    dotted = objectMapper.createObjectNode();
+                }
+                dotted.set(key.substring(prefix.length()), entry.getValue());
             }
         }
-        return List.of(segments);
+        return dotted;
+    }
+
+    /**
+     * The segments of a dot-joined key, as AWS splits one (measured, us-east-1, 2026-12-11): an empty
+     * segment at the start or between two dots is a level named {@code ""}, so {@code a..b} reads
+     * {@code {"a":{"":{"b":...}}}}, while a key that ends with a dot is kept whole.
+     */
+    private static List<String> pathSegments(String key) {
+        if (key.indexOf('.') < 0 || key.endsWith(".")) {
+            return List.of(key);
+        }
+        return List.of(key.split("\\.", -1));
     }
 
     /**
@@ -2989,6 +3058,12 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
                 case "lambda" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
+                    if (!endpointAdmitsTopic("lambda", sub.getEndpoint(), topicArn)) {
+                        deadLetterRefusal(sub, "lambda", buildSnsEnvelope(protocolMessage, subject,
+                                messageAttributes, topicArn, notification, sub.getSubscriptionArn()), messageId,
+                                messageGroupId, messageDeduplicationId, Collections.emptyMap(), region);
+                        break;
+                    }
                     String eventJson = buildSnsLambdaEvent(topicArn, notification, protocolMessage,
                             subject, messageAttributes, sub.getSubscriptionArn());
                     lambdaService.invoke(region, sub.getEndpoint(), eventJson.getBytes(), InvocationType.Event);
@@ -3114,6 +3189,15 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String messageGroupId, String messageDeduplicationId,
                                           Map<String, MessageAttributeValue> sqsAttributes,
                                           String region, boolean rawDelivery) {
+        // The queue delivery reaches, whether the endpoint names it by ARN, URL or bare name: a policy's
+        // statements and its lookup both go by the ARN.
+        String queueArn = SqsService.queueArn(queueUrl, regionResolver.partitionForRegion(region), region,
+                AwsArnUtils.parse(sub.getTopicArn()).accountId());
+        if (!endpointAdmitsTopic("sqs", queueArn, sub.getTopicArn())) {
+            deadLetterRefusal(sub, "sqs", body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                    region);
+            return;
+        }
         RuntimeException deliveryFailure = null;
         for (int attempt = 1; attempt <= SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS; attempt++) {
             try {
@@ -3147,6 +3231,12 @@ public class SnsService implements Resettable, ResourceProvider {
         if (deadLetterTargetArn == null || sqsService == null) {
             return false;
         }
+        if (!endpointAdmitsTopic("sqs", deadLetterTargetArn, sub.getTopicArn())) {
+            LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow {3} from {4}",
+                    sub.getEndpoint(), what, deadLetterTargetArn, IamAuthorizedActions.grantedTo("sns", "sqs"),
+                    sub.getTopicArn());
+            return false;
+        }
         try {
             String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
             if (deadLetterRegion == null) {
@@ -3174,6 +3264,38 @@ public class SnsService implements Resettable, ResourceProvider {
             LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
                     sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Whether the resource policy of the endpoint, of {@code namespace}, lets SNS deliver the topic's notifications:
+     * allows SNS every action the SNS developer guide's queue policy or the Lambda developer guide's function policy
+     * does ({@link IamAuthorizedActions#grantedTo}). AWS requires it of every queue and function a topic delivers to,
+     * one in the topic's own account included: a queue with no policy, a function with no permission, or one whose
+     * statements name another topic as {@code aws:SourceArn} or grant only an account, receives nothing (measured,
+     * us-east-1, 2026-12-20). Decided only under IAM enforcement.
+     */
+    private boolean endpointAdmitsTopic(String namespace, String endpointArn, String topicArn) {
+        if (serviceCallAuthorizer == null) {
+            return true;
+        }
+        List<String> actions = IamAuthorizedActions.grantedTo("sns", namespace);
+        String topicAccount = AwsArnUtils.parse(topicArn).accountId();
+        return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("sns",
+                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW);
+    }
+
+    /**
+     * Sends a notification the endpoint's resource policy refused to the subscription's dead-letter queue, as AWS
+     * does, or drops it. A refusal is not retried: the delivery is refused for as long as the policy stands.
+     */
+    private void deadLetterRefusal(Subscription sub, String namespace, String body, String messageId,
+                                   String messageGroupId, String messageDeduplicationId,
+                                   Map<String, MessageAttributeValue> sqsAttributes, String region) {
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                sqsAttributes, region, "a refusal by its resource policy")) {
+            LOG.warnv("SNS did not deliver to {0}: its resource policy does not allow {1} from {2}",
+                    sub.getEndpoint(), IamAuthorizedActions.grantedTo("sns", namespace), sub.getTopicArn());
         }
     }
 
@@ -3627,9 +3749,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** True for a bracketed IPv6 literal or a dotted IPv4 one, neither of which needs resolving. */
     private static boolean isIpLiteral(String host) {
-        String bare = host.startsWith("[") && host.endsWith("]")
-                ? host.substring(1, host.length() - 1)
-                : host;
+        String bare = NetworkExposureGuard.unbracket(host);
         return bare.indexOf(':') >= 0 || bare.matches("[0-9.]+");
     }
 
@@ -3686,6 +3806,16 @@ public class SnsService implements Resettable, ResourceProvider {
         return messageId;
     }
 
+    private static void requireSnsArn(String topicArn) {
+        Supplier<AwsException> invalid =
+                () -> new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
+        AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(topicArn, invalid);
+        if (!"sns".equals(arn.service()) || arn.region().isEmpty()
+                || arn.accountId().isEmpty() || arn.resource().isEmpty()) {
+            throw invalid.get();
+        }
+    }
+
     private static String topicKey(String region, String arn) {
         return "topic::" + region + "::" + arn;
     }
@@ -3694,9 +3824,12 @@ public class SnsService implements Resettable, ResourceProvider {
         return "sub::" + region + "::" + subscriptionArn;
     }
 
-    /** All SMS messages published since last clear. Used by SnsInspectionController. */
+    /** All SMS messages published since last clear, oldest first. Used by SnsInspectionController. */
     public List<SentSms> getSentMessages() {
-        return smsStore.scan(k -> k.startsWith("sms::"));
+        return smsStore.scan(k -> k.startsWith("sms::")).stream()
+                .sorted(Comparator.comparing(SentSms::getSentAt,
+                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder())))
+                .toList();
     }
 
     /** Drop all stored SMS records. Used by SnsInspectionController. */

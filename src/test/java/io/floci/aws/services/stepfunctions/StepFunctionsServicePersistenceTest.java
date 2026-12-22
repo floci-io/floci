@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -35,6 +37,7 @@ import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -114,11 +117,11 @@ class StepFunctionsServicePersistenceTest {
             history.add(succeeded);
             execution.setStatus("SUCCEEDED");
             execution.setOutput("{\"result\":true}");
-            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(4)
+            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(5)
                     .accept(execution, history);
             return null;
         }).when(aslExecutor).executeAsync(any(StateMachine.class), any(Execution.class), anyList(),
-                isNull(), any());
+                isNull(), any(DataKeyRenewal.class), any());
 
         StepFunctionsService beforeRestart = serviceWithStorage(storage);
         Execution started = beforeRestart.startExecution(STATE_MACHINE_ARN, "completed", "{}", "us-east-1");
@@ -130,6 +133,65 @@ class StepFunctionsServicePersistenceTest {
         assertEquals("SUCCEEDED", afterRestart.describeExecution(EXECUTION_ARN).getStatus());
         assertEquals("{\"result\":true}", afterRestart.describeExecution(EXECUTION_ARN).getOutput());
         assertHistoryEquals(expectedHistory, afterRestart.getExecutionHistory(EXECUTION_ARN));
+    }
+
+    @Test
+    void startedConfigurationSurvivesReloadAfterTheStateMachineChanges() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        StateMachine stateMachine = stateMachine();
+        AccountAwareStorageBackend<StateMachine> machines = storage.create("stepfunctions",
+                "sfn-state-machines.json", new TypeReference<Map<String, StateMachine>>() {});
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine);
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "execution:TestStateMachine:snapshot"))
+                .thenReturn(EXECUTION_ARN);
+        serviceWithStorage(storage).startExecution(STATE_MACHINE_ARN, "snapshot", "{}", "us-east-1");
+        StateMachine updated = stateMachine();
+        updated.setDefinition("{\"StartAt\":\"Later\",\"States\":{\"Later\":{\"Type\":\"Pass\",\"End\":true}}}");
+        updated.setRoleArn("arn:aws:iam::000000000000:role/later-role");
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, updated);
+        storage.flushAll();
+
+        StateMachine described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
+                .describeStateMachineForExecution(EXECUTION_ARN);
+
+        assertEquals(STATE_MACHINE_ARN, described.getStateMachineArn());
+        assertEquals(stateMachine.getDefinition(), described.getDefinition());
+        assertEquals(stateMachine.getRoleArn(), described.getRoleArn());
+    }
+
+    @Test
+    void anExecutionRecordedWithoutItsConfigurationFallsBackToTheStateMachine() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        executionStore(storage).putForAccount(DEFAULT_ACCOUNT, EXECUTION_ARN, running(EXECUTION_ARN));
+        StepFunctionsService service = serviceWithStorage(storage);
+
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeStateMachineForExecution(EXECUTION_ARN));
+        assertEquals("ExecutionDoesNotExist", gone.getErrorCode());
+
+        storage.create("stepfunctions", "sfn-state-machines.json",
+                new TypeReference<Map<String, StateMachine>>() {})
+                .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
+        assertEquals(stateMachine().getDefinition(),
+                service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+    }
+
+    @Test
+    void anActivitysEncryptionConfigurationIsKeptAfterReload() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        String arn = "arn:aws:states:us-east-1:000000000000:activity:encrypted";
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "activity:encrypted")).thenReturn(arn);
+        ObjectNode configuration = JacksonConfig.jsonMapper().createObjectNode()
+                .put("type", "CUSTOMER_MANAGED_KMS_KEY")
+                .put("kmsKeyId", "arn:aws:kms:us-east-1:000000000000:key/5d8f2c1e-0000-4000-8000-000000000000");
+        List<EncryptionKey> checked = new ArrayList<>();
+        serviceWithStorage(storage).createActivity("encrypted", "us-east-1", Map.of(), configuration, checked::add);
+        storage.flushAll();
+
+        Activity reloaded = serviceWithStorage(new PersistentTestStorageFactory(tempDir)).describeActivity(arn);
+
+        assertEquals(configuration, reloaded.getEncryptionConfiguration());
+        assertEquals(List.of(new EncryptionKey(configuration.path("kmsKeyId").asString(), arn)), checked);
     }
 
     @Test
@@ -155,7 +217,16 @@ class StepFunctionsServicePersistenceTest {
         ActivityTask task = assertTimeoutPreemptively(Duration.ofSeconds(5),
                 () -> beforeRestart.getActivityTask(activity.getActivityArn(), "worker"));
         String taskToken = task.getTaskToken();
-        List<HistoryEvent> expectedHistory = new ArrayList<>(beforeRestart.getExecutionHistory(started.getExecutionArn()));
+        List<HistoryEvent> liveHistory = beforeRestart.getExecutionHistory(started.getExecutionArn());
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            synchronized (liveHistory) {
+                return "ActivityStarted".equals(liveHistory.getLast().getType());
+            }
+        });
+        List<HistoryEvent> expectedHistory;
+        synchronized (liveHistory) {
+            expectedHistory = new ArrayList<>(liveHistory);
+        }
         storage.flushAll();
         realExecutor.stop();
 
@@ -357,9 +428,9 @@ class StepFunctionsServicePersistenceTest {
 
         @Override
         public void executeAsync(StateMachine stateMachine, Execution execution,
-                                 List<HistoryEvent> history, MockedTestCase mockedTestCase,
+                                 List<HistoryEvent> history, MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
                                  BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
-            super.executeAsync(stateMachine, execution, history, mockedTestCase,
+            super.executeAsync(stateMachine, execution, history, mockedTestCase, dataKey,
                     (updatedExecution, updatedHistory) -> {
                         try {
                             onUpdate.accept(updatedExecution, updatedHistory);
@@ -394,7 +465,9 @@ class StepFunctionsServicePersistenceTest {
 
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
         return new StepFunctionsService(storage, regionResolver, executor,
-                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class));
+                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
+                Mockito.mock(KmsService.class),
+                Mockito.mock(StepFunctionsKeyAuthorizer.class));
     }
 
     private static AccountAwareStorageBackend<Execution> executionStore(StorageFactory storage) {

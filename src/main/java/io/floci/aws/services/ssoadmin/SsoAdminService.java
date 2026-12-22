@@ -8,7 +8,6 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -39,6 +38,7 @@ import io.floci.aws.services.ssoadmin.model.RegionMetadata;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -2065,6 +2065,24 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
+     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
+     * or an application the caller's account does not hold.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
+            return Optional.empty();
+        }
+        String caller = applications instanceof AccountAwareStorageBackend<SsoApplication> aware
+                ? aware.accountId() : null;
+        return AccountAwareStorageBackend.readInAccount(applications, caller, arn)
+                .map(created -> AccountAwareStorageBackend.readInAccount(applicationUpdateOverrides, caller, arn)
+                        .orElse(created))
+                .<Object>map(application -> application);
     }
 
     /**

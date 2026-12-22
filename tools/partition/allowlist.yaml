@@ -2,7 +2,8 @@
 # check; the audit prints how many occurrences each entry excuses.
 #
 # files:    the whole file is exempt (path relative to the repo root)
-# patterns: a Python regex matched against the full source line of the literal
+# patterns: a Python regex matched against the source line of the literal with its comments
+#           removed, so a comment never excuses the code beside it
 
 files:
   - path: src/main/java/io/floci/aws/services/route53/Route53VpcRegions.java

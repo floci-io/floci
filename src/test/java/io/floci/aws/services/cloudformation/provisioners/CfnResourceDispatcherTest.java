@@ -5,7 +5,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testing.PartitionMatrix;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentMatchers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -20,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -328,6 +332,39 @@ class CfnResourceDispatcherTest {
 
         assertEquals(400, failure.getHttpStatus());
         assertFalse(disabled.deleted);
+    }
+
+    /** A stub's ARN is in the partition of the stack's Region, and reads as a stub there. */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void aStubInANonCommercialRegionCarriesThatRegionsPartition(PartitionMatrix.PartitionCase partitionCase) {
+        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), null,
+                partitionCase.region(), PartitionMatrix.ACCOUNT, "my-stack");
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        assertEquals("arn:" + partitionCase.partition() + ":stub:::Thing", resource.getAttributes().get("Arn"));
+        assertTrue(CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes()));
+    }
+
+    /**
+     * A stub is known by its ARN's {@code stub} service, whatever the partition: a stack an older Floci
+     * stubbed in a non-commercial Region carries {@code aws}. An ARN of a real service, a regional or
+     * account-owned ARN, and a value that is no ARN are not stubs.
+     */
+    @Test
+    void aStubIsRecognisedByItsServiceSegmentInAnyPartition() {
+        assertEquals("Thing", CfnResourceDispatcher.stubLogicalId("arn:aws:stub:::Thing"));
+        assertEquals("Thing", CfnResourceDispatcher.stubLogicalId("arn:aws-cn:stub:::Thing"));
+        assertTrue(CfnResourceDispatcher.isStub("Thing-1a2b3c4d", Map.of("Arn", "arn:aws-us-gov:stub:::Thing")));
+
+        assertNull(CfnResourceDispatcher.stubLogicalId("arn:aws:sqs:::Thing"));
+        assertNull(CfnResourceDispatcher.stubLogicalId("arn:aws:stub:us-east-1::Thing"));
+        assertNull(CfnResourceDispatcher.stubLogicalId("arn:aws:stub::000000000000:Thing"));
+        assertNull(CfnResourceDispatcher.stubLogicalId("arn:aws:stub:::"));
+        assertNull(CfnResourceDispatcher.stubLogicalId("arn:aws:stub"));
+        assertNull(CfnResourceDispatcher.stubLogicalId("Thing"));
+        assertNull(CfnResourceDispatcher.stubLogicalId(null));
+        assertFalse(CfnResourceDispatcher.isStub("Other-1a2b3c4d", Map.of("Arn", "arn:aws-cn:stub:::Thing")));
     }
 
     @Test

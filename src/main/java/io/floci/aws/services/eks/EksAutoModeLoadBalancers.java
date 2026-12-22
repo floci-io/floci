@@ -178,7 +178,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn())
                 && !pending.contains(key));
         existing.forEach((stack, lb) -> delete(cluster, region, stack, lb));
-        ingresses.reconcile(cluster, region, node);
+        ingresses.reconcile(cluster, region, node, clusterManager.runningPodPrefixes(cluster));
     }
 
     private void warnNoEligibleSubnets(Cluster cluster, NlbService service, PendingService key) {

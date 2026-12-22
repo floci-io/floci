@@ -34,7 +34,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 ## Pagination
 
 `DescribeScalableTargets` accepts `MaxResults` from 1 to 50 and defaults to 50.
-`DescribeScalingPolicies` accepts `MaxResults` from 1 to 10 and defaults to 10.
+`DescribeScalingPolicies` accepts any positive `MaxResults` and defaults to 10; a page still holds at most 10 policies.
 `DescribeScheduledActions` accepts `MaxResults` from 1 to 50 and defaults to 50.
 It filters by resource, dimension, and up to 50 action names. A dimension requires a resource ID.
 When more results remain, pass the returned `NextToken` with the same operation,
@@ -209,12 +209,27 @@ Scheduled action ARNs use the `autoscaling` service and this resource path:
 
 ## Service-linked roles
 
-When `RoleARN` is omitted, Floci synthesizes and returns a service-linked role ARN in the
-AWS shape, since the provider treats the attribute as computed:
+Every namespace but `elasticmapreduce` is scaled through a service-linked role of its own, and a
+scalable target reports that role's ARN as its `RoleARN`:
 
 ```
 arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_<Suffix>
 ```
+
+The role's name comes from IAM's service-linked role table, which reads every one of them off the
+"Service-linked role ARN reference" of the Application Auto Scaling User Guide, and its principal
+is the namespace in front of Application Auto Scaling's own, as "the service name and the service
+principal share the same prefix". As on AWS, a `RoleARN` the request names is ignored for these
+namespaces: a target registered or updated with a customer role, or with a role that does not
+exist, still reports the service-linked role. Every register of such a target, an update included,
+also creates that role in IAM when the account has none, as AWS does "if the role does not exist
+already", so `GetRole` answers for the ARN the target reports.
+
+Amazon EMR has no service-linked role, so an `elasticmapreduce` target takes the `RoleARN` the
+request names, which the API Reference says "is required for services that do not support
+service-linked roles (such as Amazon EMR)". Registering a new EMR target without one is a
+`ValidationException`, "Role ARN must be specified". AWS documents no wording for that refusal,
+so the message is Floci's own reading.
 
 ## Limitations
 

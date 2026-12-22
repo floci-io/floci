@@ -38,6 +38,7 @@
       "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
       "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/elasticloadbalancing-2012-06-01/RemoveTags",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/CreateDevEndpoint",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource",
@@ -65,7 +66,7 @@
       "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
-    "retrieved": "2026-12-10",
+    "retrieved": "2026-12-19",
     "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
   },
   "requests": [
@@ -320,6 +321,12 @@
       "parameter": "TagsToRemove",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource"
+    },
+    {
+      "operation": "elasticloadbalancing:RemoveTags",
+      "parameter": "Tags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticloadbalancing-2012-06-01/RemoveTags"
     },
     {
       "operation": "glue:CreateDevEndpoint",
@@ -802,6 +809,13 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource",
       "keys": true,
       "sentence": "A list of tag keys to remove."
+    },
+    {
+      "operation": "elasticloadbalancing:RemoveTags",
+      "parameter": "Tags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticloadbalancing-2012-06-01/RemoveTags",
+      "keys": true,
+      "sentence": "The list of tag keys to remove."
     },
     {
       "operation": "glue:CreateDevEndpoint",

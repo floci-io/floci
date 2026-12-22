@@ -45,6 +45,16 @@ endpoint send in its paths and queries. Nothing in it is typed by hand. Reading 
 network, so a regeneration carries those routes over from the vendored file, `--fetch-documented` reads
 them again, and `--verify` checks the vendored ones against the page.
 
+An endpoint whose page gives its routes as a list, each authorized as the action a sentence of the page names for it,
+is read from the file a fetcher vendors from the page (`ROUTED`), on every regeneration: each route the page authorizes
+is an operation named after its action, under the credential scope of the botocore model serving the endpoint prefix of
+the page's base URL. A route it authorizes as no action is left out. Each route locates the members it carries, each
+label of its path by the label's name, and the header the page says names the request's project, where it says one does,
+by the header's name. The routes the page gives one shared action, one for each type it acts on (Claude Managed Agents'
+tag routes, `POST /agents/{id}/tags` and the memory stores' and sessions'), are one operation, its first route the
+operation's and the others its alternatives, each locating its labels by the segment before each and the label's name
+(`agents_id`), so that what reads a request's resources tells the routes apart.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
@@ -66,6 +76,9 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+import fetch_bedrock_managed_agents_routes
+import fetch_bedrock_responses_routes
+import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
@@ -80,17 +93,20 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 # `payment-cryptography`, one scope for both of its planes, and OpenSearch Service's `opensearch` model for `es`. A
 # scope that is no namespace is read under the one iam-authorized-actions.json gives it (`scopeNamespaces`): the IoT
 # data plane's `iot-data` signs `iotdata`, read as `iot`, and the Jobs data plane's `iot-jobs-data` as `iotjobsdata`.
+# Lex V2's two models, `lexv2-models` and `lexv2-runtime`, both signing for `lex`, are read ahead of its service, so
+# IAM authorizes a Lex V2 request as AWS does as soon as Floci serves one.
 MODELS: tuple[str, ...] = (
     "accessanalyzer", "account", "amp", "apigateway", "apigatewayv2", "appconfig", "appconfigdata", "appintegrations",
     "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore",
     "bedrock-agentcore-control", "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact",
     "codeguru-reviewer", "connect", "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks",
     "emr-containers", "emr-serverless", "es", "fis", "guardduty", "inspector2", "iot", "iot-data", "iot-jobs-data",
-    "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "macie2",
-    "marketplace-catalog", "marketplace-deployment", "marketplace-discovery", "marketplace-reporting", "mq", "mwaa",
-    "oam", "observabilityadmin", "opensearch", "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight",
-    "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53", "rum", "s3", "s3control", "s3tables",
-    "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
+    "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "lexv2-models",
+    "lexv2-runtime", "macie2", "marketplace-catalog", "marketplace-deployment", "marketplace-discovery",
+    "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch", "payment-cryptography-data",
+    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53",
+    "rum", "s3", "s3control", "s3tables", "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2",
+    "signer", "signin", "sso-oidc", "xray",
 )
 
 
@@ -149,11 +165,18 @@ SHARED_ROUTES: dict[str, frozenset[str]] = {
 # of its operation into S3 Tables' (`translations`, the file tools/aws/fetch_s3tables_iceberg_rest_translations.py
 # vendors): its route locates each such member at its position, `body.` and the position's path, and its body carries
 # no other member there.
+#
+# An endpoint whose routes name the catalog they act on (`catalogIds`, the file tools/aws/fetch_glue_catalog_arns.py
+# vendors) locates the member of its operations' requests the AWS CLI's commands pass a catalog ID to
+# (`catalog_id_members`) at the label of its routes the page on the endpoint's catalog path parameter puts its example
+# catalogs at, and says how that label spells a catalog ID (`catalog_id_spelling`): the prefix of a request naming none,
+# and the character each separator of a catalog path is spelt with.
 DOCUMENTED: dict[str, dict] = {
     "glue-iceberg-rest": {
         "page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html",
         "type": "Iceberg REST Catalog API",
         "translations": fetch_glue_iceberg_rest_translations.OUTPUT,
+        "catalogIds": fetch_glue_catalog_arns.OUTPUT,
     },
     "s3tables-iceberg-rest": {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html",
@@ -163,6 +186,20 @@ DOCUMENTED: dict[str, dict] = {
         "translations": fetch_s3tables_iceberg_rest_translations.OUTPUT,
     },
 }
+
+# An endpoint whose routes a fetcher vendors from the page documenting them, each with the action a sentence of the
+# page authorizes it as, by the file it vendors: the Responses API Amazon Bedrock serves on its bedrock-runtime
+# endpoint, whose page lists the routes under a base URL and authorizes its stored-response routes as
+# "bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively, each on the project"; and the Claude
+# Managed Agents API it serves on its bedrock endpoint, whose operations table its fetcher pairs with the actions the
+# Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
+# the user guide's security page gives their routes.
+ROUTED: dict[str, Path] = {
+    "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
+    "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
+}
+# A label of a documented route's path, by its name.
+ROUTED_LABEL_RE = re.compile(r"\{(?P<name>[A-Za-z][A-Za-z0-9_]*)\}")
 
 # Each model and the botocore release whose model of it still carries the routes SDKs built before a later move
 # send. Nothing here names a route: `build_legacy` reads the release's own model and takes, for an operation both
@@ -195,27 +232,32 @@ DEFINITION_REF = re.compile(r"^\s*\$ref:\s*'#/components/(responses|schemas)/([A
 DEFINITION_ITEM = re.compile(r"^\s*-\s*(\S+)\s*$")
 # An Apache Iceberg REST catalog error, the specification's ErrorModel, names these members, the ones a refusal fills.
 ERROR_MODEL_MEMBERS = ("message", "type", "code")
+ACCESS_DENIED_CODES = ("AccessDenied", "AccessDeniedException", "AuthorizationError")
 
 
-def access_denied_status(model: dict) -> int | None:
-    """The HTTP status of a declared AccessDenied or AccessDeniedException error: the one it models, or, for an
-    exception botocore models none for, Smithy's default for an error without an httpError trait, 500 for a server
-    error (`fault`) and 400 for a client one."""
-    statuses = set()
+def access_denied_error(model: dict) -> dict | None:
+    """The code and HTTP status of the access denied error the model's operations declare, or None when they declare
+    none. The status is the one it models or, for an exception botocore models none for, Smithy's default for an error
+    without an httpError trait, 500 for a server error (`fault`) and 400 for a client one."""
+    found = set()
     for operation in model["operations"].values():
         for reference in operation.get("errors", []):
             name = reference["shape"]
             shape = model.get("shapes", {}).get(name, {})
             error = shape.get("error", {})
-            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and (
-                    "httpStatusCode" in error or shape.get("exception")):
+            code = error.get("code", name)
+            if code in ACCESS_DENIED_CODES and ("httpStatusCode" in error or shape.get("exception")):
                 status = error.get("httpStatusCode", 500 if shape.get("fault") else 400)
                 if type(status) is not int or not 400 <= status <= 599:
                     raise SystemExit(f"error: invalid access-denied HTTP status {status!r}")
-                statuses.add(status)
-    if len(statuses) > 1:
-        raise SystemExit(f"error: a REST model has conflicting access-denied HTTP statuses {sorted(statuses)}")
-    return next(iter(statuses), None)
+                found.add((code, status))
+    if len(found) > 1:
+        raise SystemExit("error: a model declares several access denied errors: "
+                         + ", ".join(f"{code} {status}" for code, status in sorted(found)))
+    if not found:
+        return None
+    code, status = next(iter(found))
+    return {"code": code, "status": status}
 
 
 class PageTables(HTMLParser):
@@ -355,10 +397,10 @@ def definition_ref(lines: list[str], index: int | None, kind: str) -> str | None
     return None
 
 
-def forbidden_response(definition: str, line: int, link: str) -> str:
+def forbidden_response(lines: list[str], operation_line: int | None, link: str) -> str:
     """The response component the operation whose method key is on the line answers a 403 with."""
-    lines = definition.split("\n")
-    name = definition_ref(lines, definition_path(lines, line - 1, "responses", "403"), "responses")
+    status = definition_path(lines, operation_line, "responses", "403") if operation_line is not None else None
+    name = definition_ref(lines, status, "responses")
     if name is None:
         raise SystemExit(f"error: {link} answers no 403 with a response component")
     return name
@@ -552,7 +594,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             definitions[raw] = fetch(raw)
         refs.add(ref)
         method, defined = defined_route(definitions[raw], line, row["Open API definition"])
-        response = forbidden_response(definitions[raw], line, row["Open API definition"])
+        response = forbidden_response(definitions[raw].split("\n"), line - 1, row["Open API definition"])
         if response not in refusals:
             refusals[response] = access_denied(definitions[raw], response, row["Open API definition"])
         page_method, route, prefix, differs = documented_route(row.get("REST path", ""), defined)
@@ -579,15 +621,142 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     if len(refusals) != 1:
         raise SystemExit(f"error: {spec['page']} links operations answering a 403 with more than one response "
                          f"{sorted(refusals)}")
+    documented = {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
+                  "accessDenied": next(iter(refusals.values())),
+                  "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT))}
+    if "catalogIds" in spec:
+        source = json.loads(Path(spec["catalogIds"]).read_text(encoding="utf-8"))
+        label, spelling = catalog_id_spelling(source, operations, spec["catalogIds"])
+        named = set(catalog_id_members(source, operations,
+                                       lambda operation: inputs(scope, operation) if inputs is not None else set(),
+                                       spec["catalogIds"]).values())
+        if len(named) != 1:
+            raise SystemExit(f"error: {spec['catalogIds']} passes a catalog ID to more than one member {sorted(named)}")
+        located_catalog(operations, label, named.pop(),
+                        lambda operation: inputs(scope, operation) if inputs is not None else set())
+        documented["catalogIds"] = str(Path(spec["catalogIds"]).relative_to(REPO_ROOT))
+        documented["spelled"] = {label: spelling}
     return {
         "credentialScope": scope,
         "apiVersion": next(iter(refs)),
-        "documented": {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
-                       "accessDenied": next(iter(refusals.values())),
-                       "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
-                       "retrieved": date.today().isoformat()},
+        "documented": {**documented, "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
+
+
+# A catalog ID as the page on the endpoint's catalog path parameter styles one: words, each a catalog's name or an
+# account, between colons and slashes (`accountId:catalog1/catalog2`). A row styling none is the prefix of a request
+# naming no catalog ID (`not required`).
+CATALOG_ID_STYLE_RE = re.compile(r"[A-Za-z0-9-]+(?:[:/][A-Za-z0-9-]+)*")
+CATALOG_ID_SEPARATOR_RE = re.compile(r"[:/]")
+# An account's id, as the page's example catalog IDs give one where its style names the account.
+ACCOUNT_ID_RE = re.compile(r"\d{12}")
+
+
+def catalog_id_parameters(source: dict, where: str) -> list[tuple[str, str]]:
+    """Each AWS CLI command of the source that passes a catalog ID, with the one parameter it passes it to: the one
+    whose value is styled as a catalog ID naming nested catalogs is (`accountId:catalog1/catalog2`), its words between
+    the same separators in the same order. A command passing it to more than one parameter, or a source with no command
+    passing one, is refused."""
+    styles = {tuple(CATALOG_ID_SEPARATOR_RE.findall(row["catalogId"])) for row in source["catalogIds"]
+              if CATALOG_ID_STYLE_RE.fullmatch(row["catalogId"]) and CATALOG_ID_SEPARATOR_RE.search(row["catalogId"])}
+    found = []
+    for command in source["commands"]:
+        passed = [name for name, value in command["parameters"].items() if CATALOG_ID_STYLE_RE.fullmatch(value)
+                  and tuple(CATALOG_ID_SEPARATOR_RE.findall(value)) in styles]
+        if len(passed) > 1:
+            raise SystemExit(f"error: {where} gives the command {command['command']} a catalog ID in each of {passed}")
+        found += [(command["command"], parameter) for parameter in passed]
+    if not found:
+        raise SystemExit(f"error: {where} gives no AWS CLI command passing a catalog ID styled as its rows style one")
+    return found
+
+
+def cli_named(written: str, names) -> str | None:
+    """The one of botocore's `names` an AWS CLI name is (`create-table`, `--catalog-id`): the one whose name in lower
+    case is the CLI's without its hyphens; none when no one is."""
+    found = [name for name in names if name.lower() == written.lstrip("-").replace("-", "").lower()]
+    return found[0] if len(found) == 1 else None
+
+
+def catalog_id_members(source: dict, operations, members, where: str) -> dict[str, str]:
+    """The member of botocore's request of each of `operations` that an AWS CLI command of the source passes a catalog
+    ID to (`catalog_id_parameters`), by the operation the command is: the one the CLI names as the command, its member
+    the one the CLI names as the parameter, among the request's `members`. A command of none of `operations` is left
+    out; one whose parameter is no member is refused, as is a source none of whose commands is one of them."""
+    found = {}
+    for command, parameter in catalog_id_parameters(source, where):
+        operation = cli_named(command, operations)
+        if operation is None:
+            continue
+        member = cli_named(parameter, [name for name in members(operation) if "." not in name])
+        if member is None:
+            raise SystemExit(f"error: {where} passes a catalog ID to {parameter} of {command}, which botocore's "
+                             f"request of {operation} does not take")
+        found[operation] = member
+    if not found:
+        raise SystemExit(f"error: {where} passes a catalog ID with no command of {sorted(operations)}")
+    return found
+
+
+def catalog_id_spelling(source: dict, operations: dict[str, dict], where: str) -> tuple[str, dict]:
+    """The label of the routes the source's example routes give their example catalogs at, and how a request spells a
+    catalog ID there: `absent`, the prefix of the row styling none, for a request naming none, and `path`, the
+    character a route spells each separator between two catalogs' names with, where it differs; the separator after an
+    account an ID leads with is no path's. Example routes giving their catalogs at no label of a route, or at more than
+    one, a separator spelt two ways or two alike, which no route could be read back from, or no row or more than one
+    styling none, are refused."""
+    routes = [(alternative.get("method", entry["method"]), alternative["requestUri"])
+              for entry in operations.values() for alternative in [entry, *entry.get("alternatives", [])]]
+    labels, spelled, absent = set(), {}, []
+    for row in source["catalogIds"]:
+        method, path = row["exampleRoute"].split(" ", 1)
+        example = path.strip("/").split("/")
+        at = {(segments[-len(example) + index][1:-1], given)
+              for routed, uri in routes if routed == method
+              for segments in [uri.strip("/").split("/")] if len(segments) >= len(example)
+              for index, given in enumerate(example)
+              if segments[-len(example) + index].startswith("{")
+              and all(segments[-len(example) + other] == word for other, word in enumerate(example) if other != index)}
+        if len({label for label, _ in at}) != 1:
+            raise SystemExit(f"error: {where} gives the example route {row['exampleRoute']} its catalog at "
+                             f"{sorted(at)}, not at one label of a route")
+        label, prefix = at.pop()
+        labels.add(label)
+        if not CATALOG_ID_STYLE_RE.fullmatch(row["catalogId"]):
+            absent.append(prefix)
+            continue
+        styled = CATALOG_ID_SEPARATOR_RE.findall(row["catalogId"])
+        given = CATALOG_ID_SEPARATOR_RE.findall(prefix)
+        if len(styled) != len(given):
+            raise SystemExit(f"error: {where} spells the catalog ID {row['catalogId']} as {prefix}, another number "
+                             f"of catalogs")
+        account = ACCOUNT_ID_RE.fullmatch(CATALOG_ID_SEPARATOR_RE.split(prefix)[0]) is not None
+        for separator, spelt in list(zip(styled, given))[1 if account else 0:]:
+            spelled.setdefault(separator, set()).add(spelt)
+    if len(labels) != 1 or len(absent) != 1:
+        raise SystemExit(f"error: {where} gives its example catalogs at the labels {sorted(labels)}, and {absent} as "
+                         f"a request naming none")
+    if any(len(spelt) != 1 for spelt in spelled.values()) \
+            or len({spelt for each in spelled.values() for spelt in each}) != len(spelled):
+        raise SystemExit(f"error: {where} spells a separator of a catalog's path two ways, or two alike: {spelled}")
+    path = {separator: spelt for separator, (spelt,) in sorted(spelled.items()) if spelt != separator}
+    return labels.pop(), {"absent": absent[0], "path": path}
+
+
+def located_catalog(operations: dict[str, dict], label: str, member: str, members) -> None:
+    """Locates `member` at `label` on each route of `operations` whose path has that label and whose operation's
+    request botocore gives that member, in place, its members after its path and before its alternatives."""
+    for operation, entry in operations.items():
+        if member not in members(operation):
+            continue
+        for route in [entry, *entry.get("alternatives", [])]:
+            if "{" + label + "}" in route["requestUri"]:
+                located = dict(sorted({**route.get("located", {}), member: "{" + label + "}"}.items()))
+                rest = {key: value for key, value in route.items() if key not in ("method", "requestUri", "located")}
+                kept = {key: route[key] for key in ("method", "requestUri") if key in route}
+                route.clear()
+                route.update({**kept, "located": located, **rest})
 
 
 def catalog_located(translations: dict, lines: list[str], route: tuple[str, str], uri: str, operation: str,
@@ -656,6 +825,7 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     url = SERVICE_REFERENCE.format(scope)
     reference = json.loads(fetch(url))
     operations: dict[str, dict] = {}
+    refusals = set()
     for row in rows:
         name = row[columns["operation"]]
         actions = [action.strip() for action in row[columns["actions"]].split(",")]
@@ -668,6 +838,8 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             raise SystemExit(f"error: {name} on {spec['page']}: {row[columns['path']]!r} is no route "
                              f"{definition} defines")
         method, path = match.groups()
+        operation_line = definition_path(lines, -1, "paths", path, method.lower())
+        refusals.add(forbidden_response(lines, operation_line, f"{method} {path} in {definition}"))
         operation = actions[0].split(":", 1)[1]
         members = inputs(scope, operation) if inputs is not None else set()
         route = {"requestUri": root + path,
@@ -689,12 +861,17 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     if translations:
         raise SystemExit(f"error: {spec['translations']} translates {sorted(translations)}, which "
                          f"{spec['page']} lists no route of")
+    if len(refusals) != 1:
+        raise SystemExit(f"error: {spec['page']} lists operations answering a 403 with more than one response "
+                         f"{sorted(refusals)}")
+    response, = refusals
     return {
         "credentialScope": scope,
         "apiVersion": ref,
         "documented": {"page": spec["page"], "definitions": [definition], "reference": url,
                        "members": str(Path(spec["members"]).relative_to(REPO_ROOT)),
                        "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
+                       "accessDenied": access_denied(text, response, definition),
                        "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
@@ -853,6 +1030,83 @@ def body_members(route: tuple[str, str], lines: list[str], bodied: dict[tuple[st
         if member in members:
             found.setdefault(member, []).append(at)
     return {member: sorted(paths) for member, paths in sorted(found.items())}
+
+
+def routed_routes(source: dict) -> list[tuple[str, list[dict]]]:
+    """Each action the routes of an endpoint `ROUTED` reads are authorized as, from the file its fetcher vendors
+    (`source`), with its routes: an authorized route's own, and the routes of a tag row together."""
+    return ([(route["action"], [route]) for route in source["authorized"]["routes"]]
+            + [(row["action"], row["routes"]) for row in source.get("tags", {}).get("rows", [])])
+
+
+def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
+    """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
+    name, or, of an action of several routes, by the segment before it and its name (`agents_id` for
+    `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
+    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of several routes
+    no literal segment goes before, or one two of them locate alike, fails the generation."""
+    header = source.get("project", {}).get("header")
+    found = []
+    for route in routes:
+        located = {}
+        segments = route["path"].split("/")
+        for at, segment in enumerate(segments):
+            for label in ROUTED_LABEL_RE.findall(segment):
+                if len(routes) > 1 and (segment != "{" + label + "}" or not at or not segments[at - 1]
+                                        or ROUTED_LABEL_RE.search(segments[at - 1])):
+                    raise SystemExit(f"error: the label {{{label}}} of {route['method']} {route['path']}, one of "
+                                     f"{len(routes)} routes of one action, follows no literal segment")
+                located[label if len(routes) == 1 else f"{segments[at - 1]}_{label}"] = "{" + label + "}"
+        if header:
+            located[header.replace("-", "_")] = "^" + header
+        found.append(dict(sorted(located.items())))
+    labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
+    if len(routes) > 1 and len(labelled) != len(set(labelled)):
+        raise SystemExit(f"error: two of the routes {[route['path'] for route in routes]} of one action locate a "
+                         f"label alike")
+    return found
+
+
+def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
+    """The routes of an endpoint `ROUTED` reads, from the file its fetcher vendors (`source`): one operation named after
+    the action each authorized route, or the routes of each tag row, are authorized as (`routed_routes`), its first
+    route the operation's and the others its alternatives, under the credential scope of the one botocore model whose
+    endpoint prefix the page's base URL gives, each locating its members as `routed_located` does. An action of
+    another namespace than that scope, an action of two rows, or a route outside the base URL's path fail the
+    generation."""
+    endpoint = source["endpoint"]
+    prefix = endpoint["endpointPrefix"]
+    serving = sorted(name for name, model in models.items()
+                     if name == client_of(name) and model["metadata"].get("endpointPrefix") == prefix)
+    if len(serving) != 1:
+        raise SystemExit(f"error: {where} gives the endpoint prefix {prefix!r}, which botocore "
+                         f"models {serving} serve, not one")
+    scope = credential_scope(models[serving[0]])
+    operations: dict[str, dict] = {}
+    for action, routes in routed_routes(source):
+        namespace, operation = action.split(":", 1)
+        for route in routes:
+            if namespace != scope or operation in operations or not route["path"].startswith(endpoint["path"] + "/"):
+                raise SystemExit(f"error: {where} authorizes {route['method']} {route['path']} as {action}, which is "
+                                 f"no route under {endpoint['path']} of its own action in {scope}")
+        (first, *others), (located, *alternatives) = routes, routed_located(source, routes)
+        operations[operation] = {"method": first["method"], "requestUri": first["path"],
+                                 **({"located": located} if located else {})}
+        for route, members in zip(others, alternatives):
+            operations[operation].setdefault("alternatives", []).append(
+                {**({"method": route["method"]} if route["method"] != first["method"] else {}),
+                 "requestUri": route["path"], "located": members})
+    return {
+        "credentialScope": scope,
+        "documented": {"page": source["_source"]["page"],
+                       "routes": str(where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where)},
+        "operations": dict(sorted(operations.items())),
+    }
+
+
+def routed_sources() -> dict[str, dict]:
+    """The file each endpoint `ROUTED` reads vendors, by the endpoint."""
+    return {name: json.loads(path.read_text(encoding="utf-8")) for name, path in ROUTED.items()}
 
 
 def carried_documented(current: str) -> dict[str, dict]:
@@ -1022,9 +1276,10 @@ def model_routes(name: str, model: dict, signed: dict[str, str], held: dict | No
 
 def denial_status(name: str, model: dict, statuses: dict[str, int], entry: dict) -> None:
     """Record the access-denied HTTP status the model declares, one per credential scope, on its entry."""
-    status = access_denied_status(model)
-    if status is None:
+    denied = access_denied_error(model)
+    if denied is None:
         return
+    status = denied["status"]
     scope = credential_scope(model)
     if scope in statuses and statuses[scope] != status:
         raise SystemExit(f"error: REST models of {scope} have conflicting access-denied HTTP statuses")
@@ -1244,7 +1499,9 @@ def render(doc: dict) -> str:
     for index, (name, model) in enumerate(models):
         lines.append(f"    {json.dumps(name)}: {{")
         lines.append(f'      "credentialScope": {json.dumps(model["credentialScope"])},')
-        lines.append(f'      "apiVersion": {json.dumps(model["apiVersion"])},')
+        # A routed endpoint's page gives it no API version.
+        if "apiVersion" in model:
+            lines.append(f'      "apiVersion": {json.dumps(model["apiVersion"])},')
         if "accessDeniedStatus" in model:
             lines.append(f'      "accessDeniedStatus": {model["accessDeniedStatus"]},')
         if "documented" in model:
@@ -1337,6 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
                    verify_legacy(vendored, models))
     documented = {name: build_documented(spec, inputs=operation_inputs(models, data))
                   for name, spec in DOCUMENTED.items()} if args.fetch_documented else carried_documented(current)
+    documented |= {name: build_routed(source, models, ROUTED[name]) for name, source in routed_sources().items()}
     legacy = {name: build_legacy(name, release, models[name]) for name, release in LEGACY.items()} \
         if args.fetch_legacy else carried_legacy(current, models)
     rulesets, partitions = load_rulesets(data)

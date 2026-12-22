@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,6 +30,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -77,6 +80,7 @@ class SqsCfnProvisionerTest {
             JsonNode resolved = engine.resolveNode(inv.getArgument(0));
             return resolved != null && resolved.isString() ? resolved.asString() : resolved.toString();
         });
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> engine.resolveJsonAttribute(inv.getArgument(0)));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> out = new ArrayList<>();
@@ -87,6 +91,15 @@ class SqsCfnProvisionerTest {
             }
             return out;
         });
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveLiteralList(any())).thenAnswer(inv -> engine.resolveStringList(inv.getArgument(0)));
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
+    }
+
+    /** The real template engine, which resolves intrinsics such as {@code Fn::Split} as a stack does. */
+    private ProvisionContext templateCtx() {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "my-stack", mapper, UnaryOperator.identity());
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
 
@@ -426,6 +439,44 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void aQueuePolicyRefusesQueuesGivenAsOneUrlBeforeWritingAnyPolicy() {
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.put("Queues", "http://localhost:4566/000000000000/queue-a");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Property [Queues] expected type: JSONArray, found: String", failure.getMessage());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void aQueuePolicyRefusesQueuesGivenAsCommaSeparatedUrlsBeforeWritingAnyPolicy() {
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.put("Queues", "http://localhost:4566/000000000000/queue-a,http://localhost:4566/000000000000/queue-b");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx()));
+
+        assertEquals("Property [Queues] expected type: JSONArray, found: String", failure.getMessage());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void aQueuePolicyTakesQueuesFromAnIntrinsicThatYieldsAList() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.putObject("Queues").putArray("Fn::Split").add(",").add(queueA + "," + queueB);
+
+        provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx());
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+    }
+
+    @Test
     void aQueuePolicyKeepsItsIdAcrossUpdatesAndClearsDroppedQueues() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";
@@ -436,9 +487,129 @@ class SqsCfnProvisionerTest {
         provisioner.provision(r, queuePolicyProps(List.of(queueB), "2012-10-17"), updateCtx(priorId));
 
         assertEquals(priorId, r.getPhysicalId());
+        assertEquals(priorId, r.getAttributes().get("Id"));
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void aQueuePolicyUpdateKeepsAQueueListedUnderAnotherUrlForm() {
+        String first = "http://localhost:4566/000000000000/first";
+        String second = "http://localhost:4566/000000000000/second";
+        String firstAwsForm = "https://sqs.us-east-1.amazonaws.com/000000000000/first";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(first, second), "2012-10-17"), ctx());
+
+        provisioner.provision(r, queuePolicyProps(List.of(firstAwsForm), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        verify(sqs).setQueueAttributes(firstAwsForm, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        verify(sqs).setQueueAttributes(second, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(first, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void rollingBackAQueuePolicyUpdateRestoresThePoliciesAndTheQueueList() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String oldPolicy = "{\"Version\":\"2008-10-17\"}";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        String priorQueues = r.getAttributes().get("__FlociQueuePolicyQueues");
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), "us-east-1")).thenReturn(Map.of("Policy", oldPolicy));
+        when(sqs.getQueueAttributes(queueB, List.of("Policy"), "us-east-1")).thenReturn(Map.of());
+        provisioner.provision(r, queuePolicyProps(List.of(queueB), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sqs, times(2)).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+        assertEquals(priorQueues, r.getAttributes().get("__FlociQueuePolicyQueues"));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
+    void aQueuePolicyUpdateSnapshotLeavesOutAQueueThatIsGone() {
+        String goneQueue = "http://localhost:4566/000000000000/gone";
+        String liveQueue = "http://localhost:4566/000000000000/live";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(goneQueue), "2008-10-17"), ctx());
+        when(sqs.getQueueAttributes(goneQueue, List.of("Policy"), "us-east-1"))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400));
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
+                .when(sqs).setQueueAttributes(goneQueue, Map.of("Policy", ""), "us-east-1");
+        provisioner.provision(r, queuePolicyProps(List.of(liveQueue), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sqs).setQueueAttributes(liveQueue, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, times(1)).setQueueAttributes(goneQueue, Map.of("Policy", "{\"Version\":\"2008-10-17\"}"), "us-east-1");
+    }
+
+    @Test
+    void aQueuePolicyUpdateThatFailsPartwayRestoresOnlyTheQueuesItReached() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String goneQueue = "http://localhost:4566/000000000000/gone";
+        String queueC = "http://localhost:4566/000000000000/queue-c";
+        String oldPolicy = "{\"Version\":\"2008-10-17\"}";
+        String newPolicy = "{\"Version\":\"2012-10-17\"}";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), "us-east-1")).thenReturn(Map.of("Policy", oldPolicy));
+        when(sqs.getQueueAttributes(goneQueue, List.of("Policy"), "us-east-1"))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400));
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
+                .when(sqs).setQueueAttributes(goneQueue, Map.of("Policy", newPolicy), "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                r, queuePolicyProps(List.of(queueA, goneQueue, queueC), "2012-10-17"), updateCtx(r.getPhysicalId())));
+
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", failure.getErrorCode());
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", newPolicy), "us-east-1");
+        verify(sqs, times(2)).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(eq(queueC), any(), anyString());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aQueuePolicyRestoreThatFailsStillRestoresTheOtherQueuesAndCanBeRetried() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String goneQueue = "http://localhost:4566/000000000000/gone";
+        String oldPolicy = "{\"Version\":\"2008-10-17\"}";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2008-10-17"), ctx());
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), "us-east-1")).thenReturn(Map.of("Policy", oldPolicy));
+        when(sqs.getQueueAttributes(queueB, List.of("Policy"), "us-east-1")).thenReturn(Map.of("Policy", oldPolicy));
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
+                .when(sqs).setQueueAttributes(goneQueue, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        doThrow(new AwsException("InternalFailure", "restore refused", 500))
+                .when(sqs).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                queuePolicyProps(List.of(queueA, queueB, goneQueue), "2012-10-17"), updateCtx(r.getPhysicalId())));
+
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", failure.getErrorCode());
+        assertEquals(1, failure.getSuppressed().length);
+        String rollbackFailure = r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+        assertTrue(rollbackFailure.contains("restore refused"), rollbackFailure);
+        verify(sqs, times(2)).setQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
+        JsonNode owed = mapper.readTree(r.getAttributes().get(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR))
+                .path("policies");
+        assertTrue(owed.has(queueA), owed.toString());
+        assertFalse(owed.has(queueB), owed.toString());
+
+        StackResource previous = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.mergeFailedUpdateResourceTracking(previous, r);
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(previous));
+        assertTrue(previous.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
+
+        doNothing().when(sqs).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        assertFalse(previous.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
+        verify(sqs, times(2)).setQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
     }
 
     @Test
@@ -451,8 +622,68 @@ class SqsCfnProvisionerTest {
 
         assertNotNull(r.getPhysicalId());
         assertTrue(r.getPhysicalId().startsWith("queue-policy-"));
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+    }
+
+    @Test
+    void failedQueuePolicyCreateClearsOnlyTheQueueItUpdated() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), "us-east-1");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctx()));
+
+        // The engine's create rollback only calls delete when the failed resource has an id and
+        // carries the ownership marker. Both must be set before the first policy write.
+        assertNotNull(r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        provisioner.delete(r, "us-east-1");
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void queuePolicyRejectsAnUnresolvedDocumentIdBeforeWriting() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = mapper.createObjectNode();
+        props.putArray("Queues").add("http://localhost:4566/000000000000/queue-a");
+        ObjectNode document = props.putObject("PolicyDocument");
+        document.putObject("Id").put("Ref", "MissingResource");
+        document.putArray("Statement");
+        ProvisionContext ctx = ctx();
+        doThrow(new AwsException("ValidationError",
+                "Policy document contains unresolved CloudFormation intrinsics: Ref MissingResource.", 400))
+                .when(ctx.engine()).resolveJsonAttributeStrict(document);
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void queuePolicyWritesADocumentWithAResolvedId() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = mapper.createObjectNode();
+        props.putArray("Queues").add(queue);
+        ObjectNode document = props.putObject("PolicyDocument");
+        document.putObject("Id").put("Ref", "PolicyId");
+        document.putArray("Statement");
+        ProvisionContext ctx = ctx();
+        doReturn("{\"Id\":\"my-policy\",\"Statement\":[]}").when(ctx.engine()).resolveJsonAttributeStrict(document);
+
+        provisioner.provision(r, props, ctx);
+
+        verify(ctx.engine(), never()).resolveJsonAttribute(document);
+        verify(sqs).setQueueAttributes(queue, Map.of("Policy", "{\"Id\":\"my-policy\",\"Statement\":[]}"), "us-east-1");
     }
 
     @Test

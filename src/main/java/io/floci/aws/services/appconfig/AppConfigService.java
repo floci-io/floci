@@ -24,10 +24,12 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -52,11 +54,13 @@ public class AppConfigService {
     private final StorageBackend<String, HostedConfigurationVersion> versionStore;
     private final StorageBackend<String, Deployment> deploymentStore;
     private final StorageBackend<String, String> activeConfigStore; // envId::profileId -> versionNumber
+    private final HostedVersionIndex hostedVersionIndex;
     private final Clock clock;
     private final RegionResolver regions;
     private final Map<String, DeploymentPageToken> deploymentPageTokens = new ConcurrentHashMap<>();
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
     private static final int MAX_MONITORS = 5;
+    private static final int MAX_VERSION_LABEL_LENGTH = 64;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = "application/";
     private static final String STRATEGY_RESOURCE = "deploymentstrategy/";
@@ -82,6 +86,9 @@ public class AppConfigService {
                 "appconfig", "appconfig-versions.json", new TypeReference<>() {});
         this.deploymentStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-deployments.json", new TypeReference<>() {});
+        this.hostedVersionIndex = new HostedVersionIndex(regions, versionStore, deploymentStore,
+                new RegionScopedStorage<>(storageFactory, regions, "appconfig",
+                        "appconfig-last-version-numbers.json", new TypeReference<>() {}));
         this.activeConfigStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
     }
@@ -468,6 +475,7 @@ public class AppConfigService {
         // lifecycle - cascade the delete so a caller can't still fetch versions for a profile
         // that's supposedly gone.
         StorageOperations.deleteByPrefix(versionStore, appId + "::" + profileId + "::");
+        hostedVersionIndex.deleteProfile(appId, profileId);
         profileStore.delete(profileId);
     }
 
@@ -479,20 +487,23 @@ public class AppConfigService {
                 description, null);
     }
 
-    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+    public HostedConfigurationVersion createHostedConfigurationVersion(
             String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
             String description, Integer latestVersionNumber) {
+        return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
+                description, latestVersionNumber, null);
+    }
+
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+            String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
+            String description, Integer latestVersionNumber, String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String prefix = appId + "::" + profileId + "::";
-        int currentVersion = versionStore.scan(k -> k.startsWith(prefix))
-                .stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
-        if (latestVersionNumber != null && latestVersionNumber != currentVersion) {
-            String message = "Expected latest version " + latestVersionNumber
-                    + " does not match actual latest version " + currentVersion;
-            throw new AwsException("ConflictException", message, 409);
+        if (versionLabel != null) {
+            validateNewVersionLabel(versionLabel);
         }
-        int nextVersion = currentVersion + 1;
+        int nextVersion = hostedVersionIndex.reserve(appId, profileId, latestVersionNumber, versionLabel);
 
         HostedConfigurationVersion version = new HostedConfigurationVersion();
         version.setApplicationId(appId);
@@ -501,6 +512,7 @@ public class AppConfigService {
         version.setContent(content);
         version.setContentType(contentType);
         version.setDescription(description);
+        version.setVersionLabel(versionLabel);
 
         versionStore.put(prefix + nextVersion, version);
         return version;
@@ -530,6 +542,7 @@ public class AppConfigService {
                     s.setVersionNumber(v.getVersionNumber());
                     s.setDescription(v.getDescription());
                     s.setContentType(v.getContentType());
+                    s.setVersionLabel(v.getVersionLabel());
                     return s;
                 })
                 .toList();
@@ -537,13 +550,86 @@ public class AppConfigService {
 
     public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
             String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken) {
+        return listHostedConfigurationVersionsPage(applicationIdentifier, profileIdentifier, maxResults, nextToken, null);
+    }
+
+    public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
+            String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken,
+            String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String scope = "appconfig-hosted-versions:" + regions.getAccountId() + ":" + regions.getRegion()
                 + ":" + appId + ":" + profileId;
-        return pageAppConfigList(listHostedConfigurationVersions(appId, profileId),
+        if (versionLabel != null) {
+            validateVersionLabelLength(versionLabel);
+        }
+        List<HostedConfigurationVersionSummary> versions = listHostedConfigurationVersions(appId, profileId);
+        if (versionLabel != null) {
+            versions = versions.stream()
+                    .filter(version -> matchesVersionLabel(version.getVersionLabel(), versionLabel))
+                    .toList();
+            String encodedLabel = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(versionLabel.getBytes(StandardCharsets.UTF_8));
+            scope += "/label/" + encodedLabel;
+        }
+        return pageAppConfigList(versions,
                 version -> String.format(Locale.ROOT, "%010d", version.getVersionNumber()),
                 maxResults, nextToken, scope);
+    }
+
+    private static boolean isVersionNumber(String selector) {
+        return !selector.isEmpty() && selector.chars().allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    private HostedConfigurationVersion selectHostedVersion(ConfigurationProfile profile, String selector) {
+        if (!isVersionNumber(selector)) {
+            Optional<HostedConfigurationVersion> labeled = hostedVersionIndex.findLabel(
+                    profile.getApplicationId(), profile.getId(), selector);
+            if (labeled.isPresent()) {
+                return labeled.get();
+            }
+        }
+        return requireDeployedVersion(profile, selector);
+    }
+
+    HostedConfigurationVersion requireDeployedVersion(ConfigurationProfile profile, String storedVersion) {
+        return findDeployedVersion(profile, storedVersion).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404));
+    }
+
+    // Older deployments saved numeric selectors verbatim, including leading zeroes and a plus sign.
+    private Optional<HostedConfigurationVersion> findDeployedVersion(ConfigurationProfile profile, String storedVersion) {
+        try {
+            int number = Integer.parseInt(storedVersion);
+            return versionStore.get(profile.getApplicationId() + "::" + profile.getId() + "::" + number);
+        } catch (NumberFormatException ignored) {
+            // A legacy label alone cannot identify which version was deployed.
+            return Optional.empty();
+        }
+    }
+
+    private static void validateNewVersionLabel(String versionLabel) {
+        validateVersionLabelLength(versionLabel);
+        if (isVersionNumber(versionLabel) || versionLabel.contains("*")) {
+            throw new AwsException("BadRequestException",
+                    "VersionLabel must contain a non-numeric character and cannot contain an asterisk.", 400);
+        }
+    }
+
+    private static void validateVersionLabelLength(String label) {
+        if (label.isEmpty() || label.codePointCount(0, label.length()) > MAX_VERSION_LABEL_LENGTH) {
+            throw new AwsException("BadRequestException", "VersionLabel must contain 1 to 64 characters.", 400);
+        }
+    }
+
+    private static boolean matchesVersionLabel(String label, String filter) {
+        if (label == null) {
+            return false;
+        }
+        if (filter.endsWith("*")) {
+            return label.startsWith(filter.substring(0, filter.length() - 1));
+        }
+        return label.equals(filter);
     }
 
     public synchronized void deleteHostedConfigurationVersion(String applicationIdentifier,
@@ -551,7 +637,7 @@ public class AppConfigService {
                                                   int versionNumber) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
-        versionStore.delete(appId + "::" + profileId + "::" + versionNumber);
+        hostedVersionIndex.deleteVersion(appId, profileId, versionNumber);
     }
 
     // ──────────────────────────── Deployment Strategy ────────────────────────────
@@ -695,6 +781,16 @@ public class AppConfigService {
         deployment.setConfigurationProfileId(profileId);
         deployment.setConfigurationName(profile.getName());
         deployment.setConfigurationLocationUri(profile.getLocationUri());
+        if ("hosted".equals(profile.getLocationUri())) {
+            if (version == null || version.isEmpty()) {
+                throw new AwsException("BadRequestException", "ConfigurationVersion is required.", 400);
+            }
+            HostedConfigurationVersion selected = selectHostedVersion(profile, version);
+            if (version.equals(selected.getVersionLabel())) {
+                version = Integer.toString(selected.getVersionNumber());
+            }
+            deployment.setVersionLabel(selected.getVersionLabel());
+        }
         deployment.setConfigurationVersion(version);
         deployment.setDeploymentStrategyId(strategyId);
         deployment.setDeploymentDurationInMinutes(strategy.getDeploymentDurationInMinutes());
@@ -767,7 +863,7 @@ public class AppConfigService {
                     deployment.getApplicationId(), deployment.getConfigurationProfileId());
             String location = previous.getConfigurationLocationUri() != null
                     ? previous.getConfigurationLocationUri() : profile.getLocationUri();
-            if ("hosted".equals(location) && !hasHostedConfigurationVersion(previous)) {
+            if ("hosted".equals(location) && findDeployedVersion(profile, previous.getConfigurationVersion()).isEmpty()) {
                 throw new AwsException("BadRequestException",
                         "The previous hosted configuration version is no longer available.", 400);
             }
@@ -780,22 +876,9 @@ public class AppConfigService {
         }
         deployment.setState(completed ? "REVERTED" : "ROLLED_BACK");
         deployment.setPercentageComplete(0.0f);
-        deployment.setCompletedAt(clock.instant().toString());
         deploymentStore.put(deployment.getApplicationId() + "::" + deployment.getEnvironmentId()
                 + "::" + deploymentNumber, deployment);
         return deployment;
-    }
-
-    private boolean hasHostedConfigurationVersion(Deployment deployment) {
-        int versionNumber;
-        try {
-            versionNumber = Integer.parseInt(deployment.getConfigurationVersion());
-        } catch (NumberFormatException ignored) {
-            // Non-numeric deployed versions cannot identify content in the hosted version store.
-            return false;
-        }
-        return versionStore.get(deployment.getApplicationId() + "::" + deployment.getConfigurationProfileId()
-                + "::" + versionNumber).isPresent();
     }
 
     private Deployment refreshDeployment(Deployment deployment) {
@@ -874,6 +957,7 @@ public class AppConfigService {
         DeploymentSummary summary = new DeploymentSummary();
         summary.setConfigurationProfileId(deployment.getConfigurationProfileId());
         summary.setConfigurationVersion(deployment.getConfigurationVersion());
+        summary.setVersionLabel(deployment.getVersionLabel());
         summary.setDeploymentNumber(deployment.getDeploymentNumber());
         summary.setState(deployment.getState());
         summary.setConfigurationName(deployment.getConfigurationName());

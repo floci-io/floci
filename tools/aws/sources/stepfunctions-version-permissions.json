@@ -1,0 +1,65 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.md",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/stepfunctions/check_create_and_update_alias_qualifier_condition_needs_name_and_every_version.py"
+    ],
+    "fetcher": "tools/aws/fetch_stepfunctions_version_permissions.py",
+    "retrieved": "2026-12-21",
+    "note": "The Step Functions developer guide's page on authorizing versions and aliases: the action the publish parameter needs, and the qualifier key with the operations it lists; and the AWS evaluation suite check recording which qualifiers a request writing an alias gives the key."
+  },
+  "keys": [
+    {
+      "key": "states:StateMachineQualifier",
+      "qualifier": {
+        "sentence": "A qualifier refers to a version number or an alias name.",
+        "example": "arn:aws:states:region:account-id:stateMachine:myStateMachine:PROD",
+        "exampleQualifier": "PROD"
+      },
+      "operations": [
+        "CreateStateMachineAlias",
+        "DeleteStateMachineAlias",
+        "DeleteStateMachineVersion",
+        "DescribeStateMachine",
+        "DescribeStateMachineAlias",
+        "ListExecutions",
+        "ListStateMachineAliases",
+        "StartExecution",
+        "StartSyncExecution",
+        "UpdateStateMachineAlias"
+      ],
+      "written": {
+        "key": "states:StateMachineQualifier",
+        "operations": [
+          "CreateStateMachineAlias",
+          "UpdateStateMachineAlias"
+        ],
+        "versionsIn": "routingConfiguration",
+        "sentence": "A states:StateMachineQualifier condition authorizing CreateStateMachineAlias/ UpdateStateMachineAlias must list BOTH the alias name being written AND every version in its routingConfiguration",
+        "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/stepfunctions/check_create_and_update_alias_qualifier_condition_needs_name_and_every_version.py"
+      }
+    }
+  ],
+  "required": [
+    {
+      "operation": "CreateStateMachine",
+      "paragraph": "If you use the `publish` parameter of the CreateStateMachine and UpdateStateMachine API actions to publish a new state machine version, you also need the `ALLOW` permission on the PublishStateMachineVersion API action.",
+      "permissions": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish"
+        }
+      ]
+    },
+    {
+      "operation": "UpdateStateMachine",
+      "paragraph": "If you use the `publish` parameter of the CreateStateMachine and UpdateStateMachine API actions to publish a new state machine version, you also need the `ALLOW` permission on the PublishStateMachineVersion API action.",
+      "permissions": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish"
+        }
+      ]
+    }
+  ]
+}

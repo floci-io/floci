@@ -51,6 +51,9 @@ jobs:
       - name: Test Docker runner failure aggregation
         run: bash docker/test-run-docker-tests.sh
 
+      - name: Test Java SDK report collection
+        run: python3 -m unittest discover -s compatibility-tests/sdk-test-java -p test_runner.py
+
       - name: Test container healthcheck listener
         run: python3 -m unittest discover -s docker -p test_healthcheck.py
 
@@ -366,7 +369,7 @@ jobs:
             "$EKS_IMAGE" rancher/k3s:v1.29.14-k3s1 registry:2 \
             public.ecr.aws/lambda/python:3.12 public.ecr.aws/lambda/python:3.14 \
             public.ecr.aws/lambda/nodejs:20 public.ecr.aws/lambda/provided:al2023 \
-            floci/floci-duck:0.4.3 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.1 \
+            floci/floci-duck:1.2.0 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.1 \
             nginx:alpine nginx:latest alpine:3 alpine:latest busybox:stable busybox:latest; do
             [ -n "$image" ] || continue
             nohup bash -c '
@@ -391,10 +394,11 @@ jobs:
             -v /var/run/docker.sock:/var/run/docker.sock \
             --group-add "$DOCKER_GID" \
             -e FLOCI_BASE_URL=http://floci:4566 \
-            -e FLOCI_SERVICES_DOCKER_NETWORK=compat-net \
+            -e FLOCI_DOCKER_NETWORK=compat-net \
             -e FLOCI_HOSTNAME=floci \
             -e FLOCI_SERVICES_IOT_MQTT_ENABLED=true \
             -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true \
+            -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS=/tmp/floci-hot-reload \
             -e FLOCI_TLS_ENABLED=true \
             -e FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP=${{ matrix.test == 'sdk-test-java' }} \
             -e FLOCI_SERVICES_EC2_MOCK=true \
@@ -596,7 +600,7 @@ jobs:
             -v /var/run/docker.sock:/var/run/docker.sock \
             --group-add "$(stat -c '%g' /var/run/docker.sock)" \
             -e FLOCI_BASE_URL=http://floci:4566 \
-            -e FLOCI_SERVICES_DOCKER_NETWORK=compat-net \
+            -e FLOCI_DOCKER_NETWORK=compat-net \
             -e FLOCI_HOSTNAME=floci \
             "$@" floci:test-native
           SH
@@ -623,8 +627,7 @@ jobs:
             -e FLOCI_ENDPOINT=http://floci:4566 \
             -e FLOCI_EC2_CONTAINERS="$1" \
             -v "$(pwd)/test-results/$1:/results" \
-            --entrypoint bash \
-            compat-sdk-test-java -c 'status=0; mvn test -B -Dtest=Ec2ContainerTest,Ec2CreateVpcLatencyTest -Dorg.slf4j.simpleLogger.defaultLogLevel=warn || status=$?; cp target/surefire-reports/TEST-*.xml /results/ 2>/dev/null || true; exit $status'
+            compat-sdk-test-java -B -Dtest=Ec2ContainerTest,Ec2CreateVpcLatencyTest
           SH
 
       - name: Run tests with security group enforcement
@@ -663,6 +666,14 @@ jobs:
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2
         with:
           paths: test-results/*/*.xml
+
+      - name: Upload EC2 test reports on failure
+        if: failure() && steps.tests.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compat-results-arm64-ec2-containers
+          path: test-results/
+          if-no-files-found: warn
 
       - name: Dump floci logs
         if: failure() || cancelled()

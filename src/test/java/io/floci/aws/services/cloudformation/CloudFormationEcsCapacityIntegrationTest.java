@@ -10,8 +10,9 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.CapacityProvider;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
-import software.amazon.awssdk.services.ecs.model.Failure;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -125,7 +126,48 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
-    void stackDeleteRemovesProviderAndAssociations() {
+    void stackUpdateRecreatesAnInactiveProviderAndStackDeleteToleratesItsRemoval() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String name = "cap-provider-recreate-" + suffix;
+        String stack = "cfn-ecscap-recreate-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Provider": {
+                      "Type": "AWS::ECS::CapacityProvider",
+                      "Properties": {
+                        "Name": "%s",
+                        "AutoScalingGroupProvider": {
+                          "AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/asg-x"
+                        },
+                        "Tags": [{"Key": "owner", "Value": "before"}]
+                      }
+                    }
+                  }
+                }
+                """.formatted(name);
+        createStack(stack, template);
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            CapacityProvider deleting = ecs.deleteCapacityProvider(request -> request.capacityProvider(name))
+                    .capacityProvider();
+            assertThat(deleting.status(), equalTo(CapacityProviderStatus.DEPROVISIONING));
+            assertThat(deleting.updateStatus(), equalTo(CapacityProviderUpdateStatus.DELETE_IN_PROGRESS));
+            CfnRequests.cfn("UpdateStack", stack).header("Authorization", CFN_AUTH)
+                    .formParam("TemplateBody", template.replace("before", "after"))
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
+            CapacityProvider recreated = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
+            assertThat(recreated.statusAsString(), equalTo("ACTIVE"));
+            assertThat(recreated.tags().getFirst().value(), equalTo("after"));
+            ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
+    }
+
+    @Test
+    void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
         String clusterName = "cap-cluster-del-" + suffix;
@@ -147,11 +189,12 @@ class CloudFormationEcsCapacityIntegrationTest {
 
             DescribeCapacityProvidersResponse after = ecs.describeCapacityProviders(
                     request -> request.capacityProviders(providerName));
-            assertThat(after.capacityProviders(), empty());
-            assertThat(after.failures(), hasSize(1));
-            Failure failure = after.failures().getFirst();
-            assertThat(failure.arn(), equalTo(provider.capacityProviderArn()));
-            assertThat(failure.reason(), equalTo("MISSING"));
+            assertThat(after.failures(), empty());
+            assertThat(after.capacityProviders(), hasSize(1));
+            CapacityProvider deleted = after.capacityProviders().getFirst();
+            assertThat(deleted.capacityProviderArn(), equalTo(provider.capacityProviderArn()));
+            assertThat(deleted.statusAsString(), equalTo("INACTIVE"));
+            assertThat(deleted.updateStatusAsString(), equalTo("DELETE_COMPLETE"));
         }
     }
 

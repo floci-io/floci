@@ -2,6 +2,7 @@ package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.ServerCertificateRenewal;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -52,8 +53,7 @@ public class ElastiCacheTlsCertificates {
         if (host == null || host.isBlank()) {
             return;
         }
-        String name = host.strip();
-        hosts.add(name.startsWith("[") && name.endsWith("]") ? name.substring(1, name.length() - 1) : name);
+        hosts.add(NetworkExposureGuard.unbracket(host.strip()));
     }
 
     public SSLContext sslContext() {

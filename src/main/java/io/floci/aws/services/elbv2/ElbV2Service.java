@@ -20,7 +20,15 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.Subnet;
-import io.floci.aws.services.elbv2.model.*;
+import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.Listener;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.TargetDescription;
+import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.services.elbv2.model.TargetHealth;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
@@ -32,12 +40,19 @@ import tools.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.time.Instant;
-import java.util.*;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -565,7 +580,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (arns != null && !arns.isEmpty()) {
             Set<String> arnSet = new HashSet<>(arns);
             result = result.stream().filter(lb -> arnSet.contains(lb.getLoadBalancerArn())).collect(Collectors.toList());
-            if (result.isEmpty() && !arns.isEmpty()) {
+            if (result.size() != arnSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -573,7 +588,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
-            if (result.isEmpty() && !names.isEmpty()) {
+            if (result.size() != nameSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -1038,14 +1053,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private static void validateHealthCheckTimeout(Integer timeout) {
-        validateHealthCheckRange(timeout, "healthCheckTimeoutSeconds", 2, 120);
+        validateMemberRange(timeout, "healthCheckTimeoutSeconds", 2, 120);
     }
 
     private static void validateHealthCheckInterval(Integer interval) {
-        validateHealthCheckRange(interval, "healthCheckIntervalSeconds", 5, 300);
+        validateMemberRange(interval, "healthCheckIntervalSeconds", 5, 300);
     }
 
-    private static void validateHealthCheckRange(Integer value, String member, int min, int max) {
+    static void validateMemberRange(Integer value, String member, int min, int max) {
         if (value != null && (value < min || value > max)) {
             String constraint = value < min ? "greater than or equal to " + min : "less than or equal to " + max;
             throw new AwsException("ValidationError", "1 validation error detected: Value '" + value
@@ -2397,6 +2412,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static String arnId(String arn) {
         int last = arn.lastIndexOf('/');
         return last >= 0 ? arn.substring(last + 1) : arn;
+    }
+
+    static String ruleOrderKey(Rule rule) {
+        return String.format("%010d/%s", prioritySortKey(rule.getPriority()), rule.getRuleArn());
     }
 
     private static int prioritySortKey(String priority) {

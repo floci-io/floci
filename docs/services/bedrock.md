@@ -1,7 +1,7 @@
 # Amazon Bedrock (control plane)
 
 **Protocol:** REST-JSON
-**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles` (SigV4 service `bedrock`)
+**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles`, `/logging/modelinvocations` (SigV4 service `bedrock`)
 
 This page covers the Bedrock control plane. Model invocation is a separate service
 that shares the same signing name: see [Bedrock Runtime](bedrock-runtime.md).
@@ -20,6 +20,53 @@ patterns, conflicts between multiple configurations in one Region, and cascading
 deletion of a referenced guardrail version are not implemented. Deleting a referenced
 guardrail version, or its whole guardrail, is rejected until callers remove or replace
 every configuration that references it.
+
+## Model invocation logging configuration
+
+`PUT /logging/modelinvocations` stores the calling account and Region's
+`loggingConfig`, replacing any configuration already there. `GET` returns it, and
+answers 200 without `loggingConfig` when none is stored, as the AWS model allows.
+`DELETE` removes it and also succeeds when none is stored, since the AWS model marks the
+operation idempotent. `PUT` and `DELETE` answer 200 with an empty body, as AWS documents.
+
+Only the configuration is stored. Floci delivers no invocation logs: Bedrock Runtime
+calls write nothing to the CloudWatch Logs group or the S3 bucket the configuration
+names. The log group, bucket and role are not looked up, so they need not exist. This
+is an intentional deviation: AWS checks that the S3 bucket exists, answering
+`ValidationException` with `The specified bucket does not exist in this region.` when it
+does not, and writes `amazon-bedrock-logs-permission-check` objects into it.
+
+The request is checked before anything is stored, in the order AWS answers:
+
+1. A member of the wrong JSON type is rejected with `SerializationException`, for
+   example `NUMBER_VALUE cannot be converted to Boolean` for a number given as a
+   `*DataDeliveryEnabled` flag, `NUMBER_VALUE cannot be converted to String` for a number
+   given as `logGroupName`, and `Unexpected token received from parser` for a string
+   given as a flag that names no boolean (see below).
+2. A `roleArn` that is an IAM role ARN with no account id, or with an account id other
+   than the caller's, is rejected with HTTP 403 `AccessDeniedException` and
+   `Cross-account pass role is not allowed.`, even when the request also breaks a
+   constraint below. Floci checks only the account in the ARN; the role is not looked up.
+3. A constraint violation of the AWS model is rejected with `ValidationException`:
+   `loggingConfig` is required, `cloudWatchConfig` needs `logGroupName` (1 to 512
+   characters) and `roleArn` (at most 2048 characters), and each S3 configuration
+   (`s3Config` and `cloudWatchConfig.largeDataDeliveryS3Config`) needs `bucketName` (3 to
+   63 characters) and takes an optional `keyPrefix` of at most 1024 characters. A length
+   violation names the member without quoting its value, as AWS does.
+4. A `roleArn` that is not an IAM role ARN (in any partition) is rejected with
+   `ValidationException` and `The provided role ARN is invalid.`
+5. A configuration with neither `cloudWatchConfig` nor `s3Config` is rejected with
+   `ValidationException` and `At least one logging config must be specified.`
+
+A flag given as a string is read as a boolean, in any case: `true`, `yes`, `y`, `t` or
+`1` as true, and `false`, `no`, `n`, `f` or `0` as false, the set AWS reads for SES v2
+and KMS. On Bedrock, `"yes"`, `"no"` and `"false"` were measured, and the configuration
+stores and returns the JSON boolean, not the string.
+
+The configuration is returned as it was stored, except that `textDataDeliveryEnabled`,
+`imageDataDeliveryEnabled`, `embeddingDataDeliveryEnabled` and `videoDataDeliveryEnabled`
+are stored as `true` when the request leaves them out, as AWS does.
+`audioDataDeliveryEnabled` gets no default.
 
 ## Supported Actions
 
@@ -44,6 +91,9 @@ every configuration that references it.
 | `PutEnforcedGuardrailConfiguration` | Create or replace an account and Region configuration referencing a numerical guardrail version |
 | `ListEnforcedGuardrailsConfiguration` | List the calling account and Region's configurations, one per page |
 | `DeleteEnforcedGuardrailConfiguration` | Delete a configuration by its `configId` |
+| `PutModelInvocationLoggingConfiguration` | Store the account and Region's invocation logging configuration; no logs are delivered |
+| `GetModelInvocationLoggingConfiguration` | Read the stored configuration; no `loggingConfig` when none is stored |
+| `DeleteModelInvocationLoggingConfiguration` | Remove the stored configuration; succeeds when none is stored |
 | `TagResource` | Tag a guardrail or application inference profile (`POST /tagResource`) |
 | `UntagResource` | Remove tags from a guardrail or application inference profile (`POST /untagResource`) |
 | `ListTagsForResource` | List a guardrail's or application inference profile's tags (`POST /listTagsForResource`) |
@@ -82,10 +132,54 @@ which is only ever the full key ARN, so every accepted form is resolved through 
 that one shape. A key that does not exist, is disabled, or is pending deletion is
 rejected with `ValidationException`.
 
-The AWS model's length constraints are enforced: `name` is 1 to 50 characters matching
-`[0-9a-zA-Z-_]+`, `description` is 1 to 200, and `blockedInputMessaging` and
-`blockedOutputsMessaging` are 1 to 500 each. A value outside those bounds is rejected
-with `ValidationException`.
+`CreateGuardrail` and `UpdateGuardrail` are checked against the AWS model's constraints,
+generated from botocore by `tools/aws/regen_bedrock_shapes.py`: required members, lengths,
+list sizes, patterns and enums, for the body and for the `guardrailIdentifier` the update's
+path binds. Every violation is reported together in one `ValidationException` (HTTP 400),
+worded as AWS words them, without the member's value, for example
+`1 validation error detected: Value at 'topicPolicyConfig.topicsConfig.1.member.inputAction' failed to satisfy constraint: Member must satisfy enum value set: [BLOCK, NONE]`.
+Two lists of structures are quoted, as AWS was measured quoting them: an empty
+`wordsConfig` (`Value '[]' at ...`), and `filtersConfig` over its size, each filter written
+with its sensitive members as `*** REDACTED ***`. Every other list of structures is answered
+as `Value at ...`. A member of the wrong JSON type is answered with `SerializationException`.
+
+AWS departs from the model in a few places, measured in `ap-northeast-1` on 2026-12-17 and
+2026-12-18, and Floci answers as AWS did:
+
+- more than 30 topics: `Number of topics in topic policy exceeds quota limit.`
+- more than 5 examples on one topic: `Number of examples in topic policy exceeds quota limit.`
+- a custom word over 100 characters: `The custom word length in this Word policy exceeds quota limit.`
+- more than 30 regexes: `Number of regexes in sensitive information policy exceeds quota limit.`
+- a topic `type` of `ALLOW` is accepted; AWS lists the topic types as `[ALLOW, DENY]`, while
+  the model lists `DENY` only
+- a content filter's `type`, `inputStrength` and `outputStrength` are redacted when a list
+  of filters is quoted, though the model does not mark them sensitive
+- an enum violation lists the values ascending by `String.hashCode() & 31`, the later model
+  value first when two share it, which gives every order AWS was measured listing (PII entity
+  types, topic types, filter strengths, actions) and is not the model's
+
+These quota checks run after the model's constraints. AWS answers a `null` element in a
+list of structures with a 500 `InternalServerException`; Floci reports it as a model
+violation instead.
+
+`CreateGuardrail` and `UpdateGuardrail` also apply the policy rules AWS enforces beyond the
+model, each refused with `ValidationException` (HTTP 400) and AWS's own message before
+anything is stored, so a refused update leaves the guardrail as it was:
+
+- at least one of `topicPolicyConfig`, `contentPolicyConfig`, `wordPolicyConfig`,
+  `sensitiveInformationPolicyConfig`, `contextualGroundingPolicyConfig` and
+  `automatedReasoningPolicyConfig` is given (`crossRegionConfig` alone is not a policy)
+- topic names are unique
+- a `PROMPT_ATTACK` content filter has an `outputStrength` of `NONE`, and no two content
+  filters share a `type`
+- no two custom words differ only in case
+- no two PII entity configs share a `type`
+- every regex `pattern` compiles, and regex names are unique
+- a `GROUNDING` or `RELEVANCE` contextual grounding filter has a `threshold` below 1
+
+These rules run after the model's constraints and the quotas above. When a request breaks
+more than one of them, the first in the order above is reported, except that every contextual
+grounding filter at or over its threshold is reported, in list order, one message per line.
 
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at
@@ -122,7 +216,13 @@ AWS's Service Reference gives its operation, on the resources its request names,
 generated tables like other services' requests: `GetGuardrail` on the guardrail its path names,
 `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` on the ARN the request
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
-application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
+application inference profile ARN they carry. `GetInferenceProfile` is checked on the inference
+profile its `inferenceProfileIdentifier` names by its ID or its ARN, as the Bedrock user guide
+says a request names it: a system-defined profile as the Region's `inference-profile/<id>`, an
+application one as its `application-inference-profile/<id>`, whichever Floci holds of that
+identifier. An ARN of a profile Floci holds none of, of another account or Region, is checked as
+given; an ID naming no profile is checked on `*`, and the call returns
+`ResourceNotFoundException`. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
 from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
 `ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
@@ -130,18 +230,33 @@ pages say they require: none of them is an IAM action of its own, so a policy na
 `bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
 `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
 project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
-`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
-project, `project/default`, as their pages say. The guardrail
+`X-Amzn-Bedrock-ProjectIdentifier` header, as their pages say; one naming no project is checked
+on none, as the Bedrock user guide says "The Converse, Invoke, and Chat Completions APIs don't
+require a project resource", so a deny on `project/default` refuses only a request naming that
+project, or a profile of a model that needs it (below). The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
 key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
 or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
 and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
-names, as their pages' notes say, and an inference profile on the foundation model of each
-Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+names, as their pages' notes say. A profile is also checked on each foundation model its record
+lists, as `GetInferenceProfile` answers it, with `bedrock:InferenceProfileArn` set to the
+profile's ARN: a system-defined profile's models each carry their own Region in
+`aws:RequestedRegion`, and a global profile also reaches the Region-agnostic
+`arn:aws:bedrock:::foundation-model/<model>`, with `aws:RequestedRegion` set to `unspecified`.
+An ARN of a profile in another Region reaches nothing. A request naming a cross-Region profile of
+a model whose page in the Bedrock user guide says "Your IAM identity also needs
+bedrock:InvokeModel on your account's default project" also needs `bedrock:InvokeModel` on the
+account's `project/default`, a `ConverseStream` and an `InvokeModelWithResponseStream` too, and
+a GovCloud profile on the GovCloud project. Floci's model catalog seeds none of those models, so
+only a request naming such a profile by its ARN is checked so. The profile's own check carries no
+`bedrock:InferenceProfileArn` and the calling Region, so a policy can allow a model only through
+a profile, and a Region-deny policy can exempt a profile's routing with that key, as the Bedrock
+user guide describes (see [IAM](iam.md#condition-keys-floci-populates)). They are not checked on
+the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
-use, so a grant of the model and the project covers them.
+use, so a grant of the model covers them.
 
 A Bedrock or Bedrock Runtime call may also authenticate with an Amazon Bedrock API key, short-term
 or long-term, sent as `Authorization: Bearer <key>`. Under enforcement the key acts as the principal
@@ -215,8 +330,10 @@ emulating it faithfully would require behaviour Floci has no way to model:
 - Model evaluation and evaluation jobs. These depend on real inference.
 - Provisioned throughput and prompt routers. These describe real capacity reservations
   and routing.
-- Model invocation logging, batch inference and async invoke. These are data-plane
-  operations backed by real model execution.
+- Batch inference and async invoke. These are data-plane operations backed by real
+  model execution.
+- Delivery of model invocation logs. The logging configuration is stored and returned
+  (see above), but no invocation is ever logged.
 
 ## Configuration
 

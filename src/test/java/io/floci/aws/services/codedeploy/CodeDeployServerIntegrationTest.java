@@ -4,6 +4,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
 
+import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -92,9 +93,10 @@ class CodeDeployServerIntegrationTest {
         given()
                 .contentType(CT)
                 .header("X-Amz-Target", "CodeDeploy_20141006.BatchGetOnPremisesInstances")
-                .body("{\"instanceNames\":[\"on-prem-test-1\"]}")
+                .body("{\"instanceNames\":[\"on-prem-test-1\",\"gone\"]}")
                 .when().post("/")
                 .then().statusCode(200)
+                .body("keySet()", contains("instanceInfos"))
                 .body("instanceInfos", hasSize(1))
                 .body("instanceInfos[0].instanceName", equalTo("on-prem-test-1"))
                 .body("instanceInfos[0].registrationStatus", equalTo("Registered"));
@@ -184,20 +186,9 @@ class CodeDeployServerIntegrationTest {
 
     @Test
     @Order(10)
-    void getServerDeploymentCompletesSuccessfully() throws InterruptedException {
-        // Poll until final state (max 5s)
-        String status = "Queued";
-        for (int i = 0; i < 50 && !"Succeeded".equals(status) && !"Failed".equals(status); i++) {
-            Thread.sleep(100);
-            status = given()
-                    .contentType(CT)
-                    .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                    .body("{\"deploymentId\":\"" + deploymentId + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().jsonPath().getString("deploymentInfo.status");
-        }
-        Assertions.assertEquals("Succeeded", status, "Server deployment did not reach Succeeded state");
+    void getServerDeploymentCompletesSuccessfully() {
+        CodeDeployTestWaits.awaitTerminal(deploymentId, Duration.ofSeconds(5))
+                .then().body("deploymentInfo.status", equalTo("Succeeded"));
     }
 
     @Test
@@ -287,30 +278,9 @@ class CodeDeployServerIntegrationTest {
                 .body("deploymentId", notNullValue())
                 .extract().jsonPath().getString("deploymentId");
 
-        String status = "Queued";
-        for (int i = 0; i < 50 && !"Succeeded".equals(status) && !"Failed".equals(status); i++) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
-            status = given()
-                    .contentType(CT)
-                    .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                    .body("{\"deploymentId\":\"" + hookDeploymentId + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().jsonPath().getString("deploymentInfo.status");
-        }
-        Assertions.assertEquals("Failed", status, "Deployment with an unreachable hook script must fail closed");
-
-        given()
-                .contentType(CT)
-                .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                .body("{\"deploymentId\":\"" + hookDeploymentId + "\"}")
-                .when().post("/")
-                .then().statusCode(200)
+        CodeDeployTestWaits.awaitTerminal(hookDeploymentId, Duration.ofSeconds(5))
+                .then()
+                .body("deploymentInfo.status", equalTo("Failed"))
                 .body("deploymentInfo.errorInformation.code", equalTo("HEALTH_CONSTRAINTS"));
 
         given()
@@ -346,8 +316,9 @@ class CodeDeployServerIntegrationTest {
                 .header("X-Amz-Target", "CodeDeploy_20141006.GetOnPremisesInstance")
                 .body("{\"instanceName\":\"on-prem-test-1\"}")
                 .when().post("/")
-                .then().statusCode(200)
-                .body("instanceInfo.registrationStatus", equalTo("Deregistered"));
+                .then().statusCode(400)
+                .body("__type", containsString("InstanceNotRegisteredException"))
+                .body("message", equalTo("The requested host does not exist. Host: on-prem-test-1"));
     }
 
     @Test
@@ -359,7 +330,7 @@ class CodeDeployServerIntegrationTest {
                 .body("{\"registrationStatus\":\"Deregistered\"}")
                 .when().post("/")
                 .then().statusCode(200)
-                .body("instanceNames", hasItem("on-prem-test-1"));
+                .body("instanceNames", not(hasItem("on-prem-test-1")));
     }
 
     @Test

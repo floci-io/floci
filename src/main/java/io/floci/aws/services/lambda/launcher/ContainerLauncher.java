@@ -16,14 +16,17 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.common.docker.DockerExitEvents;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.EfsVolumeMount;
+import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -32,6 +35,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -87,6 +91,7 @@ import java.util.stream.Stream;
 public class ContainerLauncher implements LambdaRuntimeLauncher {
 
     private static final Logger LOG = Logger.getLogger(ContainerLauncher.class);
+    private static final int MEMORY_MB_PER_VCPU = 1769;
     private static final String TASK_DIR = "/var/task";
     private static final String RUNTIME_DIR = "/var/runtime";
 
@@ -137,6 +142,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials executionRoleCredentials;
     private final Ec2Service ec2Service;
+    private final EfsService efsService;
     /** When off, each container's exit is watched with its own wait stream (ContainerExitWatcher). */
     private final DockerExitEvents exitEvents;
     private final LambdaContainerReconciler containerReconciler;
@@ -159,6 +165,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials executionRoleCredentials,
                              Ec2Service ec2Service,
+                             EfsService efsService,
                              DockerExitEvents exitEvents) {
         this.exitEvents = exitEvents;
         this.containerBuilder = containerBuilder;
@@ -176,6 +183,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this.awsEnv = awsEnv;
         this.executionRoleCredentials = executionRoleCredentials;
         this.ec2Service = ec2Service;
+        this.efsService = efsService;
         this.containerReconciler = new LambdaContainerReconciler(config, lifecycleManager);
         this.populateSemaphore = new Semaphore(resolvePopulateConcurrency(config));
     }
@@ -213,8 +221,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         LOG.infov("Launching container for function: {0}", fn.getFunctionName());
 
         // For Zip functions, verify code exists before allocating any resources.
-        // Hot-reload functions use a bind-mount; the Docker daemon validates the path at start.
+        // Hot-reload functions use a bind-mount: the path is checked against the hot-reload
+        // allow-list in force now, and the Docker daemon checks that it exists at start.
         // Image functions carry an imageUri rather than a local path.
+        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
         if (!fn.isHotReload() && !"Image".equals(fn.getPackageType())) {
             if (fn.getCodeLocalPath() == null) {
                 // A null path used to skip validation entirely, which made the one state that
@@ -301,7 +311,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
 
         // Memory and swap together at the function's MemorySize, so the container cannot swap
         // and has what Lambda gives the function, whatever swap the host has.
-        long memoryBytes = (long) fn.getMemorySize() * 1024 * 1024;
+        int memoryMb = fn.getMemorySize();
+        long memoryBytes = (long) memoryMb * 1024 * 1024;
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withEnv(env)
@@ -312,6 +323,17 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
         List<String> configuredExtraHosts = config.services().lambda().extraHosts().orElse(List.of());
+        if (config.services().lambda().scaleCpuWithMemory()) {
+            if (memoryMb < LambdaFunction.MIN_MEMORY_MB || memoryMb > LambdaFunction.MAX_MEMORY_MB) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: stored MemorySize {1} MB is outside the supported range",
+                        fn.getFunctionName(), memoryMb);
+            } else if (lifecycleManager.cpuQuotaUnavailable()) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: Docker CPU quota support is unavailable",
+                        fn.getFunctionName());
+            } else {
+                specBuilder.withNanoCpus(memoryMb * 1_000_000_000L / MEMORY_MB_PER_VCPU);
+            }
+        }
         applyDockerFlags(specBuilder, dockerFlags);
         specBuilder.withLabels(containerReconciler.ownershipLabels());
 
@@ -344,8 +366,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // directly into this container (small code). Decided once here so both the spec (below)
         // and the create->start copy block agree.
         boolean useCodeVolume = false;
-        if (fn.isHotReload()) {
-            specBuilder.withReadOnlyBind(fn.getHotReloadHostPath(), TASK_DIR);
+        if (hotReloadMount != null) {
+            specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
         } else if (fn.getCodeLocalPath() != null) {
             useCodeVolume = shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()));
             if (useCodeVolume) {
@@ -363,22 +385,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
 
         if (fn.getFileSystemConfigs() != null && !fn.getFileSystemConfigs().isEmpty()) {
-            EmulatorConfig.EfsSharingConfig efsCfg = config.storage().efs();
-            fn.getFileSystemConfigs().forEach(fileSystem -> {
-                String volumeName = efsVolumeName(fileSystem.getArn());
-                lifecycleManager.ensureSharedVolume(volumeName,
-                        efsCfg.ownerUid(), efsCfg.ownerGid(), efsCfg.rootPermissions(),
-                        efsCfg.initImage());
-                specBuilder.withNamedVolume(volumeName, fileSystem.getLocalMountPath(), false);
-            });
-            efsCfg.mountUser().ifPresent(user -> {
-                if (!user.matches("^\\d+(:\\d+)?$")) {
-                    throw new IllegalArgumentException(
-                            "floci.storage.efs.mount-user must be \"uid\" or \"uid:gid\": " + user);
-                }
-                specBuilder.withUser(user);
-            });
-            efsCfg.mountGroupAdd().ifPresent(gid -> specBuilder.withGroupAdd(String.valueOf(gid)));
+            fn.getFileSystemConfigs().forEach(fileSystem -> mountEfsVolume(specBuilder, fileSystem));
         }
 
         // For Image package type use ImageConfig.Command/EntryPoint/WorkingDirectory if set, otherwise fall back to Handler (Zip-style)
@@ -627,6 +634,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 throw new IllegalArgumentException("Invalid Lambda Docker volume mode: " + volume);
             }
         }
+        for (String mount : flags.tmpfs()) {
+            String[] parts = mount.split(":", 2);
+            if (parts[0].isBlank()) {
+                throw new IllegalArgumentException("Invalid Lambda Docker tmpfs target: " + mount);
+            }
+            builder.withTmpfs(parts[0], parts.length == 2 ? parts[1] : "");
+        }
+        flags.storageOpts().forEach(builder::withStorageOpt);
         for (String publishedPort : flags.publishedPorts()) {
             String[] parts = publishedPort.split(":", -1);
             String hostIp = parts.length == 3 ? parts[0] : null;
@@ -1297,6 +1312,16 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
         String fname = fn.getFunctionName().replaceAll("[^a-zA-Z0-9_.-]", "-");
         return fname + "-" + h;
+    }
+
+    private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem) {
+        String accessPointArn = fileSystem.getArn();
+        AccessPointDescription accessPoint = efsService.findAccessPointByArn(accessPointArn).orElse(null);
+        if (accessPoint == null) {
+            LOG.warnv("EFS access point {0} metadata unavailable; using floci.storage.efs fallback", accessPointArn);
+        }
+        EfsVolumeMount.attachLambda(specBuilder, lifecycleManager, config.storage().efs(), accessPoint,
+                efsVolumeName(accessPointArn), fileSystem.getLocalMountPath());
     }
 
     /**

@@ -289,6 +289,14 @@ public class RegionResolver {
         return AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(defaultPartition);
     }
 
+    /**
+     * Whether the ARN's partition is the one {@link #partitionForRegion} places its Region in, which is the
+     * partition {@link #buildArn} mints with: a Region no partition holds belongs to the deployment's own.
+     */
+    public boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return arn.partition().equals(partitionForRegion(arn.region()));
+    }
+
     private RequestContext requestContext() {
         return requestContextProxy.get();
     }
@@ -309,6 +317,15 @@ public class RegionResolver {
             }
         }
         return defaultPartition;
+    }
+
+    /**
+     * The Region the global services of the current request's partition live in ({@code us-east-1}
+     * in {@code aws}, {@code cn-northwest-1} in {@code aws-cn}), or of the deployment's partition
+     * outside a request.
+     */
+    public String getGlobalRegion() {
+        return AwsPartitions.byId(getPartition()).implicitGlobalRegion();
     }
 
     /**
@@ -334,7 +351,7 @@ public class RegionResolver {
      * none, as records stored before their service kept them per Region are.
      */
     public String regionOf(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, getDefaultRegion());
+        return AwsArnUtils.regionIfArn(arn).orElseGet(this::getDefaultRegion);
     }
 
     /** Whether a resource whose ARN is {@code arn} is of the request's Region, as {@link #regionOf} reads it. */

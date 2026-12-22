@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 
 public final class AwsArnUtils {
 
@@ -49,6 +50,53 @@ public final class AwsArnUtils {
             return new Arn(partition, service, "", accountId, resource);
         }
 
+        /**
+         * The resource's leading word, the text before its first {@code /} or {@code :}: {@code role} of
+         * {@code role/path/name}, {@code function} of {@code function:name:alias}, {@code log-group} of
+         * {@code log-group:name:*}. Empty when the resource has neither separator, as an SNS topic or an SQS queue
+         * name does. Only a service knows whether that word is a type: an S3 object's is its bucket.
+         */
+        public String resourceType() {
+            int end = firstSeparator();
+            return end < 0 ? "" : resource.substring(0, end);
+        }
+
+        /**
+         * The resource's last segment: the text after its last {@code /} ({@code name} of {@code role/path/name},
+         * the stream name of {@code stream/name}), after its last {@code :} when it has no {@code /} ({@code name} of
+         * {@code function:name}), and the whole resource when it has neither (an SNS topic). A trailing qualifier
+         * or wildcard is that last segment: {@code alias} of {@code function:name:alias}, {@code *} of
+         * {@code log-group:name:*}.
+         */
+        public String resourceId() {
+            int slash = resource.lastIndexOf('/');
+            return resource.substring((slash >= 0 ? slash : resource.lastIndexOf(':')) + 1);
+        }
+
+        /**
+         * The resource without its leading word, the text after its first {@code /} or {@code :}:
+         * {@code path/name} of {@code role/path/name}, {@code name:alias} of {@code function:name:alias}, a partner
+         * bus name with its slashes of {@code event-bus/aws.partner/a/b}. The whole resource when it has neither
+         * separator. Where {@link #resourceId} takes the last segment, this keeps everything the type prefixes.
+         */
+        public String resourceAfterType() {
+            return resource.substring(firstSeparator() + 1);
+        }
+
+        /** True when the partition is one AWS publishes, spelled as AWS spells it; {@link #parse} accepts any. */
+        public boolean hasPublishedPartition() {
+            return AwsPartitions.find(partition).map(AwsPartition::id).filter(partition::equals).isPresent();
+        }
+
+        private int firstSeparator() {
+            int slash = resource.indexOf('/');
+            int colon = resource.indexOf(':');
+            if (slash < 0) {
+                return colon;
+            }
+            return colon < 0 ? slash : Math.min(slash, colon);
+        }
+
         @Override
         public String toString() {
             return "arn:" + partition + ":" + service + ":" + region + ":" + accountId + ":" + resource; // partition-literal: the one ARN formatter
@@ -70,6 +118,33 @@ public final class AwsArnUtils {
             throw new IllegalArgumentException("Invalid ARN: " + arn);
         }
         return new Arn(parts[1], parts[2], parts[3], parts[4], parts[5]);
+    }
+
+    /**
+     * {@link #parse} for request input, where a value that is not an ARN is the caller's error to name: throws what
+     * {@code onMalformed} supplies when {@code value} is null, blank, not six {@code arn:} segments, or names a
+     * partition AWS does not publish.
+     */
+    public static <E extends RuntimeException> Arn parseOrThrow(String value, Supplier<E> onMalformed) {
+        if (!isArn(value)) {
+            throw onMalformed.get();
+        }
+        Arn arn = parse(value);
+        if (!arn.hasPublishedPartition()) {
+            throw onMalformed.get();
+        }
+        return arn;
+    }
+
+    /**
+     * The Region an ARN names; empty when {@code value} is null, is not an ARN, or is an ARN without a Region. For a
+     * caller that must tell "names no Region" from "names this one", which {@link #regionOrDefault} cannot.
+     */
+    public static Optional<String> regionIfArn(String value) {
+        if (!isArn(value)) {
+            return Optional.empty();
+        }
+        return Optional.of(parse(value).region()).filter(region -> !region.isEmpty());
     }
 
     /**
@@ -163,6 +238,15 @@ public final class AwsArnUtils {
     }
 
     /**
+     * True when {@code value} is an ARN naming {@code service}, in any partition, whose resource leads with
+     * {@code resourceType} ({@link Arn#resourceType}): {@code ("kinesis", "stream")} for a stream or one of its
+     * consumers. The partition-tolerant replacement for a {@code contains(":stream/")} probe.
+     */
+    public static boolean isArnFor(String value, String service, String resourceType) {
+        return isArnFor(value, service) && parse(value).resourceType().equals(resourceType);
+    }
+
+    /**
      * The resource segment of {@code value} when it is an ARN naming {@code service} in any
      * partition, e.g. {@code bucket/key} for {@code arn:aws-cn:s3:::bucket/key}; empty otherwise.
      * The partition-tolerant replacement for {@code startsWith("arn:aws:s3:::")} followed by a
@@ -173,6 +257,18 @@ public final class AwsArnUtils {
             return Optional.empty();
         }
         return Optional.of(value.split(":", 6)[5]);
+    }
+
+    /**
+     * What {@code resourceType} prefixes in the resource of an ARN naming {@code service}
+     * ({@link Arn#resourceAfterType}): the bus name of an {@code ("events", "event-bus")} ARN. Empty when
+     * {@code value} is not such an ARN, so a caller that also takes a bare name can fall back to the value.
+     */
+    public static Optional<String> resourceIfArnFor(String value, String service, String resourceType) {
+        if (!isArnFor(value, service, resourceType)) {
+            return Optional.empty();
+        }
+        return Optional.of(parse(value).resourceAfterType());
     }
 
     /**

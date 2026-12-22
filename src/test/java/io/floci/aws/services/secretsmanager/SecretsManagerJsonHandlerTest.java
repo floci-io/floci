@@ -56,6 +56,20 @@ class SecretsManagerJsonHandlerTest {
         assertThat(getRandomPassword(request), hasLength(20));
     }
 
+    /**
+     * GetRandomPassword's flags are read as the request check passes them and as IAM reads a boolean: {@code "TRUE"} in
+     * any case excludes the characters it names.
+     */
+    @Test
+    void flagsGivenAsTextInAnyCaseAreRead() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("PasswordLength", 256);
+        request.put("ExcludeNumbers", "TRUE");
+        request.put("ExcludeUppercase", "tRuE");
+        request.put("ExcludePunctuation", "True");
+        assertThat(getRandomPassword(request), matchesPattern("[a-z]+"));
+    }
+
     @Test
     void lengthAbove4096Returns400() {
         ObjectNode request = MAPPER.createObjectNode();
@@ -1305,6 +1319,30 @@ class SecretsManagerJsonHandlerTest {
         return (ObjectNode) response.getEntity();
     }
 
+    /**
+     * ForceOverwriteReplicaSecret is read as IAM reads {@code secretsmanager:ForceOverwriteReplicaSecret}, on
+     * ReplicateSecretToRegions and on CreateSecret: {@code "TRUE"} replaces the unrelated secret holding the name.
+     */
+    @Test
+    void forceOverwriteReplicaSecretIsReadAsIamReadsIt() {
+        for (String operation : List.of("ReplicateSecretToRegions", "CreateSecret")) {
+            String name = "clash-" + operation;
+            ObjectNode unrelated = MAPPER.createObjectNode().put("Name", name).put("SecretString", "theirs");
+            handler.handle("CreateSecret", unrelated, REPLICA_REGION);
+            ObjectNode req = MAPPER.createObjectNode().put("ForceOverwriteReplicaSecret", "TRUE");
+            if ("CreateSecret".equals(operation)) {
+                req.put("Name", name).put("SecretString", "ours");
+            } else {
+                createSecret(name);
+                req.put("SecretId", name);
+            }
+            req.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+
+            ObjectNode body = (ObjectNode) handler.handle(operation, req, REGION).getEntity();
+            assertThat(operation, body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
+        }
+    }
+
     @Test
     void replicateSecretToRegionsReturnsPrimaryArnAndReplicationStatus() {
         createSecret("wire-multi");
@@ -1460,6 +1498,27 @@ class SecretsManagerJsonHandlerTest {
 
         assertThat(response.getStatus(), is(400));
         assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+    }
+
+    /**
+     * BlockPublicPolicy is read as IAM reads {@code secretsmanager:BlockPublicPolicy}: {@code "TRUE"} is true, and a
+     * number, which IAM gives no key, is refused before the policy is looked at.
+     */
+    @Test
+    void putResourcePolicyReadsBlockPublicPolicyAsIamReadsIt() {
+        createSecret("blocked-string-policy");
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("SecretId", "blocked-string-policy");
+        req.put("ResourcePolicy", RESOURCE_POLICY);
+        req.put("BlockPublicPolicy", "TRUE");
+        Response blocked = handler.handle("PutResourcePolicy", req, REGION);
+        assertThat(((AwsErrorResponse) blocked.getEntity()).type(), is("PublicPolicyException"));
+
+        req.put("BlockPublicPolicy", 1);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.handle("PutResourcePolicy", req, REGION));
+        assertThat(refused.getErrorCode(), is("SerializationException"));
+        assertThat(refused.getMessage(), is("NUMBER_VALUE can not be converted to a Boolean"));
     }
 
     @Test

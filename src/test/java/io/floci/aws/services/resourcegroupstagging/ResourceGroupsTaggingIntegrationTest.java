@@ -7,6 +7,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.Collections;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -252,6 +260,54 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("TagValues", hasItems("prod", "staging"));
     }
 
+    /** AWS declares Key as a required TagKey of 1 to 128 characters, and Smithy's validation layer refuses
+     *  a request outside that with ValidationException rather than an empty page. An explicit JSON null is
+     *  how the JSON protocols send a member the caller left unset, so it is refused as an omitted one is. */
+    @ParameterizedTest
+    @MethodSource("getTagValuesKeysOutsideTheModel")
+    @Order(17)
+    void getTagValuesRejectsAKeyOutsideTheModel(String body, String violation) {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: " + violation));
+    }
+
+    static Stream<Arguments> getTagValuesKeysOutsideTheModel() {
+        String unset = "Value null at 'key' failed to satisfy constraint: Member must not be null";
+        String tooLong = "k".repeat(129);
+        return Stream.of(
+                Arguments.of("{}", unset),
+                Arguments.of("{\"Key\": null}", unset),
+                Arguments.of("{\"Key\": \"\"}", "Value '' at 'key' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1"),
+                Arguments.of("{\"Key\": \"" + tooLong + "\"}", "Value '" + tooLong + "' at 'key' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 128"));
+    }
+
+    /** A tag really named "null" stays reachable, because only the JSON null stands for an unset member. */
+    @Test
+    @Order(18)
+    void getTagValuesAcceptsAKeyLiterallyNamedNull() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": "null"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagValues", notNullValue());
+    }
+
     // ─── UntagResources ────────────────────────────────────────────────────────
 
     @Test
@@ -290,6 +346,279 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
             .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"))
             .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("prod"));
+    }
+
+    @Test
+    @Order(14)
+    void getResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(15)
+    void getResourcesAcceptsOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(100, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1));
+    }
+
+    @Test
+    @Order(16)
+    void getResourcesRejectsMoreThanOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(101, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    // ─── Write request validation ──────────────────────────────────────────────
+
+    /** AWS declares ResourceARNList for TagResources and UntagResources as a required list of 1 to 20 ARNs,
+     *  and Tags and TagKeys as required collections of 1 to 50 entries. A body outside those bounds is
+     *  refused by Smithy's validation layer, which answers ValidationException rather than the
+     *  InvalidParameterException the two operations declare. */
+    @Test
+    @Order(21)
+    void tagResourcesRejectsAMissingArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(22)
+    void tagResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [], "Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    @Test
+    @Order(23)
+    void tagResourcesAcceptsTwentyArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(20)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    @Test
+    @Order(24)
+    void tagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
+    }
+
+    @Test
+    @Order(25)
+    void tagResourcesRejectsAMissingTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tags' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(26)
+    void tagResourcesRejectsAnEmptyTagsMap() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {}}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{}' at 'tags' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    /** The recorded refusal of 51 tags quotes the map the call handed AWS, in that map's own order. */
+    @Test
+    @Order(27)
+    void tagResourcesRejectsFiftyOneTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": %s}
+                """.formatted(ARN_INSTANCE, tags(51)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '"
+                    + IntStream.rangeClosed(1, 51).mapToObj(i -> "k" + i + "=v" + i)
+                            .collect(Collectors.joining(", ", "{", "}"))
+                    + "' at 'tags' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to 50"));
+    }
+
+    @Test
+    @Order(28)
+    void untagResourcesRejectsAMissingTagKeys() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(29)
+    void untagResourcesRejectsAnEmptyTagKeysList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": []}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    @Test
+    @Order(30)
+    void untagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "TagKeys": ["Team"]}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
+    }
+
+    /** A rejected request tags none of the ARNs it named, so one of them keeps the tags it already had. */
+    @Test
+    @Order(31)
+    void rejectedWritesLeaveTheTagsUntouched() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s", %s], "Tags": {"Extra": "value"}}
+                """.formatted(ARN_INSTANCE, arnList(20)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400);
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
+            .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"));
+    }
+
+    private static String arnList(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"arn:aws:ec2:us-east-1:000000000000:instance/i-" + i + "\"")
+                .collect(Collectors.joining(", "));
+    }
+
+    private static String tags(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"k" + i + "\": \"v" + i + "\"")
+                .collect(Collectors.joining(", ", "{", "}"));
     }
 
     // ─── Unsupported action ────────────────────────────────────────────────────

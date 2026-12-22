@@ -36,7 +36,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
-import java.util.regex.Pattern;
 
 /**
  * Evaluates every CloudWatch alarm that carries metric-math configuration
@@ -71,8 +70,6 @@ public class AlarmEvaluator {
 
     /** How often the evaluator runs. */
     private static final long TICK_MILLIS = 10_000;
-    /** A percentile ExtendedStatistic, p0 to p100 with up to ten decimal places. */
-    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
     /** How many accounts' PromQL alarms run at once. */
     private static final int PROMQL_THREADS = 4;
     /**
@@ -111,6 +108,12 @@ public class AlarmEvaluator {
         this.handlers = handlers;
         this.queries = queries;
         this.nanoTime = nanoTime;
+        // SetAlarmState invokes the new state's actions on a change, as AWS does; the hold only skips evaluation
+        metricsService.onForcedState(forced -> {
+            if ("ALARM".equals(forced.stateValue())) {
+                dispatchForcedAlarm(forced.alarmName(), forced.region());
+            }
+        });
     }
 
     @PostConstruct
@@ -229,6 +232,10 @@ public class AlarmEvaluator {
         }
         String region = alarm.getRegion();
         int period = alarm.getPeriod();
+        if (alarm.stateHeld(Instant.now().getEpochSecond())) {
+            // SetAlarmState holds until the next evaluation; its actions fired once, from the listener
+            return;
+        }
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
         long nowBucket = (Instant.now().getEpochSecond() / period) * period;
@@ -323,12 +330,29 @@ public class AlarmEvaluator {
             metricsService.setAlarmState(alarm.getAlarmName(), newState, reason, null, region);
         }
 
-        if ("ALARM".equals(newState)) {
-            Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarm.getAlarmName(), region);
-            if (current.isPresent()) {
-                dispatch(current.get(), latestValue, region);
-            }
+        // Read back rather than trust the local newState: a concurrent SetAlarmState can hold the
+        // write above, and dispatch must follow what actually landed, not what this tick computed.
+        dispatchWhileInAlarm(alarm.getAlarmName(), latestValue, region);
+    }
+
+    private void dispatchWhileInAlarm(String alarmName, double metricValue, String region) {
+        Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarmName, region);
+        // A held state was forced during this evaluation: its actions ran once, from the forced-state listener.
+        if (current.isPresent() && "ALARM".equals(current.get().getStateValue())
+                && !current.get().stateHeld(Instant.now().getEpochSecond())) {
+            dispatch(current.get(), metricValue, region);
         }
+    }
+
+    /**
+     * Runs the actions of a transition into ALARM that a client forced. The state is the one the transition captured,
+     * not the alarm's state now, so a later change cannot lose or repeat it; a PromQL alarm runs its scaling actions
+     * through {@link #scalingView}, as an evaluated one does.
+     */
+    private void dispatchForcedAlarm(String alarmName, String region) {
+        metricsService.enabledMetricAlarm(alarmName, region)
+                .map(alarm -> alarm.promQlCriteria() == null ? alarm : scalingView(alarm))
+                .ifPresent(alarm -> dispatch(alarm, Double.NaN, region));
     }
 
     /**
@@ -345,7 +369,7 @@ public class AlarmEvaluator {
      * comparison". An alarm whose query does neither triggers none.
      */
     void evaluatePromQl(MetricAlarm alarm, long now) {
-        if (!isDue(alarm, now)) {
+        if (!isDue(alarm, now) || alarm.stateHeld(now / 1000)) {
             return;
         }
         // Read before the query runs: the stored alarm may change while it does.
@@ -544,12 +568,10 @@ public class AlarmEvaluator {
 
     /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
     private static BigDecimal percentileOf(MetricAlarm alarm) {
-        String statistic = alarm.getExtendedStatistic();
-        if ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
-                || statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+        if (alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) {
             return null;
         }
-        return new BigDecimal(statistic.substring(1));
+        return CloudWatchMetricsService.percentileOf(alarm.getExtendedStatistic());
     }
 
     /**

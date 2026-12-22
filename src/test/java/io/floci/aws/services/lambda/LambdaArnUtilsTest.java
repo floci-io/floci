@@ -40,6 +40,11 @@ class LambdaArnUtilsTest {
             "my-fn:prod, my-fn, prod, , ",
             "my-fn:$LATEST, my-fn, $LATEST, , ",
             "my-fn:42, my-fn, 42, , ",
+            "function, function, , , ",
+            "function:$LATEST, function, $LATEST, , ",
+            "function:my-fn, my-fn, , , ",
+            "function:my-fn:42, my-fn, 42, , ",
+            "function:function:prod, function, prod, , ",
             "000000000000:function:my-fn, my-fn, , , 000000000000",
             "111122223333:function:my-fn:prod, my-fn, prod, , 111122223333",
             "arn:aws:lambda:us-east-1:000000000000:function:my-fn, my-fn, , us-east-1, 000000000000",
@@ -317,5 +322,23 @@ class LambdaArnUtilsTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> LambdaArnUtils.functionArn(reference, "aws", "us-east-1", "000000000000"));
         assertEquals("InvalidParameterValueException", ex.getErrorCode());
+    }
+
+    @Test
+    void invokeReferenceKeepsTheQualifierOfAnArnAndLeavesANameAsItIs() {
+        assertEquals("fn", LambdaArnUtils.invokeReference("arn:aws:lambda:us-east-1:000000000000:function:fn"));
+        assertEquals("fn:prod",
+                LambdaArnUtils.invokeReference("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn:prod"));
+        assertEquals("fn", LambdaArnUtils.invokeReference("000000000000:function:fn"));
+        assertEquals("fn:7", LambdaArnUtils.invokeReference("fn:7"));
+        assertNull(LambdaArnUtils.invokeReference(null));
+    }
+
+    @Test
+    void unqualifiedArnDropsAVersionOrAliasAndNothingElse() {
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:fn",
+                LambdaArnUtils.unqualifiedArn("arn:aws:lambda:us-east-1:000000000000:function:fn:7"));
+        assertEquals("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn",
+                LambdaArnUtils.unqualifiedArn("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn"));
     }
 }

@@ -1,6 +1,13 @@
 package io.floci.aws.services.sns;
 
-import io.floci.aws.core.common.*;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryController;
+import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
@@ -105,14 +112,21 @@ public class SnsQueryHandler {
     }
 
     private Response handleListTopics(MultivaluedMap<String, String> params, String region) {
-        List<Topic> topics = snsService.listTopics(region);
+        try {
+            PaginatedResult<Topic> page = snsService.listTopics(getParam(params, "NextToken"), region);
 
-        XmlBuilder xml = new XmlBuilder().start("Topics");
-        for (Topic t : topics) {
-            xml.start("member").elem("TopicArn", t.getTopicArn()).end("member");
+            XmlBuilder xml = new XmlBuilder().start("Topics");
+            for (Topic t : page.items()) {
+                xml.start("member").elem("TopicArn", t.getTopicArn()).end("member");
+            }
+            xml.end("Topics");
+            if (page.nextToken() != null) {
+                xml.elem("NextToken", page.nextToken());
+            }
+            return Response.ok(AwsQueryResponse.envelope("ListTopics", AwsNamespaces.SNS, xml.build())).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
         }
-        xml.end("Topics");
-        return Response.ok(AwsQueryResponse.envelope("ListTopics", AwsNamespaces.SNS, xml.build())).build();
     }
 
     private Response handleGetTopicAttributes(MultivaluedMap<String, String> params, String region) {
@@ -314,23 +328,27 @@ public class SnsQueryHandler {
     }
 
     private Response handleListSubscriptions(MultivaluedMap<String, String> params, String region) {
-        List<Subscription> subs = snsService.listSubscriptions(region);
-        return buildSubscriptionListResponse("ListSubscriptions", subs);
-    }
-
-    private Response handleListSubscriptionsByTopic(MultivaluedMap<String, String> params, String region) {
-        String topicArn = getParam(params, "TopicArn");
         try {
-            List<Subscription> subs = snsService.listSubscriptionsByTopic(topicArn, region);
-            return buildSubscriptionListResponse("ListSubscriptionsByTopic", subs);
+            return buildSubscriptionListResponse("ListSubscriptions",
+                    snsService.listSubscriptions(getParam(params, "NextToken"), region));
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
     }
 
-    private Response buildSubscriptionListResponse(String action, List<Subscription> subs) {
+    private Response handleListSubscriptionsByTopic(MultivaluedMap<String, String> params, String region) {
+        String topicArn = getParam(params, "TopicArn");
+        try {
+            return buildSubscriptionListResponse("ListSubscriptionsByTopic",
+                    snsService.listSubscriptionsByTopic(topicArn, getParam(params, "NextToken"), region));
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private Response buildSubscriptionListResponse(String action, PaginatedResult<Subscription> page) {
         XmlBuilder xml = new XmlBuilder().start("Subscriptions");
-        for (Subscription s : subs) {
+        for (Subscription s : page.items()) {
             xml.start("member")
                .elem("TopicArn", s.getTopicArn())
                .elem("Protocol", s.getProtocol())
@@ -340,6 +358,9 @@ public class SnsQueryHandler {
                .end("member");
         }
         xml.end("Subscriptions");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope(action, AwsNamespaces.SNS, xml.build())).build();
     }
 

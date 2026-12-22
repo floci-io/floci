@@ -51,12 +51,14 @@ public class GlueIcebergCatalog {
     private static final String SINGLE_LEVEL_NAMESPACES = "AWS Glue supports single-level namespaces only";
     private static final Pattern METADATA_VERSION = Pattern.compile("^(\\d+)-.*\\.metadata\\.json$");
     private static final Pattern ACCOUNT_QUALIFIER = Pattern.compile("^(\\d{12}):(.+)$");
-    /** The REST routes the endpoint answers, as {@code GetConfig}'s {@code endpoints} names them. */
-    private static final List<String> ENDPOINTS = List.of(
+    /**
+     * The REST routes both this endpoint and Amazon S3 Tables' own ({@link S3TablesIcebergCatalog}) answer, as
+     * {@code GetConfig}'s {@code endpoints} names them.
+     */
+    private static final List<String> SHARED_ENDPOINTS = List.of(
             "GET /v1/{prefix}/namespaces",
             "POST /v1/{prefix}/namespaces",
             "GET /v1/{prefix}/namespaces/{namespace}",
-            "POST /v1/{prefix}/namespaces/{namespace}/properties",
             "DELETE /v1/{prefix}/namespaces/{namespace}",
             "GET /v1/{prefix}/namespaces/{namespace}/tables",
             "POST /v1/{prefix}/namespaces/{namespace}/tables",
@@ -64,6 +66,7 @@ public class GlueIcebergCatalog {
             "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
             "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
             "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}");
+    private static final List<String> ENDPOINTS = endpoints("POST /v1/{prefix}/namespaces/{namespace}/properties");
 
     private final GlueIcebergStore glueStore;
     private final GlueCatalogService catalogs;
@@ -114,6 +117,13 @@ public class GlueIcebergCatalog {
         return config;
     }
 
+    /** The routes both Iceberg endpoints answer, followed by an endpoint's {@code own}. */
+    static List<String> endpoints(String... own) {
+        List<String> endpoints = new ArrayList<>(SHARED_ENDPOINTS);
+        endpoints.addAll(List.of(own));
+        return List.copyOf(endpoints);
+    }
+
     // ─── Namespaces ───────────────────────────────────────────────────────────────
 
     public ObjectNode listNamespaces(String catalog, String parent) {
@@ -148,7 +158,7 @@ public class GlueIcebergCatalog {
         if (!levels.isArray() || levels.size() != 1) {
             throw IcebergRestException.badRequest(singleLevelOnly);
         }
-        String namespace = JsonNodes.asText(levels.get(0));
+        String namespace = namespace(JsonNodes.asText(levels.get(0)), singleLevelOnly);
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(namespace);
@@ -167,6 +177,11 @@ public class GlueIcebergCatalog {
         result.putArray("namespace").add(name);
         result.set("properties", mapper.valueToTree(properties));
         return result;
+    }
+
+    /** Checks that {@code store} holds the namespace: {@code NoSuchNamespaceException} when it does not. */
+    void namespaceExists(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
+        store.namespaceProperties(namespace(namespace, singleLevelOnly));
     }
 
     ObjectNode updateNamespaceProperties(String catalog, String namespace, JsonNode request) {
@@ -221,11 +236,13 @@ public class GlueIcebergCatalog {
     ObjectNode createTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, JsonNode request) {
         requireBody(request);
         String ns = namespace(namespace, singleLevelOnly);
-        store.namespaceProperties(ns);
         String name = JsonNodes.asText(request.path("name"));
         if (name.isBlank()) {
             throw IcebergRestException.badRequest("Table name is required");
         }
+        // Iceberg validates a CreateTableRequest before the catalog looks at its namespace or tables.
+        IcebergTableMetadata.validateCreate(request);
+        store.namespaceProperties(ns);
         String requested = request.hasNonNull("location") ? JsonNodes.asText(request.get("location")) : null;
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean reserved = existing.isPresent() && store.managesLocations()
@@ -500,10 +517,10 @@ public class GlueIcebergCatalog {
     }
 
     /**
-     * The namespace a path segment names, refused with {@code singleLevelOnly} when it has more than one level (a
-     * {@code 0x1F} separator).
+     * The namespace a path segment or a request body names, refused with {@code singleLevelOnly} when it has more
+     * than one level (a {@code 0x1F} separator).
      */
-    private static String namespace(String segment, String singleLevelOnly) {
+    static String namespace(String segment, String singleLevelOnly) {
         if (segment.indexOf('\u001f') >= 0) {
             throw IcebergRestException.badRequest(singleLevelOnly + ": " + segment);
         }

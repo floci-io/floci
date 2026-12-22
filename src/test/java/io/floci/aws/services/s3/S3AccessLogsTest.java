@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -70,18 +71,17 @@ class S3AccessLogsTest {
     @Test
     void eventTimePartitionsDeliverOneObjectPerDayKeyedAtItsMidnight() {
         S3AccessLogs.Log log = log(KeyFormat.EVENT_TIME);
-        logs.record(log, record("REST.PUT.OBJECT", Instant.parse("2026-12-05T23:59:59Z")));
-        logs.record(log, record("REST.GET.OBJECT", Instant.parse("2026-12-06T00:00:01Z")));
+        S3AccessLogRecord beforeMidnight = record("REST.PUT.OBJECT", Instant.parse("2026-12-05T23:59:59Z"));
+        S3AccessLogRecord afterMidnight = record("REST.GET.OBJECT", Instant.parse("2026-12-06T00:00:01Z"));
+        logs.record(log, beforeMidnight);
+        logs.record(log, afterMidnight);
 
         logs.deliver();
 
-        ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-        verify(s3Service, times(2)).putObject(eq("logs"), keys.capture(), any(byte[].class), eq("text/plain"),
-                eq(Map.of()));
-        assertTrue(keys.getAllValues().get(0).matches(
-                "s3-access/123456789012/eu-west-1/source/2026/12/05/2026-12-05-00-00-00" + UNIQUE));
-        assertTrue(keys.getAllValues().get(1).matches(
-                "s3-access/123456789012/eu-west-1/source/2026/12/06/2026-12-06-00-00-00" + UNIQUE));
+        verifyPartition("s3-access/123456789012/eu-west-1/source/2026/12/05/2026-12-05-00-00-00", beforeMidnight);
+        verifyPartition("s3-access/123456789012/eu-west-1/source/2026/12/06/2026-12-06-00-00-00", afterMidnight);
+        verify(s3Service, times(2)).putObject(eq("logs"), anyString(), any(byte[].class),
+                eq("text/plain"), eq(Map.of()));
     }
 
     @Test
@@ -163,6 +163,13 @@ class S3AccessLogsTest {
         logs.deliver();
 
         verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+    }
+
+    private void verifyPartition(String keyPrefix, S3AccessLogRecord expected) {
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Service).putObject(eq("logs"), matches("^" + keyPrefix + UNIQUE + "$"), body.capture(),
+                eq("text/plain"), eq(Map.of()));
+        assertEquals(List.of(expected.line()), new String(body.getValue(), StandardCharsets.UTF_8).lines().toList());
     }
 
     private static S3AccessLogs.Log log(KeyFormat format) {

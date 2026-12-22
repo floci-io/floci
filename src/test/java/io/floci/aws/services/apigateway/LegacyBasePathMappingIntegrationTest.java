@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -9,10 +10,12 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
+import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
@@ -40,13 +43,42 @@ class LegacyBasePathMappingIntegrationTest {
                 new TypeReference<Map<String, BasePathMapping>>() {});
     }
 
+    private String canonicalApiId;
+
     private void seedLegacyState() {
-        // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
-        service.createDomainName(REGION, Map.of("domainName", DOMAIN, "endpointType", "REGIONAL"));
+        seedLegacyRoot(DOMAIN);
         // The canonical root, as writes produce it today.
-        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", "api-canonical", "stage", "prod"));
-        // And one the old write path left under the empty key; its field still reads "(none)".
-        mappings().put(REGION + "::" + DOMAIN + "::", new BasePathMapping("", "api-legacy", "prod"));
+        canonicalApiId = ApiGatewayRequests.createRestApi("legacy-canonical", "prod");
+        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", canonicalApiId, "stage", "prod"));
+    }
+
+    /** A domain holding a root record the old write path left under the empty key; its field reads "(none)". */
+    private void seedLegacyRoot(String domain) {
+        // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
+        service.createDomainName(REGION, Map.of("domainName", domain, "endpointType", "REGIONAL"));
+        mappings().put(REGION + "::" + domain + "::", new BasePathMapping("", "api-legacy", "prod"));
+    }
+
+    @Test
+    void aV1MoveOntoTheRootReplacesALegacyRootToo() {
+        String domain = "legacy-move.example.com";
+        seedLegacyRoot(domain);
+        String movingApiId = ApiGatewayRequests.createRestApi("legacy-moving", "prod");
+        service.createBasePathMapping(REGION, domain,
+                Map.of("basePath", "named", "restApiId", movingApiId, "stage", "prod"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/basePath\",\"value\":\"(none)\"}]}")
+        .when()
+            .patch("/domainnames/" + domain + "/basepathmappings/named")
+        .then()
+            .statusCode(200);
+
+        // The move replaces the root under every spelling it was stored, so only the moved mapping is left.
+        Map<String, BasePathMapping> stored = service.basePathMappingsByStoredPath(REGION, domain);
+        assertEquals(Set.of("(none)"), stored.keySet());
+        assertEquals(movingApiId, stored.get("(none)").getRestApiId());
     }
 
     @Test
@@ -78,7 +110,7 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
 
         // Deleting the legacy record removes that record, not the canonical root beside it.
         given()
@@ -98,6 +130,6 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
     }
 }

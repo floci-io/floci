@@ -5,6 +5,7 @@ import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import tools.jackson.core.JacksonException;
 
@@ -38,7 +39,7 @@ import java.util.Map;
  *   {@code floci.storage.persistent-path} serve that leaf on HTTPS, with the CA it was issued by
  *   behind {@code GET /_floci/ca.pem}, and keep plain HTTP served beside it. Every class here
  *   relies on them.</li>
- *   <li>{@code floci.tls.aws-https-port} set to a free port chosen when the class loads stands in
+ *   <li>{@code floci.tls.https-port} set to a free port chosen when the class loads stands in
  *   for 443, which an unprivileged test JVM cannot bind, and {@code floci.services.elbv2.mock=false}
  *   runs the real ELBv2 data plane behind it. {@code ElbV2AwsHttpsPortIntegrationTest} relies on
  *   them, and awaits the proxy's actual bind result before connecting. It uses
@@ -109,7 +110,7 @@ public class SelfSignedTlsProfile implements QuarkusTestProfile {
         return Map.ofEntries(
                 Map.entry("floci.tls.enabled", "true"),
                 Map.entry("floci.tls.self-signed", "true"),
-                Map.entry("floci.tls.aws-https-port", String.valueOf(AWS_HTTPS_PORT)),
+                Map.entry("floci.tls.https-port", String.valueOf(AWS_HTTPS_PORT)),
                 Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.iot.endpoint-address", IOT_ENDPOINT_HOST + ":8443"),
                 Map.entry("floci.storage.persistent-path", Path.of(DATA_DIR).toAbsolutePath().toString()),

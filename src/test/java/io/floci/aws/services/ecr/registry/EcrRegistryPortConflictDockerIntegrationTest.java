@@ -4,15 +4,14 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -76,9 +75,8 @@ class EcrRegistryPortConflictDockerIntegrationTest {
 
             assertEquals(port, a.effectivePort());
             assertEquals(port + 1, b.effectivePort());
-            assertTrue(SidecarHealthHelper.probeHealth(a.httpClient().baseUrl(), "/v2/")
-                    && SidecarHealthHelper.probeHealth(b.httpClient().baseUrl(), "/v2/"),
-                    "both registries must answer on their own port");
+            // Each answers its own manager's credential, and only that, on its own port.
+            assertTrue(a.httpClient().ping() && b.httpClient().ping(), "both registries must answer on their own port");
             assertEquals(port, allocatorB.allocate(port, port + 1), "the refused port must be released");
 
             RuntimeException ex = assertThrows(RuntimeException.class, c::ensureStarted);

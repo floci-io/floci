@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -89,8 +90,8 @@ public class NestedTaskCredentials {
         validateTarget(resource, input, machine, role.accountId());
         String target = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (AwsArnUtils.isArn(target)) {
-            String action = integration.isSdk("sfn", "startSyncExecution")
-                    ? "states:StartSyncExecution" : "states:StartExecution";
+            // The operation the task calls, StartExecution or StartSyncExecution, checked as a direct call of it.
+            String action = IamAuthorizedActions.actionFor("states", AslExecutor.capitalizeFirst(integration.api()));
             Optional<String> refusal = authorizer.refusal(roleArn, action, target);
             if (refusal.isPresent()) {
                 throw accessDenied(integration, refusal.get());

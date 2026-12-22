@@ -5,18 +5,18 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.Nodegroup;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.StorageBackend;
 import org.mockito.Mockito;
 
@@ -162,6 +162,23 @@ final class EksClusterManagers {
                 dockerHostResolver, ecrRegistryManager, config, regionResolver, metadataServer,
                 oidcService, certificateAuthority, logStreamer, nodeGroupStorage,
                 archiveRetryBackoffMillis, new Ec2ImageCatalog(), EksTestEndpoints.dockerHostEndpoint());
+    }
+
+    /** As the factory above with a metadata server; with the block storage driver's credentials store. */
+    static EksClusterManager create(ContainerBuilder containerBuilder,
+                                    ContainerLifecycleManager lifecycleManager,
+                                    ContainerDetector containerDetector,
+                                    PortAllocator portAllocator,
+                                    DockerHostResolver dockerHostResolver,
+                                    EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config,
+                                    RegionResolver regionResolver,
+                                    Ec2MetadataServer metadataServer,
+                                    EksBlockStorageCredentials blockStorageCredentials) {
+        return new EksClusterManager(containerBuilder, lifecycleManager, containerDetector, portAllocator,
+                dockerHostResolver, ecrRegistryManager, config, regionResolver, metadataServer,
+                null, null, null, null, RetryingTarCopier.DEFAULT_BACKOFF_MS, new Ec2ImageCatalog(),
+                EksTestEndpoints.dockerHostEndpoint(), blockStorageCredentials, null);
     }
 
     /**

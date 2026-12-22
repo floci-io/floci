@@ -211,8 +211,10 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 Map<String, MethodSetting> changed = methodSettings(api, apiId);
                 assertEquals(2, changed.size());
                 assertFalse(changed.get("*/*").metricsEnabled());
-                assertEquals("OFF", changed.get("*/*").loggingLevel());
-                assertEquals(-1.0, changed.get("*/*").throttlingRateLimit());
+                // The fields the update drops keep their values, as AWS keeps them.
+                assertEquals("INFO", changed.get("*/*").loggingLevel());
+                assertEquals(999, changed.get("*/*").throttlingBurstLimit());
+                assertEquals(4.5, changed.get("*/*").throttlingRateLimit());
                 assertTrue(changed.get("*/*").dataTraceEnabled());
                 assertTrue(changed.get("~1external/POST").metricsEnabled());
 

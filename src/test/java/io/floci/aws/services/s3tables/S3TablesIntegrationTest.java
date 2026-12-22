@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.S3TablesRequests.s3tables;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -46,8 +47,7 @@ class S3TablesIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String BUCKET_ARN = "arn:aws:s3tables:%s:%s:bucket/%s"
             .formatted(REGION, ACCOUNT_ID, BUCKET_NAME);
-    private static final Pattern UUID_FORM =
-            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Pattern UUID_FORM = Pattern.compile(UUID_PATTERN);
     private static final String ENCODED_BUCKET_ARN = URLEncoder.encode(BUCKET_ARN, StandardCharsets.UTF_8);
 
     private String versionToken;

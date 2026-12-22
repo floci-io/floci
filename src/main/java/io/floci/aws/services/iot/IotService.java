@@ -1293,9 +1293,9 @@ public class IotService {
         handlePublish(topic, eventPayload, true, region, clientId, ruleRunner);
     }
 
-    public void deleteConnection(String clientId, boolean cleanSession) {
+    public void deleteConnection(String clientId, boolean cleanSession, boolean preventWillMessage) {
         validateMqttClientId(clientId);
-        boolean disconnected = mqttBrokerService.disconnectClient(clientId, cleanSession);
+        boolean disconnected = mqttBrokerService.disconnectClient(clientId, cleanSession, preventWillMessage);
         if (!disconnected) {
             throw new AwsException("ResourceNotFoundException", "MQTT client is not connected: " + clientId, 404);
         }
@@ -2116,7 +2116,7 @@ public class IotService {
                     String body = JsonNodes.asBoolean(action.path("useBase64"), false)
                             ? Base64.getEncoder().encodeToString(payload)
                             : new String(payload, StandardCharsets.UTF_8);
-                    sqsService.sendMessage(queueUrl, body, 0, region);
+                    sqsService.sendMessage(queueUrl, body, null, region);
                 }
             }
             case "sns" -> {

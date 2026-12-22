@@ -1,0 +1,48 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/kms/latest/developerguide/services-parameter-store.html",
+    "fetcher": "tools/aws/fetch_ssm_kms_permissions.py",
+    "retrieved": "2026-12-14",
+    "note": "The page's sentences on the AWS KMS permissions a Parameter Store caller needs to encrypt and decrypt a SecureString value, on the parameter a read decrypts with and the AWS KMS operation Parameter Store then calls, and on the encryption context it sends, as they stand, with what each names."
+  },
+  "permissions": [
+    {
+      "use": "encrypt",
+      "tier": "standard",
+      "action": "kms:Encrypt",
+      "sentence": "To encrypt a standard SecureString parameter value, the user needs kms:Encrypt permission."
+    },
+    {
+      "use": "encrypt",
+      "tier": "advanced",
+      "action": "kms:GenerateDataKey",
+      "sentence": "To encrypt an advanced SecureString parameter value, the user needs kms:GenerateDataKey permission."
+    },
+    {
+      "use": "decrypt",
+      "tier": "either",
+      "action": "kms:Decrypt",
+      "sentence": "To decrypt either type of SecureString parameter value, the user needs kms:Decrypt permission."
+    }
+  ],
+  "option": {
+    "member": "WithDecryption",
+    "operation": "GetParameter",
+    "value": "true",
+    "kmsOperation": "Decrypt",
+    "sentences": [
+      "To decrypt the parameter value before returning it, set the WithDecryption parameter of GetParameter to true.",
+      "When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf to decrypt the parameter value."
+    ]
+  },
+  "context": {
+    "named": "encryption context",
+    "key": "PARAMETER_ARN",
+    "arn": "parameter",
+    "sentences": [
+      "Parameter Store uses the following encryption context in its cryptographic operations:",
+      "Key: PARAMETER_ARN",
+      "Value: The Amazon Resource Name (ARN) of the parameter that is being encrypted."
+    ]
+  }
+}

@@ -54,6 +54,7 @@ class EmrPoliciesIntegrationTest {
     void runJobFlowStoresPolicies() {
         Response resp = emr("RunJobFlow",
                 "{\"Name\":\"policies\",\"ReleaseLabel\":\"emr-7.5.0\","
+                        + "\"AutoScalingRole\":\"EMR_AutoScaling_DefaultRole\","
                         + "\"ManagedScalingPolicy\":" + MANAGED_SCALING + ","
                         + "\"AutoTerminationPolicy\":{\"IdleTimeout\":3600},"
                         + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,"
@@ -179,7 +180,8 @@ class EmrPoliciesIntegrationTest {
         emr("PutAutoScalingPolicy", cluster() + ",\"InstanceGroupId\":\"ig-MISSING\","
                 + "\"AutoScalingPolicy\":" + AUTO_SCALING + "}")
                 .then().statusCode(400).body("__type", equalTo("InvalidRequestException"));
-        emr("RunJobFlow", "{\"Name\":\"bad\",\"Instances\":{\"InstanceGroups\":[{\"InstanceRole\":\"MASTER\","
+        emr("RunJobFlow", "{\"Name\":\"bad\",\"AutoScalingRole\":\"EMR_AutoScaling_DefaultRole\","
+                + "\"Instances\":{\"InstanceGroups\":[{\"InstanceRole\":\"MASTER\","
                 + "\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1,\"AutoScalingPolicy\":" + AUTO_SCALING + "}]}}")
                 .then().statusCode(400).body("__type", equalTo("InvalidRequestException"));
     }
@@ -231,6 +233,36 @@ class EmrPoliciesIntegrationTest {
         emr("ListInstanceGroups", cluster() + "}").then().statusCode(200)
                 .body("InstanceGroups.find { it.Id == '" + coreGroupId + "' }.AutoScalingPolicy.Constraints.MaxCapacity",
                         equalTo(4));
+    }
+
+    @Test
+    @Order(9)
+    void aClusterWithoutAnAutoScalingRoleTakesNoPolicy() {
+        String noRole = emr("RunJobFlow", "{\"Name\":\"no-role\","
+                + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":["
+                + "{\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1},"
+                + "{\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":2}]}}")
+                .then().statusCode(200).extract().path("JobFlowId");
+        try {
+            String core = emr("ListInstanceGroups", "{\"ClusterId\":\"" + noRole + "\"}").jsonPath()
+                    .getString("InstanceGroups.find { it.InstanceGroupType == 'CORE' }.Id");
+            emr("PutAutoScalingPolicy", "{\"ClusterId\":\"" + noRole + "\","
+                    + "\"InstanceGroupId\":\"" + core + "\",\"AutoScalingPolicy\":" + AUTO_SCALING + "}")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("Auto Scaling Role should be specified for the cluster"));
+            emr("ListInstanceGroups", "{\"ClusterId\":\"" + noRole + "\"}").then().statusCode(200)
+                    .body("InstanceGroups.find { it.Id == '" + core + "' }.AutoScalingPolicy", nullValue());
+            // Created with a policy, even on its primary group, the role is what is refused first.
+            emr("RunJobFlow", "{\"Name\":\"no-role-primary\",\"Instances\":{\"InstanceGroups\":["
+                    + "{\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1,"
+                    + "\"AutoScalingPolicy\":" + AUTO_SCALING + "}]}}")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("Auto Scaling Role should be specified for the cluster"));
+        } finally {
+            emr("TerminateJobFlows", "{\"JobFlowIds\":[\"" + noRole + "\"]}").then().statusCode(200);
+        }
     }
 
     private static void assertShutDown(String action, String body) {

@@ -1,0 +1,22 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_emr-containers.html",
+      "https://docs.aws.amazon.com/emr-on-eks/latest/APIReference/API_StartJobRun.html"
+    ],
+    "fetcher": "tools/aws/fetch_emr_containers_conditions.py",
+    "retrieved": "2026-12-14",
+    "note": "Each EMR on EKS key whose row of the Service Authorization Reference's table of condition keys gives it as the ARN of a resource present in the request, where the API reference gives the request that resource by its ID: the operation and the parameter the API reference names, with its sentence, and the resource type of the same words with its ARN from the reference's table of resource types, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "emr-containers:JobTemplateArn",
+      "operation": "StartJobRun",
+      "member": "jobTemplateId",
+      "type": "jobTemplate",
+      "arn": "arn:${Partition}:emr-containers:${Region}:${Account}:/jobtemplates/${JobTemplateId}",
+      "row": "Filters access by the job template arn present in the request",
+      "memberSentence": "The job template ID to be used to start the job run."
+    }
+  ]
+}

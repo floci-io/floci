@@ -56,7 +56,7 @@ after a restart too.
 | Area | Operations |
 |---|---|
 | Table buckets | CreateTableBucket, GetTableBucket, ListTableBuckets, DeleteTableBucket |
-| Bucket encryption | GetTableBucketEncryption |
+| Bucket encryption | PutTableBucketEncryption, GetTableBucketEncryption, DeleteTableBucketEncryption |
 | Bucket policy | PutTableBucketPolicy, GetTableBucketPolicy, DeleteTableBucketPolicy |
 | Bucket storage class | GetTableBucketStorageClass |
 | Bucket maintenance | PutTableBucketMaintenanceConfiguration, GetTableBucketMaintenanceConfiguration |
@@ -64,6 +64,7 @@ after a restart too.
 | Namespaces | CreateNamespace, GetNamespace, ListNamespaces, DeleteNamespace |
 | Tables | CreateTable, GetTable, ListTables, DeleteTable, RenameTable |
 | Metadata location | GetTableMetadataLocation, UpdateTableMetadataLocation |
+| Table encryption | GetTableEncryption |
 | Table policy | PutTablePolicy, GetTablePolicy, DeleteTablePolicy |
 | Table maintenance | PutTableMaintenanceConfiguration, GetTableMaintenanceConfiguration |
 | Tags | TagResource, UntagResource, ListTagsForResource |
@@ -83,8 +84,18 @@ token returns `ConflictException`.
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older
 snapshots, report `AES256`. This is configuration readback; Floci does not
-encrypt table data or perform KMS cryptographic operations. Updating or
-deleting a bucket's encryption configuration is not implemented.
+encrypt table data or perform KMS cryptographic operations.
+`PutTableBucketEncryption` replaces the bucket's configuration, and
+`DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
+`PutTableBucketEncryption` accepts `AES256` or `aws:kms`, and `aws:kms` needs a
+`kmsKeyArn`; anything else returns `BadRequestException`.
+Either change applies to tables created afterwards: a table that already exists
+keeps the encryption it was created with.
+
+`GetTableEncryption` returns the encryption configuration supplied to
+`CreateTable`. A table created without one reports its table bucket's
+configuration, as AWS applies the bucket's default encryption to new tables.
+A missing table or namespace returns `NotFoundException`.
 
 `PutTableBucketMetricsConfiguration` enables metrics configuration on a table
 bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID
@@ -110,13 +121,13 @@ spark = (SparkSession.builder
     .getOrCreate())
 ```
 
-The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `LoadNamespaceMetadata`, `DeleteNamespace`, `ListTables`, `CreateTable`, `LoadTable`, `TableExists`, `UpdateTable` and `DeleteTable`, and `GetConfig` lists their routes in `endpoints`. They act on the bucket's own namespaces and tables, in the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN: a table created here is an S3 Tables table at its warehouse location, and each commit writes the next metadata file there and moves the table's metadata location with its version token, a stale token answering `CommitFailedException` (409). The commit path is the one AWS Glue's endpoint uses for a federated table bucket. A bucket the caller does not hold there, one whose ARN names another Region or account included, answers `NoSuchWarehouseException` (404), and a table that does not exist answers `no_such_table` (404), the error type S3 Tables uses where AWS Glue's endpoint answers `NoSuchTableException`. A table with no metadata location yet, as a `CreateTable` without a schema leaves it, is listed, and loading it answers `invalid_metadata_location` (400), as on AWS.
+The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `LoadNamespaceMetadata`, `NamespaceExists`, `DeleteNamespace`, `ListTables`, `CreateTable`, `LoadTable`, `TableExists`, `UpdateTable`, `DeleteTable` and `RenameTable`, and `GetConfig` lists their routes in `endpoints`. They act on the bucket's own namespaces and tables, in the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN: a table created here is an S3 Tables table at its warehouse location, and each commit writes the next metadata file there and moves the table's metadata location with its version token, a stale token answering `CommitFailedException` (409). The commit path is the one AWS Glue's endpoint uses for a federated table bucket. A bucket the caller does not hold there, one whose ARN names another Region or account included, answers `NoSuchWarehouseException` (404), and a table that does not exist answers `no_such_table` (404), the error type S3 Tables uses where AWS Glue's endpoint answers `NoSuchTableException`. A table with no metadata location yet, as a `CreateTable` without a schema leaves it, is listed, and loading it answers `invalid_metadata_location` (400), as on AWS. `RenameTable` moves the table its `source` names to its `destination`, in the same namespace or another of the bucket's, as S3 Tables' `RenameTable` does, keeping its warehouse and metadata location. A `source` that does not exist answers `no_such_table` (404), a `destination` namespace that does not exist `NoSuchNamespaceException` (404), and a `destination` table that exists `AlreadyExistsException` (409).
 
 `CreateTable` requires `stage-create`, as S3 Tables does: a request without it answers `required_field_is_null` (400). Floci refuses with `BadRequestException` (400) what an S3 Tables table cannot be: a namespace of more than one level, a namespace property other than the `owner` Spark adds to every `CREATE NAMESPACE` (which is let go), a create that names a location, a staged create (`stage-create`), a commit that would create a table S3 Tables does not hold (`assert-create`, the second half of a staged create), a commit that moves a table out of its warehouse, and a `DeleteTable` without `purgeRequested=true`, since dropping a table deletes its warehouse, data and all, as S3 Tables' `DeleteTable` does.
 
-Under IAM enforcement, each route is checked as the first S3 Tables action the S3 User Guide lists for its operation, on the table bucket its `{prefix}` (or `GetConfig`'s `warehouse`) names, or on the table its path names, and each of its requests needs the actions the guide lists after it too: `LoadTable` also needs `s3tables:GetTableData`, and `CreateTable` and `UpdateTable` `s3tables:PutTableData`, `CreateTable`'s on the table it creates. The `s3tables:namespace` and `s3tables:tableName` condition keys take the namespace and the table from the path, never from a query parameter the caller adds. A request IAM refuses keeps the AWS JSON error, `AccessDeniedException` (403), where AWS answers in the Iceberg REST error model.
+Under IAM enforcement, each route is checked as the first S3 Tables action the S3 User Guide lists for its operation, on the table bucket its `{prefix}` (or `GetConfig`'s `warehouse`) names, or on the table its path names (for `RenameTable`, its body's `source`), and each of its requests needs the actions the guide lists after it too: `LoadTable` also needs `s3tables:GetTableData`, and `CreateTable` and `UpdateTable` `s3tables:PutTableData`, `CreateTable`'s on the table it creates. The `s3tables:namespace` and `s3tables:tableName` condition keys take the namespace and the table from the path (for `RenameTable`, from its body's `source`), never from a query parameter the caller adds. A request IAM refuses returns HTTP 403 in the Iceberg REST error model. Floci uses the type `AccessDeniedException` and omits the AWS-specific error header. AWS uses the type `forbidden` and sends an `x-amzn-ErrorType` header with an `IrcForbiddenResponse` value.
 
-Not yet: `RenameTable` (`POST /v1/{prefix}/tables/rename`) and `UpdateNamespaceProperties` are not served, nor are other accounts' table buckets.
+Not yet: other accounts' table buckets are not served.
 
 ## Example
 

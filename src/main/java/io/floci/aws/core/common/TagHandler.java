@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.databind.JsonNode;
+
 import java.util.List;
 import java.util.Map;
 
@@ -74,6 +76,14 @@ public interface TagHandler {
      */
     default boolean strictTagValidation() {
         return false;
+    }
+
+    /**
+     * Checks a {@code TagResource} body as sent, before it is parsed into tags, for a service that refuses a
+     * malformed body in words the parsed tags no longer carry (a number given as a tag value, a null value).
+     * Throws the service's own error; does nothing by default.
+     */
+    default void checkTagRequest(String arn, JsonNode request) {
     }
 
     /** AWS error code used when strict tag payload validation fails. */

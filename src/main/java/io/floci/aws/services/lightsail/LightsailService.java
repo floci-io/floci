@@ -1,5 +1,6 @@
 package io.floci.aws.services.lightsail;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
@@ -282,7 +283,7 @@ public class LightsailService implements ResourceProvider {
     public ObjectNode allocateStaticIp(String region, String name) {
         requireName(name, "staticIpName");
         ensureNotExists(region, RESOURCE_STATIC_IP, name);
-        ObjectNode ip = baseResource(region, region + "a", RESOURCE_STATIC_IP, name);
+        ObjectNode ip = baseResource(region, AvailabilityZones.first(region), RESOURCE_STATIC_IP, name);
         ip.put("ipAddress", publicIpFor(name));
         ip.put("isAttached", false);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, name), ip);
@@ -621,7 +622,7 @@ public class LightsailService implements ResourceProvider {
         operation.put("resourceName", resourceName);
         operation.put("resourceType", resourceType);
         operation.put("createdAt", EpochSeconds.fromInstant(now));
-        operation.set("location", location(region, region + "a"));
+        operation.set("location", location(region, AvailabilityZones.first(region)));
         operation.put("isTerminal", true);
         operation.put("operationDetails", operationType + " completed locally");
         operation.put("operationType", operationType);
@@ -715,7 +716,7 @@ public class LightsailService implements ResourceProvider {
     }
 
     private ObjectNode keyPair(String region, String name, String publicKeyBase64, ArrayNode tags) {
-        ObjectNode keyPair = baseResource(region, region + "a", RESOURCE_KEY_PAIR, name);
+        ObjectNode keyPair = baseResource(region, AvailabilityZones.first(region), RESOURCE_KEY_PAIR, name);
         keyPair.set("tags", tags);
         keyPair.put("fingerprint", Base64.getEncoder().encodeToString(("fingerprint:" + name).getBytes(StandardCharsets.UTF_8)));
         keyPair.put("publicKeyBase64", publicKeyBase64 == null ? publicKeyBase64(name) : publicKeyBase64);

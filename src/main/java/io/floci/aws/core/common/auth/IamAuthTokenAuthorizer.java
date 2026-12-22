@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +12,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,18 +28,17 @@ import java.util.Optional;
  * IamAuthorizedActions#authTokenAction(String, String)}), and the caller is the credential that signed the token,
  * checked on each resource as {@link IamEnforcementFilter#authorizeSignedCaller} checks a signed request, with the
  * resource's tags as condition keys and its own policy deciding beside the caller's where its service holds one. The
- * connection's address is {@code aws:SourceIp} where the guide lists that key for one of the resources' types ({@link
- * IamAuthorizedActions#authTokenContextKeys}): "When using IAM authentication with replication groups, aws:SourceIp and
- * aws:ResourceTag/%s (from associated replication groups and users) are supported". Nothing is checked with IAM
- * enforcement off.
+ * connection's address goes under each key the generated global condition keys table says takes the requester's IP
+ * address ({@link IamGlobalConditionKeys#requesterAddressKeys}) where the guide lists that key for one of the
+ * resources' types ({@link IamAuthorizedActions#authTokenContextKeys}): "When using IAM authentication with
+ * replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are
+ * supported". Nothing is checked with IAM enforcement off.
  */
 @ApplicationScoped
 public class IamAuthTokenAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(IamAuthTokenAuthorizer.class);
     private static final String CREDENTIAL = "X-Amz-Credential";
-    // The IAM User Guide's global condition key for "the requester's IP address".
-    private static final String SOURCE_IP = "aws:SourceIp";
 
     private final IamEnforcementFilter iamEnforcement;
 
@@ -94,8 +95,14 @@ public class IamAuthTokenAuthorizer {
         }
         String authorization = IamEnforcementFilter.requestAuthorization(null,
                 new MultivaluedHashMap<>(Map.of(CREDENTIAL, credential)));
-        Map<String, List<String>> context = sourceIp != null && carries(target.service(), resources, SOURCE_IP)
-                ? Map.of(SOURCE_IP, List.of(sourceIp)) : Map.of();
+        Map<String, List<String>> context = new HashMap<>();
+        if (sourceIp != null) {
+            for (String key : IamGlobalConditionKeys.requesterAddressKeys()) {
+                if (carries(target.service(), resources, key)) {
+                    context.put(key, List.of(sourceIp));
+                }
+            }
+        }
         return RequestScopes.callAs(target.accountId(), target.region(), () -> {
             for (String resource : resources) {
                 try {

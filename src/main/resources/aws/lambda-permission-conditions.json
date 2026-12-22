@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/lambda-permission-outputs.json",
+    "pages": [
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-alb.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-apigateway.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-iot.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/with-sns-example.html"
+    ],
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "generator": "tools/aws/regen_lambda_permission_conditions.py",
+    "note": "The condition each member of AddPermission's input becomes in the statement Lambda adds, as the AWS Lambda developer guide's add-permission examples print it: `operator` is the operator it sits under and `key` the key, spelled as Lambda spells it, the member named as the key is after its prefix."
+  },
+  "conditions": {
+    "SourceAccount": {
+      "operator": "StringEquals",
+      "key": "AWS:SourceAccount"
+    },
+    "SourceArn": {
+      "operator": "ArnLike",
+      "key": "AWS:SourceArn"
+    }
+  }
+}

@@ -71,6 +71,26 @@ class IotMqttTopicAuthorizationIntegrationTest {
     }
 
     @Test
+    void mqtt3DeviceCanSetAWillOnItsOwnThingTopicButNotOnAnotherThingsTopic() throws Exception {
+        String thing = "a" + System.nanoTime();
+        IotDeviceIdentity device = thingDevice(thing);
+        byte[] payload = "offline".getBytes(StandardCharsets.UTF_8);
+        MqttConnectOptions options = mqtt3Options(device.sslContext(TLS_DIR).getSocketFactory(), true);
+        MqttClient client = new MqttClient("ssl://127.0.0.1:" + IotMqttTlsProfile.TLS_PORT, thing, null);
+        try {
+            options.setWill("things/b" + thing + "/status", payload, 0, false);
+            MqttException refused = assertThrows(MqttException.class, () -> client.connect(options));
+            assertEquals(MqttException.REASON_CODE_CONNECTION_LOST, refused.getReasonCode());
+
+            options.setWill("things/" + thing + "/status", payload, 0, false);
+            client.connect(options);
+            assertTrue(client.isConnected());
+        } finally {
+            closeV3(client);
+        }
+    }
+
+    @Test
     void mqtt3SubscribeToAnotherThingsTopicClosesTheConnection() throws Exception {
         String thing = "a" + System.nanoTime();
         MqttClient client = connectTls(thingDevice(thing), thing);

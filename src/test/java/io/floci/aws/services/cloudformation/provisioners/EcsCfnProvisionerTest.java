@@ -172,7 +172,8 @@ class EcsCfnProvisionerTest {
 
         StackResource updated = resource("AWS::ECS::Cluster", "Cluster");
         updated.setPhysicalId(generated);
-        provisioner.provision(updated, mapper.createObjectNode(), ctx(generated, mapper.createObjectNode()));
+        updated = ProvisionContexts.provisionUpdate(provisioner, updated, mapper.createObjectNode(),
+                ctx(generated, mapper.createObjectNode()));
 
         // createCluster is idempotent, so the update re-issues it under the same name instead of
         // minting a second cluster.
@@ -760,9 +761,10 @@ class EcsCfnProvisionerTest {
         moved.setServiceArn("arn:aws:ecs:us-east-1:000000000000:service/batch/front");
         when(ecs.createService(creating("batch", "front"), eq(REGION))).thenReturn(moved);
         StackResource r = resource("AWS::ECS::Service", "Service");
+        r.setPhysicalId(SERVICE_ARN);
         r.getAttributes().put("Name", "front");
 
-        provisioner.provision(r, mapper.createObjectNode()
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode()
                 .put("Cluster", "batch").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN), ctx(SERVICE_ARN));
 
         // Cluster is create-only: same name, other cluster is a replacement, never an in-place update
@@ -787,9 +789,10 @@ class EcsCfnProvisionerTest {
         when(ecs.updateService(updating(CLUSTER_ARN, "front", TASK_DEF_ARN, null), eq(REGION)))
                 .thenReturn(service("front"));
         StackResource r = resource("AWS::ECS::Service", "Service");
+        r.setPhysicalId(SERVICE_ARN);
         r.getAttributes().put("Name", "front");
 
-        provisioner.provision(r, mapper.createObjectNode()
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode()
                 .put("Cluster", CLUSTER_ARN).put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN), ctx(SERVICE_ARN));
 
         verify(ecs).updateService(updating(CLUSTER_ARN, "front", TASK_DEF_ARN, null), eq(REGION));
@@ -972,7 +975,9 @@ class EcsCfnProvisionerTest {
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
         StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
 
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        r.setPhysicalId(TASK_DEF_ARN);
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
 
         assertEquals(next.getTaskDefinitionArn(), r.getPhysicalId());
         assertEquals(TASK_DEF_ARN, provisioner.updateCleanupPhysicalId(r));
@@ -987,14 +992,18 @@ class EcsCfnProvisionerTest {
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
 
         StackResource retained = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        retained.setPhysicalId(TASK_DEF_ARN);
+        retained = ProvisionContexts.provisionUpdate(provisioner, retained,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         retained.setUpdateReplacePolicy("Retain");
-        provisioner.provision(retained, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         assertNull(provisioner.updateCleanupPhysicalId(retained));
         assertEquals(new UpdateCleanupResult(true, true, TASK_DEF_ARN, 0, null), provisioner.completeUpdate(retained));
         verify(ecs, never()).deregisterTaskDefinition(anyString(), anyString());
 
         StackResource failing = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        provisioner.provision(failing, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        failing.setPhysicalId(TASK_DEF_ARN);
+        failing = ProvisionContexts.provisionUpdate(provisioner, failing,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(TASK_DEF_ARN, REGION);
         UpdateCleanupResult first = provisioner.completeUpdate(failing);
         assertFalse(first.complete());
@@ -1014,9 +1023,10 @@ class EcsCfnProvisionerTest {
         moved.setServiceArn("arn:aws:ecs:us-east-1:000000000000:service/batch/front");
         when(ecs.createService(creating("batch", "front"), eq(REGION))).thenReturn(moved);
         StackResource r = resource("AWS::ECS::Service", "Service");
+        r.setPhysicalId(SERVICE_ARN);
         r.getAttributes().put("Name", "front");
         r.getAttributes().put("ServiceArn", SERVICE_ARN);
-        provisioner.provision(r, mapper.createObjectNode()
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode()
                 .put("Cluster", "batch").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN), ctx(SERVICE_ARN));
         assertEquals(moved.getServiceArn(), r.getAttributes().get("ServiceArn"));
 
@@ -1037,7 +1047,9 @@ class EcsCfnProvisionerTest {
     void anUnchangedClusterHasNothingToRollBack() {
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
-        provisioner.provision(r, mapper.createObjectNode().put("ClusterName", "web"), ctx("web"));
+        r.setPhysicalId("web");
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("ClusterName", "web"), ctx("web"));
 
         // The idempotent create changed nothing, so the rollback is complete with nothing to do.
         assertTrue(provisioner.rollbackUpdate(r));
@@ -1067,7 +1079,7 @@ class EcsCfnProvisionerTest {
         r.setPhysicalId("old");
         ObjectNode previous = clusterWithInsights("disabled").put("ClusterName", "old");
 
-        provisioner.provision(r, clusterWithInsights("enabled"), ctx("old", previous));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("old", previous));
 
         assertEquals("web", r.getPhysicalId());
         verify(ecs).createCluster("web", null, enabled, REGION);
@@ -1091,7 +1103,7 @@ class EcsCfnProvisionerTest {
         r.getAttributes().put("Arn", CLUSTER_ARN);
         ObjectNode previous = mapper.createObjectNode().put("ClusterName", "web");
 
-        provisioner.provision(r, mapper.createObjectNode(), ctx("web", previous));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode(), ctx("web", previous));
 
         String generated = r.getPhysicalId();
         assertNotEquals("web", generated, "removing ClusterName replaces the cluster");
@@ -1154,7 +1166,7 @@ class EcsCfnProvisionerTest {
         ObjectNode previous = priorValue == null ? mapper.createObjectNode().put("ClusterName", "web")
                 : clusterWithInsights(priorValue);
 
-        provisioner.provision(r, clusterWithInsights("enhanced"), ctx("web", previous));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enhanced"), ctx("web", previous));
 
         assertEquals("web", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -1262,7 +1274,8 @@ class EcsCfnProvisionerTest {
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
-        provisioner.provision(r, clusterWithInsights("enabled"), ctx("web"));
+        r.setPhysicalId("web");
+        r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("web"));
 
         assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(r));
 
@@ -1335,8 +1348,9 @@ class EcsCfnProvisionerTest {
         when(ecs.updateService(updating("web", "front", TASK_DEF_ARN, 3), eq(REGION)))
                 .thenReturn(service("front"));
         StackResource r = resource("AWS::ECS::Service", "Service");
+        r.setPhysicalId(SERVICE_ARN);
         r.getAttributes().put("Name", "front");
-        provisioner.provision(r, mapper.createObjectNode()
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode()
                 .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN)
                 .put("DesiredCount", "3"), ctx(SERVICE_ARN));
 
@@ -1351,9 +1365,11 @@ class EcsCfnProvisionerTest {
         next.setTaskDefinitionArn(TASK_DEF_ARN.replace(":3", ":4"));
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(next.getTaskDefinitionArn(), REGION);
-        StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        r.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        previous.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
         assertEquals("busy", e.getMessage());
@@ -1377,22 +1393,25 @@ class EcsCfnProvisionerTest {
         next.setTaskDefinitionArn(orphan);
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(orphan, REGION);
-        StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        r.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
-        assertEquals(TASK_DEF_ARN, r.getPhysicalId());
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        previous.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
+        StackResource restored = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(restored));
+        assertEquals(TASK_DEF_ARN, restored.getPhysicalId());
 
         // A retried rollback (ContinueUpdateRollback) re-attempts the failed delete; failing again, the orphan stays owed.
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
-        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(restored));
+        assertTrue(provisioner.hasReplacementUpdate(restored));
 
         // The next update registers revision 5: revision 3 (the prior) joins the orphan on the list
         // and the committed cleanup deletes both, never the live revision.
         TaskDefinition fifth = new TaskDefinition();
         fifth.setTaskDefinitionArn(TASK_DEF_ARN.replace(":3", ":5"));
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(fifth);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, restored,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         Mockito.reset(ecs);
         UpdateCleanupResult cleanup = provisioner.completeUpdate(r);
         assertTrue(cleanup.complete(), cleanup.toString());
@@ -1409,21 +1428,24 @@ class EcsCfnProvisionerTest {
         next.setTaskDefinitionArn(orphan);
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(orphan, REGION);
-        StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        r.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        previous.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
+        StackResource restored = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(restored));
         // The orphan uses up its three attempts in a cleanup where it is the only entry.
         for (int i = 0; i < 3; i++) {
-            provisioner.completeUpdate(r);
+            provisioner.completeUpdate(restored);
         }
-        assertEquals(3, provisioner.completeUpdate(r).attempts());
+        assertEquals(3, provisioner.completeUpdate(restored).attempts());
 
         // A later replacement adds revision 3 to the list; its delete also fails at first.
         TaskDefinition fifth = new TaskDefinition();
         fifth.setTaskDefinitionArn(TASK_DEF_ARN.replace(":3", ":5"));
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(fifth);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, restored,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(TASK_DEF_ARN, REGION);
 
         // The result reports the entry with attempts left, so the engine keeps retrying it rather
@@ -1453,9 +1475,11 @@ class EcsCfnProvisionerTest {
         next.setTaskDefinitionArn(orphan);
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(next);
         doThrow(new AwsException("ServerException", "busy", 500)).when(ecs).deregisterTaskDefinition(orphan, REGION);
-        StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        r.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
-        provisioner.provision(r, mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        previous.getAttributes().put("TaskDefinitionArn", TASK_DEF_ARN);
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("Family", "web"), ctx(TASK_DEF_ARN));
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
         provisioner.completeUpdate(r);
 

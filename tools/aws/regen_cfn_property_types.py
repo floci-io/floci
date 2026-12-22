@@ -59,9 +59,10 @@ RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTe
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
                   "AWS::EMR::StudioSessionMapping",
                   "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
-                  "AWS::Events::Connection", "AWS::Events::Rule",
-                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion",
-                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination"]
+                  "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
+                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
+                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
+                  "AWS::SQS::QueuePolicy"]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}

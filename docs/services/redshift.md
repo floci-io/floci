@@ -727,9 +727,10 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
   policies are the IAM filter's to check when IAM enforcement is on. A snapshot carrying a `KmsKeyId`, which in
   Floci is a copy made into another Region under a snapshot copy grant, also needs `kms:Decrypt` on that key under
   IAM enforcement, from the key policy and the caller's own policies, with `kms:ViaService` as
-  `redshift.<region>.amazonaws.com`, unless the grant was made without a key, whose copies use the AWS managed
-  `alias/aws/redshift` and need nothing from KMS. KMS grants are not evaluated, and a snapshot copied to another
-  Region is shared only through the Region it was taken in.
+  `redshift.<region>.amazonaws.com`. A grant made without a key copies under the AWS managed `alias/aws/redshift`,
+  whose key policy lets every principal of the account use it through Redshift, so the caller needs no
+  `kms:Decrypt` of its own unless its policies explicitly deny it. KMS grants are not evaluated, and a snapshot
+  copied to another Region is shared only through the Region it was taken in.
 - `AWS::Redshift::ClusterSecurityGroup` is accepted as metadata: Floci does not emulate the legacy EC2-Classic security group model.
 
 ## Configuration
@@ -978,7 +979,12 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation.
+normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
+listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
+transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
+permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
+matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
@@ -1124,8 +1130,6 @@ SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-AbCdEf';
 5432 on PostgreSQL or 3306 on MySQL. `DROP SCHEMA [IF EXISTS] apg [CASCADE | RESTRICT]` removes the local schema,
 its metadata row and its registration.
 
-- Federated schemas are catalog only for now: a query that reads a table of the schema is refused with SQLSTATE
-  `0A000`.
 - The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
   `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
   `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
@@ -1141,6 +1145,71 @@ its metadata row and its registration.
 - The role, the secret and the endpoint are not checked when the schema is created.
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
   `25001`, because the schema registration is not part of the PostgreSQL transaction.
+
+#### Reading a federated schema
+
+A query that reads a table of a federated schema, such as `SELECT * FROM apg.orders o JOIN local_customers c
+ON ...`, runs against the RDS instance or Aurora cluster whose endpoint matches `URI` and `PORT`. The source
+engine must match the schema: `postgres` or `aurora-postgresql` for `FROM POSTGRES`, `mysql` or
+`aurora-mysql` for `FROM MYSQL`; any other engine fails with SQLSTATE `0A000`.
+
+1. The `IAM_ROLE` must be one of the cluster's associated roles, or the query fails with SQLSTATE `42501`. This
+   is checked before the secret is read; the role must then allow `secretsmanager:GetSecretValue` on
+   `SECRET_ARN`, whose `username` and `password` are the credentials used to connect.
+2. Floci opens a connection to the source database, starts a read-only transaction, and copies every table of
+   the schema that the statement reads into the cluster. On PostgreSQL the transaction is `REPEATABLE READ`:
+   all tables are copied from one snapshot and swapped in together, so a join of two federated tables sees
+   one source snapshot. On MySQL it is `READ COMMITTED`, the level Redshift uses there, so each table is read
+   from the data committed when its read starts; the copies are still swapped in together.
+3. The statement then runs on the cluster against the copies, and `svv_external_tables` and
+   `svv_external_columns` list the tables and columns of the source schema (on MySQL, the source database).
+
+MySQL columns are mapped as the Redshift federated data type table lists them:
+
+| MySQL | Redshift |
+|---|---|
+| `TINYINT(1)` | `BOOLEAN` (a nonzero value is true) |
+| `TINYINT`, `TINYINT UNSIGNED`, `SMALLINT` | `SMALLINT` |
+| `SMALLINT UNSIGNED`, `MEDIUMINT`, `MEDIUMINT UNSIGNED`, `INT` | `INTEGER` |
+| `INT UNSIGNED`, `BIGINT` | `BIGINT` |
+| `BIGINT UNSIGNED` | `DECIMAL(20,0)` |
+| `DECIMAL(M,D)` | `DECIMAL(M,D)`, or `VARCHAR(65535)` when `M` is above 38 |
+| `FLOAT`, `DOUBLE` | `REAL`, `DOUBLE PRECISION` |
+| `CHAR(n)`, `VARCHAR(n)` | `CHAR(b)`, `VARCHAR(b)`, where `b` is the column's length in bytes |
+| `DATE` | `DATE` |
+| `DATETIME`, `TIMESTAMP` | `TIMESTAMP` |
+| `TIME` | `TIME` |
+| `YEAR` | `VARCHAR(4)` |
+| `BIT`, `BINARY`, `VARBINARY`, `BLOB` types, `TEXT` types, `ENUM`, `SET`, spatial types, `JSON` | `VARCHAR(65535)` |
+
+- MySQL counts a `CHAR` or `VARCHAR` length in characters and Redshift in bytes, so the width is the byte
+  length MySQL reports for the column's character set: a utf8mb4 `VARCHAR(40)` becomes `VARCHAR(160)`. A
+  width above 65535 bytes becomes `VARCHAR(65535)`, and a longer value fails with SQLSTATE `22001`.
+- A zero `DATE`, `DATETIME` or `TIMESTAMP` value (`0000-00-00`) is read as NULL.
+- A `TIME` value outside `00:00:00` to `24:00:00` fails the query with SQLSTATE `22008`.
+- Floci picks the text form of the types read as `VARCHAR(65535)`, which the AWS documentation does not
+  specify: binary and `BLOB` values as uppercase hexadecimal, a `BIT(n)` value as `n` binary digits with its
+  leading zeros, and spatial values as WKT. A `TIMESTAMP` is read in the source session's time zone.
+- Floci connects to MySQL with TLS required and without public key retrieval. The server's certificate is the
+  one the MySQL image generates for itself, so the connection is encrypted but the server is not verified.
+
+- A table that holds more rows than `floci.services.redshift.spectrum-max-rows` (default 1000000) fails the
+  query with SQLSTATE `58030`.
+- Loading the tables one statement reads may take at most 5 minutes; past that the query fails with SQLSTATE
+  `57014`. A MySQL read that fails part way drops its source connection rather than reading the rest of the
+  table.
+- A source table or column name longer than 63 bytes fails with SQLSTATE `42622`: the cluster would truncate
+  it, and two names that differ only past that point would collide.
+- `TABLE apg.orders`, the shorthand for `SELECT * FROM apg.orders`, reads the source the same way, alone, in a
+  subquery or after `UNION`.
+- A table that does not exist in the source schema fails with `42P01`. A source that cannot be resolved to a
+  running RDS instance or Aurora cluster, or cannot be reached, fails with `08001`.
+- Each statement opens its own source transaction. AWS keeps the remote PostgreSQL `READ ONLY REPEATABLE READ`
+  transaction for the duration of the Amazon Redshift transaction; here, inside an explicit transaction, a
+  table already read keeps its copy until the transaction ends, but a table first read by a later statement
+  comes from a newer snapshot of the source.
+- Still refused with SQLSTATE `0A000`: a federated table reached through the `search_path` by an unqualified
+  name rather than as `apg.table`, and a view or a streaming materialized view that reads a federated table.
 
 ### Streaming materialized views
 

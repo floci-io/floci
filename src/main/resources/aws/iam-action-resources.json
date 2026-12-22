@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_action_resources.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json",
-    "retrieved": "2026-12-10",
+    "retrieved": "2026-12-20",
     "note": "make iam-action-resources-verify checks every entry against AWS."
   },
   "actionResources": {
@@ -498,6 +498,7 @@
     "TagWorkloadIdentityTemplate": [
       "workload-identity-template"
     ],
+    "TestRequestAuthorizationPolicies": [],
     "UntagInstanceProfile": [
       "instance-profile"
     ],
@@ -733,6 +734,7 @@
     "ListWorkloadIdentityTemplateTags",
     "ListWorkloadIdentityTemplates",
     "SimulateCustomPolicy",
-    "SimulatePrincipalPolicy"
+    "SimulatePrincipalPolicy",
+    "TestRequestAuthorizationPolicies"
   ]
 }

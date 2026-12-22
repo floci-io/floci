@@ -3,6 +3,7 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
@@ -232,6 +233,120 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void aKeyPolicyAllowingNeitherTheCallerNorItsAccountLeavesItsIdentityPoliciesNoEffect() {
+        // KMS developer guide, "Key policies in AWS KMS": "Without permission from the key policy, IAM policies that
+        // allow permissions have no effect".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String delegatingOther = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::123456789012:root\"},\"Action\":\"kms:DescribeKey\","
+                + "\"Resource\":\"*\"}]}";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        ResourcePolicyDecision encrypt = IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                List.of(delegatingOther), alice, "kms:Encrypt", key, null), true, key);
+
+        assertEquals(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, encrypt);
+        DecisionRecord refused = evaluator.explain(CallerContext.of(List.of(ALLOW_ALL)), encrypt,
+                ResourceAccountRelationship.SAME_ACCOUNT, "kms:Encrypt", key, null);
+        assertEquals(Decision.DENY, refused.decision());
+        assertEquals(IamPolicyEvaluator.PolicyLayer.RESOURCE, refused.refusal().layer());
+        // The action the key policy does delegate is the identity policies' to decide.
+        assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
+                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(List.of(delegatingOther),
+                        alice, "kms:DescribeKey", key, null), true, key),
+                ResourceAccountRelationship.SAME_ACCOUNT, "kms:DescribeKey", key, null));
+    }
+
+    /**
+     * A key policy is evaluated without the keys read for identity policies alone: the KMS developer guide gives
+     * {@code kms:ResourceAliases} "IAM policies only", so a key policy's deny on it has nothing to match, while one on
+     * {@code kms:KeySpec}, which key policies read, refuses; an identity policy reads both.
+     */
+    @Test
+    void aKeyPolicyIsEvaluatedWithoutTheKeysIdentityPoliciesAloneRead() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        Map<String, List<String>> ctx = Map.of("kms:ResourceAliases", List.of("alias/finance-key"),
+                "kms:KeySpec", List.of("SYMMETRIC_DEFAULT"));
+        String byAlias = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"kms:DescribeKey\",\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":"
+                + "{\"kms:ResourceAliases\":\"alias/finance-key\"}}}]}";
+        String bySpec = byAlias.replace("ForAnyValue:StringEquals", "StringEquals")
+                .replace("\"kms:ResourceAliases\":\"alias/finance-key\"", "\"kms:KeySpec\":\"SYMMETRIC_DEFAULT\"");
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                evaluator.evaluateResourcePolicyFor(List.of(byAlias), alice, "kms:DescribeKey", key, ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                evaluator.evaluateResourcePolicyFor(List.of(bySpec), alice, "kms:DescribeKey", key, ctx));
+        String identityByAlias = byAlias.replace(",\"Principal\":\"*\"", "");
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL, identityByAlias)), null,
+                "kms:DescribeKey", key, ctx));
+    }
+
+    /**
+     * A key policy is evaluated without the key's stored tags: the KMS developer guide gives
+     * {@code aws:ResourceTag/tag-key} "IAM policy only", so a key policy's deny on a tag has nothing to match, while an
+     * identity policy's does. Only a KMS key's tags are dropped: a bucket policy still reads its resource's tags, and
+     * so does a policy evaluated on a KMS alias, a type the table gives no tags.
+     */
+    @Test
+    void aKeyPolicyIsEvaluatedWithoutTheKeysTags() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        Map<String, List<String>> ctx = Map.of("aws:ResourceTag/Team", List.of("finance"));
+        String byTag = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"finance\"}}}]}";
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                evaluator.evaluateResourcePolicyFor(List.of(byTag), alice, "kms:DescribeKey", key, ctx));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                byTag.replace(",\"Principal\":\"*\"", ""))), null, "kms:DescribeKey", key, ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, evaluator.evaluateResourcePolicyFor(List.of(byTag), alice,
+                "s3:GetObject", "arn:aws:s3:::finance-bucket/report.csv", ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, evaluator.evaluateResourcePolicyFor(List.of(byTag), alice,
+                "kms:DescribeKey", "arn:aws:kms:us-east-1:123456789012:alias/finance-key", ctx));
+    }
+
+    @Test
+    void onlyAResourceWhosePolicyMustAllowAndHasOneIsRefusedForWantOfIt() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        // A key that does not exist has no policy, and its service answers for it.
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, false, key));
+        // An alias has no policy of its own, and a bucket's policy is one of either family's to allow.
+        assertEquals(ResourcePolicyDecision.NEUTRAL, IamPolicyEvaluator.withRequirement(
+                ResourcePolicyDecision.NEUTRAL, true, "arn:aws:kms:us-east-1:123456789012:alias/app"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, true, "arn:aws:s3:::b/k"));
+        for (ResourcePolicyDecision decided : List.of(ResourcePolicyDecision.ALLOW,
+                ResourcePolicyDecision.ALLOW_DIRECT, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourcePolicyDecision.EXPLICIT_DENY)) {
+            assertEquals(decided, IamPolicyEvaluator.withRequirement(decided, true, key));
+        }
+        // A caller its identity policies do not allow is refused for that first, as without the requirement.
+        assertEquals(IamPolicyEvaluator.PolicyLayer.IDENTITY, evaluator.explain(CallerContext.of(List.of()),
+                ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, ResourceAccountRelationship.SAME_ACCOUNT,
+                "kms:Encrypt", key, null).refusal().layer());
+    }
+
+    @Test
+    void aKmsGrantAllowsTheRequestWithoutTheCallersPoliciesAcrossAccountsTooButNotPastAnExplicitDeny() {
+        // KMS developer guide: users and roles in another account "cannot use the KMS key until you attach IAM policies
+        // that delegate those permissions, or use grants to manage access to the KMS key", and "a caller can be denied
+        // access by an explicit DENY statement [...] in the key policy, IAM policy, or grant".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        for (ResourceAccountRelationship relationship : ResourceAccountRelationship.values()) {
+            assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of()),
+                    ResourcePolicyDecision.GRANT, relationship, "kms:Encrypt", key, null), relationship.name());
+        }
+        String denyEncrypt = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Action\":\"kms:Encrypt\",\"Resource\":\"*\"}]}";
+        assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(
+                CallerContext.of(List.of(ALLOW_ALL, denyEncrypt)), ResourcePolicyDecision.GRANT,
+                ResourceAccountRelationship.CROSS_ACCOUNT, "kms:Encrypt", key, null));
+    }
+
+    @Test
     void aGrantToTheCallersAccountIsTheOwnersHalfOfACrossAccountGrant() {
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
                 ResourcePolicyDecision.ALLOW_ACCOUNT, ResourceAccountRelationship.CROSS_ACCOUNT,
@@ -290,7 +405,7 @@ class IamPolicyEvaluatorTest {
 
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(
                 caller,
-                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+                ResourcePolicyDecision.ALLOW_DIRECT,
                 ResourceAccountRelationship.SAME_ACCOUNT,
                 "s3:GetObject",
                 "arn:aws:s3:::bucket/key",
@@ -325,11 +440,29 @@ class IamPolicyEvaluatorTest {
 
         assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(
                 caller,
-                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+                ResourcePolicyDecision.ALLOW_DIRECT,
                 ResourceAccountRelationship.SAME_ACCOUNT,
                 "s3:GetObject",
                 "arn:aws:s3:::bucket/key",
                 null));
+    }
+
+    @Test
+    void aSameAccountDirectGrantPassesTheSessionPolicysImplicitDenyButNotItsExplicitOne() {
+        // The IAM User Guide: permissions granted directly to a session "are not limited by an implicit deny in an
+        // identity-based policy, a permissions boundary, or session policy". A grant to the role stays limited.
+        CallerContext session = new CallerContext(List.of(), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"}]}""",
+                null);
+
+        assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(session,
+                ResourcePolicyDecision.ALLOW_DIRECT, ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject",
+                "arn:aws:s3:::bucket/key", null));
+        assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(session, ResourcePolicyDecision.ALLOW,
+                ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject", "arn:aws:s3:::bucket/key", null));
+        assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(
+                new CallerContext(List.of(), DENY_S3, null), ResourcePolicyDecision.ALLOW_DIRECT,
+                ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject", "arn:aws:s3:::bucket/key", null));
     }
 
     @Test
@@ -786,13 +919,14 @@ class IamPolicyEvaluatorTest {
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"s3:*","Resource":"*"}]}""";
         assertEquals(ResourcePolicyDecision.ALLOW, evaluator.evaluateResourcePolicy(
                 List.of(awsWildcard), "arn:aws:iam::123456789012:user/alice", "s3:GetObject", "arn:aws:s3:::b/k", null));
-        assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(
+        // IAM User Guide, "All principals": "For anonymous users, the following elements are equivalent".
+        assertEquals(ResourcePolicyDecision.ALLOW, evaluator.evaluateResourcePolicy(
                 List.of(awsWildcard), null, "s3:GetObject", "arn:aws:s3:::b/k", null));
 
         // Specific IAM user ARN
         String userPolicy = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:user/alice"},"Action":"s3:*","Resource":"*"}]}""";
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, evaluator.evaluateResourcePolicy(
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, evaluator.evaluateResourcePolicy(
                 List.of(userPolicy), "arn:aws:iam::123456789012:user/alice", "s3:GetObject", "arn:aws:s3:::b/k", null));
         assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(
                 List.of(userPolicy), "arn:aws:iam::123456789012:user/bob", "s3:GetObject", "arn:aws:s3:::b/k", null));
@@ -853,9 +987,9 @@ class IamPolicyEvaluatorTest {
 
         String arrayPolicy = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::123456789012:user/alice","arn:aws:iam::123456789012:user/bob"]},"Action":"s3:*","Resource":"*"}]}""";
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, evaluator.evaluateResourcePolicy(
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, evaluator.evaluateResourcePolicy(
                 List.of(arrayPolicy), "arn:aws:iam::123456789012:user/alice", "s3:GetObject", "arn:aws:s3:::b/k", null));
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, evaluator.evaluateResourcePolicy(
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, evaluator.evaluateResourcePolicy(
                 List.of(arrayPolicy), "arn:aws:iam::123456789012:user/bob", "s3:GetObject", "arn:aws:s3:::b/k", null));
         assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(
                 List.of(arrayPolicy), "arn:aws:iam::123456789012:user/charlie", "s3:GetObject", "arn:aws:s3:::b/k", null));
@@ -895,14 +1029,15 @@ class IamPolicyEvaluatorTest {
 
     @Test
     void aRoleSessionMatchesItsRoleByTheRolesOwnArn() {
-        // The session ARN names the role without its path; the role's own ARN keeps it.
+        // The session ARN names the role without its path; the role's own ARN keeps it. A grant naming the session
+        // itself grants to it directly.
         RequestPrincipal session = RequestPrincipal.roleSession(
                 "arn:aws:sts::111111111111:assumed-role/App/s", "arn:aws:iam::111111111111:role/team/App");
         assertEquals(ResourcePolicyDecision.ALLOW, resourceDecision(resourcePolicy("Allow",
                 "\"Principal\":{\"AWS\":\"arn:aws:iam::111111111111:role/team/App\"}"), session));
         assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecision(resourcePolicy("Allow",
                 "\"Principal\":{\"AWS\":\"arn:aws:iam::111111111111:role/App\"}"), session));
-        assertEquals(ResourcePolicyDecision.ALLOW, resourceDecision(resourcePolicy("Allow",
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, resourceDecision(resourcePolicy("Allow",
                 "\"Principal\":{\"AWS\":\"arn:aws:sts::111111111111:assumed-role/App/s\"}"), session));
     }
 
@@ -942,6 +1077,42 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void aGrantNamingTheRoleSessionIsDirectButOneNamingTheRoleIsNot() {
+        // The IAM User Guide: a grant to "an IAM role session ARN" is direct, one to "an IAM role ARN" is "limited by
+        // an implicit deny in a permissions boundary or session policy", and those policies "do not limit
+        // permissions granted using the aws:PrincipalArn condition key with a wildcard(*) in the Principal element".
+        String roleArn = "arn:aws:iam::123456789012:role/team/app";
+        RequestPrincipal session = RequestPrincipal.roleSession(
+                "arn:aws:sts::123456789012:assumed-role/app/s1", roleArn);
+        Map<String, List<String>> ctx = Map.of("aws:PrincipalArn", List.of(roleArn));
+        String namingTheSession = resourcePolicy("Allow",
+                "\"Principal\":{\"AWS\":\"arn:aws:sts::123456789012:assumed-role/app/s1\"}");
+        String namingTheRole = resourcePolicy("Allow", "\"Principal\":{\"AWS\":\"" + roleArn + "\"}");
+        String pinnedToTheRole = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*",
+              "Condition":{"ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""".formatted(roleArn);
+
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT,
+                evaluator.evaluateResourcePolicyFor(List.of(namingTheSession), session, "s3:GetObject", "*", ctx));
+        assertEquals(ResourcePolicyDecision.ALLOW,
+                evaluator.evaluateResourcePolicyFor(List.of(namingTheRole), session, "s3:GetObject", "*", ctx));
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT,
+                evaluator.evaluateResourcePolicyFor(List.of(pinnedToTheRole), session, "s3:GetObject", "*", ctx));
+    }
+
+    @Test
+    void aGrantNamingTheFederatedUserIsDirect() {
+        // The IAM User Guide: "resource-based policies that grant permissions to a federated user ARN grant
+        // permissions directly to the session".
+        RequestPrincipal federated = RequestPrincipal.iam("arn:aws:sts::123456789012:federated-user/bob");
+        String namingTheSession = resourcePolicy("Allow",
+                "\"Principal\":{\"AWS\":\"arn:aws:sts::123456789012:federated-user/bob\"}");
+
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, evaluator.evaluateResourcePolicyFor(List.of(namingTheSession),
+                federated, "s3:GetObject", "*", Map.of("aws:PrincipalArn", List.of(federated.arn()))));
+    }
+
+    @Test
     void anAccountWrittenAsTheCanonicalIdStillMatches() {
         String legacy = resourcePolicy("Allow", "\"Principal\":{\"CanonicalUser\":\"123456789012\"}");
         assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT,
@@ -968,9 +1139,9 @@ class IamPolicyEvaluatorTest {
               {"Effect":"Deny","Principal":"*","Action":"*","Resource":"*",
                "Condition":{"ArnEquals":{"aws:PrincipalArn":"arn:aws:iam::123456789012:user/alice"}}}]}""";
 
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT,
                 evaluator.evaluateResourcePolicyFor(List.of(exact), alice, "s3:GetObject", "*", ctx));
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT,
                 evaluator.evaluateResourcePolicyFor(List.of(pinned), alice, "s3:GetObject", "*", ctx));
         assertEquals(ResourcePolicyDecision.ALLOW,
                 evaluator.evaluateResourcePolicyFor(List.of(pattern), alice, "s3:GetObject", "*", ctx));
@@ -1167,7 +1338,7 @@ class IamPolicyEvaluatorTest {
                 .withPrincipalArn("arn:aws:iam::111111111111:user/alice");
         ResourcePolicyDecision resourceDecision = evaluator.evaluateResourcePolicy(
                 List.of(bucketPolicy), "arn:aws:iam::111111111111:user/alice", "s3:GetObject", "arn:aws:s3:::account-b-bucket/file.txt", null);
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, resourceDecision);
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, resourceDecision);
         assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(
                 callerWithoutIdentity,
                 resourceDecision,
@@ -1219,7 +1390,7 @@ class IamPolicyEvaluatorTest {
             }]}""";
         ResourcePolicyDecision directDecision = evaluator.evaluateResourcePolicy(
                 List.of(directUserPolicy), "arn:aws:iam::111111111111:user/alice", "s3:GetObject", "arn:aws:s3:::bucket/k", null);
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, directDecision);
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, directDecision);
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(
                 caller,
                 directDecision,

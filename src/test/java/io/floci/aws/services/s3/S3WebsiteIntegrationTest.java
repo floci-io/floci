@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -16,6 +19,8 @@ import static org.hamcrest.Matchers.*;
 class S3WebsiteIntegrationTest {
 
     private static final String BUCKET = "website-test-bucket";
+    private static final String REDIRECT_BUCKET = "website-redirect-bucket";
+    private static final String REDIRECT_ALL_BUCKET = "website-redirect-all-bucket";
 
     private String websiteHost() {
         return BUCKET + ".s3-website-us-east-1.localhost:" + RestAssured.port;
@@ -436,5 +441,345 @@ class S3WebsiteIntegrationTest {
         given().delete("/" + BUCKET + "/docs/index.html");
         given().delete("/" + BUCKET + "/a/b/index.html");
         given().delete("/" + BUCKET);
+    }
+
+    private static String websiteHostFor(String bucket) {
+        return bucket + ".s3-website-us-east-1.localhost:" + RestAssured.port;
+    }
+
+    @Test
+    @Order(26)
+    void createRedirectBucketsWithWebsiteConfigurations() {
+        String indexConfig = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <IndexDocument><Suffix>index.html</Suffix></IndexDocument>
+                </WebsiteConfiguration>
+                """;
+        String redirectAllConfig = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <RedirectAllRequestsTo>
+                        <HostName>example.com</HostName>
+                        <Protocol>https</Protocol>
+                    </RedirectAllRequestsTo>
+                </WebsiteConfiguration>
+                """;
+        given().put("/" + REDIRECT_BUCKET).then().statusCode(200);
+        given().put("/" + REDIRECT_ALL_BUCKET).then().statusCode(200);
+        given()
+            .queryParam("website", "")
+            .contentType("application/xml")
+            .body(indexConfig)
+        .when()
+            .put("/" + REDIRECT_BUCKET)
+        .then()
+            .statusCode(200);
+        given()
+            .queryParam("website", "")
+            .contentType("application/xml")
+            .body(redirectAllConfig)
+        .when()
+            .put("/" + REDIRECT_ALL_BUCKET)
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
+    @Order(27)
+    void putObjectWithWebsiteRedirectLocation() {
+        given()
+            .header("x-amz-website-redirect-location", "/index.html")
+            .contentType("text/html")
+            .body("moved")
+        .when()
+            .put("/" + REDIRECT_BUCKET + "/old.html")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
+    @Order(28)
+    void headObjectReturnsWebsiteRedirectLocation() {
+        given()
+        .when()
+            .head("/" + REDIRECT_BUCKET + "/old.html")
+        .then()
+            .statusCode(200)
+            .header("x-amz-website-redirect-location", "/index.html");
+    }
+
+    @Test
+    @Order(29)
+    void invalidWebsiteRedirectLocationIsRejected() {
+        given()
+            .header("x-amz-website-redirect-location", "ftp://example.com/page")
+            .body("ignored")
+        .when()
+            .put("/" + REDIRECT_BUCKET + "/bad.html")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidRedirectLocation"));
+    }
+
+    @Test
+    @Order(30)
+    void copyObjectSetsWebsiteRedirectLocationFromRequest() {
+        given()
+            .header("x-amz-copy-source", "/" + REDIRECT_BUCKET + "/old.html")
+            .header("x-amz-website-redirect-location", "https://example.com/copied")
+        .when()
+            .put("/" + REDIRECT_BUCKET + "/copied.html")
+        .then()
+            .statusCode(200);
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/copied.html")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/copied"));
+    }
+
+    @Test
+    @Order(31)
+    void objectRedirectAnswersWithMovedPermanentlyOnWebsiteEndpoint() {
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/old.html")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("/index.html"))
+            .body(emptyString());
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .head("/old.html")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("/index.html"));
+    }
+
+    @Test
+    @Order(32)
+    void redirectAllRedirectsEveryWebsiteRequestKeepingPath() {
+        given()
+            .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/docs/page")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/docs/page"));
+        given()
+            .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/"));
+    }
+
+    @Test
+    @Order(33)
+    void redirectAllConfigurationRoundTrips() {
+        given()
+            .queryParam("website", "")
+        .when()
+            .get("/" + REDIRECT_ALL_BUCKET)
+        .then()
+            .statusCode(200)
+            .body(containsString("<RedirectAllRequestsTo><HostName>example.com</HostName><Protocol>https</Protocol></RedirectAllRequestsTo>"))
+            .body(not(containsString("IndexDocument")));
+    }
+
+    @Test
+    @Order(34)
+    void redirectAllCannotBeCombinedWithIndexDocument() {
+        String mixed = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <IndexDocument><Suffix>index.html</Suffix></IndexDocument>
+                    <RedirectAllRequestsTo><HostName>example.com</HostName></RedirectAllRequestsTo>
+                </WebsiteConfiguration>
+                """;
+        given()
+            .queryParam("website", "")
+            .contentType("application/xml")
+            .body(mixed)
+        .when()
+            .put("/" + REDIRECT_ALL_BUCKET)
+        .then()
+            .statusCode(400)
+            .body(containsString("MalformedXML"));
+    }
+
+    @Test
+    @Order(36)
+    void redirectAllAnswersSubresourceRootQueriesOnWebsiteHost() {
+        given()
+            .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/?acl")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/"));
+        given()
+            .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/?website")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/"));
+    }
+
+    @Test
+    @Order(37)
+    void redirectAllRejectsBlankOrMalformedHostName() {
+        String blankHost = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <RedirectAllRequestsTo><HostName>  </HostName></RedirectAllRequestsTo>
+                </WebsiteConfiguration>
+                """;
+        String hostWithPath = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <RedirectAllRequestsTo><HostName>example.com/path</HostName></RedirectAllRequestsTo>
+                </WebsiteConfiguration>
+                """;
+        for (String body : List.of(blankHost, hostWithPath)) {
+            given()
+                .queryParam("website", "")
+                .contentType("application/xml")
+                .body(body)
+            .when()
+                .put("/" + REDIRECT_ALL_BUCKET)
+            .then()
+                .statusCode(400)
+                .body(containsString("MalformedXML"));
+        }
+        given()
+            .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/still")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("https://example.com/still"));
+    }
+
+    @Test
+    @Order(38)
+    void redirectAllRejectsMalformedTrailingXmlInsteadOfStoringPartialConfiguration() {
+        String truncated = """
+                <WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <RedirectAllRequestsTo><HostName>other.example.com</HostName></RedirectAllRequestsTo>
+                    <Junk>
+                """;
+        given()
+            .queryParam("website", "")
+            .contentType("application/xml")
+            .body(truncated)
+        .when()
+            .put("/" + REDIRECT_ALL_BUCKET)
+        .then()
+            .statusCode(400)
+            .body(containsString("MalformedXML"));
+        given()
+            .queryParam("website", "")
+        .when()
+            .get("/" + REDIRECT_ALL_BUCKET)
+        .then()
+            .statusCode(200)
+            .body(containsString("<HostName>example.com</HostName>"));
+    }
+
+    @Test
+    @Order(39)
+    void indexDocumentWithWebsiteRedirectLocationRedirectsOnRootAndHead() {
+        given()
+            .header("x-amz-website-redirect-location", "/old.html")
+            .contentType("text/html")
+            .body("index moved")
+        .when()
+            .put("/" + REDIRECT_BUCKET + "/index.html")
+        .then()
+            .statusCode(200);
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("/old.html"));
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .head("/")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("/old.html"));
+    }
+
+    @Test
+    @Order(40)
+    void copyWithInvalidWebsiteRedirectLocationIsRejectedBeforeStoring() {
+        given()
+            .header("x-amz-copy-source", "/" + REDIRECT_BUCKET + "/old.html")
+            .header("x-amz-website-redirect-location", "ftp://example.com/bad")
+        .when()
+            .put("/" + REDIRECT_BUCKET + "/copy-bad.html")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidRedirectLocation"));
+        given()
+        .when()
+            .head("/" + REDIRECT_BUCKET + "/copy-bad.html")
+        .then()
+            .statusCode(404);
+    }
+
+    @Test
+    @Order(41)
+    void formPostStoresWebsiteRedirectLocation() {
+        given()
+            .multiPart("key", "form.html")
+            .multiPart("x-amz-website-redirect-location", "/old.html")
+            .multiPart("file", "form.html", "form".getBytes(StandardCharsets.UTF_8), "text/html")
+        .when()
+            .post("/" + REDIRECT_BUCKET)
+        .then()
+            .statusCode(204);
+        given()
+        .when()
+            .head("/" + REDIRECT_BUCKET + "/form.html")
+        .then()
+            .statusCode(200)
+            .header("x-amz-website-redirect-location", "/old.html");
+        given()
+            .header("Host", websiteHostFor(REDIRECT_BUCKET))
+            .redirects().follow(false)
+        .when()
+            .get("/form.html")
+        .then()
+            .statusCode(301)
+            .header("Location", equalTo("/old.html"));
+    }
+
+    @Test
+    @Order(45)
+    void cleanupRedirectBuckets() {
+        given().delete("/" + REDIRECT_BUCKET + "/old.html");
+        given().delete("/" + REDIRECT_BUCKET + "/index.html");
+        given().delete("/" + REDIRECT_BUCKET + "/bad.html");
+        given().delete("/" + REDIRECT_BUCKET + "/copied.html");
+        given().delete("/" + REDIRECT_BUCKET + "/form.html");
+        given().delete("/" + REDIRECT_BUCKET);
+        given().delete("/" + REDIRECT_ALL_BUCKET);
     }
 }

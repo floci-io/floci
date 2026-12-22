@@ -39,7 +39,7 @@ class StepFunctionsExecutionHistoryTokenTest {
     void setUp() {
         when(service.getExecutionHistory(ARN)).thenReturn(events(5));
         when(clock.millis()).thenReturn(ISSUED);
-        handler = new StepFunctionsJsonHandler(service, mapper, clock);
+        handler = new StepFunctionsJsonHandler(service, mapper, clock, mock(StepFunctionsKeyAuthorizer.class));
     }
 
     @Test
@@ -67,7 +67,8 @@ class StepFunctionsExecutionHistoryTokenTest {
     void aTokenIssuedBeforeARestartIsRefused() {
         String token = firstPageToken();
 
-        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock), token);
+        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock,
+                mock(StepFunctionsKeyAuthorizer.class)), token);
     }
 
     @Test

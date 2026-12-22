@@ -65,9 +65,13 @@ class JacksonConfigTest {
 
     @Test
     void accessorsAreNamedAsJackson2NamedThem() {
-        // Jackson 3 keeps a name that starts with two capitals ("ETag"); Jackson 2 lower-cased them.
-        assertEquals("{\"etag\":\"x\",\"vpcid\":\"v\"}", JacksonConfig.jsonMapper().writeValueAsString(new Tagged()));
-        assertEquals("x", JacksonConfig.jsonMapper().readValue("{\"etag\":\"x\"}", Tagged.class).getETag());
+        // Jackson 3 keeps a name that starts with two capitals ("ETag"); Jackson 2 lower-cased them. The properties
+        // follow the getters in the order the JVM lists them, which it does not fix, so the names are compared as a
+        // tree rather than as text.
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        assertEquals(mapper.readTree("{\"etag\":\"x\",\"vpcid\":\"v\"}"),
+                mapper.readTree(mapper.writeValueAsString(new Tagged())));
+        assertEquals("x", mapper.readValue("{\"etag\":\"x\"}", Tagged.class).getETag());
     }
 
     @Test

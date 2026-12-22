@@ -1,0 +1,136 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_sns_source_keys.py",
+    "retrieved": "2026-12-21",
+    "note": "The Amazon SNS developer guide's paragraph saying what the keys a service publishing to a topic sets hold, with the keys it names, and each policy statement of a page the guide's table of contents lists allowing a service principal an action under a condition on one of them, as they stand."
+  },
+  "keys": {
+    "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+    "sentence": "The aws:SourceAccount and aws:SourceOwner condition keys are each set by some AWS services when they publish to an Amazon SNS topic. When supported, the value will be the 12-digit AWS account ID on whose behalf the service is publishing data. Some services support one, and some support the other.",
+    "keys": [
+      "aws:SourceAccount",
+      "aws:SourceOwner"
+    ]
+  },
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+      "statement": {
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "service.amazonaws.com"
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "customer-account-id"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:service:region:customer-account-id:resource-type:customer-resource-id"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "statement": {
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "s3.amazonaws.com"
+        },
+        "Action": "sns:Publish",
+        "Resource": "arn:aws:sns:us-east-2:111122223333:MyTopic",
+        "Condition": {
+          "StringEquals": {
+            "AWS:SourceAccount": "444455556666"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "ses.amazonaws.com"
+        },
+        "Action": "sns:Publish",
+        "Resource": "arn:aws:sns:us-east-2:444455556666:MyTopic",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceOwner": "111122223333"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sms_stats_usage.html",
+      "statement": {
+        "Sid": "AllowPutObject",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "sns.amazonaws.com"
+        },
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "account_id"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:sns:us-west-1:123456789012:*"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sms_stats_usage.html",
+      "statement": {
+        "Sid": "AllowGetBucketLocation",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "sns.amazonaws.com"
+        },
+        "Action": "s3:GetBucketLocation",
+        "Resource": "arn:aws:s3:::amzn-s3-demo-bucket",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "account_id"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:sns:us-west-1:123456789012:*"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sms_stats_usage.html",
+      "statement": {
+        "Sid": "AllowListBucket",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "sns.amazonaws.com"
+        },
+        "Action": "s3:ListBucket",
+        "Resource": "arn:aws:s3:::amzn-s3-demo-bucket",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "account_id"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:sns:us-west-1:123456789012:*"
+          }
+        }
+      }
+    }
+  ]
+}

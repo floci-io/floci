@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Regenerate src/main/resources/aws/eventbridgev2-universal-targets.json from botocore's models.
+
+An EventBridge V2 subscriber can target `arn:aws:events:::aws-sdk:<service>:<apiAction>`. CreateSubscriber looks the
+pair up in the index of AWS SDK actions Step Functions uses for its `aws-sdk:` integrations: the service must be one
+the Step Functions Developer Guide lists, and the action must not be one it lists as unsupported. A fixed JSON Input
+must carry each member the action's request requires, named as the Java SDK v2 names it.
+
+A service's name is its model's `metadata.serviceId` with every character that is not a letter or a digit dropped,
+lower-cased, a leading `amazon` or `aws` dropped, and a trailing `service` dropped when something is left. An action's
+name is its operation's with the first letter lower-cased, and a required member's its botocore name with the first
+letter upper-cased, in the order of the input shape's `required` list.
+
+The document also gives each service's IAM namespace, its model's signing name (`signingName`, else `endpointPrefix`)
+through the `scopeNamespaces` of src/main/resources/aws/iam-authorized-actions.json, and what the service answers a
+caller its policy refuses: the code and status of the model's AccessDenied, AccessDeniedException or AuthorizationError
+exception, else the code `MEASURED_CODES` gives, and how its message writes the action where `MEASURED_SPELLINGS` says.
+
+The services and unsupported operations are read from tools/aws/sources/stepfunctions-sdk-integrations.json. The
+`templatedTargets` member gives, for the IAM namespace of each templated target of EventBridge Scheduler, the
+`<service>:<action>` of its operation, read from tools/aws/sources/scheduler-templated-targets.json: the operation is
+resolved to the one model that has an operation of that name, else the one named as the page names the service or as the
+first path segment of the operation's link does. The models
+are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
+version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
+`botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
+
+Run from anywhere in the repo:
+    python3 tools/aws/regen_eventbridgev2_universal_targets.py            # rewrite the vendored file in place
+    python3 tools/aws/regen_eventbridgev2_universal_targets.py --check    # exit 1 when the vendored file is stale
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+from regen_partitions import latest_version, resolve_botocore_data, strip_source
+from regen_query_services import load_model
+from regen_rest_routes import access_denied_error
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = REPO_ROOT / "src/main/resources/aws/eventbridgev2-universal-targets.json"
+SOURCE = REPO_ROOT / "tools/aws/sources/stepfunctions-sdk-integrations.json"
+TEMPLATED_SOURCE = REPO_ROOT / "tools/aws/sources/scheduler-templated-targets.json"
+IAM_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED: what a service answers a caller its policy refuses, where its botocore model does not say.
+#
+# An entry is admitted only when it is needed and cited. Needed: a code is refused for a service whose model has an
+# exception shape of the code (AccessDenied, AccessDeniedException, AuthorizationError), which the generator reads;
+# a spelling is refused when the plain `namespace:Operation` form is what the service writes, and for a service with
+# no code. Cited: the evidence holds an https:// link to the measurement.
+# ---------------------------------------------------------------------------------------------------------------------
+_DLQ_EVIDENCE = (
+    "the ERROR_CODE of EventBridge Scheduler's dead-letter queue message, measured on 2026-12-19 in us-east-1 with a "
+    "role allowed only to send to that queue, https://github.com/floci-io/floci/pull/11577 ({}")
+MEASURED_CODES = {
+    "sqs": ("AccessDenied", _DLQ_EVIDENCE.format("sqs:sendMessage target)")),
+    "cloudwatch": ("AccessDenied", _DLQ_EVIDENCE.format(
+        "cloudwatch:deleteAlarms target, PutMetricData was not sent because it stores data that cannot be deleted)")),
+    "lambda": ("AccessDeniedException", _DLQ_EVIDENCE.format("lambda:invoke target)")),
+    "sfn": ("AccessDeniedException", _DLQ_EVIDENCE.format("sfn:startExecution target)")),
+    "batch": ("AccessDeniedException", _DLQ_EVIDENCE.format("batch:tagResource target)")),
+    "fis": ("AccessDeniedException", _DLQ_EVIDENCE.format("fis:tagResource and fis:startExperiment targets)")),
+    "redshiftdata": ("AccessDeniedException", _DLQ_EVIDENCE.format("redshiftdata:executeStatement target)")),
+}
+MEASURED_SPELLINGS = {
+    "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),
+    "sqs": ("sqs:sendmessage", _DLQ_EVIDENCE.format("sqs:sendMessage target)")),
+}
+
+
+def service_name(service_id: str) -> str:
+    """The name Step Functions gives a service in `aws-sdk:<service>:<apiAction>`, from its model's `serviceId`."""
+    name = re.sub(r"[^A-Za-z0-9]", "", service_id).lower()
+    for prefix in ("amazon", "aws"):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            name = name[len(prefix):]
+            break
+    if name.endswith("service") and len(name) > len("service"):
+        name = name[:-len("service")]
+    return name
+
+
+def action_name(operation: str) -> str:
+    return operation[:1].lower() + operation[1:]
+
+
+def member_name(member: str) -> str:
+    return member[:1].upper() + member[1:]
+
+
+def required_members(model: dict, operation: dict) -> list[str]:
+    shape = operation.get("input", {}).get("shape")
+    required = model["shapes"][shape].get("required", []) if shape else []
+    return [member_name(member) for member in required]
+
+
+def load_models(data: Path) -> dict[str, dict]:
+    """The latest model of each botocore service, by the name Step Functions gives it. Two models with one name are
+    refused, unless they are the same model (botocore's sms-voice is its pinpoint-sms-voice), when the first is kept."""
+    models: dict[str, dict] = {}
+    owners: dict[str, str] = {}
+    clashes = []
+    for directory in sorted(path for path in data.iterdir() if path.is_dir()):
+        version = latest_version(directory)
+        if version is None:
+            continue
+        model = load_model(version)
+        name = service_name(model["metadata"]["serviceId"])
+        if name in owners:
+            if model != models[name]:
+                clashes.append(f"{name}: {owners[name]} and {directory.name}")
+            else:
+                print(f"note: {directory.name} is the same model as {owners[name]}, so it is read once")
+            continue
+        owners[name] = directory.name
+        models[name] = model
+    if clashes:
+        raise SystemExit("error: botocore models map to one service name: " + "; ".join(clashes))
+    return models
+
+
+def namespace_of(model: dict, scope_namespaces: dict[str, str]) -> str:
+    """The IAM namespace of a model's service: its signing name, through the table the IAM checks read."""
+    metadata = model["metadata"]
+    signing = metadata.get("signingName") or metadata["endpointPrefix"]
+    return scope_namespaces.get(signing, signing)
+
+
+def spelling_of(name: str, namespace: str, written: str) -> str:
+    """How a service writes an action in its access denied message, from the measured text."""
+    prefix, _, _ = written.partition(":")
+    if prefix == namespace.upper() and prefix != namespace:
+        return "upper-namespace"
+    if prefix == namespace and written == written.lower():
+        return "lower"
+    raise SystemExit(f"error: the measured spelling {written!r} of {name} is neither the upper-cased namespace "
+                     f"{namespace.upper()!r} nor all lower case, and the plain form needs no entry")
+
+
+def require_cited(kind: str, name: str, evidence: str) -> None:
+    if "https://" not in evidence:
+        raise SystemExit(f"error: the measured {kind} of {name} cites no https:// link")
+
+
+def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_codes: dict[str, tuple[str, str]],
+                  measured_spellings: dict[str, tuple[str, str]]) -> dict[str, dict]:
+    """What each service answers a refused caller: the model's exception, else the measured code, then the measured
+    spelling of the action."""
+    result: dict[str, dict] = {}
+    for name in sorted(namespaces):
+        modeled = access_denied_error(models[name])
+        if modeled is not None:
+            result[name] = modeled
+    for name, (code, evidence) in sorted(measured_codes.items()):
+        if name not in namespaces:
+            raise SystemExit(f"error: the measured code of {name} is for a service that is not generated")
+        if name in result:
+            raise SystemExit(f"error: the measured code of {name} is not needed, its model has {result[name]['code']}")
+        require_cited("code", name, evidence)
+        result[name] = {"code": code, "status": 400}
+    for name, (written, evidence) in sorted(measured_spellings.items()):
+        if name not in result:
+            raise SystemExit(f"error: the measured spelling of {name} is for a service with no access denied code")
+        require_cited("spelling", name, evidence)
+        result[name]["spelling"] = spelling_of(name, namespaces[name], written)
+    return dict(sorted(result.items()))
+
+
+def resolve_templated(models: dict[str, dict], templated: dict,
+                      scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], list[str]]:
+    """The `<service>:<action>` of each operation of each templated target, by the IAM namespace of the target's ARN,
+    which is the namespace of the operation's service, and a note for each operation resolved or left out. An operation
+    no single model is found for is left out."""
+    resolved: dict[str, list[str]] = {}
+    notes: list[str] = []
+    for target in templated["targets"]:
+        for operation, link in zip(target["operations"], target["references"]):
+            owners = sorted(name for name, model in models.items() if operation in model["operations"])
+            if len(owners) > 1:
+                segment = link.removeprefix("https://docs.aws.amazon.com/").split("/")[0]
+                preferred = {service_name(target["service"]), service_name(segment)}
+                owners = [name for name in owners if name in preferred]
+            if len(owners) != 1:
+                notes.append(f"note: the templated target {target['service']} {operation} resolves to "
+                             f"{len(owners)} models, so it is left out")
+                continue
+            namespace = namespace_of(models[owners[0]], scope_namespaces)
+            entry = f"{owners[0]}:{action_name(operation)}"
+            resolved.setdefault(namespace, []).append(entry)
+            notes.append(f"note: the templated target {target['service']} {operation} is {entry}")
+    return dict(sorted(resolved.items())), notes
+
+
+def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
+          measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
+          templated: dict[str, list[str]]) -> dict:
+    """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
+    the Step Functions Developer Guide."""
+    unsupported = source["unsupportedOperations"]
+    services = {}
+    for name in sorted(source["services"]):
+        model = models.get(name)
+        if model is None:
+            continue
+        skipped = set(unsupported.get(name, []))
+        services[name] = {action_name(operation): required_members(model, definition)
+                          for operation, definition in sorted(model["operations"].items())
+                          if operation not in skipped}
+    namespaces = {name: namespace_of(models[name], scope_namespaces) for name in services}
+    return {
+        "_source": {
+            "generator": "tools/aws/regen_eventbridgev2_universal_targets.py",
+            "botocore": provenance,
+            "stepFunctions": str(SOURCE.relative_to(REPO_ROOT)),
+            "iamAuthorizedActions": str(IAM_ACTIONS.relative_to(REPO_ROOT)),
+            "schedulerTemplatedTargets": str(TEMPLATED_SOURCE.relative_to(REPO_ROOT)),
+        },
+        "services": services,
+        "namespaces": namespaces,
+        "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
+        "templatedTargets": templated,
+    }
+
+
+def missing(models: dict[str, dict], source: dict) -> list[str]:
+    """The services the Step Functions page lists that no botocore model gives."""
+    return sorted(set(source["services"]) - set(models))
+
+
+def render(doc: dict) -> str:
+    lines = ["{", " " + json.dumps("_source") + ": " + json.dumps(doc["_source"]) + ",", ' "services": {']
+    services = doc["services"]
+    for index, (name, actions) in enumerate(services.items()):
+        lines.append(f"  {json.dumps(name)}: {{")
+        entries = [f"   {json.dumps(action)}: {json.dumps(members)}" for action, members in actions.items()]
+        lines.append(",\n".join(entries))
+        lines.append("  }" + ("," if index < len(services) - 1 else ""))
+    lines.append(" },")
+    for key, last in (("namespaces", False), ("accessDenied", False), ("templatedTargets", True)):
+        entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
+        lines.append(f" {json.dumps(key)}: {{")
+        lines.append(",\n".join(entries))
+        lines.append(" }" + ("" if last else ","))
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
+    parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    data, provenance = resolve_botocore_data(args.botocore_data)
+    source = json.loads(SOURCE.read_text(encoding="utf-8"))
+    models = load_models(data)
+    for name in missing(models, source):
+        print(f"note: no botocore model for the Step Functions service {name}")
+    scope_namespaces = json.loads(IAM_ACTIONS.read_text(encoding="utf-8"))["scopeNamespaces"]
+    templated, notes = resolve_templated(models, json.loads(TEMPLATED_SOURCE.read_text(encoding="utf-8")),
+                                         scope_namespaces)
+    for note in notes:
+        print(note)
+    fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
+                         templated))
+
+    if args.check:
+        current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
+        if strip_source(current) != strip_source(fresh):
+            print(f"{args.output} is stale (generated from {provenance}).", file=sys.stderr)
+            return 1
+        return 0
+
+    args.output.write_text(fresh, encoding="utf-8")
+    shown = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
+    print(f"wrote {shown} from {provenance}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

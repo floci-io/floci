@@ -110,6 +110,22 @@ class DynamoDbTransactionAuthorizationIntegrationTest {
     }
 
     /**
+     * TransactGetItems is authorized as dynamodb:GetItem, as the Service Reference gives it, and each Get is still
+     * checked with its own item's key: a policy allowing GetItem only on another leading key refuses the read, and on
+     * the item's own key allows it, so a request carrying no top-level Key grants no key it does not name.
+     */
+    @Test
+    void aTransactionalGetIsCheckedWithItsItemsLeadingKey() {
+        String table = fixtures.table();
+        String other = fixtures.user(policy("dynamodb:GetItem", ",\"Condition\":{\"ForAllValues:StringEquals\":{"
+                + "\"dynamodb:LeadingKeys\":[\"allowed\"]}}"));
+        transaction(other, "Get", table).statusCode(400).body(containsString("AccessDeniedException"));
+        String own = fixtures.user(policy("dynamodb:GetItem", ",\"Condition\":{\"ForAllValues:StringEquals\":{"
+                + "\"dynamodb:LeadingKeys\":[\"item\"]}}"));
+        transaction(own, "Get", table).statusCode(200).body("Responses[0].Item.value.S", equalTo("original"));
+    }
+
+    /**
      * A transaction item is authorized against a context built for that item, so the keys that
      * say who is calling have to be written onto it as well: a policy scoped to the caller's own
      * {@code aws:username} authorizes the item, and the same policy naming somebody else does not.

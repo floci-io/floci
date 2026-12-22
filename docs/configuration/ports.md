@@ -45,6 +45,10 @@ host:9400  ←──  opensearch container:9200  (Docker binds 9400 directly on 
 
 No `docker-compose.yml` `ports:` mapping is needed — the port is already on the host.
 
+### Which host interface a direct binding uses
+
+Docker binds these ports only as widely as Floci's own API is reachable: on `127.0.0.1` when Floci listens on loopback (the default outside a container) or, when Floci runs in a container, when its `4566` is published on loopback only (`"127.0.0.1:4566:4566"`) or not at all; on every interface otherwise, as with the usual `"4566:4566"`. The same rule covers EC2 instance SSH and forwarded ports, and the database and cache backends a native run publishes behind its proxies. Set `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` to choose the address yourself; see [Docker Configuration](docker.md#published-port-address).
+
 ## Port 4566 — AWS API
 
 Every AWS SDK and CLI call goes to port `4566`. This includes all management-plane operations: creating queues, putting items, invoking Lambdas, etc.
@@ -122,7 +126,7 @@ Configure the range with `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BASE_PORT` and `FLOC
 
 ## Ports 9400–9499 — OpenSearch (real mode)
 
-When you create an OpenSearch domain in real mode, Floci asks the Docker daemon to start an `opensearchproject/opensearch` container and bind its REST port (9200) to the next available host port in `9400–9499`. The port is bound directly on the host by Docker — no `docker-compose.yml` mapping is needed.
+When you create an OpenSearch domain in real mode, Floci asks the Docker daemon to start an `opensearchproject/opensearch` container and bind its REST port (9200) to the next available host port in `9400–9499`. The port is bound directly on the host by Docker: no `docker-compose.yml` mapping is needed. The domain runs without authentication, so the port is only as reachable as Floci's own API (see [Which host interface a direct binding uses](#which-host-interface-a-direct-binding-uses)).
 
 The `endpoint` field returned by `DescribeDomain` points to `http://localhost:<hostPort>` when running outside a container, or `http://floci-aws-opensearch-<name>:9200` when Floci is running inside Docker.
 
@@ -148,7 +152,7 @@ With `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED=true`, a dom
 
 ## Ports 5672–5699 and 15672–15699: Amazon MQ (RabbitMQ, real mode)
 
-When you create an Amazon MQ broker in real mode, Floci starts a `rabbitmq:3-management` container and binds its AMQP port (5672) to the next available host port in `5672–5699`, and its management console (15672) to the next available host port in `15672–15699`. Both are bound directly on the host by Docker, in every topology. No `docker-compose.yml` mapping is needed, and adding one on the `floci` service would only conflict with the broker container's binding.
+When you create an Amazon MQ broker in real mode, Floci starts a `rabbitmq:3-management` container and binds its AMQP port (5672) to the next available host port in `5672–5699`, and its management console (15672) to the next available host port in `15672–15699`. Both are bound directly on the host by Docker, in every topology, on the interfaces described in [Which host interface a direct binding uses](#which-host-interface-a-direct-binding-uses). No `docker-compose.yml` mapping is needed, and adding one on the `floci` service would only conflict with the broker container's binding.
 
 The `BrokerInstances[].Endpoints` returned by `DescribeBroker` point to `amqp://localhost:<hostPort>` when Floci runs outside a container, or to the broker container's Docker-network IP when Floci runs inside Docker. In the second case, host clients should use the published host port instead (`docker ps` shows it); the first broker normally lands on `5672` / `15672`.
 

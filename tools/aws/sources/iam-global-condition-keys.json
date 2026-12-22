@@ -1,0 +1,2696 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
+      "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html",
+      "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
+      "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-ddb.html",
+      "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+      "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_global_condition_keys.py",
+    "retrieved": "2026-12-21",
+    "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in. Then the policy simulator page's sentence saying which context keys it fills in itself, with every list of them by its context. Then, of the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence saying an endpoint policy is checked beside the caller's policies, with the default one."
+  },
+  "keys": {
+    "aws:PrincipalArn": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all signed requests. Anonymous requests do not include this key. You can specify the following types of principals in this condition key:",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "The following list shows the request context value returned for different types of principals that you can specify in the aws:PrincipalArn condition key:",
+      "principalArn": "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request with the ARN that you specify in the policy.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalAccount": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "principalAccount": "Use this key to compare the account to which the requesting principal belongs with the account identifier that you specify in the policy.",
+      "anonymousValue": {
+        "value": "anonymous",
+        "sentence": "For anonymous requests, the request context returns anonymous."
+      },
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:PrincipalOrgPaths": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued",
+      "principalOrgPaths": "Use this key to compare the AWS Organizations path for the principal who is making the request to the path in the policy.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalOrgID": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "principalOrgId": "Use this key to compare the identifier of the organization in AWS Organizations to which the requesting principal belongs with the identifier specified in the policy.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalTag/tag-key": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context if the principal is using an IAM user with attached tags. It is included for a principal using an IAM role with attached tags or session tags. Anonymous requests do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "principalTag": "Use this key to compare the tag attached to the principal making the request with the tag that you specify in the policy.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalIsAWSService": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request context for all signed API requests that use AWS credentials. Anonymous requests do not include this key.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "servicePrincipal": "Use this key to check whether the call to your resource is being made directly by an AWS service principal.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalServiceName": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "servicePrincipalName": "Use this key to compare the service principal name in the policy with the service principal that is making requests to your resources."
+    },
+    "aws:PrincipalServiceNamesList": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
+      "dataType": "String (list)",
+      "valueType": "Multivalued",
+      "servicePrincipalNames": "This key provides a list of all service principal names that belong to the service."
+    },
+    "aws:PrincipalType": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "principalType": "Use this key to compare the type of principal making the request with the principal type that you specify in the policy.",
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:userid": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "principalId": "Use this key to compare the requester's principal identifier with the ID that you specify in the policy.",
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:username": {
+      "section": "Properties of the principal",
+      "availability": "This key is always included in the request context for IAM users. Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key. Requests made using IAM Identity Center credentials do not include this key in the context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "userName": "Use this key to compare the requester's user name with the user name that you specify in the policy.",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key."
+      }
+    },
+    "aws:AssumedRoot": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses credentials from AssumeRoot to make the request.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:FederatedProvider": {
+      "section": "Properties of a role session",
+      "availability": "This key is present in the role-session of a role that was assumed using OpenID Connect (OIDC) provider, and in the role-trust policy when an OIDC provider is used to call AssumeRoleWithWebIdentity.",
+      "dataType": "String*",
+      "valueType": "Single-valued"
+    },
+    "aws:CrossPartitionSourceRegion": {
+      "section": "Properties of a role session",
+      "availability": "This key is present in the request context only for role sessions created through cross-partition identity federation by calling AssumeRoleWithWebIdentity with a token issued by GetWebIdentityToken. It is not present for sessions created with tokens from other OpenID Connect (OIDC) identity providers.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:TokenIssueTime": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. The key is not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys.",
+      "dataType": "Date",
+      "valueType": "Single-valued",
+      "tokenIssueTime": "Use this key to compare the date and time that temporary security credentials were issued with the date and time that you specify in the policy."
+    },
+    "aws:SignInSessionArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when the request originates from an AWS Sign-In OAuth session. This key is not available for console sessions.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:MultiFactorAuthAge": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary security credentials to make the request. Policies with MFA conditions can be attached to:",
+      "dataType": "Numeric",
+      "valueType": "Single-valued",
+      "mfaAge": "Use this key to compare the number of seconds since the requesting principal was authorized using MFA with the number that you specify in the policy."
+    },
+    "aws:MultiFactorAuthPresent": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. Policies with MFA conditions can be attached to:",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "mfaPresent": "Use this key to check whether multi-factor authentication (MFA) was used to validate the temporary security credentials that made the request."
+    },
+    "aws:ChatbotSourceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context by the Amazon Q Developer in chat applications service whenever a role session is assumed. The key value is the chat configuration ARN, such as when you run an AWS CLI command from a chat channel.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws::chatbot::123456789021:chat-configuration/slack-channel/private_channel"
+    },
+    "aws:Ec2InstanceSourceVpc": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the requester is signing requests with an Amazon EC2 role credential. It can be used in IAM policies, service control policies, VPC endpoint policies, and resource policies.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:Ec2InstanceSourcePrivateIPv4": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the requester is signing requests with an Amazon EC2 role credential. It can be used in IAM policies, service control policies, VPC endpoint policies, and resource policies.",
+      "dataType": "IP address",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIdentity": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context after a source identity has been set when a role is assumed using any AWS STS assume-role CLI command, or AWS STS AssumeRole API operation.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "sourceIdentity": "Use this key to compare the source identity that was set by the principal with the source identity that you specify in the policy."
+    },
+    "aws:CodaOperatorEntity": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context for every session obtained by redeeming a CODA context assertion.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CodaOperatorDepartment": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only if the service provider has mapped this attribute. Sessions obtained without it do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CodaOperatorTeam": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only if the service provider has mapped this attribute. Sessions obtained without it do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CodaDelegationArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context for every session obtained by redeeming a CODA context assertion.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:CodaOperator": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context for every session obtained by redeeming a CODA context assertion.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "ec2:RoleDelivery": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the role session is created by an Amazon EC2 instance.",
+      "dataType": "Numeric",
+      "valueType": "Single-valued",
+      "example": "1.0, 2.0"
+    },
+    "ec2:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the role session is created by an Amazon EC2 instance.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:ec2:us-west-2:111111111111:instance/instance-id"
+    },
+    "glue:RoleAssumedBy": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when AWS Glue makes a request using a service role on the customer's behalf.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "This key is always set to glue.amazonaws.com."
+    },
+    "glue:CredentialIssuingService": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when AWS Glue makes a request that comes from a job or developer endpoint.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "This key is always set to glue.amazonaws.com."
+    },
+    "codebuild:BuildArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever a request is made by a role assumed by CodeBuild.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:codebuild:us-east-1:123456789012:build/MyBuildProject:12345678-1234-1234-1234-123456789012"
+    },
+    "codebuild:ProjectArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever a request is made by a role assumed by CodeBuild.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:codebuild:us-east-1:123456789012:project/MyBuildProject"
+    },
+    "lambda:SourceFunctionArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever Lambda function code is invoked.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:lambda:us-east-1:123456789012:function:TestFunction"
+    },
+    "ssm:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever role credentials are delivered to an AWS Systems Manager managed instance.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:ec2:us-west-2:111111111111:instance/instance-id"
+    },
+    "identitystore:UserId": {
+      "section": "Properties of a role session",
+      "availability": "This key is included when the caller of the request is a user in IAM Identity Center.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "94482488-3041-7026-18f3-be45837cd0e4"
+    },
+    "aws:OriginIdentity/Subject": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM federation, IAM Roles Anywhere, or IAM Identity Center with the simplified experience for trusted identity propagation, or carries an agent or workload identity.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "spiffe://corp.example.com/retail-payments/eks/prod-cluster-1/ns/payments/sa/checkout"
+    },
+    "aws:OriginIdentity/SubjectType": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "The value depends on how the identity was established. For IAM Identity Center sessions that use the simplified experience for trusted identity propagation, the key is always present with the value user. For IAM federation and IAM Roles Anywhere, the value is user or workload, depending on whether the TIP configuration identifies the end entity as a user or a workload. IAM federation takes the value from a fixed setting or from a SAML assertion attribute or OIDC token claim. IAM Roles Anywhere takes it from the profile. When the configuration doesn't set a subject type, the key is absent. For agent and workload identity, the key is always present with the value workload.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/Issuer": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when aws:OriginIdentity/Subject is present. Also present when AWS STS evaluates the role trust policy for an AssumeRoleWithSAML request, or for an AssumeRoleWithWebIdentity request from an OIDC identity provider, even when TIP isn't configured. Absent for Login with Amazon and Facebook tokens.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "arn:aws:iam::o-a1b2c3d4e5:workload-identity-provider/corp-example-prod"
+    },
+    "aws:OriginIdentity/FederatedProviderArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM federation or IAM Roles Anywhere. Absent for IAM Identity Center sessions and for agent and workload identity sessions, which carry aws:OriginIdentity/WorkloadIdentityTemplateArn instead.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:iam::111122223333:saml-provider/ExampleProvider"
+    },
+    "aws:OriginIdentity/IdentityProviderAccount": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM federation, IAM Roles Anywhere, or IAM Identity Center, or carries an agent or workload identity issued under an account-level template. For IAM Identity Center, the value is the account that owns the instance, whether it's an account instance or an organization instance. Absent for organization-level templates.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "111122223333"
+    },
+    "aws:OriginIdentity/IdentityProviderOrgID": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when aws:OriginIdentity/IdentityProviderAccount is present and that account is in an organization. For an agent or workload identity issued under an organization-level template, this key is present without aws:OriginIdentity/IdentityProviderAccount and names the organization that owns the template. Absent, never blank, otherwise.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "o-a1b2c3d4e5"
+    },
+    "aws:OriginIdentity/InitialAWSSessionIssueTime": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present on every role session with TIP context from IAM federation, including sessions created by role chaining or by an AWS service on the user's behalf. AWS STS doesn't reset the value when the session assumes another role. Absent for TIP context from IAM Identity Center or IAM Roles Anywhere, and for agent and workload identity sessions.",
+      "dataType": "Date",
+      "valueType": "Single-valued",
+      "example": "1790000000 (whole epoch seconds)"
+    },
+    "aws:OriginIdentity/InitialAWSSessionAge": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "AWS derives this key for each request made with a session that carries aws:OriginIdentity/InitialAWSSessionIssueTime. The key is absent when AWS STS evaluates the role trust policy for the initial AssumeRoleWithSAML or AssumeRoleWithWebIdentity request, and when an AWS service assumes a role with an extracted context assertion. AWS doesn't store the value in the role session.",
+      "dataType": "Numeric",
+      "valueType": "Single-valued",
+      "example": "3600"
+    },
+    "aws:TransactionContext/IdentityProvider/<TargetKey>": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM federation that includes the mapped claim. There is one key for each mapped claim. When a target key ends with IssueTime, AWS also derives a matching key that ends with Age, such as loginAge for loginIssueTime. The suffix is case-sensitive, and the claim must contain an integer number of epoch seconds. Otherwise, the federation request fails. A federation request fails if a mapped target key matches, without regard to case, an Age key derived from another target key ending in IssueTime. For example, loginIssueTime reserves the derived key loginAge. The value of the Age key is the number of seconds since the issue time. AWS derives the Age key for policy evaluation and doesn't store or propagate it.",
+      "dataType": "String. The Age keys that AWS derives are Numeric. Use numeric condition operators with them.",
+      "valueType": "Single-valued"
+    },
+    "aws:IdentityCenterInstanceArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM Identity Center, or TIP context from IAM federation when group-based access is configured for the IAM identity provider.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:sso:::instance/ssoins-1111111111111111"
+    },
+    "aws:IdentityStoreArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries TIP context from IAM Identity Center, or TIP context from IAM federation when group-based access is configured for the IAM identity provider.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:identitystore::111122223333:identitystore/d-1111111111"
+    },
+    "aws:OriginIdentity/WorkloadIdentityTemplateArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries an agent or workload identity. Absent for a propagated user identity.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IssuedFor": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "availability": "Present when the role session carries an agent or workload identity that was created from an organization-level template. Absent for an account-level template.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "111122223333"
+    },
+    "aws:WorkloadAttestation/<tier>/<provider>/<key>": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIp": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context, except when the requester uses a VPC endpoint to make the request.",
+      "dataType": "IP address",
+      "valueType": "Single-valued",
+      "requesterAddress": "Use this key to compare the requester's IP address with the IP address that you specify in the policy.",
+      "throughEndpoint": {
+        "included": false,
+        "sentence": "This key is included in the request context, except when the requester uses a VPC endpoint to make the request."
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpc": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the requester uses a VPC endpoint to make the request.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "endpointVpc": "Use this key to check whether the request travels through the VPC that the VPC endpoint is attached to.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context only if the requester uses a VPC endpoint to make the request."
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpcArn": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context for supported services when a request is made through a VPC endpoint. The key is not included for requests made through public service endpoints. The following services support this key:",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "example": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-0e9801d129EXAMPLE",
+      "endpointVpcArn": "This key returns the ARN of the VPC to which the VPC endpoint is attached.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context for supported services when a request is made through a VPC endpoint."
+      },
+      "supportedServices": {
+        "sentence": "The following services support this key:",
+        "services": [
+          {
+            "item": "AWS Amplify (prefix: amplify)",
+            "prefix": "amplify",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon API Gateway (prefix: apigateway)",
+            "prefix": "apigateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS App Runner (prefix: apprunner)",
+            "prefix": "apprunner",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppConfig (prefix: appconfig)",
+            "prefix": "appconfig",
+            "exceptActions": []
+          },
+          {
+            "item": "Application Auto Scaling (prefix: application-autoscaling)",
+            "prefix": "application-autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Application Discovery Service (prefix: discovery)",
+            "prefix": "discovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
+            "prefix": "arc-zonal-shift",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Athena (prefix: athena)",
+            "prefix": "athena",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Auto Scaling (prefix: autoscaling-plans)",
+            "prefix": "autoscaling-plans",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS B2B Data Interchange (prefix: b2bi)",
+            "prefix": "b2bi",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Batch (prefix: batch)",
+            "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cloud Map (prefix: servicediscovery)",
+            "prefix": "servicediscovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudHSM (prefix: cloudhsmv2)",
+            "prefix": "cloudhsmv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
+            "prefix": "applicationinsights",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudFormation (prefix: cloudformation)",
+            "prefix": "cloudformation",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
+            "prefix": "internetmonitor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
+            "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeBuild (prefix: codebuild)",
+            "prefix": "codebuild",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeCommit (prefix: codecommit)",
+            "prefix": "codecommit",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodePipeline (prefix: codepipeline)",
+            "prefix": "codepipeline",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Cognito (prefix: cognito-identity)",
+            "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend Medical (prefix: comprehendmedical)",
+            "prefix": "comprehendmedical",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Compute Optimizer (prefix: compute-optimizer)",
+            "prefix": "compute-optimizer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Control Catalog (prefix: controlcatalog)",
+            "prefix": "controlcatalog",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
+            "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Lifecycle Manager (prefix: dlm)",
+            "prefix": "dlm",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Database Migration Service (prefix: dms)",
+            "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Detective (prefix: detective)",
+            "prefix": "detective",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service (prefix: ds)",
+            "prefix": "ds",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service Data (prefix: ds-data)",
+            "prefix": "ds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon DynamoDB (prefix: dynamodb)",
+            "prefix": "dynamodb",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EC2 Auto Scaling (prefix: autoscaling)",
+            "prefix": "autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Registry (prefix: ecr)",
+            "prefix": "ecr",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Service (prefix: ecs)",
+            "prefix": "ecs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon ElastiCache (prefix: elasticache)",
+            "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge (prefix: events)",
+            "prefix": "events",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Pipes (prefix: pipes)",
+            "prefix": "pipes",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Schemas (prefix: schemas)",
+            "prefix": "schemas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector Scan (prefix: inspector-scan)",
+            "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Data Streams (prefix: kinesis)",
+            "prefix": "kinesis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Analytics (prefix: kinesisanalytics)",
+            "prefix": "kinesisanalytics",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Q Business (prefix: qbusiness)",
+            "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service (prefix: rds)",
+            "prefix": "rds",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service Data API (prefix: rds-data)",
+            "prefix": "rds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Access Manager (prefix: ram)",
+            "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 (prefix: route53)",
+            "prefix": "route53",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS DataSync (prefix: datasync)",
+            "prefix": "datasync",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Block Store (prefix: ebs)",
+            "prefix": "ebs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Scheduler (prefix: scheduler)",
+            "prefix": "scheduler",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Firehose (prefix: firehose)",
+            "prefix": "firehose",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GameLift (prefix: gamelift)",
+            "prefix": "gamelift",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthImaging (prefix: medical-imaging)",
+            "prefix": "medical-imaging",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthLake (prefix: healthlake)",
+            "prefix": "healthlake",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthOmics (prefix: omics)",
+            "prefix": "omics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Identity and Access Management (except for the iam:PassRole action) (prefix: iam)",
+            "prefix": "iam",
+            "exceptActions": [
+              "iam:PassRole"
+            ]
+          },
+          {
+            "item": "AWS Identity Store (prefix: identitystore)",
+            "prefix": "identitystore",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT FleetWise (prefix: iotfleetwise)",
+            "prefix": "iotfleetwise",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT TwinMaker (prefix: iottwinmaker)",
+            "prefix": "iottwinmaker",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT Wireless (prefix: iotwireless)",
+            "prefix": "iotwireless",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Keyspaces (for Apache Cassandra) (prefix: cassandra)",
+            "prefix": "cassandra",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Key Management Service (prefix: kms)",
+            "prefix": "kms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Lambda (prefix: lambda)",
+            "prefix": "lambda",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Network Firewall (prefix: network-firewall)",
+            "prefix": "network-firewall",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Payment Cryptography (prefix: payment-cryptography)",
+            "prefix": "payment-cryptography",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Pinpoint SMS and Voice Service (prefix: sms-voice)",
+            "prefix": "sms-voice",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Polly (prefix: polly)",
+            "prefix": "polly",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Price List (prefix: pricing)",
+            "prefix": "pricing",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Private Certificate Authority (prefix: acm-pca)",
+            "prefix": "acm-pca",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Recycle Bin (prefix: rbin)",
+            "prefix": "rbin",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Rekognition (prefix: rekognition)",
+            "prefix": "rekognition",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 Resolver (prefix: route53resolver)",
+            "prefix": "route53resolver",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon S3 Tables (prefix: s3tables)",
+            "prefix": "s3tables",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Secrets Manager (prefix: secretsmanager)",
+            "prefix": "secretsmanager",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Security Token Service (prefix: sts)",
+            "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "Service Quotas (prefix: servicequotas)",
+            "prefix": "servicequotas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Email Service (prefix: ses)",
+            "prefix": "ses",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Shield (prefix: shield)",
+            "prefix": "shield",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Notification Service (prefix: sns)",
+            "prefix": "sns",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Storage Service (prefix: s3)",
+            "prefix": "s3",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Queue Service (prefix: sqs)",
+            "prefix": "sqs",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Step Functions (prefix: states)",
+            "prefix": "states",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Storage Gateway (prefix: storagegateway)",
+            "prefix": "storagegateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
+            "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Textract (prefix: textract)",
+            "prefix": "textract",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Transcribe (prefix: transcribe)",
+            "prefix": "transcribe",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Transfer Family (prefix: transfer)",
+            "prefix": "transfer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WAF (prefix: wafv2)",
+            "prefix": "wafv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkMail (prefix: workmail)",
+            "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS X-Ray (prefix: xray)",
+            "prefix": "xray",
+            "exceptActions": []
+          }
+        ]
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpce": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the requester uses a VPC endpoint to make the request.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "endpointId": "Use this key to compare the VPC endpoint identifier of the request with the endpoint ID that you specify in the policy.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context only if the requester uses a VPC endpoint to make the request."
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:VpceAccount": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint. The key is not included for requests made through public service endpoints.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "123456789012",
+      "endpointOwner": "Use this key to compare the AWS account ID that owns the VPC endpoint through which the request was made with the account ID that you specify in the policy.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context when a request is made through a VPC endpoint."
+      },
+      "supportedServices": {
+        "sentence": "The following services support this key:",
+        "services": [
+          {
+            "item": "AWS Amplify (prefix: amplify)",
+            "prefix": "amplify",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon API Gateway (prefix: apigateway)",
+            "prefix": "apigateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS App Runner (prefix: apprunner)",
+            "prefix": "apprunner",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppConfig (prefix: appconfig)",
+            "prefix": "appconfig",
+            "exceptActions": []
+          },
+          {
+            "item": "Application Auto Scaling (prefix: application-autoscaling)",
+            "prefix": "application-autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Application Discovery Service (prefix: discovery)",
+            "prefix": "discovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
+            "prefix": "arc-zonal-shift",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Athena (prefix: athena)",
+            "prefix": "athena",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Auto Scaling (prefix: autoscaling-plans)",
+            "prefix": "autoscaling-plans",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS B2B Data Interchange (prefix: b2bi)",
+            "prefix": "b2bi",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Batch (prefix: batch)",
+            "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cloud Map (prefix: servicediscovery)",
+            "prefix": "servicediscovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudHSM (prefix: cloudhsmv2)",
+            "prefix": "cloudhsmv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
+            "prefix": "applicationinsights",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudFormation (prefix: cloudformation)",
+            "prefix": "cloudformation",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
+            "prefix": "internetmonitor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
+            "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeBuild (prefix: codebuild)",
+            "prefix": "codebuild",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeCommit (prefix: codecommit)",
+            "prefix": "codecommit",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodePipeline (prefix: codepipeline)",
+            "prefix": "codepipeline",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Cognito (prefix: cognito-identity)",
+            "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend Medical (prefix: comprehendmedical)",
+            "prefix": "comprehendmedical",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Compute Optimizer (prefix: compute-optimizer)",
+            "prefix": "compute-optimizer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Control Catalog (prefix: controlcatalog)",
+            "prefix": "controlcatalog",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
+            "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Lifecycle Manager (prefix: dlm)",
+            "prefix": "dlm",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Database Migration Service (prefix: dms)",
+            "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Detective (prefix: detective)",
+            "prefix": "detective",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service (prefix: ds)",
+            "prefix": "ds",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service Data (prefix: ds-data)",
+            "prefix": "ds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon DynamoDB (prefix: dynamodb)",
+            "prefix": "dynamodb",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EC2 Auto Scaling (prefix: autoscaling)",
+            "prefix": "autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Registry (prefix: ecr)",
+            "prefix": "ecr",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Service (prefix: ecs)",
+            "prefix": "ecs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon ElastiCache (prefix: elasticache)",
+            "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge (prefix: events)",
+            "prefix": "events",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Pipes (prefix: pipes)",
+            "prefix": "pipes",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Schemas (prefix: schemas)",
+            "prefix": "schemas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector Scan (prefix: inspector-scan)",
+            "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Data Streams (prefix: kinesis)",
+            "prefix": "kinesis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Analytics (prefix: kinesisanalytics)",
+            "prefix": "kinesisanalytics",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Q Business (prefix: qbusiness)",
+            "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service (prefix: rds)",
+            "prefix": "rds",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service Data API (prefix: rds-data)",
+            "prefix": "rds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Access Manager (prefix: ram)",
+            "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 (prefix: route53)",
+            "prefix": "route53",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS DataSync (prefix: datasync)",
+            "prefix": "datasync",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Block Store (prefix: ebs)",
+            "prefix": "ebs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Scheduler (prefix: scheduler)",
+            "prefix": "scheduler",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Firehose (prefix: firehose)",
+            "prefix": "firehose",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GameLift (prefix: gamelift)",
+            "prefix": "gamelift",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthImaging (prefix: medical-imaging)",
+            "prefix": "medical-imaging",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthLake (prefix: healthlake)",
+            "prefix": "healthlake",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthOmics (prefix: omics)",
+            "prefix": "omics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Identity and Access Management (except for the iam:PassRole action) (prefix: iam)",
+            "prefix": "iam",
+            "exceptActions": [
+              "iam:PassRole"
+            ]
+          },
+          {
+            "item": "AWS Identity Store (prefix: identitystore)",
+            "prefix": "identitystore",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT FleetWise (prefix: iotfleetwise)",
+            "prefix": "iotfleetwise",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT TwinMaker (prefix: iottwinmaker)",
+            "prefix": "iottwinmaker",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT Wireless (prefix: iotwireless)",
+            "prefix": "iotwireless",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Keyspaces (for Apache Cassandra) (prefix: cassandra)",
+            "prefix": "cassandra",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Key Management Service (prefix: kms)",
+            "prefix": "kms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Lambda (prefix: lambda)",
+            "prefix": "lambda",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Network Firewall (prefix: network-firewall)",
+            "prefix": "network-firewall",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Payment Cryptography (prefix: payment-cryptography)",
+            "prefix": "payment-cryptography",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Pinpoint SMS and Voice Service (prefix: sms-voice)",
+            "prefix": "sms-voice",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Polly (prefix: polly)",
+            "prefix": "polly",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Price List (prefix: pricing)",
+            "prefix": "pricing",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Private Certificate Authority (prefix: acm-pca)",
+            "prefix": "acm-pca",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Recycle Bin (prefix: rbin)",
+            "prefix": "rbin",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Rekognition (prefix: rekognition)",
+            "prefix": "rekognition",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 Resolver (prefix: route53resolver)",
+            "prefix": "route53resolver",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon S3 Tables (prefix: s3tables)",
+            "prefix": "s3tables",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Secrets Manager (prefix: secretsmanager)",
+            "prefix": "secretsmanager",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Security Token Service (prefix: sts)",
+            "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "Service Quotas (prefix: servicequotas)",
+            "prefix": "servicequotas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Email Service (prefix: ses)",
+            "prefix": "ses",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Shield (prefix: shield)",
+            "prefix": "shield",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Notification Service (prefix: sns)",
+            "prefix": "sns",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Storage Service (prefix: s3)",
+            "prefix": "s3",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Queue Service (prefix: sqs)",
+            "prefix": "sqs",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Step Functions (prefix: states)",
+            "prefix": "states",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Storage Gateway (prefix: storagegateway)",
+            "prefix": "storagegateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
+            "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Textract (prefix: textract)",
+            "prefix": "textract",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Transcribe (prefix: transcribe)",
+            "prefix": "transcribe",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Transfer Family (prefix: transfer)",
+            "prefix": "transfer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WAF (prefix: wafv2)",
+            "prefix": "wafv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkMail (prefix: workmail)",
+            "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS X-Ray (prefix: xray)",
+            "prefix": "xray",
+            "exceptActions": []
+          }
+        ]
+      }
+    },
+    "aws:VpceOrgID": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an AWS organization. The key is not included for requests made through other network paths or when the VPC endpoint owner account is not part of an organization.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "example": "o-a1b2c3d4e5",
+      "endpointOwnerOrganization": "Use this key to compare the identifier of the organization in AWS Organizations that owns the VPC endpoint from which the request was made with the identifier that you specify in the policy.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an AWS organization."
+      },
+      "supportedServices": {
+        "sentence": "The following services support this key:",
+        "services": [
+          {
+            "item": "AWS Amplify (prefix: amplify)",
+            "prefix": "amplify",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon API Gateway (prefix: apigateway)",
+            "prefix": "apigateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS App Runner (prefix: apprunner)",
+            "prefix": "apprunner",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppConfig (prefix: appconfig)",
+            "prefix": "appconfig",
+            "exceptActions": []
+          },
+          {
+            "item": "Application Auto Scaling (prefix: application-autoscaling)",
+            "prefix": "application-autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Application Discovery Service (prefix: discovery)",
+            "prefix": "discovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
+            "prefix": "arc-zonal-shift",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Athena (prefix: athena)",
+            "prefix": "athena",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Auto Scaling (prefix: autoscaling-plans)",
+            "prefix": "autoscaling-plans",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS B2B Data Interchange (prefix: b2bi)",
+            "prefix": "b2bi",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Batch (prefix: batch)",
+            "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cloud Map (prefix: servicediscovery)",
+            "prefix": "servicediscovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudHSM (prefix: cloudhsmv2)",
+            "prefix": "cloudhsmv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
+            "prefix": "applicationinsights",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudFormation (prefix: cloudformation)",
+            "prefix": "cloudformation",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
+            "prefix": "internetmonitor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
+            "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeBuild (prefix: codebuild)",
+            "prefix": "codebuild",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeCommit (prefix: codecommit)",
+            "prefix": "codecommit",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodePipeline (prefix: codepipeline)",
+            "prefix": "codepipeline",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Cognito (prefix: cognito-identity)",
+            "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend Medical (prefix: comprehendmedical)",
+            "prefix": "comprehendmedical",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Compute Optimizer (prefix: compute-optimizer)",
+            "prefix": "compute-optimizer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Control Catalog (prefix: controlcatalog)",
+            "prefix": "controlcatalog",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
+            "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Lifecycle Manager (prefix: dlm)",
+            "prefix": "dlm",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Database Migration Service (prefix: dms)",
+            "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Detective (prefix: detective)",
+            "prefix": "detective",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service (prefix: ds)",
+            "prefix": "ds",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service Data (prefix: ds-data)",
+            "prefix": "ds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon DynamoDB (prefix: dynamodb)",
+            "prefix": "dynamodb",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EC2 Auto Scaling (prefix: autoscaling)",
+            "prefix": "autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Registry (prefix: ecr)",
+            "prefix": "ecr",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Service (prefix: ecs)",
+            "prefix": "ecs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon ElastiCache (prefix: elasticache)",
+            "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge (prefix: events)",
+            "prefix": "events",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Pipes (prefix: pipes)",
+            "prefix": "pipes",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Schemas (prefix: schemas)",
+            "prefix": "schemas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector Scan (prefix: inspector-scan)",
+            "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Data Streams (prefix: kinesis)",
+            "prefix": "kinesis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Analytics (prefix: kinesisanalytics)",
+            "prefix": "kinesisanalytics",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Q Business (prefix: qbusiness)",
+            "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service (prefix: rds)",
+            "prefix": "rds",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service Data API (prefix: rds-data)",
+            "prefix": "rds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Access Manager (prefix: ram)",
+            "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 (prefix: route53)",
+            "prefix": "route53",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS DataSync (prefix: datasync)",
+            "prefix": "datasync",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Block Store (prefix: ebs)",
+            "prefix": "ebs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Scheduler (prefix: scheduler)",
+            "prefix": "scheduler",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Firehose (prefix: firehose)",
+            "prefix": "firehose",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GameLift (prefix: gamelift)",
+            "prefix": "gamelift",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthImaging (prefix: medical-imaging)",
+            "prefix": "medical-imaging",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthLake (prefix: healthlake)",
+            "prefix": "healthlake",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthOmics (prefix: omics)",
+            "prefix": "omics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Identity and Access Management (except for the iam:PassRole action) (prefix: iam)",
+            "prefix": "iam",
+            "exceptActions": [
+              "iam:PassRole"
+            ]
+          },
+          {
+            "item": "AWS Identity Store (prefix: identitystore)",
+            "prefix": "identitystore",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT FleetWise (prefix: iotfleetwise)",
+            "prefix": "iotfleetwise",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT TwinMaker (prefix: iottwinmaker)",
+            "prefix": "iottwinmaker",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT Wireless (prefix: iotwireless)",
+            "prefix": "iotwireless",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Keyspaces (for Apache Cassandra) (prefix: cassandra)",
+            "prefix": "cassandra",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Key Management Service (prefix: kms)",
+            "prefix": "kms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Lambda (prefix: lambda)",
+            "prefix": "lambda",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Network Firewall (prefix: network-firewall)",
+            "prefix": "network-firewall",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Payment Cryptography (prefix: payment-cryptography)",
+            "prefix": "payment-cryptography",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Pinpoint SMS and Voice Service (prefix: sms-voice)",
+            "prefix": "sms-voice",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Polly (prefix: polly)",
+            "prefix": "polly",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Price List (prefix: pricing)",
+            "prefix": "pricing",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Private Certificate Authority (prefix: acm-pca)",
+            "prefix": "acm-pca",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Recycle Bin (prefix: rbin)",
+            "prefix": "rbin",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Rekognition (prefix: rekognition)",
+            "prefix": "rekognition",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 Resolver (prefix: route53resolver)",
+            "prefix": "route53resolver",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon S3 Tables (prefix: s3tables)",
+            "prefix": "s3tables",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Secrets Manager (prefix: secretsmanager)",
+            "prefix": "secretsmanager",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Security Token Service (prefix: sts)",
+            "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "Service Quotas (prefix: servicequotas)",
+            "prefix": "servicequotas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Email Service (prefix: ses)",
+            "prefix": "ses",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Shield (prefix: shield)",
+            "prefix": "shield",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Notification Service (prefix: sns)",
+            "prefix": "sns",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Storage Service (prefix: s3)",
+            "prefix": "s3",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Queue Service (prefix: sqs)",
+            "prefix": "sqs",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Step Functions (prefix: states)",
+            "prefix": "states",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Storage Gateway (prefix: storagegateway)",
+            "prefix": "storagegateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
+            "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Textract (prefix: textract)",
+            "prefix": "textract",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Transcribe (prefix: transcribe)",
+            "prefix": "transcribe",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Transfer Family (prefix: transfer)",
+            "prefix": "transfer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WAF (prefix: wafv2)",
+            "prefix": "wafv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkMail (prefix: workmail)",
+            "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS X-Ray (prefix: xray)",
+            "prefix": "xray",
+            "exceptActions": []
+          }
+        ]
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:VpceOrgPaths": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an organization. The key is not included for requests made through other network paths or when the VPC endpoint owner account is not part of an organization.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued",
+      "example": "o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/ou-ab12-22222222/",
+      "endpointOwnerOrganizationPath": "Use this key to compare the AWS Organizations path for the VPC endpoint from which the request was made with the path that you specify in the policy.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an organization."
+      },
+      "supportedServices": {
+        "sentence": "The following services support this key:",
+        "services": [
+          {
+            "item": "AWS Amplify (prefix: amplify)",
+            "prefix": "amplify",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon API Gateway (prefix: apigateway)",
+            "prefix": "apigateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS App Runner (prefix: apprunner)",
+            "prefix": "apprunner",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppConfig (prefix: appconfig)",
+            "prefix": "appconfig",
+            "exceptActions": []
+          },
+          {
+            "item": "Application Auto Scaling (prefix: application-autoscaling)",
+            "prefix": "application-autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Application Discovery Service (prefix: discovery)",
+            "prefix": "discovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
+            "prefix": "arc-zonal-shift",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Athena (prefix: athena)",
+            "prefix": "athena",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Auto Scaling (prefix: autoscaling-plans)",
+            "prefix": "autoscaling-plans",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS B2B Data Interchange (prefix: b2bi)",
+            "prefix": "b2bi",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Batch (prefix: batch)",
+            "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cloud Map (prefix: servicediscovery)",
+            "prefix": "servicediscovery",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudHSM (prefix: cloudhsmv2)",
+            "prefix": "cloudhsmv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
+            "prefix": "applicationinsights",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CloudFormation (prefix: cloudformation)",
+            "prefix": "cloudformation",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
+            "prefix": "internetmonitor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
+            "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeBuild (prefix: codebuild)",
+            "prefix": "codebuild",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeCommit (prefix: codecommit)",
+            "prefix": "codecommit",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodePipeline (prefix: codepipeline)",
+            "prefix": "codepipeline",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Cognito (prefix: cognito-identity)",
+            "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend Medical (prefix: comprehendmedical)",
+            "prefix": "comprehendmedical",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Compute Optimizer (prefix: compute-optimizer)",
+            "prefix": "compute-optimizer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Control Catalog (prefix: controlcatalog)",
+            "prefix": "controlcatalog",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
+            "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Lifecycle Manager (prefix: dlm)",
+            "prefix": "dlm",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Database Migration Service (prefix: dms)",
+            "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Detective (prefix: detective)",
+            "prefix": "detective",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service (prefix: ds)",
+            "prefix": "ds",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Directory Service Data (prefix: ds-data)",
+            "prefix": "ds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon DynamoDB (prefix: dynamodb)",
+            "prefix": "dynamodb",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EC2 Auto Scaling (prefix: autoscaling)",
+            "prefix": "autoscaling",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Registry (prefix: ecr)",
+            "prefix": "ecr",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Container Service (prefix: ecs)",
+            "prefix": "ecs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon ElastiCache (prefix: elasticache)",
+            "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge (prefix: events)",
+            "prefix": "events",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Pipes (prefix: pipes)",
+            "prefix": "pipes",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Schemas (prefix: schemas)",
+            "prefix": "schemas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector Scan (prefix: inspector-scan)",
+            "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Data Streams (prefix: kinesis)",
+            "prefix": "kinesis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Kinesis Analytics (prefix: kinesisanalytics)",
+            "prefix": "kinesisanalytics",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Q Business (prefix: qbusiness)",
+            "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service (prefix: rds)",
+            "prefix": "rds",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Relational Database Service Data API (prefix: rds-data)",
+            "prefix": "rds-data",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Access Manager (prefix: ram)",
+            "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 (prefix: route53)",
+            "prefix": "route53",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS DataSync (prefix: datasync)",
+            "prefix": "datasync",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Block Store (prefix: ebs)",
+            "prefix": "ebs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EventBridge Scheduler (prefix: scheduler)",
+            "prefix": "scheduler",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Data Firehose (prefix: firehose)",
+            "prefix": "firehose",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GameLift (prefix: gamelift)",
+            "prefix": "gamelift",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthImaging (prefix: medical-imaging)",
+            "prefix": "medical-imaging",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthLake (prefix: healthlake)",
+            "prefix": "healthlake",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS HealthOmics (prefix: omics)",
+            "prefix": "omics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Identity and Access Management (except for the iam:PassRole action) (prefix: iam)",
+            "prefix": "iam",
+            "exceptActions": [
+              "iam:PassRole"
+            ]
+          },
+          {
+            "item": "AWS Identity Store (prefix: identitystore)",
+            "prefix": "identitystore",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT FleetWise (prefix: iotfleetwise)",
+            "prefix": "iotfleetwise",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT TwinMaker (prefix: iottwinmaker)",
+            "prefix": "iottwinmaker",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT Wireless (prefix: iotwireless)",
+            "prefix": "iotwireless",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Keyspaces (for Apache Cassandra) (prefix: cassandra)",
+            "prefix": "cassandra",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Key Management Service (prefix: kms)",
+            "prefix": "kms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Lambda (prefix: lambda)",
+            "prefix": "lambda",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Network Firewall (prefix: network-firewall)",
+            "prefix": "network-firewall",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Payment Cryptography (prefix: payment-cryptography)",
+            "prefix": "payment-cryptography",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Pinpoint SMS and Voice Service (prefix: sms-voice)",
+            "prefix": "sms-voice",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Polly (prefix: polly)",
+            "prefix": "polly",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Price List (prefix: pricing)",
+            "prefix": "pricing",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Private Certificate Authority (prefix: acm-pca)",
+            "prefix": "acm-pca",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Recycle Bin (prefix: rbin)",
+            "prefix": "rbin",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Rekognition (prefix: rekognition)",
+            "prefix": "rekognition",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Route 53 Resolver (prefix: route53resolver)",
+            "prefix": "route53resolver",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon S3 Tables (prefix: s3tables)",
+            "prefix": "s3tables",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Secrets Manager (prefix: secretsmanager)",
+            "prefix": "secretsmanager",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Security Token Service (prefix: sts)",
+            "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "Service Quotas (prefix: servicequotas)",
+            "prefix": "servicequotas",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Email Service (prefix: ses)",
+            "prefix": "ses",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Shield (prefix: shield)",
+            "prefix": "shield",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Notification Service (prefix: sns)",
+            "prefix": "sns",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Storage Service (prefix: s3)",
+            "prefix": "s3",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Simple Queue Service (prefix: sqs)",
+            "prefix": "sqs",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Step Functions (prefix: states)",
+            "prefix": "states",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Storage Gateway (prefix: storagegateway)",
+            "prefix": "storagegateway",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
+            "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Textract (prefix: textract)",
+            "prefix": "textract",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Transcribe (prefix: transcribe)",
+            "prefix": "transcribe",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Transfer Family (prefix: transfer)",
+            "prefix": "transfer",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WAF (prefix: wafv2)",
+            "prefix": "wafv2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkMail (prefix: workmail)",
+            "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS X-Ray (prefix: xray)",
+            "prefix": "xray",
+            "exceptActions": []
+          }
+        ]
+      }
+    },
+    "aws:VpcSourceIp": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the request is made using a VPC endpoint.",
+      "dataType": "IP address",
+      "valueType": "Single-valued",
+      "endpointRequesterAddress": "Use this key to compare the IP address from which a request was made with the IP address that you specify in the policy.",
+      "throughEndpoint": {
+        "included": true,
+        "sentence": "This key is included in the request context only if the request is made using a VPC endpoint."
+      },
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:ResourceAccount": {
+      "section": "Properties of the resource",
+      "availability": "This key is always included in the request context for most service actions. The following actions don't support this key:",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "resourceAccount": "Use this key to compare the requested resource owner's AWS account ID with the resource account in the policy."
+    },
+    "aws:ResourceOrgPaths": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context only if the account that owns the resource is a member of an organization. This global condition key does not support the following actions:",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:ResourceOrgID": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context only if the account that owns the resource is a member of an organization. This global condition key does not support the following actions:",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ResourceTag/tag-key": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context when the requested resource already has attached tags or in requests that create a resource with an attached tag. This key is returned only for resources that support authorization based on tags. There is one context key for each tag key-value pair.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "resourceTag": "Use this key to compare the tag key-value pair that you specify in the policy with the key-value pair attached to the resource."
+    },
+    "aws:CalledVia": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service that supports aws:CalledVia uses the credentials of an IAM principal to make a request to another service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:CalledViaFirst": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaLast": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ViaAWSService": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "forwardedCallValue": {
+        "value": "true",
+        "sentence": "The request context key returns true when a service uses forward access sessions to make a request on behalf of the original IAM principal."
+      },
+      "directCallValue": {
+        "value": "false",
+        "sentence": "The request context key also returns false when the principal makes the call directly."
+      },
+      "always": "This key is always included in the request context."
+    },
+    "aws:ViaCustomerDomain": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request context when a principal uses credentials obtained through a TAD token exchange.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaAWSMCP": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when an AWS MCP service uses the credentials of an IAM principal to make a request to an AWS service. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ViaAWSMCPService": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context when an AWS MCP server makes a request to a downstream AWS service on behalf of an IAM principal.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "directCallValue": {
+        "value": "false",
+        "sentence": "The request context key also returns false when the principal makes the call directly."
+      }
+    },
+    "aws:CurrentTime": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Date",
+      "valueType": "Single-valued",
+      "requestTime": "Use this key to compare the date and time of the request with the date and time that you specify in the policy.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:EpochTime": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Date, Numeric",
+      "valueType": "Single-valued",
+      "requestEpochTime": "Use this key to compare the date and time of the request in epoch or Unix time with the value that you specify in the policy.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:referer": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only if the request to the AWS resource was invoked by linking from a web page URL in the browser. This key is not included for programmatic requests because it doesn't use a browser link to access the AWS resource.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "fromHeader": {
+        "sentence": "The aws:referer request context value is provided by the caller in an HTTP header.",
+        "header": "Referer",
+        "headerSentence": "The Referer header is included in a web browser request when you select a link on a web page."
+      }
+    },
+    "aws:RequestedRegion": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "regionCalled": "Use this key to compare the AWS Region that was called in the request with the Region that you specify in the policy.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:RequestTag/tag-key": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context when tag key-value pairs are passed in the request. When multiple tags are passed in the request, there is one context key for each tag key-value pair.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "requestTag": "Use this key to compare the tag key-value pair that was passed in the request with the tag pair that you specify in the policy."
+    },
+    "aws:TagKeys": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context if the operation supports passing tags in the request.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued",
+      "requestTagKeys": "Use this key to compare the tag keys in a request with the keys that you specify in the policy."
+    },
+    "aws:SecureTransport": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "sentOverTls": "Use this key to check whether the request was sent using TLS.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:SourceAccount": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the account ID of the original resource to the called service.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "sourceAccount": "Use this key to compare the account ID of the resource making a service-to-service request with the account ID that you specify in the policy, but only when the request is made by an AWS service principal."
+    },
+    "aws:SourceArn": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the ARN of the original resource to the called service.",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service request with the ARN that you specify in the policy, but only when the request is made by an AWS service principal."
+    },
+    "aws:SourceOrgID": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource owned by an account which is a member of an organization. The calling service passes the organization ID of the original resource to the called service.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceOrgPaths": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource owned by an account which is a member of an organization. The calling service passes the organization path of the original resource to the called service.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:UserAgent": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "always": "This key is always included in the request context.",
+      "fromHeader": {
+        "sentence": "Since the aws:UserAgent value is provided by the caller in an HTTP header, unauthorized parties can use modified or custom browsers to provide any aws:UserAgent value that they choose."
+      }
+    },
+    "aws:IsMcpServiceAction": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context and set to True only when the MCP service is authorizing an MCP service action.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:BackgroundJobResource": {
+      "section": "Properties of the request",
+      "availability": "Present only when an AWS service assumes a role with a context assertion that is bound to a background job. For TIP context from IAM federation or IAM Roles Anywhere, and for IAM Identity Center context that carries aws:OriginIdentity/Subject, the key is present only when AWS STS attaches the assertion's TIP context within the TIP propagation boundary. The key is absent when AWS STS drops that context outside the boundary. For IAM Identity Center context that identifies the user only by identitystore:UserId, the key remains present outside the boundary. AWS STS doesn't add this key to the resulting role session.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    }
+  },
+  "principalValues": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
+    "rows": [
+      {
+        "principal": "AWS account root user",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "AWS account ID",
+          "aws:PrincipalType": "Account"
+        }
+      },
+      {
+        "principal": "IAM user",
+        "values": {
+          "aws:username": "IAM-user-name",
+          "aws:userid": "unique ID",
+          "aws:PrincipalType": "User"
+        }
+      },
+      {
+        "principal": "AWS STS federated user principal",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "account:caller-specified-name",
+          "aws:PrincipalType": "FederatedUser"
+        }
+      },
+      {
+        "principal": "OIDC federated principal For information about policy keys that are available when you use web identity federation, see Available keys for AWS OIDC federation.",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the RoleSessionName parameter passed to the AssumeRoleWithWebIdentity request.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "SAML federated principal For information about policy keys that are available when you use SAML federation, see Uniquely identifying users in SAML-based federation.",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/attributes/RoleSessionName.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Assumed role",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the RoleSessionName parameter passed to the AssumeRole request.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Role assigned to an Amazon EC2 instance",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:ec2-instance-id where role-id is the unique id of the role and the ec2-instance-id is the unique identifier of the EC2 instance.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Anonymous caller (Amazon SQS, Amazon SNS, and Amazon S3 only)",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "anonymous",
+          "aws:PrincipalType": "Anonymous"
+        }
+      }
+    ],
+    "anonymousCaller": {
+      "principal": "Anonymous caller (Amazon SQS, Amazon SNS, and Amazon S3 only)",
+      "values": {
+        "aws:username": "(not present)",
+        "aws:userid": "anonymous",
+        "aws:PrincipalType": "Anonymous"
+      }
+    }
+  },
+  "headerKeys": [
+    {
+      "key": "aws:UserAgent",
+      "header": "User-Agent",
+      "sentence": "If you match the driver's User-Agent in IAM aws:UserAgent policy conditions, log filters, or identity provider sign-on rules, update the pattern to *lib/AmazonAthenaODBC#*.",
+      "headerSentence": "This release changes the driver User-Agent header for Athena, AWS Glue, Amazon S3, and supported identity provider requests."
+    }
+  ],
+  "simulatorContext": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
+    "sentence": "The simulator populates the following principal and organization context keys for the evaluation:",
+    "contexts": {
+      "Principal": [
+        "aws:PrincipalAccount",
+        "aws:PrincipalArn",
+        "aws:PrincipalId",
+        "aws:PrincipalType",
+        "aws:UserId",
+        "aws:UserName"
+      ],
+      "Organization": [
+        "aws:PrincipalOrgID",
+        "aws:PrincipalOrgMasterAccountId",
+        "aws:PrincipalOrgPaths"
+      ]
+    }
+  },
+  "calledInResourceRegion": {
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html",
+      "sentence": "If you try to access a bucket with the legacy global endpoint or another endpoint that is different than the one for the Region where the bucket resides, you receive an HTTP response code 301 Permanent Redirect error and a message that indicates the correct URI for your resource."
+    }
+  },
+  "gatewayEndpoints": {
+    "services": [
+      {
+        "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
+        "sentence": "If your Amazon S3 data is stored in general purpose buckets, select com.amazonaws.region.s3.",
+        "serviceName": "com.amazonaws.region.s3"
+      },
+      {
+        "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
+        "sentence": "If your Amazon S3 data is stored in directory buckets, select com.amazonaws.region.s3express.",
+        "serviceName": "com.amazonaws.region.s3express"
+      },
+      {
+        "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-ddb.html",
+        "sentence": "For Services, add the filter Type = Gateway and select com.amazonaws.region.dynamodb.",
+        "serviceName": "com.amazonaws.region.dynamodb"
+      }
+    ],
+    "region": [
+      {
+        "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
+        "sentence": "Considerations A gateway endpoint is available only in the Region where you created it."
+      },
+      {
+        "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-ddb.html",
+        "sentence": "Considerations A gateway endpoint is available only in the Region where you created it."
+      }
+    ],
+    "routeTables": {
+      "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+      "sentence": "All instances in the subnets associated with a route table associated with a gateway endpoint automatically use the gateway endpoint to access the service."
+    },
+    "addressesInVpc": {
+      "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
+      "sentence": "The source IPv4 or IPv6 addresses from instances in your affected subnets as received by Amazon S3 change from public addresses to the private addresses in your VPC."
+    }
+  },
+  "endpointPolicy": {
+    "page": "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+    "beside": "An endpoint policy does not override or replace identity-based policies or resource-based policies.",
+    "defaultSentence": "The default endpoint policy grants full access to the endpoint.",
+    "defaultPolicy": {
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": "*",
+          "Action": "*",
+          "Resource": "*"
+        }
+      ]
+    }
+  },
+  "valueSources": {
+    "request": {
+      "requesterAddress": "Use this key to compare the requester's IP address with ",
+      "sentOverTls": "Use this key to check whether the request was sent using TLS.",
+      "regionCalled": "Use this key to compare the AWS Region that was called in the request with ",
+      "requestTime": "Use this key to compare the date and time of the request with ",
+      "requestEpochTime": "Use this key to compare the date and time of the request in epoch or Unix time with ",
+      "requestTag": "Use this key to compare the tag key-value pair that was passed in the request with ",
+      "requestTagKeys": "Use this key to compare the tag keys in a request with "
+    },
+    "endpoint": {
+      "endpointId": "Use this key to compare the VPC endpoint identifier of the request with ",
+      "endpointVpc": "Use this key to check whether the request travels through the VPC that the VPC endpoint is attached to.",
+      "endpointVpcArn": "This key returns the ARN of the VPC to which the VPC endpoint is attached.",
+      "endpointRequesterAddress": "Use this key to compare the IP address from which a request was made with ",
+      "endpointOwner": "Use this key to compare the AWS account ID that owns the VPC endpoint through which the request was made with ",
+      "endpointOwnerOrganization": "Use this key to compare the identifier of the organization in AWS Organizations that owns the VPC endpoint from which the request was made with ",
+      "endpointOwnerOrganizationPath": "Use this key to compare the AWS Organizations path for the VPC endpoint from which the request was made with "
+    },
+    "principal": {
+      "principalArn": "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request with ",
+      "principalAccount": "Use this key to compare the account to which the requesting principal belongs with ",
+      "principalOrgId": "Use this key to compare the identifier of the organization in AWS Organizations to which the requesting principal belongs with ",
+      "principalOrgPaths": "Use this key to compare the AWS Organizations path for the principal who is making the request to ",
+      "principalTag": "Use this key to compare the tag attached to the principal making the request with ",
+      "principalType": "Use this key to compare the type of principal making the request with ",
+      "principalId": "Use this key to compare the requester's principal identifier with ",
+      "userName": "Use this key to compare the requester's user name with "
+    },
+    "serviceCall": {
+      "servicePrincipal": "Use this key to check whether the call to your resource is being made directly by an AWS service principal.",
+      "servicePrincipalName": "Use this key to compare the service principal name in the policy with the service principal that is making requests to your resources.",
+      "servicePrincipalNames": "This key provides a list of all service principal names that belong to the service.",
+      "sourceAccount": "Use this key to compare the account ID of the resource making a service-to-service request with ",
+      "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service request with "
+    },
+    "session": {
+      "tokenIssueTime": "Use this key to compare the date and time that temporary security credentials were issued with ",
+      "mfaAge": "Use this key to compare the number of seconds since the requesting principal was authorized using MFA with ",
+      "mfaPresent": "Use this key to check whether multi-factor authentication (MFA) was used to validate the temporary security credentials that made the request.",
+      "sourceIdentity": "Use this key to compare the source identity that was set by the principal with "
+    },
+    "resource": {
+      "resourceAccount": "Use this key to compare the requested resource owner's AWS account ID with ",
+      "resourceTag": "Use this key to compare the tag key-value pair that you specify in the policy with the key-value pair attached to the resource."
+    }
+  }
+}

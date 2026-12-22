@@ -162,6 +162,12 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 0
       vector-index-backfill-seconds: 0
+      table-creating-ms: 0
+      table-deleting-ms: 0
+      table-updating-ms: 0
+      gsi-allocation-ms: 0
+      gsi-backfill-ms: 0
+      ttl-change-interval-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native
@@ -172,6 +178,7 @@ floci:
       reconcile-containers-on-startup: true
       container-drain-timeout-seconds: 15
       docker-flags: ""
+      scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
       async-retry-delay-seconds: 1
@@ -247,6 +254,7 @@ floci:
     rds:
       enabled: true
       mock: false
+      postgres-telemetry-interval-seconds: 1
       proxy-base-port: 7001
       proxy-max-port: 7099
       default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
@@ -318,6 +326,8 @@ floci:
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
+      xks:
+        allowed-private-proxy-hosts: []
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -360,6 +370,9 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
+      # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
+      allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
@@ -390,6 +403,8 @@ floci:
         # count while attaching no device, so cdi fails loudly instead.
         mode: cdi
         # Required for cdi and device-ids modes; unset allows no device.
+        # Each device is given to one instance at a time. Name them all the
+        # same way (all by index or all by UUID): a mixed list is refused.
         # devices:
         #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
@@ -420,6 +435,8 @@ floci:
       enabled: true
     bedrock-runtime:
       enabled: true
+      guardrails:
+        enabled: false
     eks:
       enabled: true
       mock: true
@@ -625,6 +642,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      endpoint-strategy: floci
     lakeformation:
       enabled: true
     resource-groups:

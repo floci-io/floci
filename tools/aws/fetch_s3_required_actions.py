@@ -15,9 +15,18 @@ of one name told apart as "(Bucket-level)" and "(Account-level)", and the choice
 
     https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html
 
-This script copies every operation's "(Required)" rows as they stand: the operation as the page heads it, its section,
-each single required action, and an Either row's two actions with each one's sentence. Nothing in the output is
-written by hand; the generators read them against botocore's operations and members.
+This script copies every operation's "(Required)" and "(Conditionally required)" rows as they stand: the operation as
+the page heads it, its section, each single required action, an Either row's two actions with each one's sentence, and
+each conditionally required row's actions with the sentence saying when the request needs them, and the words in it
+naming what the request sets or the response returns, where its wording names one:
+
+    (Conditionally required) s3:PutBucketObjectLockConfiguration, s3:PutBucketVersioning
+    Required if you want to enable Object Lock when you create a bucket.
+
+    (Conditionally required) s3:PutObjectAcl
+    Required if you want to put the object access control list (ACL) when you make a PutObject request.
+
+Nothing in the output is written by hand; the generators read them against botocore's operations and members.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_s3_required_actions.py           # rewrite the vendored file from the page
@@ -47,6 +56,7 @@ SECTION_RE = re.compile(r".+ operations and permissions")
 # comma runs onto the next line ("(Required) s3:CreateStorageLensGroup," then "s3:TagResource").
 ACTIONS = r"([a-z0-9-]+:[A-Za-z0-9*]+(?:, [a-z0-9-]+:[A-Za-z0-9*]+)*)(,?)"
 REQUIRED_RE = re.compile(r"\(Required\) " + ACTIONS)
+CONDITIONAL_RE = re.compile(r"\(Conditionally required\) " + ACTIONS)
 CONTINUED_RE = re.compile(ACTIONS)
 EITHER_RE = re.compile(r"\(Required\) Either (s3:\w+) or (s3:\w+)")
 SENTENCE_RE = re.compile(r"(s3:\w+) [–-] (Required if .*)")
@@ -63,24 +73,67 @@ def lines(page: str) -> list[str]:
 
 
 def required_actions(text: list[str], index: int, row: re.Match) -> list[str]:
-    """The actions of the "(Required)" row at `index`, the lines it runs onto included."""
+    """The actions of the "(Required)" or "(Conditionally required)" row at `index`, the lines it runs onto included."""
+    return row_actions(text, index, row)[0]
+
+
+def row_actions(text: list[str], index: int, row: re.Match) -> tuple[list[str], int]:
+    """`required_actions`, with the index of the line after the row's last."""
     actions = row.group(1).split(", ")
     more = row.group(2)
-    for following in text[index + 1:]:
-        if not more:
-            break
-        continued = CONTINUED_RE.fullmatch(following)
+    following = index + 1
+    while more:
+        continued = CONTINUED_RE.fullmatch(text[following]) if following < len(text) else None
         if continued is None:
             raise ValueError(f"a required row ends in a comma and no action follows it: {text[index]}")
         actions += continued.group(1).split(", ")
         more = continued.group(2)
-    return actions
+        following += 1
+    return actions, following
+
+
+# The words a conditionally required row's sentence names what the request sets or the response returns with, in each
+# wording the page gives them: a thing's abbreviation, set in parentheses after it ("the object access control list
+# (ACL)"), and what an object's read gets ("get an object's current Object Lock legal hold status"). A sentence in no
+# such wording names none.
+WHEN_RES = (
+    re.compile(r"\((?P<when>[A-Z]{2,})\)"),
+    re.compile(r"^Required if you want to get an object's current (?P<when>[A-Za-z ]+)\.$"),
+)
+
+
+def row_when(sentence: str) -> dict:
+    """The words the sentence names what the request sets or the response returns with (`WHEN_RES`), as `when`; none
+    for a sentence in no such wording."""
+    named = [matched.group("when") for pattern in WHEN_RES for matched in pattern.finditer(sentence)]
+    if len(named) > 1:
+        raise ValueError(f"a conditionally required row's sentence names more than one thing it sets: {sentence}")
+    return {"when": named[0]} if named else {}
+
+
+# The most lines a conditionally required row's sentence runs over: the page's longest, UpdateObjectEncryption's
+# organizations:DescribeAccount row, takes three.
+SENTENCE_LINES = 6
+
+
+def row_sentence(text: list[str], index: int) -> str:
+    """The sentence starting at line `index`, the lines it runs onto joined up to its period: a conditionally required
+    row's account of when the request needs its actions."""
+    parts = []
+    for line in text[index:index + SENTENCE_LINES]:
+        if REQUIRED_RE.fullmatch(line) or CONDITIONAL_RE.fullmatch(line) or SECTION_RE.fullmatch(line):
+            break
+        parts.append(line)
+        if line.endswith("."):
+            return " ".join(parts)
+    raise ValueError(f"a conditionally required row gives no sentence ending in a period: {text[index - 1]}")
 
 
 def read_page(page: str) -> dict:
-    """Each heading's "(Required)" rows, as the page gives them: its section, its single required actions, and an
-    Either row's two actions with each one's sentence. A heading naming several operations keeps its rows as one
-    entry under that heading ("CreateStorageLensGroup, TagResource")."""
+    """Each heading's "(Required)" and "(Conditionally required)" rows, as the page gives them: its section, its single
+    required actions, an Either row's two actions with each one's sentence, and each conditionally required row's
+    actions with its sentence. A heading naming several operations keeps its rows as one entry under that heading
+    ("CreateStorageLensGroup, TagResource")."""
     found: dict[str, dict] = {}
     operation = None
     section = None
@@ -101,6 +154,13 @@ def read_page(page: str) -> dict:
                 if action not in entry.setdefault("required", []):
                     entry["required"].append(action)
             continue
+        conditional = CONDITIONAL_RE.fullmatch(line)
+        if conditional and operation is not None:
+            actions, following = row_actions(text, index, conditional)
+            sentence = row_sentence(text, following)
+            found.setdefault(operation, {"section": section}).setdefault("conditional", []).append(
+                {"actions": actions, "sentence": sentence, **row_when(sentence)})
+            continue
         either = EITHER_RE.fullmatch(line)
         if not either or operation is None:
             continue
@@ -116,22 +176,29 @@ def read_page(page: str) -> dict:
     return dict(sorted(found.items()))
 
 
-# The page lists some 170 operations and eleven Either rows; far fewer means its layout changed under the parser.
+# The page lists some 170 operations, eleven Either rows and 39 conditionally required rows; far fewer means its layout
+# changed under the parser.
 MINIMUM_OPERATIONS = 100
+MINIMUM_CONDITIONAL_ROWS = 30
 
 
 def build(page: str) -> dict:
     operations = read_page(page)
     if len(operations) < MINIMUM_OPERATIONS or not any("either" in entry for entry in operations.values()):
         raise ValueError(f"{PAGE} gives {len(operations)} operations and no Either row: its layout changed")
+    conditional_rows = sum(len(entry.get("conditional", [])) for entry in operations.values())
+    if conditional_rows < MINIMUM_CONDITIONAL_ROWS:
+        raise ValueError(f"{PAGE} gives {conditional_rows} conditionally required rows: its layout changed")
     return {
         "_source": {
             "page": PAGE,
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each heading's '(Required)' rows of the page, under the heading as it stands (one naming several "
-                    "operations kept whole): its single required actions, and an Either row's two actions with the "
-                    "sentence it gives each, copied as they stand.",
+            "note": "Each heading's '(Required)' and '(Conditionally required)' rows of the page, under the heading as "
+                    "it stands (one naming several operations kept whole): its single required actions, an Either "
+                    "row's two actions with the sentence it gives each, and each conditionally required row's actions "
+                    "with its sentence, copied as they stand, and the words in it naming what the request sets or the "
+                    "response returns, where its wording names one.",
         },
         "operations": operations,
     }

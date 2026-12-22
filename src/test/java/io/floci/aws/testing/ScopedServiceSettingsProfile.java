@@ -29,7 +29,8 @@ import java.util.Map;
  *   JVM on the same Docker daemon and port, whose startup sweep is on, never takes them for its own
  *   leftovers. {@code LambdaLeftoverContainersDockerIntegrationTest} relies on the namespace too:
  *   it sweeps the Lambda environments its deployment left on an earlier run, and the namespace,
- *   which only this test JVM uses, keeps that sweep away from another Floci's containers.</li>
+ *   which only this test JVM uses, keeps that sweep away from another Floci's containers.
+ *   {@code LambdaEfsVolumeDockerIntegrationTest} uses the namespace for its EFS metadata volume.</li>
  *   <li>{@code floci.services.ecs.host-volume-roots=/dev/null} makes {@code /dev/null} the one host
  *   path a device may take, since devices are refused by default, and
  *   {@code floci.services.ecs.allow-privileged-containers=true} lets a task definition ask for
@@ -53,13 +54,15 @@ import java.util.Map;
  *   running {@value #BEDROCK_CLI_FIXTURE_RESOURCE}, answers Converse and ConverseStream through that
  *   fixture, whose behavior depends on the model ID. Its {@code cli-slow} model writes the pid of the
  *   child it leaves running to {@link #BEDROCK_CLI_CHILD_PID_FILE}.
- *   {@code BedrockRuntimeCliIntegrationTest} relies on them. They are left out on Windows, which has no
+ *   {@code BedrockRuntimeCliIntegrationTest} relies on them. {@code floci.services.bedrock-runtime.guardrails.enabled}
+ *   applies a Converse request's {@code guardrailConfig}; {@code ConverseGuardrailIntegrationTest} relies on it, and
+ *   {@code BedrockRuntimeCliIntegrationTest} sends none. They are left out on Windows, which has no
  *   {@code /bin/sh}, so the startup check for the command cannot stop the other classes there; that
  *   test does not run on Windows.</li>
  * </ul>
  *
- * <p>Each is inert for the other classes. Only the three ECS classes and the Lambda leftovers class
- * start containers, so only theirs carry the namespace. The leftovers class sweeps only Lambda
+ * <p>Each is inert for the other classes. The three ECS classes, Lambda leftovers class and Lambda
+ * EFS volume class use the namespace for their Docker resources. The leftovers class sweeps only Lambda
  * environments, which no other class here starts, and drives the Lambda launcher directly, without
  * sending a request, so none of the ECS, CORS, partition or EC2 settings reaches it. The ECS tasks
  * run in bridge mode, which security-group enforcement never protects, and only the Linux
@@ -75,7 +78,8 @@ import java.util.Map;
  * {@code FixedOutboundFederationIssuerIntegrationTest} enables, and that class reaches only IAM, STS
  * and the unauthenticated discovery routes, so the ECS, Docker, CORS, partition and EC2 settings
  * above never answer one of its requests differently. Only {@code BedrockRuntimeCliIntegrationTest}
- * calls bedrock-runtime, so the cli backend reaches no other class; its requests are signed for
+ * and {@code ConverseGuardrailIntegrationTest} call bedrock-runtime, so the cli backend reaches no other
+ * class; their requests are signed for
  * {@code us-east-1}, carry no {@code Origin} header and reach no ECS, EC2 or IAM route, so none of the
  * other settings answers them differently.
  *
@@ -122,6 +126,7 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
             overrides.put("floci.services.bedrock-runtime.cli.args",
                     Path.of(BEDROCK_CLI_FIXTURE_RESOURCE).toAbsolutePath() + "," + BEDROCK_CLI_CHILD_PID_FILE);
             overrides.put("floci.services.bedrock-runtime.cli.request-timeout-seconds", "30");
+            overrides.put("floci.services.bedrock-runtime.guardrails.enabled", "true");
         }
         return Map.copyOf(overrides);
     }

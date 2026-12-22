@@ -55,15 +55,18 @@ public class BedrockController {
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
     private final IamService iamService;
+    private final BedrockInvocationLoggingService invocationLoggingService;
 
     @Inject
     public BedrockController(BedrockService bedrockService, RegionResolver regionResolver,
-                             ObjectMapper objectMapper, RequestContext requestContext, IamService iamService) {
+                             ObjectMapper objectMapper, RequestContext requestContext, IamService iamService,
+                             BedrockInvocationLoggingService invocationLoggingService) {
         this.bedrockService = bedrockService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
         this.iamService = iamService;
+        this.invocationLoggingService = invocationLoggingService;
     }
 
     // Guardrails
@@ -196,7 +199,7 @@ public class BedrockController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("inferenceProfileSummaries");
         for (BedrockService.InferenceProfileView profile : page.items()) {
-            summaries.add(inferenceProfileNode(profile));
+            summaries.add(inferenceProfileNode(objectMapper, profile));
         }
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
@@ -209,7 +212,7 @@ public class BedrockController {
     public Response getInferenceProfile(@PathParam("inferenceProfileIdentifier") String inferenceProfileIdentifier,
                                         @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(inferenceProfileNode(
+        return Response.ok(inferenceProfileNode(objectMapper,
                 bedrockService.getInferenceProfile(inferenceProfileIdentifier, region))).build();
     }
 
@@ -312,6 +315,36 @@ public class BedrockController {
         return Response.ok().build();
     }
 
+    // Model invocation logging configuration
+
+    @PUT
+    @Path("/logging/modelinvocations")
+    public Response putModelInvocationLoggingConfiguration(@Context HttpHeaders headers, String body) {
+        invocationLoggingService.putConfiguration(readTree(body), regionResolver.resolveRegion(headers),
+                regionResolver.getAccountId());
+        return Response.ok().build();
+    }
+
+    /**
+     * A Region holding no configuration answers 200 without {@code loggingConfig}, which the AWS
+     * model leaves optional.
+     */
+    @GET
+    @Path("/logging/modelinvocations")
+    public Response getModelInvocationLoggingConfiguration(@Context HttpHeaders headers) {
+        ObjectNode response = objectMapper.createObjectNode();
+        invocationLoggingService.getConfiguration(regionResolver.resolveRegion(headers))
+                .ifPresent(config -> response.set(BedrockInvocationLoggingService.LOGGING_CONFIG, config));
+        return Response.ok(response).build();
+    }
+
+    @DELETE
+    @Path("/logging/modelinvocations")
+    public Response deleteModelInvocationLoggingConfiguration(@Context HttpHeaders headers) {
+        invocationLoggingService.deleteConfiguration(regionResolver.resolveRegion(headers));
+        return Response.ok().build();
+    }
+
     // Tags
 
     @POST
@@ -405,8 +438,12 @@ public class BedrockController {
         return node;
     }
 
-    private ObjectNode inferenceProfileNode(BedrockService.InferenceProfileView profile) {
-        ObjectNode node = objectMapper.createObjectNode();
+    /**
+     * The inference profile as GetInferenceProfile answers it, and ListInferenceProfiles lists it; what IAM reads of
+     * the profile's record too ({@link BedrockStoredResourceArns#recordedValues}).
+     */
+    static ObjectNode inferenceProfileNode(ObjectMapper mapper, BedrockService.InferenceProfileView profile) {
+        ObjectNode node = mapper.createObjectNode();
         node.put("inferenceProfileName", profile.inferenceProfileName());
         node.put("inferenceProfileArn", profile.inferenceProfileArn());
         node.put("inferenceProfileId", profile.inferenceProfileId());
@@ -469,7 +506,7 @@ public class BedrockController {
         }
     }
 
-    private String iso8601(Instant instant) {
+    private static String iso8601(Instant instant) {
         return DateTimeFormatter.ISO_INSTANT.format(instant);
     }
 

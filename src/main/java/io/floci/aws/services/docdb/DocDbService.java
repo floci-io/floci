@@ -317,9 +317,10 @@ public class DocDbService {
             }
             try {
                 namedSubnetGroup = rdsService.getDbSubnetGroup(subnetGroup, region);
+                subnetGroup = namedSubnetGroup.getDbSubnetGroupName();
             } catch (AwsException e) {
                 throw new AwsException("DBSubnetGroupNotFoundFault",
-                        "DB subnet group '" + subnetGroup + "' does not exist.", 404);
+                        "DB subnet group '" + RdsService.subnetGroupName(subnetGroup) + "' does not exist.", 404);
             }
         } else if (create) {
             subnetGroup = "default";
@@ -1548,7 +1549,7 @@ public class DocDbService {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+        if (!regionResolver.inRegionPartition(arn)
                 || arn.resource().indexOf(':') < 0) {
             return Optional.empty();
         }
@@ -1627,7 +1628,7 @@ public class DocDbService {
             throw new AwsException("InvalidParameterValue", "Invalid resource name:  " + resourceName, 400);
         }
         if (!"rds".equals(arn.service())
-                || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+                || !regionResolver.inRegionPartition(arn)
                 || !storedOnly && (!regionResolver.getRegion().equals(arn.region())
                     || !Objects.equals(regionResolver.getAccountId(), arn.accountId()))) {
             // One message for both, which is what a live account answers.

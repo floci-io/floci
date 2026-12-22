@@ -468,7 +468,7 @@ These operations store what they are given and return it, so code that manages t
   cookie before the origin is contacted. Signed URL parameters take precedence over signed cookies.
   Canned and custom policies support SHA-1 or SHA-256 signatures with RSA-2048 or ECDSA P-256 public
   keys. Custom policies enforce resource wildcards, expiration, optional activation time, and
-  IPv4 CIDR restrictions. Canned resources compare literally, including query strings. Exact custom
+  IPv4 CIDR restrictions on the viewer address described below. Canned resources compare literally, including query strings. Exact custom
   resources can include one raw query delimiter. As a conservative limitation, other custom
   resources containing a raw `?` fail closed because the character is ambiguous with CloudFront's
   one-character wildcard; custom query-string wildcards are therefore not supported. Invalid or
@@ -479,14 +479,25 @@ These operations store what they are given and return it, so code that manages t
   CloudFront signing parameters are excluded from that resource and are never sent to the origin.
 - S3-origin reads honor anonymous access, OAI bucket-policy or object-ACL grants, and OAC
   service-principal bucket-policy grants (including the distribution `AWS:SourceArn`) when strict S3
-  authentication is enabled. OAC `always`, `never`, and unsigned `no-override` requests follow their
-  documented signing behavior; signed `no-override` viewer requests retain their authorization.
-- With strict S3 authentication enabled, a missing key, or one whose current version is a delete
+  authentication (`floci.services.s3.enforce-auth`) or IAM enforcement is enabled. The bucket policy is evaluated
+  as IAM evaluates any resource policy: the OAC reads as the call a service makes on its own behalf, with
+  `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
+  `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
+  and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused.
+- CloudFront evaluates no viewer signature itself, so IAM enforcement maps no action to a viewer request.
+  A signed `no-override` viewer's signature is evaluated at the S3 origin instead, as S3 evaluates it on
+  AWS: under IAM enforcement its principal's identity policies must allow `s3:GetObject` on the object. The read
+  reaches S3 from CloudFront, not over the viewer's connection, so it carries none of the viewer's `aws:SourceIp`,
+  `aws:SecureTransport` or `aws:referer`. A viewer
+  signing with temporary credentials sends their session token in `X-Amz-Security-Token`, which S3 reads with it.
+- With strict S3 authentication or IAM enforcement enabled, a missing key, or one whose current version is a delete
   marker, answers 404 only when the requester may also `s3:ListBucket` the bucket, and 403 otherwise,
   as S3 does. The requester is the OAC (`always`, or `no-override` without a viewer signature), the
   OAI, the signed viewer of a `no-override` OAC, or an anonymous viewer, and the listing grant can come
   from the bucket policy, a bucket ACL `READ` grant to an OAI, or a public bucket ACL. A signed viewer's
-  identity policies are not evaluated on this path, so its listing is refused only by the bucket policy.
+  identity policies are evaluated for the listing under IAM enforcement, and under strict S3
+  authentication alone its listing is refused only by the bucket policy.
 - Requests to custom origins carry what the matched cache behavior forwards. With a cache policy,
   the viewer headers, cookies and query strings selected by the cache policy's
   `ParametersInCacheKeyAndForwardedToOrigin` and by the origin request policy are forwarded (the
@@ -518,6 +529,13 @@ These operations store what they are given and return it, so code that manages t
   `CloudFront-Viewer-Http-Version` are generated when a policy names them, or when an `allExcept`
   header behavior does not exclude them (AWS documents Managed-AllViewerExceptHostHeader as adding
   them). Device-type, geolocation, TLS, JA3/JA4 and header-order headers are not generated.
+- The viewer address that `X-Forwarded-For` ends in, that `CloudFront-Viewer-Address` carries with its
+  port, and that a signed URL's or cookie's `AWS:SourceIp` condition matches is that of the connection the viewer
+  request arrived on. With [TLS](../configuration/tls.md) on, it is the client Floci's TLS proxy
+  accepted, not the proxy's own loopback connection. Otherwise it is the request's remote address as Quarkus gives
+  it: behind a trusted reverse proxy set up as in [Behind a reverse proxy](#behind-a-reverse-proxy), the client
+  address that proxy forwards. A forwarding header from anyone else, such as a viewer's own `X-Forwarded-For`,
+  doesn't change it.
 - The eight AWS managed origin request policies are available by their AWS IDs through
   `GetOriginRequestPolicy` and `ListOriginRequestPolicies` (`Type` is `managed` or `custom`), and
   cannot be updated or deleted. The seven AWS managed cache policies with published settings
@@ -609,7 +627,7 @@ These operations store what they are given and return it, so code that manages t
 - Custom origins that resolve to loopback, private, link-local, carrier-grade NAT, or other non-routable addresses are rejected by default. Development-only private origins must be explicitly allowlisted by exact hostname.
   A refused origin is logged with the host and the setting that allows it.
 - A custom origin that names this Floci itself, as `localhost`, `127.0.0.1`, `::1` or the configured
-  `floci.hostname`, on a port Floci listens on (its own port, or `floci.tls.aws-https-port` with TLS on)
+  `floci.hostname`, on a port Floci listens on (its own port, or `floci.tls.https-port` with TLS on)
   for the protocol the request uses, is served by Floci itself, so neither DNS nor the private address check applies. This is the usual local setup for a
   single-page app: a path-style S3 bucket as the origin path, fronted by the distribution's custom error
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
@@ -927,7 +945,7 @@ curl --cacert floci-root-ca.pem "$SIGNED"
 ```
 
 To drop the `:4566`, publish the HTTPS port Floci also binds when TLS is on (`-p 443:443`, see
-`FLOCI_TLS_AWS_HTTPS_PORT`) and sign `https://e1z2x3c4v5b6n7.cloudfront.localhost.floci.io/hello.txt`.
+`FLOCI_TLS_HTTPS_PORT`) and sign `https://e1z2x3c4v5b6n7.cloudfront.localhost.floci.io/hello.txt`.
 
 Set `FLOCI_SERVICES_CLOUDFRONT_DOMAIN_SUFFIX=cloudfront.localhost.floci.io` to have
 `CreateDistribution` return that hostname as the `DomainName`, so test code can sign the API response

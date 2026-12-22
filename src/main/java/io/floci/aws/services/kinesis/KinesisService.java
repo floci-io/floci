@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -185,6 +186,10 @@ public class KinesisService implements ResourceProvider {
         enterStatusWindow(stream, "UPDATING", updatingDelayMillis);
     }
 
+    boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return regionResolver.inRegionPartition(arn);
+    }
+
     public KinesisStream createStream(String streamName, int shardCount, String region) {
         return createStream(streamName, shardCount, null, region);
     }
@@ -316,7 +321,8 @@ public class KinesisService implements ResourceProvider {
      * name alone, or an ARN for another account, region or resource type, names no stream here.
      */
     public KinesisStream describeStreamByArn(String streamArn, String region) {
-        String streamName = streamArn.substring(streamArn.lastIndexOf('/') + 1);
+        String streamName = AwsArnUtils.parseOrThrow(streamArn, () -> new AwsException(
+                "ResourceNotFoundException", "Stream " + streamArn + " not found", 400)).resourceId();
         KinesisStream stream = resolveStream(streamName, region);
         if (!streamArn.equals(stream.getStreamArn())) {
             throw new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400);
@@ -336,7 +342,7 @@ public class KinesisService implements ResourceProvider {
         consumer.getTags().putAll(tags);
         // Same lock order as deleteStream (stream monitor, then consumerStore), so a registration
         // cannot land between a delete's consumer sweep and its removal of the stream.
-        String streamKey = regionKey(region, streamNameFromTagArn(streamArn));
+        String streamKey = regionKey(region, streamNameFromResourceArn(streamArn));
         synchronized (lockFor(streamKey)) {
             describeStreamByArn(streamArn, region);
             synchronized (consumerStore) {
@@ -440,17 +446,17 @@ public class KinesisService implements ResourceProvider {
     }
 
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
-        if (isConsumerTagResource(resourceArn, region)) {
+        if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumerForTags(key);
+                KinesisConsumer consumer = resolveConsumer(key);
                 validateResourceTagLimit(consumer.getTags(), tags);
                 consumer.setTags(withTags(consumer.getTags(), tags));
                 consumerStore.put(key, consumer);
             }
             return;
         }
-        String streamName = streamNameFromTagArn(resourceArn);
+        String streamName = streamNameFromResourceArn(resourceArn);
         String key = regionKey(region, streamName);
         synchronized (lockFor(key)) {
             KinesisStream stream = describeStreamByArn(resourceArn, region);
@@ -462,16 +468,16 @@ public class KinesisService implements ResourceProvider {
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        if (isConsumerTagResource(resourceArn, region)) {
+        if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumerForTags(key);
+                KinesisConsumer consumer = resolveConsumer(key);
                 consumer.setTags(withoutTags(consumer.getTags(), tagKeys));
                 consumerStore.put(key, consumer);
             }
             return;
         }
-        String streamName = streamNameFromTagArn(resourceArn);
+        String streamName = streamNameFromResourceArn(resourceArn);
         String key = regionKey(region, streamName);
         synchronized (lockFor(key)) {
             KinesisStream stream = describeStreamByArn(resourceArn, region);
@@ -521,18 +527,66 @@ public class KinesisService implements ResourceProvider {
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
-        if (isConsumerTagResource(resourceArn, region)) {
+        if (isConsumerResource(resourceArn, region)) {
             synchronized (consumerStore) {
-                return new HashMap<>(resolveConsumerForTags(regionKey(region, resourceArn)).getTags());
+                return new HashMap<>(resolveConsumer(regionKey(region, resourceArn)).getTags());
             }
         }
-        String streamName = streamNameFromTagArn(resourceArn);
+        String streamName = streamNameFromResourceArn(resourceArn);
         synchronized (lockFor(regionKey(region, streamName))) {
             return new HashMap<>(describeStreamByArn(resourceArn, region).getTags());
         }
     }
 
-    private boolean isConsumerTagResource(String resourceArn, String region) {
+    public void putResourcePolicy(String resourceArn, String policy, String region) {
+        changeResourcePolicy(resourceArn, region, current -> policy);
+    }
+
+    /** The policy attached to the stream or consumer, or an empty document when none is. */
+    public String getResourcePolicy(String resourceArn, String region) {
+        String policy;
+        if (isConsumerResource(resourceArn, region)) {
+            synchronized (consumerStore) {
+                policy = resolveConsumer(regionKey(region, resourceArn)).getResourcePolicy();
+            }
+        } else {
+            synchronized (lockFor(regionKey(region, streamNameFromResourceArn(resourceArn)))) {
+                policy = describeStreamByArn(resourceArn, region).getResourcePolicy();
+            }
+        }
+        return policy == null ? "{}" : policy;
+    }
+
+    public void deleteResourcePolicy(String resourceArn, String region) {
+        changeResourcePolicy(resourceArn, region, current -> {
+            if (current == null) {
+                throw new AwsException("ResourceNotFoundException",
+                        "No resource policy found for resource ARN " + resourceArn + ".", 400);
+            }
+            return null;
+        });
+    }
+
+    private void changeResourcePolicy(String resourceArn, String region, UnaryOperator<String> change) {
+        if (isConsumerResource(resourceArn, region)) {
+            String key = regionKey(region, resourceArn);
+            synchronized (consumerStore) {
+                KinesisConsumer consumer = resolveConsumer(key);
+                consumer.setResourcePolicy(change.apply(consumer.getResourcePolicy()));
+                consumerStore.put(key, consumer);
+            }
+            return;
+        }
+        String key = regionKey(region, streamNameFromResourceArn(resourceArn));
+        synchronized (lockFor(key)) {
+            KinesisStream stream = describeStreamByArn(resourceArn, region);
+            requireActive(stream);
+            stream.setResourcePolicy(change.apply(stream.getResourcePolicy()));
+            store.put(key, stream);
+        }
+    }
+
+    private boolean isConsumerResource(String resourceArn, String region) {
         AwsArnUtils.Arn arn = AwsArnUtils.parseIfArnIn(resourceArn, "kinesis", region)
                 .orElseThrow(() -> new AwsException("InvalidArgumentException",
                         "ResourceARN must name a Kinesis resource in this region", 400));
@@ -545,11 +599,11 @@ public class KinesisService implements ResourceProvider {
         return arn.resource().contains("/consumer/");
     }
 
-    private String streamNameFromTagArn(String resourceArn) {
-        return AwsArnUtils.parse(resourceArn).resource().substring("stream/".length());
+    private String streamNameFromResourceArn(String resourceArn) {
+        return AwsArnUtils.parse(resourceArn).resourceId();
     }
 
-    private KinesisConsumer resolveConsumerForTags(String key) {
+    private KinesisConsumer resolveConsumer(String key) {
         return consumerStore.get(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Consumer not found", 400));
     }

@@ -116,6 +116,14 @@ public class Nodegroup {
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean autoScalingGroupCreated;
 
+    /**
+     * Whether the launch template user data of this node group is still running. Stored with the node group, and
+     * left out of every response by EksController: a restart cannot resume that bootstrap, so the group then fails.
+     */
+    @JsonProperty("bootstrapPending")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean bootstrapPending;
+
     public Nodegroup() {}
 
     /** A copy sharing this node group's nested values, for a response that leaves out Floci's own fields. */
@@ -149,6 +157,7 @@ public class Nodegroup {
         c.clientRequestToken = this.clientRequestToken;
         c.accountId = this.accountId;
         c.autoScalingGroupCreated = this.autoScalingGroupCreated;
+        c.bootstrapPending = this.bootstrapPending;
         return c;
     }
 
@@ -237,4 +246,7 @@ public class Nodegroup {
     public void setAutoScalingGroupCreated(boolean autoScalingGroupCreated) {
         this.autoScalingGroupCreated = autoScalingGroupCreated;
     }
+
+    public boolean isBootstrapPending() { return bootstrapPending; }
+    public void setBootstrapPending(boolean bootstrapPending) { this.bootstrapPending = bootstrapPending; }
 }

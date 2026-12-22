@@ -293,6 +293,11 @@ the tokens already minted under it, which a relying party still has to verify un
 AWS does not document this either way, so it is Floci's reading. An issuer no account was given
 answers 404.
 
+## CloudTrail
+
+STS calls reach a logging trail as management events, with the read-only flag and response elements AWS records for
+each call and without secrets. See [CloudTrail STS coverage](cloudtrail.md#sts-coverage).
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -311,18 +316,27 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
 
 - `GetSessionToken` credentials have the permissions of that IAM user, or of the account root when its key minted them,
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
-  MFA device minted the session, and no STS operation but `AssumeRole` and `GetCallerIdentity`; see [MFA](#mfa).
+  MFA device minted the session, and no STS operation but `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`,
+  `GetWebIdentityToken` and `GetDelegatedAccessToken`; see [MFA](#mfa).
 - `GetFederationToken` credentials have no permissions without a session policy (`Policy`). With one, they have the
   intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
   the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
   past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
-  call any IAM operation, nor any STS operation except `GetCallerIdentity`.
+  call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
+  `GetDelegatedAccessToken`. These limit API operations alone, the ones botocore's IAM and STS models define, so an
+  action that is no operation, as `iam:PassRole` or the `sts:GetServiceBearerToken` a CodeArtifact token needs, is
+  decided by the session's policies.
   Managed session policies (`PolicyArns`) are not supported yet.
+
+Both lists of STS operations come from the API reference pages of `GetSessionToken` and `GetFederationToken`, through
+`tools/aws/fetch_sts_session_limits.py` and `tools/aws/regen_sts_shapes.py` into `sts-request-shapes.json`.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
-a valid credential: it is refused like an unknown access key. A key IAM does not know anywhere mints sessions that act
-as the account root, as the key itself does.
+a valid credential: it is refused like an unknown access key. A session of an IAM user renamed since goes on acting as
+that user under its new name, as the user's access keys do: IAM finds the user by the unique ID a rename keeps, even
+once another user takes the old name. A key IAM does not know anywhere mints sessions that act as the account root, as
+the key itself does.
 
 ## MFA
 
@@ -376,9 +390,10 @@ What a session token then reaches is narrower than its policies, and under
 [enforcement](iam.md#iam-enforcement-mode) Floci holds it to that. The reference limits these
 credentials twice over (`GetSessionToken`, "Permissions"): "You cannot call any IAM API operations
 unless MFA authentication information is included in the request", and "You cannot call any AWS STS
-API except AssumeRole or GetCallerIdentity". So a session minted behind a device calls IAM as its
-own user may, one minted without a device is refused every IAM operation whatever its policies
-allow, and neither reaches an STS operation other than `AssumeRole` and `GetCallerIdentity`. The
+API except AssumeRole, GetCallerIdentity, GetScopedCredentials, GetWebIdentityToken, or
+GetDelegatedAccessToken." So a session minted behind a device calls IAM as its own user may, one
+minted without a device is refused every IAM operation whatever its policies allow, and neither
+reaches an STS operation other than those five. The
 refusal is `AccessDenied` with `Cannot call <Operation> with session credentials`, the sentence
 `GetSessionToken` and `GetFederationToken` already answer a session caller with, and the IAM half
 adds `that include no MFA information` to name what the credentials do not carry. AWS publishes no
@@ -807,7 +822,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a token from an issuer Floci
 
 - Floci reads `<issuer>/.well-known/openid-configuration`, fetches the key set at its `jwks_uri`, and verifies the signature with the key named by the token's `kid`. The key set is cached for 10 minutes and fetched again when a token names a key it does not hold.
 - `azp`, or `aud` where the token sets no `azp`, must hold one of the provider's client IDs, as "AWS STS will use the value in the azp claim as the aud claim", and `Audience` in the response is that client ID. The other checks are the ones listed above.
-- When the key set cannot be fetched, or it holds no key with the token's `kid`, the call returns `InvalidIdentityToken` (400) with "Couldn't retrieve verification key from your identity provider, please reference AssumeRoleWithWebIdentity documentation for requirements". A token with no `kid` also returns `InvalidIdentityToken`.
+- When the key set cannot be fetched, or it holds no key with the token's `kid`, the call returns `InvalidIdentityToken` (400) with "Couldn't retrieve verification key from your identity provider, please reference AssumeRoleWithWebIdentity documentation for requirements". The guide names no `kid` rule, so a token with no `kid` is verified with the issuer's key when the key set holds exactly one key, as OpenID Connect Core 1.0 asks for a `kid` only where it holds several, and returns that error when the set holds several or the token's `kid` is no key id. A key declared for another purpose (`use`, `key_ops` or `alg`) is never used; see [JWT signing keys](api-gateway.md#jwt-signing-keys).
 - Only an `https://` issuer matches a provider, as IAM accepts only `https://` provider URLs.
 - The issuer is fetched as API Gateway fetches a JWT authorizer's issuer: over HTTPS, trusting the JVM's roots and the CAs Floci trusts for its own outbound HTTPS, and refusing a private or local address unless `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. The provider's thumbprints are not compared.
 

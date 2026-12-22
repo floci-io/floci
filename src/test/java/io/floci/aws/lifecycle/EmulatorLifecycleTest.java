@@ -1,10 +1,7 @@
 package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.PersistentPathValidator;
-import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
@@ -80,6 +77,7 @@ import io.floci.aws.services.rds.integration.RdsIntegrationReplicatorStartupHook
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
+import io.floci.aws.services.s3.S3KeyPathStartupHook;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3VersionHistoryStartupHook;
 import io.floci.aws.services.sagemaker.SageMakerService;
@@ -90,6 +88,10 @@ import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -273,6 +275,7 @@ class EmulatorLifecycleTest {
     private StepFunctionsStartupHook stepFunctionsHook;
     private DurableExecutionStartupHook durableExecutionHook;
     private S3VersionHistoryStartupHook s3VersionHistoryHook;
+    private S3KeyPathStartupHook s3KeyPathHook;
     private Ec2MetadataServerLifecycleHook ec2MetadataServerHook;
     private EcsTaskRoleCredentialsServerLifecycleHook ecsTaskRoleCredentialsServerHook;
     private EksRestoreHook eksRestoreHook;
@@ -353,6 +356,7 @@ class EmulatorLifecycleTest {
         stepFunctionsHook = new StepFunctionsStartupHook(stepFunctionsService);
         durableExecutionHook = new DurableExecutionStartupHook(config, durableExecutionService);
         s3VersionHistoryHook = new S3VersionHistoryStartupHook(s3Service);
+        s3KeyPathHook = new S3KeyPathStartupHook(s3Service);
         ec2MetadataServerHook = new Ec2MetadataServerLifecycleHook(config, ec2MetadataServer);
         ecsTaskRoleCredentialsServerHook = new EcsTaskRoleCredentialsServerLifecycleHook(config,
                 ecsTaskRoleCredentialsServer);
@@ -555,6 +559,7 @@ class EmulatorLifecycleTest {
             "Step Functions abandoned executions",
             "Lambda durable executions",
             "S3 version history",
+            "S3 key paths",
             "DynamoDB backend",
             "SQS pollers",
             "Kinesis pollers",
@@ -596,7 +601,7 @@ class EmulatorLifecycleTest {
     /** The hooks that repair the loaded state, right after the storage load. */
     private List<StartupHook> stateRecoveryStartupHooks() {
         return List.of(cloudWatchMetricKeyIndexHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
-                durableExecutionHook, s3VersionHistoryHook);
+                durableExecutionHook, s3VersionHistoryHook, s3KeyPathHook);
     }
 
     /** The hooks that start the side servers containers call into, after every restore. */
@@ -693,6 +698,7 @@ class EmulatorLifecycleTest {
         Mockito.lenient().doAnswer(record(calls, "Lambda durable executions")).when(durableExecutionService)
                 .recoverAfterRestart();
         Mockito.lenient().doAnswer(record(calls, "S3 version history")).when(s3Service).migrateLegacyVersionHistory();
+        Mockito.lenient().doAnswer(record(calls, "S3 key paths")).when(s3Service).migrateFoldedKeyPaths();
         Mockito.lenient().doAnswer(record(calls, "DynamoDB backend")).when(dynamoDbRuntime).start();
         Mockito.lenient().doAnswer(record(calls, "SQS pollers")).when(sqsPoller).startPersistedPollers();
         Mockito.lenient().doAnswer(record(calls, "Kinesis pollers")).when(kinesisPoller).startPersistedPollers();
@@ -970,6 +976,7 @@ class EmulatorLifecycleTest {
                     .abortAbandonedExecutions();
             case "Lambda durable executions" -> doThrow(failure).when(durableExecutionService).recoverAfterRestart();
             case "S3 version history" -> doThrow(failure).when(s3Service).migrateLegacyVersionHistory();
+            case "S3 key paths" -> doThrow(failure).when(s3Service).migrateFoldedKeyPaths();
             case "EC2 metadata server" -> doThrow(failure).when(ec2MetadataServer).start();
             case "ECS task-role credentials server" -> doThrow(failure).when(ecsTaskRoleCredentialsServer).start();
             default -> throw new IllegalArgumentException(step);
@@ -2391,7 +2398,7 @@ class EmulatorLifecycleTest {
     @ParameterizedTest
     @ValueSource(strings = {"CloudWatch metric key index", "IAM Lambda execution-role sessions",
         "IAM EC2 instance sessions", "IAM ECS task-role sessions", "AppSync orphans", "AppSync schemas",
-        "Step Functions abandoned executions", "Lambda durable executions", "S3 version history",
+        "Step Functions abandoned executions", "Lambda durable executions", "S3 version history", "S3 key paths",
         "EC2 metadata server", "ECS task-role credentials server"})
     void aFailingStateRecoveryOrSideServerStartupHookFailsTheStartupBeforeTheLaterSteps(String step)
             throws Exception {

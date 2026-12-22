@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.TestPatterns.UUID_V4_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -140,7 +141,7 @@ class IotCustomAuthorizerTest {
 
         String first = events.get(0).path("connectionMetadata").path("id").asString();
         String second = events.get(1).path("connectionMetadata").path("id").asString();
-        assertTrue(first.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}"), first);
+        assertTrue(first.matches(UUID_V4_PATTERN), first);
         assertNotEquals(first, second);
     }
 

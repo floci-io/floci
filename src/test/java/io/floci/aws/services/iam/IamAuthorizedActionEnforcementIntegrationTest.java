@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -203,9 +205,9 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void converseNamingNoProjectIsCheckedOnTheAccountsDefaultProject() {
-        // The API reference: "If you omit projectIdentifier or specify default, this includes permission on the
-        // default project for your account."
+    void converseNamingNoProjectIsCheckedOnNoProjectAndOneNamingAProjectOnIt() {
+        // The user guide: "The Converse, Invoke, and Chat Completions APIs don't require a project resource", so a
+        // deny on the default project refuses only a request naming it.
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
@@ -214,35 +216,69 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                    "Resource":"arn:aws:bedrock:*:%s:project/default"}
                 ]}""".formatted(ACCOUNT_ID));
 
-        converse(accessKeyId, "converse")
-                .statusCode(403)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body(containsString("project/default"));
-        converse(accessKeyId, "converse-stream")
-                .statusCode(403)
-                .body(containsString("project/default"));
+        converse(accessKeyId, "converse").statusCode(200);
+        converse(accessKeyId, "converse-stream").statusCode(200);
         converseInProject(accessKeyId, "default")
                 .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
                 .body(containsString("project/default"));
         converseInProject(accessKeyId, "proj_other").statusCode(200);
     }
 
     @Test
-    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNamesOrTheDefault() {
-        // InvokeModel's API reference says what Converse's does: "This operation requires permission for the
-        // bedrock:InvokeModel action on both the inference target and the project. If you omit projectIdentifier or
-        // specify default, this includes permission on the default project for your account."
+    void aPromptAModelInvocationNamesIsCheckedForRenderingIt() {
+        // The user guide: "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", for "model
+        // invocation (InvokeModel(WithResponseStream) and Converse(Stream))", whose modelId takes "the ARN of the
+        // prompt version".
+        String version = URLEncoder.encode("arn:aws:bedrock:us-east-1:%s:prompt/PROMPT12345:1".formatted(ACCOUNT_ID),
+                StandardCharsets.UTF_8);
+        String denied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream",
+                   "bedrock:RenderPrompt"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:RenderPrompt","Resource":"arn:aws:bedrock:*:%s:prompt/*"}
+                ]}""".formatted(ACCOUNT_ID));
+        converseOn(denied, version)
+                .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("bedrock:RenderPrompt"));
+        converse(denied, version, "converse-stream", "")
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        invokeModel(denied, version, Map.of())
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        invoke(denied, version, "invoke-with-response-stream", Map.of())
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        // A model is no prompt to render.
+        converseOn(denied, "amazon.nova-micro-v1:0").statusCode(200);
+        converse(denied, "amazon.nova-micro-v1:0", "converse-stream", "").statusCode(200);
+
+        String allowed = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream",
+                   "bedrock:RenderPrompt"],"Resource":"*"}
+                ]}""");
+        converseOn(allowed, version).statusCode(200);
+        converse(allowed, version, "converse-stream", "").statusCode(200);
+    }
+
+    @Test
+    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
+        // InvokeModel's API reference: "This operation requires permission for the bedrock:InvokeModel action on both
+        // the inference target and the project", and the user guide: the Invoke API doesn't require a project
+        // resource, so a request naming none is checked on its model alone.
         String defaultDenied = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
                   {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*:%s:project/default"}
                 ]}""".formatted(ACCOUNT_ID));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of())
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body(containsString("project/default"));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
-                .statusCode(403);
         invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
                 .statusCode(200);
 
@@ -257,13 +293,12 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 .body(containsString("foundation-model/amazon.nova-micro-v1:0"));
         invokeModel(modelDenied, "amazon.nova-lite-v1:0", Map.of()).statusCode(200);
 
-        // A grant of the model and the default project covers it, the account's marketplace endpoint aside.
+        // A grant of the model alone covers it, the account's marketplace endpoint and default project aside.
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         invokeModel(scoped, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
         invokeModel(scoped, "amazon.nova-lite-v1:0", Map.of()).statusCode(403);
     }
@@ -293,6 +328,23 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         String anyNumeric = guardedBy("ArnLike", guardrail + ":*");
         converse(anyNumeric, "converse", guardrailConfig(guardrail, "7")).statusCode(200);
         converse(anyNumeric, "converse", guardrailConfig(guardrail, "DRAFT")).statusCode(403);
+    }
+
+    @Test
+    void aGuardrailNamedByItsIdIsCheckedAsTheArnOfTheCallersGuardrailOfThatId() {
+        // The key holds "the GuardrailArn", so a request naming the guardrail by its ID alone is checked with the ARN
+        // of the caller's guardrail of that ID in the request's Region, followed by the version as by its ARN.
+        String guardrail = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String draftOnly = guardedBy("StringEquals", guardrail);
+        invokeModel(draftOnly, "gr1", "DRAFT").statusCode(200);
+        invokeModel(draftOnly, "gr2", "DRAFT").statusCode(403);
+        converse(draftOnly, "converse", guardrailConfig("gr1", "DRAFT")).statusCode(200);
+        converse(draftOnly, "converse", guardrailConfig("gr1", "1")).statusCode(403);
+
+        String versionOne = guardedBy("ArnEquals", guardrail + ":1");
+        invokeModel(versionOne, "gr1", "1").statusCode(200);
+        converse(versionOne, "converse-stream", guardrailConfig("gr1", "1")).statusCode(200);
+        converse(versionOne, "converse", guardrailConfig("gr2", "1")).statusCode(403);
     }
 
     @Test
@@ -358,14 +410,106 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void aGrantOfTheModelAndTheProjectAloneCoversConverseOnThatModel() {
-        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses.
+    void aProfilesModelsAreCheckedWithItsArnEachInItsOwnRegionAndAGlobalOnesRegionlessModelInNone() {
+        // The guide's geographic and global cross-Region pages: AWS evaluates the inference profile, the foundation
+        // model in the source Region and the one in each destination Region, or a global profile's Region-agnostic
+        // model, "for which aws:RequestedRegion is unspecified"; bedrock:InferenceProfileArn is populated for the
+        // foundation model evaluations, not the profile's, which carries the source Region.
+        String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT_ID + ":inference-profile/us.amazon.nova-micro-v1:0";
+        String throughProfile = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"%s"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*::foundation-model/*",
+                   "Condition":{"StringEquals":{"bedrock:InferenceProfileArn":"%s"}}}
+                ]}""".formatted(profile, profile));
+        converseOn(throughProfile, "us.amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(throughProfile, "amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("us-east-1::foundation-model/amazon.nova-micro-v1:0"));
+
+        String keyedEverywhere = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"bedrock:InferenceProfileArn":"%s"}}}
+                ]}""".formatted(profile));
+        converseOn(keyedEverywhere, "us.amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("inference-profile/us.amazon.nova-micro-v1:0"));
+
+        String westDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"us-west-2"}}}
+                ]}""");
+        converseOn(westDenied, "amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(westDenied, "us.amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("us-west-2::foundation-model/amazon.nova-micro-v1:0"));
+
+        String unspecifiedDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"unspecified"}}}
+                ]}""");
+        converseOn(unspecifiedDenied, "us.amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(unspecifiedDenied, "global.anthropic.claude-sonnet-4-6")
+                .statusCode(403)
+                .body(containsString("arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6"));
+        String globalGranted = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:us-east-1:%s:inference-profile/global.anthropic.claude-sonnet-4-6"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"unspecified"}}}
+                ]}""".formatted(ACCOUNT_ID));
+        converseOn(globalGranted, "global.anthropic.claude-sonnet-4-6").statusCode(200);
+    }
+
+    @Test
+    void aProfileOfAModelWhosePageSaysItAlsoNeedsTheDefaultProjectIsCheckedAsInvokeModelOnIt() {
+        // GPT-5.5's page in the user guide: "On bedrock-runtime, ... Your IAM identity also needs bedrock:InvokeModel
+        // on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the
+        // inference profile.", so each runtime operation naming the profile needs it, a ConverseStream or an
+        // InvokeModelWithResponseStream, otherwise checked as the streaming action, too.
+        String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT_ID + ":inference-profile/us.openai.gpt-5.5";
+        String project = "arn:aws:bedrock:us-east-1:" + ACCOUNT_ID + ":project/default";
+        String withoutProject = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"%s"}
+                ]}""".formatted(project));
+        String encoded = URLEncoder.encode(profile, StandardCharsets.UTF_8);
+        for (String operationPath : List.of("converse", "converse-stream")) {
+            converse(withoutProject, encoded, operationPath, "")
+                    .statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body(containsString("bedrock:InvokeModel on resource: " + project));
+        }
+        for (String operationPath : List.of("invoke", "invoke-with-response-stream")) {
+            invoke(withoutProject, encoded, operationPath, Map.of())
+                    .statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body(containsString("bedrock:InvokeModel on resource: " + project));
+        }
+        // Another model's profile needs no project.
+        converseOn(withoutProject, "us.amazon.nova-micro-v1:0").statusCode(200);
+    }
+
+    @Test
+    void aGrantOfTheModelAloneCoversConverseOnThatModel() {
+        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses,
+        // nor on its default project, which the Converse API does not require.
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         converseOn(scoped, "amazon.nova-micro-v1:0").statusCode(200);
         converseOn(scoped, "amazon.nova-lite-v1:0")
                 .statusCode(403)
@@ -478,13 +622,19 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     private static ValidatableResponse invokeModel(String accessKeyId, String model, Map<String, String> headers) {
-        return given()
+        return invoke(accessKeyId, model, "invoke", headers);
+    }
+
+    /** An Invoke API request to the model, the model as its path carries it: an ARN encoded, as an SDK sends it. */
+    private static ValidatableResponse invoke(String accessKeyId, String model, String operationPath,
+                                              Map<String, String> headers) {
+        return given().urlEncodingEnabled(false)
                 .header("Authorization", auth(accessKeyId, "bedrock"))
                 .headers(headers)
                 .contentType("application/json")
                 .body("{\"inputText\": \"hi\"}")
         .when()
-                .post("/model/" + model + "/invoke")
+                .post("/model/" + model + "/" + operationPath)
         .then();
     }
 
@@ -504,9 +654,10 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         return converse(accessKeyId, "anthropic.claude-3-haiku-20240307-v1:0", operationPath, members);
     }
 
+    /** A request to the model's operation, the model as its path carries it: an ARN encoded, as an SDK sends it. */
     private static ValidatableResponse converse(String accessKeyId, String model, String operationPath,
                                                 String members) {
-        return given()
+        return given().urlEncodingEnabled(false)
                 .header("Authorization", auth(accessKeyId, "bedrock"))
                 .contentType("application/json")
                 .body("""

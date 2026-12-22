@@ -12,7 +12,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -21,7 +20,7 @@ import static org.hamcrest.Matchers.startsWith;
 /**
  * A GraphQL API and a custom domain name are Regional, as on AWS: each is listed and reached only in the Region it was
  * created in, and so are an API's data sources and API keys. Another Region's is answered for as one that doesn't
- * exist: {@code NotFoundException}, and an empty list of its resources. Each test works in an account of its own.
+ * exist: {@code NotFoundException}, listing its resources included. Each test works in an account of its own.
  */
 @QuarkusTest
 class AppSyncRegionScopingIntegrationTest {
@@ -52,10 +51,10 @@ class AppSyncRegionScopingIntegrationTest {
 
         in(OTHER).get("/v1/apis").then().statusCode(200).body("graphqlApis.apiId", not(hasItem(apiId)));
         notFound(in(OTHER).get(apis));
-        in(OTHER).get(apis + "/datasources").then().statusCode(200).body("dataSources", empty());
+        notFound(in(OTHER).get(apis + "/datasources"));
         notFound(in(OTHER).get(apis + "/datasources/none_ds"));
         notFound(in(OTHER).body("{\"name\":\"other_ds\",\"type\":\"NONE\"}").post(apis + "/datasources"));
-        in(OTHER).get(apis + "/apikeys").then().statusCode(200).body("apiKeys", empty());
+        notFound(in(OTHER).get(apis + "/apikeys"));
         notFound(in(OTHER).delete(apis));
 
         in(HOME).get("/v1/apis").then().statusCode(200).body("graphqlApis.apiId", hasItem(apiId));

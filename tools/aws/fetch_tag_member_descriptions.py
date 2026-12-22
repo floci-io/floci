@@ -94,8 +94,8 @@ OTHER_RES = (
 )
 # A description whose first sentence lists the keys of the tags the operation removes.
 KEYS_RES = (
-    re.compile(r"^(?:A list of |The )?tag keys(?:\.$| to remove\.$| that are associated with the resource \S| associated "
-               r"with tags that need to be removed from \S)"),
+    re.compile(r"^(?:A list of |The (?:list of )?)?tag keys(?:\.$| to remove\.$| that are associated with the "
+               r"resource \S| associated with tags that need to be removed from \S)"),
     re.compile(r"^(?:Specifies the|The) keys (?:in|of) the tags (?:that you want to remove|to be removed)\.$"),
     re.compile(r"^The key that's associated with the tag\.$"),
     re.compile(r"^(?:The t|T)ags to remove(?: from (?:this|the) \w+)?\.$"),

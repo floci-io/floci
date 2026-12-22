@@ -7,7 +7,9 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.RequestOptions;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -72,10 +74,37 @@ public final class HttpRelay {
                 .onFailure(e -> request.response().setStatusCode(503).end("Service unavailable"));
     }
 
+    /** Whether {@code name} is one of HTTP/1.1's fixed hop-by-hop headers. */
+    public static boolean isHopByHop(String name) {
+        return name != null && HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    /** The names of {@code headers}' hop-by-hop headers, lower case: HTTP/1.1's, and those its Connection names. */
+    public static Set<String> hopByHop(Map<String, List<String>> headers) {
+        Set<String> names = new HashSet<>(HOP_BY_HOP);
+        if (headers == null) {
+            return names;
+        }
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if ("connection".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                addConnectionTokens(names, entry.getValue());
+            }
+        }
+        return names;
+    }
+
     /** The names of {@code headers}' hop-by-hop headers, lower case: HTTP/1.1's, and those its Connection names. */
     private static Set<String> hopByHop(MultiMap headers) {
         Set<String> names = new HashSet<>(HOP_BY_HOP);
-        for (String value : headers.getAll("Connection")) {
+        addConnectionTokens(names, headers.getAll("Connection"));
+        return names;
+    }
+
+    private static void addConnectionTokens(Set<String> names, Iterable<String> values) {
+        for (String value : values) {
+            if (value == null) {
+                continue;
+            }
             for (String option : value.split(",")) {
                 String name = option.trim().toLowerCase(Locale.ROOT);
                 if (!name.isEmpty()) {
@@ -83,6 +112,5 @@ public final class HttpRelay {
                 }
             }
         }
-        return names;
     }
 }

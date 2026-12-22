@@ -3,10 +3,32 @@
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566`
 
-Floci implements the AMP **workspace** and **rule groups namespace** lifecycles — the surface
-Terraform's and Pulumi's `aws_prometheus_workspace` and `aws_prometheus_rule_group_namespace`
-resources use — plus tagging through the shared `/tags/{resourceArn}` dispatcher. Alert manager
-definitions, scrapers and logging configurations are not implemented.
+Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**,
+**workspace configuration**, **logging configuration**, **query logging configuration**,
+**resource policy**, **scraper** and **anomaly detector** operations, the surface Terraform's and Pulumi's
+`aws_prometheus_workspace` (its `logging_configuration` block included),
+`aws_prometheus_rule_group_namespace`, `aws_prometheus_alert_manager_definition`,
+`aws_prometheus_workspace_configuration`, `aws_prometheus_query_logging_configuration`,
+`aws_prometheus_resource_policy` and `aws_prometheus_scraper` resources and the
+`aws_prometheus_default_scraper_configuration` data source use, plus tagging through the shared
+`/tags/{resourceArn}` dispatcher.
+
+A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
+rules, alerts and the Alertmanager v2 API) are served by a real
+[Cortex](https://cortexmetrics.io/) container, the open-source project AWS describes AMP as
+powered by, and Cortex also runs what the workspace holds: its rules are evaluated, its alerts are
+published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
+[Prometheus-compatible APIs](#prometheus-compatible-apis) and
+[Workspace contents on Cortex](#workspace-contents-on-cortex).
+
+A **scraper** runs a real collector: a Prometheus agent container inside its EKS cluster's VPC
+that discovers and scrapes the cluster and writes what it collects to the workspace through the
+same remote write endpoint a client uses, or an OpenTelemetry collector that writes it to a
+CloudWatch dataset. See [Scrapers](#scrapers).
+
+An **anomaly detector** scores a query with the Random Cut Forest algorithm, run by a sidecar
+container on AWS's open-source library, and writes its scores and bands back to the workspace. See
+[Anomaly detectors](#anomaly-detectors).
 
 ## Emulation notes
 
@@ -15,9 +37,12 @@ definitions, scrapers and logging configurations are not implemented.
   the Terraform provider's create waiter (`CREATING` → `ACTIVE`) completes on its first poll.
 - `DeleteWorkspace` removes the workspace immediately; a subsequent `DescribeWorkspace` returns
   `ResourceNotFoundException` (404), which the provider's delete waiter treats as gone.
-- `prometheusEndpoint` is reported in the real AWS shape
-  (`https://aps-workspaces.<region>.amazonaws.com/workspaces/<id>/`). It is not a live
-  ingestion/query endpoint.
+- `prometheusEndpoint` names a host Floci serves, `http://aps-workspaces.<region>.localhost.floci.io:4566/workspaces/<id>/`
+  by default, so a client that sends a SigV4 request signed for `aps` to it reaches the
+  workspace's Prometheus-compatible APIs. `FLOCI_HOSTNAME` replaces `localhost.floci.io`, and the
+  scheme and port follow `FLOCI_BASE_URL`. `FLOCI_SERVICES_APS_ENDPOINT_STRATEGY=aws` reports
+  AWS's form (`https://aps-workspaces.<region>.<dns-suffix>/workspaces/<id>/`) instead. The value
+  is fixed when the workspace is created.
 - The `alias` parameter of `ListWorkspaces` is a **prefix** filter, matching the provider's
   `alias_prefix` data-source argument.
 - `CreateWorkspace` deduplicates requests with the same case-sensitive `clientToken` in
@@ -31,11 +56,11 @@ definitions, scrapers and logging configurations are not implemented.
 - A rule groups namespace is **ACTIVE from birth** for the same reason, so the provider's
   create (`CREATING` → `ACTIVE`) and update (`UPDATING` → `ACTIVE`) waiters complete on their
   first poll.
-- The `data` blob is stored and returned byte for byte. Floci does not parse or validate the
-  Prometheus rules it contains, so an invalid rule file is accepted.
-- Rule groups namespaces live inside their workspace: `DeleteWorkspace` deletes the namespaces
-  it holds, and every namespace operation on an unknown workspace returns
-  `ResourceNotFoundException` (404).
+- The `data` blob is returned byte for byte as it was sent. Cortex checks the rules it contains
+  before Floci stores it; see [Workspace contents on Cortex](#workspace-contents-on-cortex).
+- Rule groups namespaces, the alert manager definition and the workspace configuration live
+  inside their workspace: `DeleteWorkspace` deletes them, and every operation on them in an
+  unknown workspace returns `ResourceNotFoundException` (404).
 - Creating a namespace whose name already exists in the workspace returns `ConflictException`
   (409). `PutRuleGroupsNamespace` requires an existing namespace and returns
   `ResourceNotFoundException` (404) otherwise.
@@ -50,6 +75,447 @@ definitions, scrapers and logging configurations are not implemented.
   request with `ValidationException` (400), rather than resolving it against the request's own
   region.
 
+## Prometheus-compatible APIs
+
+AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
+the list from `src/main/resources/aws/aps-prometheus-apis.json`, which
+`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's
+[Prometheus-compatible APIs](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html)
+page and the page of each API it lists (`make aps-prometheus-apis-sync`).
+
+| API | Method and path |
+|---|---|
+| `RemoteWrite` | `POST /workspaces/{workspaceId}/api/v1/remote_write` |
+| `QueryMetrics` | `GET`, `POST /workspaces/{workspaceId}/api/v1/query` and `/api/v1/query_range` |
+| `GetSeries` | `GET`, `POST /workspaces/{workspaceId}/api/v1/series` |
+| `GetLabels` | `GET`, `POST /workspaces/{workspaceId}/api/v1/labels`; `GET /workspaces/{workspaceId}/api/v1/label/{label-name}/values` |
+| `GetMetricMetadata` | `GET /workspaces/{workspaceId}/api/v1/metadata` |
+| `ListRules` | `GET /workspaces/{workspaceId}/api/v1/rules` |
+| `ListAlerts` | `GET /workspaces/{workspaceId}/api/v1/alerts` |
+| `CreateAlertManagerAlerts` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/alerts` |
+| `ListAlertManagerAlerts` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts` |
+| `ListAlertManagerAlertGroups` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts/groups` |
+| `ListAlertManagerReceivers` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/receivers` |
+| `GetAlertManagerStatus` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/status` |
+| `ListAlertManagerSilences` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
+| `PutAlertManagerSilences` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
+| `GetAlertManagerSilence` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+| `DeleteAlertManagerSilence` | `DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+
+- A request reaches these APIs when it is **signed for `aps`** (the SigV4 credential scope's
+  service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
+  --service aps` and the AWS SDKs' signers all do. A request that is not signed for `aps` is
+  routed as before, to S3 for example.
+- The workspace must exist in the caller's account and region; otherwise the answer is
+  `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
+  the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
+  reach Cortex.
+- Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
+  each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
+  client sent, along with its credentials.
+- Cortex's answers, their status codes and bodies included, are passed through unchanged. If
+  Cortex cannot be started or reached, the answer is `InternalServerException` (500).
+- `ListRules` and `ListAlerts` answer from the workspace's rule groups namespaces as Cortex
+  evaluates them. The Alertmanager APIs answer as Cortex does for a tenant without an alert
+  manager definition, `404` with `the Alertmanager is not configured`, until the workspace has
+  one.
+
+### The Cortex container
+
+The first request to a workspace's Prometheus-compatible APIs, or the first rule groups namespace
+or alert manager definition written, starts one shared
+`quay.io/cortexproject/cortex` container in single-process mode, which every workspace uses.
+Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
+interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
+reach it directly, as they can Floci's other backends. Floci running natively with its Docker
+daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
+answers `InternalServerException`: set `FLOCI_SERVICES_APS_CORTEX_URL` to a Cortex it can reach.
+In the `persistent`, `hybrid` and `wal` storage modes, AMP's own (`FLOCI_STORAGE_SERVICES_APS_MODE`)
+or the global one, Cortex keeps everything it holds, samples, rule groups and Alertmanager
+configurations and state, on the `floci-aws-aps-cortex-data` volume, or under `aps/cortex` in the
+host persistent path when that is an absolute path, so it survives a restart as the workspaces do.
+A reset removes the volume with every workspace; a host directory is left in place. What is
+deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
+Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the
+background. In `memory` mode the container keeps no volume, so samples, like a managed
+Reposilite's packages for CodeArtifact, last until Floci stops or its state is reset.
+With TLS on, creating a workspace adds its Region's endpoint host to Floci's certificate, so a
+client that verifies TLS accepts the `https` endpoint it was given.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_APS_CORTEX_IMAGE` | `quay.io/cortexproject/cortex:v1.22.0` | Cortex image the managed container runs |
+| `FLOCI_SERVICES_APS_CORTEX_URL` | _(none)_ | URL of a Cortex to use instead, run with `-auth.enabled=true`. Floci then manages no container |
+| `FLOCI_SERVICES_APS_ENDPOINT_STRATEGY` | `floci` | Shape of `prometheusEndpoint`: `floci` or `aws` (see above) |
+
+## Workspace contents on Cortex
+
+Each workspace's rule groups namespaces, alert manager definition and configuration are handed to
+Cortex for the workspace's tenant, so they run as they do on AMP.
+
+- **Rules are checked when they are written.** A namespace's rules file is handed to Cortex's
+  ruler one rule group at a time, before Floci stores it. A file that is not a mapping of `groups`
+  to a list is refused with `ValidationException` (400) `Malformed rule group namespace.`, the
+  message AMP gives it, and a group name given twice with Prometheus's own message. A group Cortex
+  refuses (an invalid rule name, an expression it cannot parse, a group without rules) is refused
+  with `ValidationException` carrying Cortex's reason, or `Malformed rule group namespace.` when
+  Cortex gives none, and nothing is stored: the groups Cortex took before the refusal are put back
+  as they were. `PutRuleGroupsNamespace` also removes from Cortex the groups the new file no
+  longer has. The rules are evaluated on Cortex's own schedule: a group's `interval`, or a minute
+  by default, looking `ruleQueryOffsetInSeconds` into the past.
+- **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
+  checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
+  `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
+  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
+  topic in another account is published to as that account's SNS lets the workspace's account.
+  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
+  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
+  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
+  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
+  was sent.
+  Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
+  once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
+  up to a minute later.
+- **The workspace configuration is the tenant's limits.** `DescribeWorkspaceConfiguration`
+  reports AMP's defaults until they are set: a retention period of 150 days, an out-of-order time
+  window of 60 seconds, a rule query offset of 60 seconds and no label set limits.
+  `UpdateWorkspaceConfiguration` sets the members it is given and keeps the others; it needs at
+  least one. A retention period outside 1 to 1095 days, a rule query offset above 86400 seconds or
+  an invalid label set (a label name not matching `[a-zA-Z_][a-zA-Z0-9_]*`, a value that is not
+  ASCII or is only whitespace, a `__name__` that is not a metric name, a label set given twice) is
+  `ValidationException`; an out-of-order window above 600 seconds or more than 100 label sets is
+  `ServiceQuotaExceededException` (402) naming the quota's code. Cortex applies the configuration
+  through its runtime configuration file, which Floci rewrites in the managed container as it
+  changes; a Cortex given by `FLOCI_SERVICES_APS_CORTEX_URL` keeps its own.
+- **AMP's quotas are every tenant's limits.** Floci reads AMP's quotas from
+  `src/main/resources/aws/aps-quotas.json`, which `tools/aws/regen_aps_quotas.py` generates from
+  the user guide's [service quotas](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP_quotas.html)
+  page (`make aps-quotas-sync`), and starts Cortex with them at their defaults: active series,
+  ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
+  tracker clusters, request size, query samples, series, bytes and time range, and the
+  Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
+  older than an hour are refused, as the page says. A workspace may hold at most 2000 rules
+  (`ServiceQuotaExceededException`, `L-3D15CDB4`), and a namespace's file at most 1,000,000 bytes.
+  AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range query
+  is held to the limit of one instant query. The API rates, the out-of-order ingestion rate, the
+  minimum rule evaluation interval, the inhibition rules and routing tree nodes of a definition,
+  and the workspaces per Region are not applied.
+- **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
+  is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
+  Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
+  configurations; one Cortex refuses is then reported `CREATION_FAILED`, or `UPDATE_FAILED` once
+  it has been replaced, with Cortex's reason as its `statusReason`, and Cortex runs none of it, not
+  even the version it held before.
+- **A Cortex failure leaves nothing half done.** When Cortex fails a write part way (an error
+  other than its refusal, or no answer), the answer is `InternalServerException` and nothing is
+  stored: the rule groups Cortex took of the new file are given back as they were, and a
+  workspace configuration Cortex could not be given is not kept. What Cortex could not be given
+  back is settled the next time Cortex is used, before it serves a request: it is handed what is
+  stored, and what is stored nowhere is deleted from it. A Cortex that replaces one that stopped is
+  handed everything before it serves a request too. A namespace or alert manager definition
+  deleted while the Cortex running it cannot be reached is deleted from it then as well. Until
+  Cortex has settled it all, a request to a workspace's Prometheus-compatible APIs is answered
+  `InternalServerException`.
+- **Deleting a workspace deletes its tenant.** `DeleteWorkspace` has a running Cortex delete the
+  tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
+  workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
+  its rule groups and alert manager definition are deleted the next time Cortex is used.
+- `clientToken` on the alert manager definition and workspace configuration operations is
+  accepted and ignored, as on `CreateRuleGroupsNamespace`.
+
+## Logging and resource policy
+
+A workspace's logging configuration sends its rules' and alerts' warnings and errors to a
+CloudWatch Logs log group, its query logging configuration the queries that process more samples
+than a threshold, and its resource policy is kept for the accounts and services it names.
+
+- **Requests are checked against the API model.** Floci reads every AMP operation's constraints
+  from `src/main/resources/aws/amp-request-shapes.json`, which `tools/aws/regen_amp_shapes.py`
+  generates from botocore's model (`make aws-data-sync`), and checks these operations' requests
+  against it: a `logGroupArn` must name the group's streams (`arn:aws:logs:<region>:<account>:log-group:<name>:*`),
+  a query logging configuration has exactly one destination, and its `qspThreshold` is at least 0.
+  A request that breaks one is `ValidationException` (400) with the `reason`
+  `FIELD_VALIDATION_FAILED`.
+- **The log group must exist first**, as AWS requires. A configuration naming a log group the
+  calling account has, in the ARN's Region, is `ACTIVE`. Otherwise it is stored
+  `CREATION_FAILED`, or `UPDATE_FAILED` after an update, with the `statusReason`
+  `Destination log group <name> does not exist.`, which the provider's waiters report; a log group
+  of another account counts as missing. A configuration sends events only while it is `ACTIVE`.
+- A workspace has at most one configuration of each kind. AWS documents no answer to a second
+  create, and the model gives `CreateLoggingConfiguration` no `ConflictException`, so Floci answers
+  `ValidationException`; a retry with the `clientToken` of the request that created the
+  configuration answers its status instead. Describing, updating or deleting a configuration the
+  workspace does not have is `ResourceNotFoundException` (404). A retry of an update or a delete,
+  with its `clientToken`, answers what that request did and changes nothing, however late it
+  comes, so it never undoes a later update or deletes a configuration made since; the same token
+  with another request is `ConflictException` (409). The tokens are kept until the workspace is
+  deleted. `DeleteWorkspace` deletes both configurations, and the resource policy.
+- **Events come from Cortex's own log.** Floci runs the managed Cortex with JSON logs and its
+  query statistics on, reads the container's log, and sends each workspace's lines in the shapes
+  the user guide shows:
+    - a rule that fails to evaluate is a `ruler` event, `Evaluating rule failed, name=<rule>,
+      group=<group>, namespace=<namespace>, err=<error>` at level `ERROR`, with the rule, group and
+      namespace;
+    - the warnings and errors of the Alertmanager's dispatcher, such as a failed or retried
+      notification, are `alertmanager` events, the message followed by Cortex's error, at level
+      `WARN` or `ERROR`;
+    - a query through `QueryMetrics` that processed more samples than `qspThreshold` is a
+      `query-frontend` event with `query`, `queryType` (`range` or `instant`), a range query's
+      `start`, `end` and `step` in milliseconds, `samples`, `userAgent`, and the `dashboardUid` and
+      `panelId` Grafana sends in its `X-Dashboard-Uid` and `X-Panel-Id` headers. `samples` is the
+      count Cortex's query frontend scanned, Prometheus's `totalQueryableSamples`;
+    - a rule's query over the threshold is a `ruler` event with `query`, `name`, `kind`, `group`,
+      `namespace` and `samples`, the samples Cortex's ruler fetched, the only count it logs.
+
+  AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
+  workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
+  `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
+- **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
+  given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
+  `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
+  other than the current one, or `NO_POLICY` when the workspace already has a policy, is
+  `ConflictException` (409), as is `DeleteResourcePolicy` with a stale one; without a `revisionId`
+  the policy is replaced whatever its revision. A retry of a put, with its `clientToken`, answers
+  the revision that put made, even after a later put, and the token reused with another document
+  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
+  does not read the policy yet, so it grants no other account access.
+
+## Anomaly detectors
+
+An anomaly detector runs the Random Cut Forest algorithm over a PromQL query on a schedule and
+writes what it finds back to the workspace, where it is queried like any other series. Floci runs
+the forest in a sidecar container, `floci/floci-sidecar-rcf`, published from
+[floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and built on AWS's
+[Random Cut Forest library](https://github.com/aws/random-cut-forest-by-aws). It starts on the
+first evaluation or preview and is reused until Floci stops. The image is pinned to an exact
+version, so a Floci upgrade brings the sidecar it was tested with; pull it ahead of time on an
+air-gapped host with `docker pull floci/floci-sidecar-rcf:0.2.0`. Its endpoint is documented in
+the sidecar's [API reference](https://github.com/floci-io/floci-sidecars/blob/main/rcf/API.md).
+The sidecar is stateless: each evaluation sends the query's history and the forest is trained on
+it then.
+
+- **Statuses settle in the background.** `CreateAnomalyDetector` and `PutAnomalyDetector` answer
+  `202` with `CREATING` or `UPDATING`, as AWS does. The first evaluation runs at once: a detector
+  is `ACTIVE` once it has succeeded, and `CREATION_FAILED` or `UPDATE_FAILED` with a
+  `statusReason` when it fails, a query Cortex refuses failing with Cortex's error. A detector that
+  has not settled yet takes no `PutAnomalyDetector`: `ConflictException` (409). An `ACTIVE`
+  detector whose later evaluation fails stays `ACTIVE` and evaluates again at the next interval.
+- **Each evaluation** reads the query's history from Cortex, ten times the sample size in points at
+  the evaluation interval, up to AMP's 95-day query range, and scores every series the query
+  returns. At the evaluation time it writes `anomaly_detector:score`, `anomaly_detector:upper_band`,
+  `anomaly_detector:lower_band` and `anomaly_detector:value`, the four outputs the user guide
+  lists, each with the series' labels, the detector's `labels` and an `alias` label naming the
+  detector. A series without a sample at the evaluation time gets a score of `1` when
+  `missingDataAction` is `markAsAnomaly`, and nothing otherwise; so does a query with no series at
+  all. A series whose forest has not seen enough points yet to score the evaluation time is
+  written nothing. Detectors are evaluated again after a restart.
+- **The query** must be wrapped by one of the aggregation operators the API model names (`avg`,
+  `count`, `group`, `max`, `min`, `quantile`, `stddev`, `stdvar` or `sum`), checked when the
+  detector is created or put: `ValidationException` (400) otherwise. A `#` comment counts as a
+  space there, as PromQL reads it. The other members are checked
+  against the API model, and `ignoreNearExpectedFromAbove` and `ignoreNearExpectedFromBelow` take
+  an `amount` or a `ratio`.
+- **`PutAnomalyDetector` replaces** the detector's configuration, interval, missing-data action
+  and labels, a member left out taking its default, and the next evaluation retrains the forest,
+  as its documentation describes. Given an ID no detector has, it creates one, as the
+  documentation says.
+- **Requests.** `DeleteAnomalyDetector` removes the detector immediately, so the next
+  `DescribeAnomalyDetector` answers `ResourceNotFoundException` (404); a retry with the same
+  `clientToken` answers `202` again. A retry of `CreateAnomalyDetector` or `PutAnomalyDetector`
+  with its `clientToken` answers what that request did and changes nothing. `alias` on
+  `ListAnomalyDetectors` matches the alias exactly, and the list pages up to 1,000 detectors.
+  Detectors are tagged through the tags dispatcher, and `DeleteWorkspace` deletes them.
+- **PreviewAnomalyDetector**, the user guide's `GET` or `POST`
+  `/workspaces/{workspaceId}/anomalydetectors/preview`, is served on the workspace's endpoint with
+  the Prometheus-compatible APIs. It takes `query` in the guide's
+  `RCF(<query>[, shingleSize[, sampleSize[, ignoreNearExpectedFromAbove[, ignoreNearExpectedFromBelow[, ignoreNearExpectedFromAboveByRatio[, ignoreNearExpectedFromBelowByRatio]]]]]])`
+  form, an empty position taking its default, with `start`, `end` and `step` as a range query
+  takes them. It answers the range query's matrix with each series followed by its
+  `anomaly_detector_preview` `upper_band`, `lower_band` and `score` series, from the first point
+  the forest has a forecast for. A query outside that form is `bad_data` (400), and Cortex's own
+  errors are answered as Cortex gives them. The parameters are read as the Prometheus-compatible
+  APIs read them: from the URL and from a form body, which may be 10 MiB at most. What a preview
+  scores is bounded by the workspace's query quotas, which Cortex applies to its range query
+  (`Query samples`, `Query series fetched`, the query bytes and time range), and by Cortex's
+  11,000 points per series; Floci adds no limit of its own, as AWS documents none.
+- **Not yet.** AWS documents no alias for a detector `PutAnomalyDetector` creates, so Floci gives
+  it the detector's ID. Neither does it say whether an alias must be unique in its workspace, or
+  what a detector without `missingDataAction` does: Floci lets two detectors share an alias, and
+  one without the action skips missing data. The detector metrics AMP sends to CloudWatch are not
+  sent.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Random Cut Forest sidecar image the managed container runs |
+| `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of a Random Cut Forest sidecar to use instead. Floci then manages no container |
+
+## Scrapers
+
+A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster, or a VPC such as an Amazon
+MSK cluster's, from inside the VPC and writes to a workspace or to a CloudWatch dataset. Floci runs
+each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SCRAPER_IMAGE`,
+`prom/prometheus:v3.17.0` by default), so what a scraper collects can be queried from the workspace
+like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
+AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
+`public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
+[CloudWatch destination](#cloudwatch-destination). A managed Kafka exporter runs beside the
+collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
+
+- **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
+  answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
+  its collector has loaded its configuration, `CREATION_FAILED` or `UPDATE_FAILED` with a
+  `statusReason` when it cannot run, and gone once its collector is, so the provider's
+  `ScraperActive` and `ScraperDeleted` waiters behave as on AWS. The reasons follow the user
+  guide's common errors: the cluster, a subnet, a security group, the workspace or the dataset
+  does not exist, or no subnet has a free address. A configuration Prometheus refuses fails with
+  Prometheus's own error. A scraper that has not settled yet takes no update: `ConflictException` (409).
+- **The collector runs inside the cluster's VPC.** It joins the VPC's Docker network at an address
+  leased from the first of the scraper's subnets that has one, as AWS places the collector's
+  network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
+  API server at the cluster's private endpoint, so a cluster without private endpoint access,
+  which the user guide lists as a prerequisite, is scraped by nothing; the scraper is still
+  `ACTIVE`. A cluster in EKS's metadata-only mode runs no API server: its scrapers are `ACTIVE`
+  with no collector. A cluster whose node has no address in its VPC (Docker-backed VPC networks
+  are off, or its subnets are not EC2's) fails the scraper with that reason.
+- **Discovery is in-cluster.** `kubernetes.default.svc` names the cluster's API server, and the
+  service account folder holds the cluster's CA and an EKS token of the scraper's source role, so
+  the default configuration's `kubernetes_sd_configs` and its Bearer `credentials_file`
+  (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
+  every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
+  the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
+  configuration, in place of any the configuration has: the workspace's remote write endpoint on
+  Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
+  `roleConfiguration.targetRoleArn` and discovers with a session of
+  `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
+  service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
+  which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
+  they end and revoked when the collector stops. The roles and the workspace or dataset must be the
+  scraper's account's: AWS writes across accounts when the other account's role trusts the scraper,
+  and Floci does not read that trust policy yet, so a role, workspace or dataset of another account
+  fails the scraper with a reason saying so. An update of the destination without a
+  `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
+  the user guide describes.
+- **Collectors come back.** Every minute, Floci starts the collector of each `ACTIVE` scraper that
+  runs none, after a restart or when its container stopped, at the address it had when its subnet
+  still holds it; a scraper whose collector cannot start any more is `UPDATE_FAILED` with the
+  reason. A scraper still `CREATING`, `UPDATING` or `DELETING` when Floci stopped is settled or
+  deleted then too. A scraper stays `DELETING` until Docker has removed its collector, and a
+  collector Docker could not remove, even one whose scraper a reset wiped, is removed by a later
+  pass. Collectors
+  stop when Floci does, and the ones a Floci that crashed left running are removed when it starts
+  again; until they are, a deleted scraper whose cluster runs an API server, or of a VPC source while Docker answers, waits for its own. An update Floci cannot run stops the collector the scraper had.
+- **Logging.** `UpdateScraperLoggingConfiguration` works like the workspace's logging
+  configuration: `ACTIVE` when the account has the log group, else `CREATION_FAILED` or
+  `UPDATE_FAILED` with the same reason. Without `scraperComponents`, every component is logged.
+  The collector's warnings and errors, and its failed scrapes, are sent in the structure the user
+  guide's vended logs page gives (`component`, `timestamp`, `message` and `scrapeConfigId`), the
+  message keeping the fields Prometheus logged, its `msg` as `message` and its `err` as `error`.
+  Kubernetes discovery lines are `SERVICE_DISCOVERY`, remote write lines `EXPORTER` and scrape
+  lines `COLLECTOR`; a CloudWatch collector's exporter lines are `EXPORTER`. AWS does not document
+  the log stream, so it is Floci's own: the scraper ID.
+- **Requests.** Every request is checked against the API model, as above. A union (`source`,
+  `destination`, `scrapeConfiguration`, an exporter) must set exactly one member, and the
+  configuration blob must be base64. `ListScrapers` takes its filters as query parameters, values
+  of one key ORed and keys ANDed, as the model says. The model names the keys it supports,
+  `status`, `sourceArn`, `destinationArn` and `alias`, but not what happens to another key, so
+  Floci ignores one. A retry of `CreateScraper` with its `clientToken` answers the scraper it made;
+  a retry of an update or a delete answers what that request did and changes nothing. The same
+  token with another request is `ConflictException` (409). Scrapers are tagged through the tags
+  dispatcher.
+- **Default configuration.** AWS prints no default, only the user guide's sample configuration
+  file, which `GetDefaultScraperConfiguration` answers as the page prints it, its test label
+  included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
+  `src/main/resources/aws/aps-default-scraper-configuration.json`
+  (`make aps-default-scraper-configuration-sync`).
+- **Not yet.** A managed OpenSearch exporter fails the scraper with a reason saying so. Security
+  groups must exist but do not filter
+  the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
+  access entry is not created (a session of the cluster's account has `system:masters`), and the
+  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
+  IP targets, Bearer authorization) are not enforced.
+
+### VPC source and the managed Kafka exporter
+
+A `vpcConfiguration` source places the collector in the VPC of its subnets, as AWS does for "VPC-based
+sources that support DNS-based service discovery", at an address leased from the first subnet that
+has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.
+
+A `kafkaConfiguration` exporter is the user guide's managed Kafka exporter. Floci runs it as
+kafka_exporter (`FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE`, `danielqsj/kafka-exporter:v1.12.0` by
+default) in the collector's network namespace, reading the MSK cluster's Redpanda broker, so the
+guide's consumer group metrics (`kafka_consumergroup_lag`, `kafka_consumergroup_current_offset`,
+`kafka_consumergroup_members`) and the exporter's topic metrics (`kafka_topic_partitions` and the
+rest) reach the destination under the same names and labels.
+
+- **The `kafka-exporter` job.** The configuration must have a job named exactly `kafka-exporter`,
+  and Floci points it at the exporter: its targets, discovery, scheme and path are replaced, and
+  rules that reset where it scrapes go after its own relabel rules, as "you cannot use relabel rules
+  to change how the collector connects to the exporter". Its other relabel rules and its
+  `metric_relabel_configs` apply as written.
+- **Filters.** `topicFilter` selects the topics the exporter reads topic metrics for, and
+  `consumerGroupFilter` the groups; an omitted filter selects all of them. A selected group's
+  metrics include the other topics its members consume, as the guide says they can.
+- **Checked on create and update.** As AWS validates the cluster when a scraper is created or
+  updated, `CreateScraper` and `UpdateScraper` answer `ValidationException` when a filter does not
+  start with `^` and end with `$`, has a control character or is no RE2 regular expression, and
+  when the cluster misses a prerequisite in the guide: it does not exist in the scraper's account
+  and Region, is MSK Serverless, is not `ACTIVE`, has IAM authentication off, has Express brokers or
+  runs Kafka older than 3.6.0. A configuration without the `kafka-exporter` job "is rejected" the
+  same way. Every update is checked against what the scraper has once it applies: one without
+  `exporters` keeps the scraper's exporter, so its cluster must still meet them and its
+  configuration keep the job, and `exporters` `[]` removes it.
+- **Restarts.** A cluster created while no Docker daemon was reachable has no broker: its scraper
+  runs the collector alone, and the next minute's pass restarts it with the exporter once the
+  broker runs. A collector whose exporter stopped, or whose cluster's broker stopped or came back at
+  another address, is restarted the same way.
+- **Not yet.** The exporter reads the broker over its plaintext listener, not the IAM listener on
+  9098, whatever the scraper's subnets and security groups, and with no MSK cluster policy to
+  check; the brokers are not placed in their VPC, so Open Monitoring's JMX and node exporter
+  targets on ports 11001 and 11002 do not answer. The guide says the collector sets the job's scrape
+  interval but not to what, so the configured one applies. A group without members reports only
+  `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
+  sent to the scraper's log group.
+
+### CloudWatch destination
+
+A `cloudWatchConfiguration` destination names a CloudWatch dataset, and CloudWatch has one per
+account and Region, `dataset/default` ("Only the default dataset is supported", CloudWatch's
+`GetDataset`); another name fails the scraper with "does not exist". The collector scrapes as the
+Prometheus agent does, with the same in-cluster discovery, and exports OTLP to Floci's CloudWatch
+metrics endpoint (`/v1/metrics`), signed SigV4 for `monitoring` in the dataset's Region, so the
+metrics are queried with CloudWatch's PromQL as the CloudWatch user guide's managed collector pages
+show. Each request stays inside the endpoint's limits the guide's collector example names, "1 MB
+uncompressed and 1,000 datapoints": batches of 200 data points, split further when they carry more
+than 1 MB.
+
+- **Names stay as scraped.** A counter keeps its `_total` (`node_cpu_seconds_total`), and a scraped
+  label is a data point attribute. A job's `job` and `instance` become the `service.name` and
+  `service.instance.id` resource attributes, queried as `@resource.service.name` and
+  `@resource.service.instance.id`. Each metric carries `cloud.provider`, `cloud.account.id` and
+  `cloud.region` resource attributes with the scraper's account and Region.
+- **The configuration** is the scrape configuration as given, without the `remote_write` and
+  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). A
+  configuration Prometheus refuses fails the scraper with Prometheus's own error, and one the
+  collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus receiver
+  does not support) with the collector's error, as does any other reason it cannot start.
+- **Credentials.** The collector's image has no shell for a `credential_process`, so it reads the
+  writer's session from the container credentials endpoint, as a CodeBuild build does
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
+  default bridge no container can reach that endpoint, so the session is handed as keys, and the
+  collector restarts with the next session once the current one is rotated.
+- **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
+  instrumentation scope and a unit it infers from each metric's name, but not under which keys or
+  by which rules, so Floci adds none of them. CloudWatch's `GetDataset` is not implemented.
+
+### IAM
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
+checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
+the API model Floci generates its route table from, so a request to them is allowed whatever the
+caller's policies say. The workspace check above still applies.
+
 ## Supported Operations
 
 | Operation | Method and path | Description |
@@ -58,12 +524,43 @@ definitions, scrapers and logging configurations are not implemented.
 | `DescribeWorkspace` | `GET /workspaces/{workspaceId}` | Returns the workspace description including `prometheusEndpoint` |
 | `ListWorkspaces` | `GET /workspaces` | Lists workspaces; `alias` prefix filter, `maxResults`/`nextToken` pagination |
 | `UpdateWorkspaceAlias` | `POST /workspaces/{workspaceId}/alias` | Updates the alias (`204`) |
-| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace and its rule groups namespaces (`202`) |
+| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition, configuration, logging configurations, resource policy and anomaly detectors, and its Cortex tenant (`202`) |
 | `CreateRuleGroupsNamespace` | `POST /workspaces/{workspaceId}/rulegroupsnamespaces` | Creates a namespace (`202`); returns `name`, `arn`, `status`, `tags` |
 | `DescribeRuleGroupsNamespace` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Returns the namespace description including `data` |
 | `ListRuleGroupsNamespaces` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces` | Lists namespaces; `name` prefix filter, `maxResults`/`nextToken` pagination |
 | `PutRuleGroupsNamespace` | `PUT /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Replaces the namespace `data` (`202`) |
 | `DeleteRuleGroupsNamespace` | `DELETE /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Deletes the namespace (`202`) |
-| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace or namespace tags (shared tags dispatcher) |
-| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace or namespace tags (`200`) |
-| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace or namespace tags (`200`) |
+| `CreateAlertManagerDefinition` | `POST /workspaces/{workspaceId}/alertmanager/definition` | Creates the alert manager definition (`202`); returns `status` |
+| `DescribeAlertManagerDefinition` | `GET /workspaces/{workspaceId}/alertmanager/definition` | Returns the definition with its `data`, `status`, `createdAt` and `modifiedAt` |
+| `PutAlertManagerDefinition` | `PUT /workspaces/{workspaceId}/alertmanager/definition` | Replaces the definition (`202`) |
+| `DeleteAlertManagerDefinition` | `DELETE /workspaces/{workspaceId}/alertmanager/definition` | Deletes the definition (`202`) |
+| `DescribeWorkspaceConfiguration` | `GET /workspaces/{workspaceId}/configuration` | Returns the retention period, out-of-order window, rule query offset and label set limits |
+| `UpdateWorkspaceConfiguration` | `PATCH /workspaces/{workspaceId}/configuration` | Sets the members given (`202`) |
+| `CreateLoggingConfiguration` | `POST /workspaces/{workspaceId}/logging` | Sends the workspace's rule and alert warnings and errors to a log group (`202`); returns `status` |
+| `DescribeLoggingConfiguration` | `GET /workspaces/{workspaceId}/logging` | Returns the configuration's `logGroupArn`, `status`, `workspace`, `createdAt` and `modifiedAt` |
+| `UpdateLoggingConfiguration` | `PUT /workspaces/{workspaceId}/logging` | Sends them to another log group (`202`); returns `status` |
+| `DeleteLoggingConfiguration` | `DELETE /workspaces/{workspaceId}/logging` | Deletes the configuration (`202`) |
+| `CreateQueryLoggingConfiguration` | `POST /workspaces/{workspaceId}/logging/query` | Sends the workspace's queries over a samples threshold to a log group (`202`); returns `status` |
+| `DescribeQueryLoggingConfiguration` | `GET /workspaces/{workspaceId}/logging/query` | Returns the configuration's `destinations`, `status`, `workspace`, `createdAt` and `modifiedAt` |
+| `UpdateQueryLoggingConfiguration` | `PUT /workspaces/{workspaceId}/logging/query` | Replaces the destination (`202`); returns `status` |
+| `DeleteQueryLoggingConfiguration` | `DELETE /workspaces/{workspaceId}/logging/query` | Deletes the configuration (`202`) |
+| `PutResourcePolicy` | `PUT /workspaces/{workspaceId}/policy` | Stores the workspace's resource policy under a new revision (`202`); returns `policyStatus` and `revisionId` |
+| `DescribeResourcePolicy` | `GET /workspaces/{workspaceId}/policy` | Returns the `policyDocument`, `policyStatus` and `revisionId` |
+| `DeleteResourcePolicy` | `DELETE /workspaces/{workspaceId}/policy` | Deletes the resource policy (`202`) |
+| `CreateScraper` | `POST /scrapers` | Creates a scraper and starts its collector (`202`); returns `scraperId`, `arn`, `status`, `tags` |
+| `DescribeScraper` | `GET /scrapers/{scraperId}` | Returns the scraper description including its `scrapeConfiguration`, `status` and `statusReason` |
+| `ListScrapers` | `GET /scrapers` | Lists scraper summaries; `status`, `sourceArn`, `destinationArn` and `alias` filters, `maxResults`/`nextToken` pagination |
+| `UpdateScraper` | `PUT /scrapers/{scraperId}` | Changes the alias, configuration, destination or role configuration and restarts the collector (`202`) |
+| `DeleteScraper` | `DELETE /scrapers/{scraperId}` | Stops the collector and deletes the scraper with its logging configuration (`202`) |
+| `CreateAnomalyDetector` | `POST /workspaces/{workspaceId}/anomalydetectors` | Creates a detector and runs its first evaluation (`202`); returns `anomalyDetectorId`, `arn`, `status`, `tags` |
+| `DescribeAnomalyDetector` | `GET /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Returns the detector with its `configuration`, `missingDataAction`, `labels` and `status` |
+| `ListAnomalyDetectors` | `GET /workspaces/{workspaceId}/anomalydetectors` | Lists detector summaries; `alias` filter, `maxResults`/`nextToken` pagination |
+| `PutAnomalyDetector` | `PUT /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Replaces the detector, or creates it, and retrains the forest (`202`) |
+| `DeleteAnomalyDetector` | `DELETE /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Deletes the detector (`202`) |
+| `GetDefaultScraperConfiguration` | `GET /scraperconfiguration` | Returns the user guide's sample configuration, base64 |
+| `DescribeScraperLoggingConfiguration` | `GET /scrapers/{scraperId}/logging-configuration` | Returns the `loggingDestination`, `scraperComponents`, `status` and `modifiedAt` |
+| `UpdateScraperLoggingConfiguration` | `PUT /scrapers/{scraperId}/logging-configuration` | Sends the collector's events to a log group (`202`); returns `status` |
+| `DeleteScraperLoggingConfiguration` | `DELETE /scrapers/{scraperId}/logging-configuration` | Deletes the configuration (`202`) |
+| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace, namespace, scraper or anomaly detector tags (shared tags dispatcher) |
+| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace, namespace, scraper or anomaly detector tags (`200`) |
+| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace, namespace, scraper or anomaly detector tags (`200`) |

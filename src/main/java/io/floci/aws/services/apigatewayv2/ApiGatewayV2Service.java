@@ -2,7 +2,6 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
@@ -12,7 +11,17 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
-import io.floci.aws.services.apigatewayv2.model.*;
+import io.floci.aws.services.apigatewayv2.model.Api;
+import io.floci.aws.services.apigatewayv2.model.Authorizer;
+import io.floci.aws.services.apigatewayv2.model.Deployment;
+import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.apigatewayv2.model.IntegrationResponse;
+import io.floci.aws.services.apigatewayv2.model.IntegrationSubtype;
+import io.floci.aws.services.apigatewayv2.model.Model;
+import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.model.RouteResponse;
+import io.floci.aws.services.apigatewayv2.model.Stage;
+import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
@@ -51,6 +60,7 @@ public class ApiGatewayV2Service {
     private final StorageBackend<String, Model> modelStore;
     private final StorageBackend<String, VpcLink> vpcLinkStore;
     private final RegionResolver regionResolver;
+    private final ApiEndpointFormatter apiEndpointFormatter;
 
     public record ApiOwner(String accountId, String region) {}
 
@@ -77,6 +87,7 @@ public class ApiGatewayV2Service {
         this.vpcLinkStore = storageFactory.create("apigatewayv2", "apigatewayv2-vpclinks.json",
                 new TypeReference<>() {});
         this.regionResolver = regionResolver;
+        this.apiEndpointFormatter = ApiEndpointFormatter.from(config);
     }
 
     // ──────────────────────────── API CRUD ────────────────────────────
@@ -121,11 +132,7 @@ public class ApiGatewayV2Service {
         api.setVersion((String) request.get("version"));
         api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
 
-        if ("WEBSOCKET".equals(protocolType)) {
-            api.setApiEndpoint("wss://" + AwsEndpoints.executeApiHost(api.getApiId(), region));
-        } else {
-            api.setApiEndpoint("https://" + AwsEndpoints.executeApiHost(api.getApiId(), region));
-        }
+        api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
 
         if (tags != null) {
             api.setTags(ReservedTags.stripApiGatewayReservedTags(tags));
@@ -219,6 +226,16 @@ public class ApiGatewayV2Service {
     public boolean hasWebSocketApi(String apiId) {
         return apiStore.scanAllAccountEntries(key -> key.endsWith("::" + apiId)).stream()
                 .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType()));
+    }
+
+    /**
+     * Whether a WebSocket API of this ID, in any owner's account, has its default execute-api endpoint disabled, so
+     * connection management may reach it through a custom domain alone.
+     */
+    public boolean webSocketApiEndpointDisabled(String apiId) {
+        return apiStore.scanAllAccountEntries(key -> key.endsWith("::" + apiId)).stream()
+                .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType())
+                        && entry.value().isDisableExecuteApiEndpoint());
     }
 
     private static String regionFromApiKey(String key) {

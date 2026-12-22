@@ -110,14 +110,15 @@ public class SnsJsonHandler {
     }
 
     private Response handleListTopics(JsonNode request, String region) {
-        List<Topic> topics = snsService.listTopics(region);
+        PaginatedResult<Topic> page = snsService.listTopics(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode topicsArray = response.putArray("Topics");
-        for (Topic t : topics) {
+        for (Topic t : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("TopicArn", t.getTopicArn());
             topicsArray.add(entry);
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -253,24 +254,38 @@ public class SnsJsonHandler {
     }
 
     private Response handleListSubscriptions(JsonNode request, String region) {
-        List<Subscription> subs = snsService.listSubscriptions(region);
+        PaginatedResult<Subscription> page =
+                snsService.listSubscriptions(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Subscriptions");
-        for (Subscription s : subs) {
+        for (Subscription s : page.items()) {
             items.add(subscriptionToNode(s));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
     private Response handleListSubscriptionsByTopic(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
-        List<Subscription> subs = snsService.listSubscriptionsByTopic(topicArn, region);
+        PaginatedResult<Subscription> page = snsService.listSubscriptionsByTopic(topicArn,
+                nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode subsArray = response.putArray("Subscriptions");
-        for (Subscription s : subs) {
+        for (Subscription s : page.items()) {
             subsArray.add(subscriptionToNode(s));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static String nextToken(JsonNode request) {
+        return Pagination.parseNextToken(request, "NextToken", "InvalidParameter");
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
     }
 
     private Response handlePublish(JsonNode request, String region) {

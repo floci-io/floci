@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class CloudWatchLogsHandler {
@@ -115,8 +117,11 @@ public class CloudWatchLogsHandler {
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutDestination" -> handlePutDestination(request, region);
             case "PutDestinationPolicy" -> handlePutDestinationPolicy(request, region);
+            case "DescribeDestinations" -> handleDescribeDestinations(request, region);
+            case "DeleteDestination" -> handleDeleteDestination(request, region);
             case "PutAccountPolicy" -> handlePutAccountPolicy(request, region);
             case "DescribeAccountPolicies" -> handleDescribeAccountPolicies(request, region);
+            case "DeleteAccountPolicy" -> handleDeleteAccountPolicy(request, region);
             case "GetDataProtectionPolicy" -> handleGetDataProtectionPolicy(request, region);
             case "StartQuery" -> handleStartQuery(request, region);
             case "GetQueryResults" -> handleGetQueryResults(request, region);
@@ -163,41 +168,123 @@ public class CloudWatchLogsHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handleDescribeLogGroups(JsonNode request, String region) {
-        String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
-        int limit = 50;
-        if (request.hasNonNull("limit")) {
-            JsonNode value = request.get("limit");
-            if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
-                throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
-            }
-            limit = JsonNodes.intValue(value);
+    static int describeLimit(JsonNode request, String operation, int defaultLimit) {
+        Integer limit = boundedLimit(request, operation);
+        if (limit == null) {
+            return defaultLimit;
         }
-        String nextToken = JsonNodes.asText(request.path("nextToken"), null);
+        return limit;
+    }
+
+    /** Both event retrieval operations use their modeled EventsLimit bounds. */
+    private static int eventLimit(JsonNode request, String operation) {
+        Integer limit = boundedLimit(request, operation);
+        return limit == null ? 0 : limit;
+    }
+
+    /** StartQuery uses the separately modeled EventsLimitStartQuery bounds. */
+    private static Integer startQueryLimit(JsonNode request) {
+        return boundedLimit(request, "StartQuery");
+    }
+
+    private static Integer boundedLimit(JsonNode request, String operation) {
+        JsonNode value = request.get("limit");
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber()) {
+            throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
+        }
+        CloudWatchLogsRequestShapes.LimitBounds bounds = CloudWatchLogsRequestShapes.limitBounds(operation);
+        if (!JsonNodes.canConvertToInt(value)) {
+            String violation = value.bigIntegerValue().signum() < 0
+                    ? SmithyValidationErrors.valueTooSmall("limit", value.asText(), bounds.min())
+                    : SmithyValidationErrors.valueTooLarge("limit", value.asText(), bounds.max());
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        int limit = JsonNodes.intValue(value);
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, bounds.min(), bounds.max());
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        return limit;
+    }
+
+    /**
+     * The local group names {@code logGroupIdentifiers} selects, or null when the request has none. An ARN of another
+     * account or Region selects no local group, so it contributes no name.
+     */
+    private List<String> describeIdentifiers(JsonNode request, String region) {
+        JsonNode node = request.get("logGroupIdentifiers");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray() || StreamSupport.stream(node.spliterator(), false).anyMatch(n -> !n.isString())) {
+            throw new AwsException("SerializationException", "logGroupIdentifiers must be a list of strings.", 400);
+        }
+        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(), 1, 50);
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode identifier : node) {
+            String value = identifier.stringValue(null);
+            if (isLocalIdentifier(value, region)) {
+                names.add(resolveQueryLogGroupName(value));
+            }
+        }
+        return names;
+    }
+
+    private boolean isLocalIdentifier(String identifier, String region) {
+        if (!AwsArnUtils.looksLikeArn(identifier)) {
+            return true;
+        }
+        try {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(identifier);
+            return region.equals(arn.region()) && logsService.regionResolver().getAccountId().equals(arn.accountId());
+        } catch (IllegalArgumentException malformed) {
+            return true;
+        }
+    }
+
+    private static String describeNextToken(JsonNode request) {
         if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
         }
-        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, logGroupClass(request), region, limit, nextToken);
+        return JsonNodes.asText(request.path("nextToken"), null);
+    }
+
+    private Response handleDescribeLogGroups(JsonNode request, String region) {
+        String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
+        String pattern = stringMember(request, "logGroupNamePattern");
+        int limit = describeLimit(request, "DescribeLogGroups", 50);
+        String nextToken = describeNextToken(request);
+        List<String> identifiers = describeIdentifiers(request, region);
+        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request),
+                identifiers, region, limit, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode groupsArray = objectMapper.createArrayNode();
         for (LogGroup g : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("logGroupName", g.getLogGroupName());
-            node.put("logGroupClass", g.getLogGroupClass());
             node.put("creationTime", g.getCreatedTime());
             String logGroupArn = logsService.buildArn(g.getLogGroupName(), region);
             node.put("arn", logGroupArn + ":*");
-            node.put("logGroupArn", logGroupArn);
-            if (g.getRetentionInDays() != null) {
-                node.put("retentionInDays", g.getRetentionInDays());
+            if (pattern == null) {
+                node.put("logGroupClass", g.getLogGroupClass());
+                node.put("logGroupArn", logGroupArn);
+                if (g.getRetentionInDays() != null) {
+                    node.put("retentionInDays", g.getRetentionInDays());
+                }
+                node.put("deletionProtectionEnabled", g.isDeletionProtectionEnabled());
+                if (g.getKmsKeyId() != null) {
+                    node.put("kmsKeyId", g.getKmsKeyId());
+                }
+                node.put("storedBytes", logsService.getStoredBytesForLogGroup(g.getLogGroupName(), region));
+                node.put("metricFilterCount", metricFilterHandler.metricFilterCount(g.getLogGroupName(), region));
             }
-            node.put("deletionProtectionEnabled", g.isDeletionProtectionEnabled());
-            if (g.getKmsKeyId() != null) {
-                node.put("kmsKeyId", g.getKmsKeyId());
-            }
-            node.put("storedBytes", logsService.getStoredBytesForLogGroup(g.getLogGroupName(), region));
-            node.put("metricFilterCount", metricFilterHandler.metricFilterCount(g.getLogGroupName(), region));
             groupsArray.add(node);
         }
         response.set("logGroups", groupsArray);
@@ -208,12 +295,16 @@ public class CloudWatchLogsHandler {
     }
 
     private static String logGroupClass(JsonNode request) {
-        JsonNode value = request.get("logGroupClass");
+        return stringMember(request, "logGroupClass");
+    }
+
+    private static String stringMember(JsonNode request, String member) {
+        JsonNode value = request.get(member);
         if (value == null || value.isNull()) {
             return null;
         }
         if (!value.isString()) {
-            throw new AwsException("InvalidParameterException", "logGroupClass must be a string.", 400);
+            throw new AwsException("InvalidParameterException", member + " must be a string.", 400);
         }
         return value.stringValue(null);
     }
@@ -318,6 +409,26 @@ public class CloudWatchLogsHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private Response handleDescribeDestinations(JsonNode request, String region) {
+        PaginatedResult<LogDestination> page = crossAccountService.describeDestinations(
+                stringMember(request, "DestinationNamePrefix"),
+                describeLimit(request, "DescribeDestinations", 50), describeNextToken(request), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode destinations = response.putArray("destinations");
+        for (LogDestination destination : page.items()) {
+            destinations.add(buildDestination(destination));
+        }
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteDestination(JsonNode request, String region) {
+        crossAccountService.deleteDestination(stringMember(request, "destinationName"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
     private Response handlePutAccountPolicy(JsonNode request, String region) {
         AccountPolicy policy = crossAccountService.putAccountPolicy(
                 JsonNodes.asText(request.path("policyName"), null),
@@ -339,6 +450,12 @@ public class CloudWatchLogsHandler {
             policies.add(buildAccountPolicy(policy));
         }
         return Response.ok(response).build();
+    }
+
+    private Response handleDeleteAccountPolicy(JsonNode request, String region) {
+        crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
+                stringMember(request, "policyType"), request.path("dryRun").asBoolean(false), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private ObjectNode buildDestination(LogDestination destination) {
@@ -403,7 +520,7 @@ public class CloudWatchLogsHandler {
         String prefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
         String orderBy = JsonNodes.asText(request.path("orderBy"), null);
         boolean descending = JsonNodes.asBoolean(request.path("descending"), false);
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = describeLimit(request, "DescribeLogStreams", 0);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
         CloudWatchLogsService.DescribeLogStreamsResult result =
                 logsService.describeLogStreams(groupName, prefix, orderBy, descending, limit, nextToken, region);
@@ -467,7 +584,7 @@ public class CloudWatchLogsHandler {
         String streamName = resolveLogStreamName(JsonNodes.asText(request.path("logStreamName"), null));
         Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
         Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = eventLimit(request, "GetLogEvents");
         boolean startFromHead = JsonNodes.asBoolean(request.path("startFromHead"), false);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
 
@@ -486,7 +603,7 @@ public class CloudWatchLogsHandler {
         Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
         Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
         String filterPattern = JsonNodes.asText(request.path("filterPattern"), null);
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = eventLimit(request, "FilterLogEvents");
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
 
         String streamNamePrefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
@@ -539,7 +656,7 @@ public class CloudWatchLogsHandler {
         long startTime = JsonNodes.asLong(request.path("startTime"), 0L);
         long endTime = JsonNodes.asLong(request.path("endTime"), 0L);
         String queryString = JsonNodes.asText(request.path("queryString"), "");
-        Integer limit = request.has("limit") ? JsonNodes.asInt(request.path("limit"), 0) : null;
+        Integer limit = startQueryLimit(request);
 
         String queryId = logsService.startQuery(logGroupNames, startTime, endTime, queryString, limit, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -666,7 +783,7 @@ public class CloudWatchLogsHandler {
     private Response handlePutRetentionPolicy(JsonNode request, String region) {
         String groupName = JsonNodes.asText(request.path("logGroupName"));
         requireLogGroupName(groupName);
-        int days = JsonNodes.asInt(request.path("retentionInDays"), 0);
+        int days = Math.clamp(JsonNodes.asLong(request.path("retentionInDays"), 0), -1, Integer.MAX_VALUE);
         logsService.putRetentionPolicy(groupName, days, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

@@ -2,10 +2,14 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -23,7 +27,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,8 +51,10 @@ import java.util.Optional;
 public class LambdaTaskAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(LambdaTaskAuthorizer.class);
-    private static final String INVOKE = "lambda:InvokeFunction";
-    private static final String ASSUME_ROLE = "sts:AssumeRole";
+    // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
+    // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
+    private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
+    private static final String ASSUME_ROLE = IamAuthorizedActions.stepFunctionsAssumeRoleAction();
     private static final String ANY_RESOURCE = "*";
 
     private final IamService iamService;
@@ -161,6 +169,16 @@ public class LambdaTaskAuthorizer {
     }
 
     /**
+     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * its checks, its resource's aside ({@link RoleResourceAccessAuthorizer#checkContexts}): such as
+     * {@code ecs:cluster} on an {@code ecs:RunTask}, read in {@code region} of {@code accountId}.
+     */
+    List<Map<String, List<String>>> checkContexts(String operation, JsonNode request, String region, String accountId,
+                                                  RequestChecks.Check check) {
+        return access.checkContexts(operation, SentRequest.json(request), region, accountId, check);
+    }
+
+    /**
      * Returns why {@code roleArn} may not invoke {@code functionArn}, as Lambda's access denied
      * message words it, or nothing when it may.
      *
@@ -185,9 +203,10 @@ public class LambdaTaskAuthorizer {
      * role a task's {@code Credentials} name, as STS's access denied message words it, or nothing
      * when it may. The role's trust policy has to allow the execution role, and the execution
      * role's own policies have to allow {@code sts:AssumeRole} on it when the role is in another
-     * account or the trust policy names only the execution role's account. Step Functions passes
-     * the state machine's ARN as {@code sts:ExternalId}, which the Developer Guide's cross-account
-     * tutorial has the trust policy check.
+     * account or the trust policy names only the execution role's account. Step Functions gives the
+     * request each key the Developer Guide's trust policies condition, with the ARN of the resource
+     * it names ({@link IamAuthorizedActions#stepFunctionsAssumeRoleKeys}): "The sts:ExternalId field
+     * further controls who can assume the role", the state machine's.
      */
     public Optional<String> assumeRefusal(String executionRoleArn, String roleArn, String stateMachineArn) {
         Optional<IamRole> executionRole = access.role(executionRoleArn);
@@ -209,19 +228,22 @@ public class LambdaTaskAuthorizer {
         AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerRoleArn);
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
         List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
-        Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
-                IamConditionContextResolver.withGlobalContext(
-                        Map.of("aws:PrincipalArn", List.of(callerRoleArn), "sts:ExternalId", List.of(stateMachineArn)),
+        Map<String, List<String>> given = new LinkedHashMap<>();
+        IamAuthorizedActions.stepFunctionsAssumeRoleKeys().forEach((key, arn) -> {
+            if (RequestResources.isOfType(arn.namespace(), arn.type(), stateMachineArn)) {
+                given.put(key, List.of(stateMachineArn));
+            }
+        });
+        Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
+                IamConditionContextResolver.withGlobalContext(given,
                         targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
-                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags()));
+                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
 
         // Step Functions assumes the execution role on the state machine's behalf, so the caller
-        // is a session of it and carries AssumedRole as its aws:PrincipalType. That path mints no
-        // session name, and a session's aws:userid is role-id:session-name, so it and aws:username
-        // stay absent, which is what makes a condition on either of them not match.
-        CallerArns trustCaller = new CallerArns(RoleResourceAccessAuthorizer.sessionArn(callerRoleArn), callerRoleArn,
-                CallerArns.TYPE_ASSUMED_ROLE, null, null)
-                .withOrganization(iamService.organizationContextOf(callerId.accountId()).orElse(null));
+        // is the session of it every service's call as a role is checked as. Its keys are in the one
+        // request context, which the role's own policies, boundary and SCPs read as the trust policy does.
+        CallerArns trustCaller = access.serviceSession(executionRole.get());
+        trustCaller.putPrincipalKeys(context);
         TrustDecision trust = trustEvaluator.decide(target.get().getAssumeRolePolicyDocument(), trustCaller,
                 callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(), roleAccount);

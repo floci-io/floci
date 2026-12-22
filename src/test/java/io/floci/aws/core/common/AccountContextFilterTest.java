@@ -25,6 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -77,6 +78,14 @@ class AccountContextFilterTest {
         return new ServiceDescriptor("s3", "s3", true, true, "s3", "memory", 0L,
                 null, ServiceProtocol.REST_XML, Set.of(ServiceProtocol.REST_XML), Set.of(),
                 Set.of("s3"), Set.of(), Set.of(S3Controller.class), Set.of(), true);
+    }
+
+    /** The request the server received is one operation, which KMS reads an alias once in ({@code KmsAliasReads}). */
+    @Test
+    void aRequestTheServerReceivesIsMarkedAnApiRequest() {
+        assertFalse(requestContext.isApiRequest());
+        filter.filter(mockContext("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20260101/us-east-1/kms/aws4_request", null));
+        assertTrue(requestContext.isApiRequest());
     }
 
     @Test

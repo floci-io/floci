@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * One {@code previousEventId} chain of an execution's history: the top-level state loop, a Parallel
- * branch, or a Map iteration. All chains share the execution's history and event limit.
+ * branch, or a Map iteration. All chains share the execution's history and event limit, and the data key
+ * its data is encrypted with.
  */
 final class HistoryChain {
 
@@ -19,6 +20,7 @@ final class HistoryChain {
     private final AtomicLong producedEventCount;
     private final AtomicBoolean ended;
     private final HistoryChain parent;
+    private final DataKeyUse dataKey;
     private volatile boolean abandoned;
     private String activeStateType;
     private boolean iterationStarted;
@@ -27,27 +29,72 @@ final class HistoryChain {
     private long tailEventId;
 
     private HistoryChain(List<HistoryEvent> history, AtomicLong producedEventCount, AtomicBoolean ended,
-                         HistoryChain parent, long lastEventId) {
+                         HistoryChain parent, long lastEventId, DataKeyUse dataKey) {
         this.history = history;
         this.producedEventCount = producedEventCount;
         this.ended = ended;
         this.parent = parent;
         this.lastEventId = lastEventId;
         this.tailEventId = lastEventId;
+        this.dataKey = dataKey;
     }
 
     /** Starts at 0, not at ExecutionStarted. AWS leaves the first state's Entered event unchained. */
     static HistoryChain of(List<HistoryEvent> history) {
-        return new HistoryChain(history, new AtomicLong(history.size()), new AtomicBoolean(), null, 0L);
+        return of(history, DataKeyRenewal.NONE, 0L);
     }
 
-    /** A Distributed Map item is a child execution. Its events are counted, not kept. */
-    static HistoryChain ofChildExecution() {
-        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L);
+    /** The chain of an execution whose start was granted its data key at {@code grantedAtNanos}. */
+    static HistoryChain of(List<HistoryEvent> history, DataKeyRenewal dataKey, long grantedAtNanos) {
+        return new HistoryChain(history, new AtomicLong(history.size()), new AtomicBoolean(), null, 0L,
+                new DataKeyUse(dataKey, grantedAtNanos));
+    }
+
+    /**
+     * A Distributed Map item is a child execution. Its events are counted, not kept. It runs under the key of the
+     * execution that started it.
+     */
+    HistoryChain childExecution() {
+        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L, dataKey);
     }
 
     HistoryChain fork() {
-        return new HistoryChain(history, producedEventCount, ended, this, lastEventId);
+        return new HistoryChain(history, producedEventCount, ended, this, lastEventId, dataKey);
+    }
+
+    /**
+     * Asks again for the data key once it has been used for its reuse period. The request throws the
+     * {@code AwsException} refusing it when the role may no longer use the key or KMS no longer uses it.
+     */
+    void renewDataKeyIfDue(long nowNanos) {
+        dataKey.renewIfDue(nowNanos);
+    }
+
+    /**
+     * The data key the chains of one execution share. One chain at a time asks for it, and a chain that finds it due
+     * goes on only once it has been granted: whoever waited on a request that was refused asks again.
+     */
+    private static final class DataKeyUse {
+
+        private final DataKeyRenewal renewal;
+        private volatile long grantedAtNanos;
+
+        private DataKeyUse(DataKeyRenewal renewal, long grantedAtNanos) {
+            this.renewal = renewal;
+            this.grantedAtNanos = grantedAtNanos;
+        }
+
+        void renewIfDue(long nowNanos) {
+            if (!renewal.dueAt(grantedAtNanos, nowNanos)) {
+                return;
+            }
+            synchronized (this) {
+                if (renewal.dueAt(grantedAtNanos, nowNanos)) {
+                    renewal.request().run();
+                    grantedAtNanos = nowNanos;
+                }
+            }
+        }
     }
 
     boolean isBranch() {

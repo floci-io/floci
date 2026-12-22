@@ -105,16 +105,25 @@ class Ec2VpcCfnProvisionerTest {
         return provision(priorPhysicalId, priorPhysicalId, priorAttributes, json);
     }
 
-    private StackResource provision(String contextPriorId, String resourcePhysicalId, Map<String, String> priorAttributes, String json) {
+    private StackResource resource(String physicalId, Map<String, String> attributes) {
         StackResource r = new StackResource();
         r.setLogicalId("Vpc");
         r.setResourceType("AWS::EC2::VPC");
-        r.setPhysicalId(resourcePhysicalId);
-        r.getAttributes().putAll(priorAttributes);
-        ProvisionContext ctx =
-                new ProvisionContext(engine, REGION, "000000000000", "my-stack", contextPriorId);
-        provisioner.provision(r, props(json), ctx);
+        r.setPhysicalId(physicalId);
+        r.getAttributes().putAll(attributes);
         return r;
+    }
+
+    private StackResource provision(String contextPriorId, String resourcePhysicalId, Map<String, String> priorAttributes, String json) {
+        StackResource r = resource(resourcePhysicalId, priorAttributes);
+        provisioner.provision(r, props(json), new ProvisionContext(engine, REGION, "000000000000", "my-stack", contextPriorId));
+        return r;
+    }
+
+    /** An update through the dispatcher, which records the replacement. */
+    private StackResource provisionUpdate(String id, Map<String, String> priorAttributes, String json) {
+        return ProvisionContexts.provisionUpdate(provisioner, resource(id, priorAttributes), props(json),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", id));
     }
 
     @Test
@@ -241,7 +250,7 @@ class Ec2VpcCfnProvisionerTest {
                 .thenReturn(List.of(vpc("vpc-existing", "10.0.0.0/16")));
         stubCreate(vpc("vpc-replaced", "10.1.0.0/16"));
 
-        StackResource r = provision("vpc-existing", """
+        StackResource r = provisionUpdate("vpc-existing", Map.of(), """
                 {"CidrBlock": "10.1.0.0/16"}""");
 
         verify(ec2).createVpc(REGION, "10.1.0.0/16", false, false, "default");
@@ -270,7 +279,7 @@ class Ec2VpcCfnProvisionerTest {
         // Now a default VPC asked to become dedicated: the only in-place direction is dedicated->default.
         dedicated.setInstanceTenancy("default");
         stubCreate(vpc("vpc-replaced", "10.0.0.0/16"));
-        StackResource replaced = provision("vpc-existing", """
+        StackResource replaced = provisionUpdate("vpc-existing", Map.of(), """
                 {"CidrBlock": "10.0.0.0/16", "InstanceTenancy": "dedicated"}""");
         assertEquals("vpc-replaced", replaced.getPhysicalId());
         verify(ec2).createVpc(eq(REGION), eq("10.0.0.0/16"), eq(false), eq(false), eq("dedicated"));
@@ -282,7 +291,7 @@ class Ec2VpcCfnProvisionerTest {
         when(ec2.describeVpcs(REGION, List.of("vpc-existing"), Map.of()))
                 .thenReturn(List.of(vpc("vpc-existing", "10.0.0.0/16")));
         stubCreate(vpc("vpc-replaced", "10.1.0.0/16"));
-        StackResource r = provision("vpc-existing", Map.of("VpcId", "vpc-existing", "CidrBlock", "10.0.0.0/16"), """
+        StackResource r = provisionUpdate("vpc-existing", Map.of("VpcId", "vpc-existing", "CidrBlock", "10.0.0.0/16"), """
                 {"CidrBlock": "10.1.0.0/16"}""");
         assertEquals("10.1.0.0/16", r.getAttributes().get("CidrBlock"));
 
@@ -301,7 +310,7 @@ class Ec2VpcCfnProvisionerTest {
         when(ec2.describeVpcs(REGION, List.of("vpc-existing"), Map.of()))
                 .thenReturn(List.of(vpc("vpc-existing", "10.0.0.0/16")));
         stubCreate(vpc("vpc-replaced", "10.1.0.0/16"));
-        StackResource r = provision("vpc-existing", Map.of("VpcId", "vpc-existing", Ec2VpcCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]"), """
+        StackResource r = provisionUpdate("vpc-existing", Map.of("VpcId", "vpc-existing", Ec2VpcCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]"), """
                 {"CidrBlock": "10.1.0.0/16", "Tags": [{"Key": "owner", "Value": "platform"}]}""");
         assertEquals("[\"owner\"]", r.getAttributes().get(Ec2VpcCfnProvisioner.TAG_KEYS_ATTR));
 

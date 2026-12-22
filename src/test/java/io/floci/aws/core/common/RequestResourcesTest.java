@@ -8,19 +8,27 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -51,6 +59,95 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    /**
+     * A batch whose request names its tables by the keys of {@code RequestItems}, each entry a table's request, is
+     * one the table fills a resource's name from a map's keys for; a request naming its resources in a field of a map's
+     * values (Fault Injection Service's {@code actions{}.actionId}), or in a member of its own, is not.
+     */
+    @Test
+    void anOperationNamingItsResourcesByAMapsKeysIsOneEachEntryOfWhichIsARequest() {
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchGetItem"));
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchWriteItem"));
+        assertFalse(RequestResources.namedByMapKeys("fis:CreateExperimentTemplate"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:GetItem"));
+        assertFalse(RequestResources.namedByMapKeys("es:CreateDomain"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
+    }
+
+    /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
+    @Test
+    void aNamespaceGivesTheTypesItHasArnFormatsFor() {
+        assertTrue(RequestResources.hasTypes("secretsmanager", List.of("Secret")));
+        assertTrue(RequestResources.hasTypes("states", List.of("statemachine", "execution")));
+        assertFalse(RequestResources.hasTypes("secretsmanager", List.of("Secret", "statemachine")));
+        assertFalse(RequestResources.hasTypes("nosuchnamespace", List.of("Secret")));
+    }
+
+    /** An ARN is of a type when it fits the type's format; another namespace's, or no type's, it is not. */
+    @Test
+    void anArnIsOfATypeItsFormatFits() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertTrue(RequestResources.isOfType("states", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "activity", machine));
+        assertFalse(RequestResources.isOfType("lambda", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "statemachine", null));
+    }
+
+    /**
+     * A state machine's version or alias ARN gives the version number or alias name past the state machine's own;
+     * the state machine's ARN, another type's or no ARN gives none.
+     */
+    @Test
+    void aVersionOrAliasArnGivesTheQualifierPastItsStateMachine() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertEquals("PROD", RequestResources.qualifier("states", "statemachine", machine + ":PROD"));
+        assertEquals("3", RequestResources.qualifier("states", "statemachine", machine + ":3"));
+        assertNull(RequestResources.qualifier("states", "statemachine", machine));
+        assertNull(RequestResources.qualifier("states", "statemachine",
+                "arn:aws:states:us-east-1:123456789012:mapRun:orders/run:0123"));
+        assertNull(RequestResources.qualifier("states", "statemachine", "PROD"));
+        assertNull(RequestResources.qualifier("ssm", "statemachine", machine + ":PROD"));
+    }
+
+    /**
+     * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
+     * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
+     * table reads nothing of.
+     */
+    @Test
+    void aMembersEc2WireNameIsTheOneBotocoreGivesItInItsOperation() {
+        assertEquals(Optional.of("LaunchTemplateConfigs"),
+                RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.of("LaunchTemplateConfig"),
+                RequestResources.ec2WireName("ec2:ModifyFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:CreateFleet", "TargetCapacitySpecification"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:NoSuchOperation", "LaunchTemplateConfigs"));
+    }
+
+    /**
+     * The ARN a request names fills each variable of its type's format with the request's value, an empty one
+     * included, as an npm package with no scope "has the empty string for the namespace field"; and names nothing when
+     * the request leaves a variable out or the table has no such type, rather than every resource.
+     */
+    @Test
+    void aNamedArnFillsEveryVariableOfItsTypesFormat() {
+        Map<String, String> npm = Map.of("DomainName", "d", "RepositoryName", "r", "PackageFormat", "npm",
+                "PackageNamespace", "", "PackageName", "left-pad");
+        assertEquals(Optional.of("arn:aws-cn:codeartifact:cn-north-1:111122223333:package/d/r/npm//left-pad"),
+                RequestResources.namedArn("codeartifact", "package", npm, "aws-cn", "cn-north-1", "111122223333"));
+        assertEquals(Optional.of("arn:aws:codeartifact:us-east-1:111122223333:repository/d/r"),
+                RequestResources.namedArn("codeartifact", "repository", npm, "aws", "us-east-1", "111122223333"));
+
+        Map<String, String> unnamed = new HashMap<>(npm);
+        unnamed.remove("PackageName");
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("codeartifact", "package", unnamed, "aws", "us-east-1", "111122223333"));
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("codeartifact", "unknown", npm, "aws", "us-east-1", "111122223333"));
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("unknown", "package", npm, "aws", "us-east-1", "111122223333"));
+    }
 
     @Test
     void sqsGetQueueUrlNamesTheOwnerAndIgnoresAnUnrelatedQueueUrl() {
@@ -118,6 +215,549 @@ class RequestResourcesTest {
         assertEquals(expected, of("ec2:CreateNetworkInterface", json("""
                 {"SubnetId":"subnet-one","Groups":["sg-one","sg-two"]}
                 """)));
+    }
+
+    /**
+     * A Query request sends a list whose members botocore names under that name, as an SDK sends Redshift's
+     * {@code SnapshotIdentifierList.String.N}, and each is read as one named under {@code member} is.
+     */
+    @Test
+    void queryListsAreReadUnderTheNameBotocoreGivesTheirMembers() {
+        String prefix = "arn:aws:redshift:us-east-1:000000000000:snapshot:*/";
+        List<String> expected = List.of(prefix + "snap-a", prefix + "snap-b");
+        assertEquals(expected, of("redshift:BatchModifyClusterSnapshots", form("Action=BatchModifyClusterSnapshots"
+                + "&SnapshotIdentifierList.String.1=snap-a&SnapshotIdentifierList.String.2=snap-b")));
+        assertEquals(expected, of("redshift:BatchModifyClusterSnapshots", form("Action=BatchModifyClusterSnapshots"
+                + "&SnapshotIdentifierList.member.1=snap-a&SnapshotIdentifierList.member.2=snap-b")));
+    }
+
+    /**
+     * GetClusterCredentials is checked as redshift:JoinGroup on each group it lists, and as redshift:CreateClusterUser
+     * on its user where it creates it, as its botocore documentation says ("If the DbGroups parameter is specified,
+     * the IAM policy must allow the redshift:JoinGroup action with access to the listed dbgroups"); as neither where
+     * it lists no group and creates no user.
+     */
+    @Test
+    void getClusterCredentialsIsCheckedAsTheActionsItsDocumentationGivesWhatItAsks() {
+        String prefix = "arn:aws:redshift:us-east-1:000000000000:";
+        String request = "Action=GetClusterCredentials&ClusterIdentifier=main&DbUser=analyst";
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request), "aws", "us-east-1",
+                        "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst"),
+                        "redshift:JoinGroup", List.of(prefix + "dbgroup:main/readers", prefix + "dbgroup:main/admins"),
+                        "redshift:CreateClusterUser", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request
+                        + "&DbGroups.DbGroup.1=readers&DbGroups.DbGroup.2=admins&AutoCreate=true"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
+        // Every group the handler reads is checked: past a gap, bare, in both spellings of one index, at any index.
+        assertEquals(Set.of("readers", "ops", "admins", "bare", "late", "zero").stream()
+                        .map(group -> prefix + "dbgroup:main/" + group).collect(Collectors.toSet()),
+                Set.copyOf(checks(RequestResources.targets("redshift:GetClusterCredentials", form(request
+                        + "&DbGroups.DbGroup.1=readers&DbGroups.member.1=ops&DbGroups.DbGroup.3=admins"
+                        + "&DbGroups.5=bare&DbGroups.DbGroup.07=late&DbGroups.DbGroup.0=zero"), "aws", "us-east-1",
+                        "000000000000", null, Map.of())).get("redshift:JoinGroup")));
+        // The handler reads the flag letter case aside, so the check does too.
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst"),
+                        "redshift:CreateClusterUser", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request + "&AutoCreate=TRUE"),
+                        "aws", "us-east-1", "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request + "&AutoCreate=false"),
+                        "aws", "us-east-1", "000000000000", null, Map.of())));
+    }
+
+    /**
+     * CancelMessageMoveTask names its task by handle alone, and the dead-letter queue it moves messages out of is the
+     * task's {@code SourceArn}, as ListMessageMoveTasks describes it: the guide's group of actions on the source queue
+     * is each checked there. A handle naming no task names no queue.
+     */
+    @Test
+    void cancellingAMoveTaskIsCheckedOnTheSourceQueueItsDescriptionGives() {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:dlq";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.described("TaskHandle", "handle", "SourceArn", "us-east-1")).thenReturn(Optional.of(queue));
+        when(stored.described("TaskHandle", "none", "SourceArn", "us-east-1")).thenReturn(Optional.empty());
+        Map<String, List<String>> expected = new LinkedHashMap<>();
+        for (String action : List.of("sqs:CancelMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
+                "sqs:GetQueueAttributes")) {
+            expected.put(action, List.of(queue));
+        }
+        assertEquals(expected, checks(RequestResources.targets("sqs:CancelMessageMoveTask",
+                json("{\"TaskHandle\":\"handle\"}"), "aws", "us-east-1", "000000000000", stored, Map.of())));
+        assertTrue(checks(RequestResources.targets("sqs:CancelMessageMoveTask", json("{\"TaskHandle\":\"none\"}"),
+                "aws", "us-east-1", "000000000000", stored, Map.of())).values().stream().allMatch(List::isEmpty));
+    }
+
+    private static Map<String, List<String>> checks(List<RequestResources.Target> targets) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        targets.forEach(target -> found.computeIfAbsent(target.action(), action -> new ArrayList<>())
+                .addAll(target.resources()));
+        return found;
+    }
+
+    /**
+     * A launch is checked on the resources of each type a scenario of RunInstances requires that the service answers
+     * the launch uses, asked with the request's own parameters (the VPC's default group for a launch naming none, the
+     * interface and volume it makes), beside those it names; none where the service answers none.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheResourcesItsServiceSaysItUses() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Map<String, Map<String, String>> asked = new LinkedHashMap<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
+                asked.put(type, request);
+                return switch (type) {
+                    case "security-group" -> List.of(new Used("sg-default"));
+                    case "volume" -> List.of(Used.made());
+                    default -> List.of();
+                };
+            }
+        };
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
+        assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*",
+                prefix + "security-group/sg-default", prefix + "volume/*"),
+                of("ec2:RunInstances", form(launch), stored));
+        // Each type a scenario requires and the launch does not make, as the reference stars them.
+        assertEquals(Set.of("image", "network-interface", "security-group", "subnet", "volume"), asked.keySet());
+        assertEquals("ami-0own", asked.get("security-group").get("ImageId"));
+        // No service, nothing beyond what the request names.
+        assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
+                of("ec2:RunInstances", form(launch)));
+    }
+
+    /**
+     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
+     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
+     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
+     * whose launches the table checks as no other action, or without a service.
+     */
+    @Test
+    void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        JsonNode taken = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
+                "securityGroupIds":["sg-template"]}""");
+        List<String> asked = new ArrayList<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return "launch-template".equals(type) && names.equals(List.of("web"))
+                        ? Optional.of(prefix + "launch-template/lt-0named") : Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                asked.add(operation + " " + type + " " + region);
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
+                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            }
+        };
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
+                "us-east-1", "000000000000", stored);
+        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
+                launches.stream().map(RequestResources.Launch::action).toList());
+        RequestResources.Inheritance first = launches.getFirst().inheritance();
+        assertEquals(prefix + "launch-template/lt-0abc", first.thing());
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "security-group/sg-template",
+                prefix + "subnet/subnet-template"), first.taken());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "subnet/subnet-template", first));
+        assertEquals(prefix + "launch-template/lt-0named", launches.getLast().inheritance().thing());
+        assertEquals(Set.of(), launches.getLast().inheritance().taken());
+        assertEquals(List.of(), RequestResources.launches("ec2:RunInstances",
+                form("Action=RunInstances&LaunchTemplate.LaunchTemplateId=lt-0abc"), "aws", "us-east-1",
+                "000000000000", stored));
+        assertEquals(List.of(), RequestResources.launches("ec2:CreateFleet", form(fleet), "aws", "us-east-1",
+                "000000000000", null));
+    }
+
+    /**
+     * A fleet's launch is read with what it uses beside what it takes, as the service gives it, of each type the
+     * table's {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and
+     * volumes it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the
+     * entry leaves out (a subnet). What it makes travels with it, by type.
+     */
+    @Test
+    void aFleetsLaunchIsReadWithWhatItUsesOfTheTypesItsEntryGives() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Object volume = new Object();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc"), new ObjectMapper().readTree("{}"),
+                        Map.of("network-interface", List.of(Used.made()), "volume", List.of(Used.made()),
+                                "security-group", List.of(new Used("sg-0default")),
+                                "subnet", List.of(new Used("subnet-0used"))),
+                        Map.of("volume", List.of(volume))));
+            }
+        };
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(
+                "Action=CreateFleet&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc"),
+                "aws", "us-east-1", "000000000000", stored);
+        assertEquals(List.of(prefix + "network-interface/*", prefix + "security-group/sg-0default",
+                prefix + "volume/*"), launches.getFirst().used().stream().sorted().toList());
+        assertEquals(Map.of("volume", List.of(volume)), launches.getFirst().made());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "volume/*",
+                        launches.getFirst().inheritance()));
+    }
+
+    /**
+     * A launch naming a launch template takes the resources of the template's parameters the service answers it takes,
+     * given the request's own parameters: the template's image, key pair, groups, interfaces' subnets and capacity
+     * reservation group here, and not the subnet of a request sending its own interface. The template, what the launch
+     * takes from it and what it makes are not overridden; what the request names itself is.
+     */
+    @Test
+    void aLaunchTakesTheResourcesOfItsTemplatesParametersItGivesNoneOf() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        // What the launch takes from its template, as EC2 answers it for the request (Ec2LaunchTemplateInputs).
+        JsonNode template = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","keyName":"kp-template","networkInterfaces":[{"deviceIndex":0,
+                "subnetId":"subnet-template","groups":[]}],"securityGroupIds":["sg-template"],
+                "capacityReservationSpecification":{"capacityReservationTarget":{
+                "capacityReservationResourceGroupArn":"arn:aws:resource-groups:us-east-1:000000000000:group/crg"}}}""");
+        JsonNode overriddenTemplate = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","keyName":"kp-template","securityGroupIds":["sg-template"]}""");
+        List<Map<String, String>> asked = new ArrayList<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
+                                                 String region) {
+                asked.add(request);
+                if (!"launch-template".equals(type) || !"lt-0abc".equals(names.get("LaunchTemplateId"))) {
+                    return Optional.empty();
+                }
+                return Optional.of(request.containsKey("NetworkInterface.1.SubnetId") ? overriddenTemplate : template);
+            }
+        };
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&LaunchTemplate.LaunchTemplateId=lt-0abc";
+        RequestResources.Inheritance taken = RequestResources.inheritance("ec2:RunInstances", form(launch), "aws",
+                "us-east-1", "000000000000", stored).orElseThrow();
+        assertEquals(prefix + "launch-template/lt-0abc", taken.thing());
+        // Each resource the answer gives, a capacity reservation's group read as an ARN too, is taken.
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "key-pair/kp-template",
+                prefix + "subnet/subnet-template", prefix + "security-group/sg-template",
+                "arn:aws:resource-groups:us-east-1:000000000000:group/crg"), taken.taken());
+        assertTrue(of("ec2:RunInstances", form(launch), stored).contains(prefix + "subnet/subnet-template"));
+        // The service is asked with the request's own parameters, which decide what it takes.
+        assertEquals("lt-0abc", asked.getLast().get("LaunchTemplate.LaunchTemplateId"));
+
+        RequestResources.Inheritance overridden = RequestResources.inheritance("ec2:RunInstances",
+                form(launch + "&NetworkInterface.1.DeviceIndex=0&NetworkInterface.1.SubnetId=subnet-own"), "aws",
+                "us-east-1", "000000000000", stored).orElseThrow();
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "key-pair/kp-template",
+                prefix + "security-group/sg-template"), overridden.taken());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("false"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "subnet/subnet-own", overridden));
+        for (String resource : List.of(prefix + "launch-template/lt-0abc", prefix + "instance/*",
+                "arn:aws:ec2:us-east-1::image/ami-0template")) {
+            assertEquals(List.of("true"), RequestResources.inheritedKeys("ec2:RunInstances", resource, overridden)
+                    .get("ec2:IsLaunchTemplateResource"), resource);
+        }
+        // None for a launch naming no template.
+        assertFalse(RequestResources.inheritance("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"),
+                "aws", "us-east-1", "000000000000", stored).isPresent());
+    }
+
+    @Test
+    void aFleetIsCheckedOnEachConfigsTemplateAndEachOverridesResourcesPastOneNamingNone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        // The second config's first override names none of them; its second override is read all the same, as the
+        // request's normalization numbers them.
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=subnet-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.ImageId=ami-one"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateId=lt-two"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.2.Overrides.1.InstanceType=t3.micro"
+                + "&LaunchTemplateConfigs.2.Overrides.2.SubnetId=subnet-two"
+                + "&LaunchTemplateConfigs.2.Overrides.2.Placement.GroupName=spread";
+        List<String> checked = of("ec2:CreateFleet", form(fleet));
+        assertTrue(checked.containsAll(List.of(prefix + "fleet/*", prefix + "launch-template/lt-one",
+                prefix + "launch-template/lt-two", prefix + "subnet/subnet-one", prefix + "subnet/subnet-two",
+                "arn:aws:ec2:us-east-1::image/ami-one", prefix + "placement-group/spread")), checked.toString());
+    }
+
+    @Test
+    void aRuleUpdateNamingNoRuleEndsTheRulesReadAsItsHandlerStopsThere() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group-rule/";
+        // A field of each rule is read rule by rule, up to the first naming none of the members read: a first rule
+        // giving only a description hides the second's ID, as the handler stops at a rule without one.
+        String past = "Action=ModifySecurityGroupRules&GroupId=sg-one"
+                + "&SecurityGroupRule.1.SecurityGroupRule.Description=first"
+                + "&SecurityGroupRule.2.SecurityGroupRuleId=sgr-second";
+        List<String> stopped = of("ec2:ModifySecurityGroupRules", form(past));
+        assertFalse(stopped.contains(prefix + "sgr-second"), stopped.toString());
+        List<String> both = of("ec2:ModifySecurityGroupRules", form(past
+                + "&SecurityGroupRule.1.SecurityGroupRuleId=sgr-first"));
+        assertTrue(both.containsAll(List.of(prefix + "sgr-first", prefix + "sgr-second")), both.toString());
+    }
+
+    @Test
+    void aLaunchIsCheckedOnEachInterfacesGroupsPastAnInterfaceGivingNone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        // The second interface is an existing one and gives no groups; the third's are read all the same, as AWS
+        // launches on each interface the request numbers, though Floci's handler launches on the first alone. Each
+        // interface's subnet, a field of the interface itself, was already read so.
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own"
+                + "&NetworkInterface.1.DeviceIndex=0&NetworkInterface.1.SubnetId=subnet-first"
+                + "&NetworkInterface.1.SecurityGroupId.1=sg-first"
+                + "&NetworkInterface.2.DeviceIndex=1&NetworkInterface.2.NetworkInterfaceId=eni-existing"
+                + "&NetworkInterface.3.DeviceIndex=2&NetworkInterface.3.SubnetId=subnet-third"
+                + "&NetworkInterface.3.SecurityGroupId.1=sg-third";
+        List<String> checked = of("ec2:RunInstances", form(launch));
+        assertTrue(checked.containsAll(List.of(prefix + "security-group/sg-first", prefix + "security-group/sg-third",
+                prefix + "subnet/subnet-first", prefix + "subnet/subnet-third")), checked.toString());
+    }
+
+    /**
+     * A launch naming its template by its name, which the API takes instead of its id, is checked on the template its
+     * service finds by that name; one giving the id is checked on that template, the name beside it unread.
+     */
+    @Test
+    void aLaunchNamingItsTemplateByItsNameIsCheckedOnTheTemplateFoundByIt() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = templatesByName(prefix);
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
+        assertTrue(of("ec2:RunInstances", form(launch + "&LaunchTemplate.LaunchTemplateName=web"), stored)
+                .contains(prefix + "launch-template/lt-web"));
+        List<String> byId = of("ec2:RunInstances", form(launch + "&LaunchTemplate.LaunchTemplateId=lt-0id"
+                + "&LaunchTemplate.LaunchTemplateName=web"), stored);
+        assertTrue(byId.contains(prefix + "launch-template/lt-0id"), byId.toString());
+        assertFalse(byId.contains(prefix + "launch-template/lt-web"), byId.toString());
+    }
+
+    /**
+     * Each config of a fleet naming its template by its name is checked on the template found by it, a config giving
+     * the id before it hiding none, and one giving both read by its id alone, as the handler reads it.
+     */
+    @Test
+    void aFleetIsCheckedOnEachConfigsTemplateNamedByItsName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String fleet = "Action=CreateFleet&Type=instant&TargetCapacitySpecification.TotalTargetCapacity=1"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0first"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateName=second"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.LaunchTemplateId=lt-0third"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.LaunchTemplateName=ignored"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.Version=1";
+        List<String> checked = of("ec2:CreateFleet", form(fleet), templatesByName(prefix));
+        assertTrue(checked.containsAll(List.of(prefix + "launch-template/lt-0first",
+                prefix + "launch-template/lt-second", prefix + "launch-template/lt-0third")), checked.toString());
+        assertFalse(checked.contains(prefix + "launch-template/lt-ignored"), checked.toString());
+    }
+
+    /**
+     * A JSON body giving a template's id a JSON null names it by its name all the same, as a body leaving the id out
+     * does, in a launch's structure and in a fleet's config alike.
+     */
+    @Test
+    void aBodyNullingATemplatesIdBesideItsNameIsCheckedOnTheTemplateFoundByTheName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = templatesByName(prefix);
+        List<String> launch = of("ec2:RunInstances", json("""
+                {"MinCount":1,"MaxCount":1,"ImageId":"ami-0own",
+                 "LaunchTemplate":{"LaunchTemplateId":null,"LaunchTemplateName":"web"}}
+                """), stored);
+        assertTrue(launch.contains(prefix + "launch-template/lt-web"), launch.toString());
+        List<String> fleet = of("ec2:CreateFleet", json("""
+                {"Type":"instant","TargetCapacitySpecification":{"TotalTargetCapacity":1},
+                 "LaunchTemplateConfigs":[{"LaunchTemplateSpecification":
+                   {"LaunchTemplateId":null,"LaunchTemplateName":"second","Version":"1"}}]}
+                """), stored);
+        assertTrue(fleet.contains(prefix + "launch-template/lt-second"), fleet.toString());
+    }
+
+    /**
+     * A form spelling a list's structures as Query does ({@code Configs.member.N.}) gives a field nested in one, and
+     * each of them is read apart, past one giving none of the field read: a row reading them is not EC2's alone.
+     */
+    @Test
+    void aQueryFormsStructuresAreEachReadForAFieldNestedInThem() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        ContainerRequestContext request = form("Action=Configure&Configs.member.1.Spec.Id=lt-0first"
+                + "&Configs.member.2.Spec.Name=second");
+        assertEquals(List.of(prefix + "launch-template/lt-second"), RequestResources.resourceArns("ec2:Configure",
+                configured("\"when\": {\"Configs[].Spec.Id\": [null]}"), request, "aws", "us-east-1",
+                "000000000000", templatesByName(prefix), Map.of()));
+        assertEquals(List.of(prefix + "launch-template/lt-first"), RequestResources.resourceArns("ec2:Configure",
+                configured("\"when\": {}"), form("Action=Configure&Configs.member.1.Spec.Name=first"), "aws",
+                "us-east-1", "000000000000", templatesByName(prefix), Map.of()));
+    }
+
+    /** A row of an operation no table reads, finding a template by each config's {@code Spec.Name} {@code beside}. */
+    private static RequestResourceMembers.Resource configured(String beside) throws Exception {
+        String table = """
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {
+                    "launch-template": "arn:${Partition}:ec2:${Region}:${Account}:launch-template/${LaunchTemplateId}"
+                  }},
+                  "operations": {"ec2:Configure": {"resources": [
+                    {"type": "launch-template", "fill": {}, "find": ["Configs[].Spec.Name"], %s}
+                  ]}}
+                }
+                """.formatted(beside);
+        return RequestResourceMembers.parse(new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8)))
+                .operations().get("ec2:Configure").getFirst();
+    }
+
+    /**
+     * A spot fleet is checked on what each of its launch specifications names, as a launch is: its image, key pair,
+     * placement group, security groups and subnet, the subnet of each of its network interfaces too.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnWhatEachLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String specs = "SpotFleetRequestConfig.LaunchSpecifications.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=2"
+                + "&" + specs + "1.ImageId=ami-0one&" + specs + "1.KeyName=deploy&" + specs + "1.SubnetId=subnet-0one"
+                + "&" + specs + "1.Placement.GroupName=cluster&" + specs + "1.GroupSet.1.GroupId=sg-0one"
+                + "&" + specs + "2.ImageId=ami-0two&" + specs + "2.NetworkInterfaceSet.1.SubnetId=subnet-0two";
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", "arn:aws:ec2:us-east-1::image/ami-0two",
+                prefix + "key-pair/deploy", prefix + "placement-group/cluster", prefix + "security-group/sg-0one",
+                prefix + "subnet/subnet-0one", prefix + "subnet/subnet-0two", prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet))));
+    }
+
+    /**
+     * A Capacity Reservation a launch targets is read two structures deep: RunInstances' one, and each of the reserved
+     * capacity a fleet targets, one for each value of the list there.
+     */
+    @Test
+    void aCapacityReservationTargetedTwoStructuresDeepIsChecked() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:capacity-reservation/";
+        String target = "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId";
+        assertTrue(of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-0one&MinCount=1&MaxCount=1&" + target
+                + "=cr-0one")).contains(prefix + "cr-0one"));
+        String reserved = "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationId";
+        assertTrue(of("ec2:CreateFleet", form("Action=CreateFleet&TargetCapacitySpecification.TotalTargetCapacity=1&"
+                + reserved + ".1=cr-0one&" + reserved + ".2=cr-0two")).containsAll(
+                List.of(prefix + "cr-0one", prefix + "cr-0two")));
+    }
+
+    /**
+     * A list inside a top-level structure names one resource for each of its values: each security group an imported
+     * instance's launch specification puts it in, sent under the list's wire name.
+     */
+    @Test
+    void anImportedInstanceIsCheckedOnEachSecurityGroupItsLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group/";
+        assertTrue(of("ec2:ImportInstance", form("Action=ImportInstance&Platform=Windows"
+                + "&LaunchSpecification.GroupId.1=sg-0one&LaunchSpecification.GroupId.2=sg-0two")).containsAll(
+                List.of(prefix + "sg-0one", prefix + "sg-0two")));
+    }
+
+    /**
+     * A list inside a top-level structure is read from a JSON body and a form alike, and beside a member a REST request
+     * names in its path: each alarm a CloudWatch mute rule mutes, over JSON and Query, and each queue Connect's
+     * GetMetricData filters on, in the instance its path names.
+     */
+    @Test
+    void aListInsideATopLevelStructureIsReadFromAJsonBodyAFormAndBesideAPathLabel() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:";
+        assertTrue(of("cloudwatch:PutAlarmMuteRule", json("{\"Name\":\"rule\",\"MuteTargets\":{\"AlarmNames\":"
+                + "[\"one\",\"two\"]}}")).containsAll(List.of(alarm + "one", alarm + "two")));
+        assertTrue(of("cloudwatch:PutAlarmMuteRule", form("Action=PutAlarmMuteRule&Name=rule"
+                + "&MuteTargets.AlarmNames.member.1=one&MuteTargets.AlarmNames.member.2=two")).containsAll(
+                List.of(alarm + "one", alarm + "two")));
+        String queue = "arn:aws:connect:us-east-1:000000000000:instance/inst-1/queue/";
+        assertEquals(List.of(queue + "q-one", queue + "q-two"), RequestResources.of("connect:GetMetricData",
+                rest("POST", "{\"Filters\":{\"Queues\":[\"q-one\",\"q-two\"]}}", Map.of()), "aws", "us-east-1",
+                "000000000000", null, Map.of("InstanceId", "inst-1")));
+    }
+
+    /**
+     * A spot fleet's template configs are read as a fleet's are, inside its request's config: each config's template
+     * by its id or by its name where it gives no id, and each override's subnet, from a form or a JSON body alike.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnEachConfigsTemplateByItsIdOrItsName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String configs = "SpotFleetRequestConfig.LaunchTemplateConfigs.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=1"
+                + "&" + configs + "1.LaunchTemplateSpecification.LaunchTemplateId=lt-0first"
+                + "&" + configs + "1.Overrides.1.SubnetId=subnet-0override"
+                + "&" + configs + "2.LaunchTemplateSpecification.LaunchTemplateName=second"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateId=lt-0third"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateName=ignored";
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "launch-template/lt-0third", prefix + "subnet/subnet-0override",
+                prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet), templatesByName(prefix))));
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "spot-fleet-request/*"), Set.copyOf(of("ec2:RequestSpotFleet", json("""
+                {"SpotFleetRequestConfig":{"TargetCapacity":1,"LaunchTemplateConfigs":[
+                  {"LaunchTemplateSpecification":{"LaunchTemplateId":"lt-0first","LaunchTemplateName":"ignored"}},
+                  {"LaunchTemplateSpecification":{"LaunchTemplateName":"second"}}]}}
+                """), templatesByName(prefix))));
+    }
+
+    /** EC2's launch templates, each found by its id, or by its name as {@code lt-<name>}. */
+    private static StoredResourceArns templatesByName(String prefix) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                if (!"launch-template".equals(type) || names.size() != 1) {
+                    return Optional.empty();
+                }
+                String name = names.getFirst();
+                return Optional.of(prefix + "launch-template/" + (name.startsWith("lt-") ? name : "lt-" + name));
+            }
+        };
     }
 
     @Test
@@ -306,6 +946,41 @@ class RequestResourcesTest {
                 "aws", "us-east-1", "000000000000", null));
     }
 
+    /**
+     * A Glue request naming a catalog of nested catalogs by its ID names the database and table under the catalog's
+     * path, in the account the ID leads with, and that account's root catalog; an ID of an account alone, or a request
+     * naming none, names that account's default catalog's. Another account's is named as its ARN would be, in that
+     * account and as the caller's, whichever the handler acts on.
+     */
+    @Test
+    void aGlueCatalogIdPutsItsPathBeforeTheDatabaseAndItsAccountOnEachArn() throws Exception {
+        String own = "arn:aws:glue:us-east-1:000000000000:";
+        List<String> federated = List.of(own + "database/s3tablescatalog/bucket/ns", own + "catalog",
+                own + "table/s3tablescatalog/bucket/ns/t");
+        List<String> rooted = List.of(own + "database/ns", own + "catalog", own + "table/ns/t");
+        assertEquals(federated, getTable("\"CatalogId\":\"s3tablescatalog/bucket\","));
+        assertEquals(federated, getTable("\"CatalogId\":\"000000000000:s3tablescatalog/bucket\","));
+        assertEquals(rooted, getTable("\"CatalogId\":\"000000000000\","));
+        assertEquals(rooted, getTable(""));
+        assertEquals(rooted, getTable("\"CatalogId\":null,"));
+        assertEquals(rooted, getTable("\"CatalogId\":\"\","));
+        String other = "arn:aws:glue:us-east-1:111122223333:";
+        assertEquals(List.of(other + "database/s3tablescatalog/bucket/ns", own + "database/s3tablescatalog/bucket/ns",
+                other + "catalog", own + "catalog", other + "table/s3tablescatalog/bucket/ns/t",
+                own + "table/s3tablescatalog/bucket/ns/t"),
+                getTable("\"CatalogId\":\"111122223333:s3tablescatalog/bucket\","));
+        // What a create makes is in the catalog it names, as the AWS CLI's create-table makes it.
+        assertEquals(List.of(own + "table/s3tablescatalog/my-catalog/my-database/my-table"),
+                RequestResources.created("glue:CreateTable", null, JacksonConfig.jsonMapper().readTree(
+                        "{\"CatalogId\":\"000000000000:s3tablescatalog/my-catalog\",\"DatabaseName\":\"my-database\","
+                                + "\"TableInput\":{\"Name\":\"my-table\"}}"), "aws", "us-east-1", "000000000000"));
+    }
+
+    private static List<String> getTable(String catalog) throws Exception {
+        return RequestResources.ofBody("glue:GetTable", JacksonConfig.jsonMapper().readTree(
+                "{" + catalog + "\"DatabaseName\":\"ns\",\"Name\":\"t\"}"), "aws", "us-east-1", "000000000000", null);
+    }
+
     @Test
     void generatedIdTargetsReadModelListsAndSerializedQueryNamesInOrder() throws Exception {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-one";
@@ -326,6 +1001,21 @@ class RequestResourcesTest {
         assertEquals(List.of(), RequestResources.ofBody("ec2:DescribeInstances",
                 JacksonConfig.jsonMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
                 "000000000000", null));
+    }
+
+    @Test
+    void aCreateReadThroughItsTargetsActsOnThemThenOnWhatItMakes() throws Exception {
+        String networkInterface = "arn:aws:ec2:us-east-1:000000000000:network-interface/eni-one";
+        String flowLog = "arn:aws:ec2:us-east-1:000000000000:vpc-flow-log/*";
+        assertEquals(List.of(networkInterface, "*", flowLog), of("ec2:CreateFlowLogs", form(
+                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one")));
+        assertEquals(List.of(networkInterface, "*", flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
+                JacksonConfig.jsonMapper().readTree("{\"ResourceIds\":[\"eni-one\",\"vpc-one\"]}"),
+                "aws", "us-east-1", "000000000000", null));
+        assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", networkInterface));
+        assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", "*"));
+        assertFalse(RequestResources.isTarget("ec2:CreateFlowLogs", flowLog));
+        assertFalse(RequestResources.isTarget("ec2:CreateFleet", networkInterface));
     }
 
     @Test
@@ -490,6 +1180,130 @@ class RequestResourcesTest {
                 json("{" + actions + "}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
         assertEquals(List.of(prefix + "experiment-template/EXT1"), RequestResources.of("fis:UpdateExperimentTemplate",
                 json("{\"actions\":{}}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
+    }
+
+    /**
+     * A Converse naming an inference profile in its {@code modelId} is checked on the profile and on what the table
+     * routes it to: the models its record lists, each with the profile's ARN and in its own Region, and a global
+     * profile's Region-agnostic model too, with {@code unspecified}; one naming a model is checked on it alone, and
+     * so is one naming a profile of another Region, which no request in this one uses.
+     */
+    @Test
+    void aRequestNamingAnInferenceProfileIsCheckedOnTheModelsItRoutesToWithTheKeysTheirRouteGives() {
+        String account = "000000000000";
+        String geographic = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.amazon.nova-micro-v1:0";
+        String global = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/global.anthropic.claude-sonnet-4-6";
+        String application = "arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123";
+        String east = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0";
+        String west = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0";
+        String sonnet = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6";
+        String regionless = "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6";
+        String european = "arn:aws:bedrock:eu-west-1:" + account + ":inference-profile/eu.amazon.nova-micro-v1:0";
+        Map<String, List<String>> models = Map.of(geographic, List.of(east, west), global, List.of(sonnet),
+                application, List.of(east), european,
+                List.of("arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-micro-v1:0"));
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value.startsWith("arn:") ? value
+                        : "arn:aws:bedrock:" + region + ":" + account + ":inference-profile/" + value);
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return members.contains("models.modelArn") && models.containsKey(arn)
+                        ? Map.of("models.modelArn", models.get(arn)) : Map.of();
+            }
+        };
+
+        assertEquals(List.of(geographic, east, west), routedOf(geographic, bedrock, account));
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(geographic), "aws:RequestedRegion", List.of("us-east-1")), null),
+                new RequestResources.Routed(west, Map.of("bedrock:InferenceProfileArn", List.of(geographic),
+                        "aws:RequestedRegion", List.of("us-west-2")), null)),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", geographic)));
+        assertEquals(List.of(global, sonnet, regionless), routedOf(global, bedrock, account));
+        assertEquals(Map.of("bedrock:InferenceProfileArn", List.of(global), "aws:RequestedRegion",
+                        List.of("unspecified")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", global)).getLast().keys());
+        // An application profile's models are checked with its ARN, in the Region the request called.
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(application)), null)),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", application)));
+        // A profile of another Region is none a request in this one uses, whatever its record lists or its ARN gives.
+        assertEquals(List.of(european), routedOf(european, bedrock, account));
+        String westernGlobal = global.replace("us-east-1", "us-west-2");
+        assertEquals(List.of(westernGlobal), routedOf(westernGlobal, bedrock, account));
+        assertEquals(List.of(east), routedOf(east, bedrock, account));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", east)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                null, Map.of("modelId", geographic)));
+        assertFalse(RequestResources.routes("bedrock:GetInferenceProfile"));
+    }
+
+    /**
+     * A request naming a cross-Region inference profile of a model whose page in the user guide says a request naming
+     * it also needs {@code bedrock:InvokeModel} on the account's default project reaches that project through it, as
+     * that action in a check of its own, not as a resource of the operation's own check: a Converse, and a
+     * ConverseStream, whose own is {@code bedrock:InvokeModelWithResponseStream}. A GovCloud profile reaches the
+     * GovCloud project; a profile of a model whose page says nothing of it reaches none.
+     */
+    @Test
+    void aRequestNamingAProfileOfAModelNeedingTheDefaultProjectReachesItAsInvokeModel() {
+        String account = "000000000000";
+        String profile = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.openai.gpt-5.5";
+        String project = "arn:aws:bedrock:us-east-1:" + account + ":project/default";
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value);
+            }
+        };
+
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream")) {
+            assertEquals(List.of(new RequestResources.Routed(project, Map.of(), "bedrock:InvokeModel")),
+                    RequestResources.routed(operation, json("{}"), "aws", "us-east-1", account, bedrock,
+                            Map.of("modelId", profile)), operation);
+            assertEquals(List.of(profile), RequestResources.of(operation, json("{}"), "aws", "us-east-1", account,
+                    bedrock, Map.of("modelId", profile)), operation);
+        }
+        String govProfile = "arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                + ":inference-profile/us-gov.openai.gpt-5.6-terra";
+        assertEquals(List.of(new RequestResources.Routed("arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                        + ":project/default", Map.of(), "bedrock:InvokeModel")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws-us-gov", "us-gov-west-1", account,
+                        bedrock, Map.of("modelId", govProfile)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", profile.replace("gpt-5.5", "gpt-oss-120b-1:0"))));
+    }
+
+    private static List<String> routedOf(String modelId, StoredResourceArns bedrock, String account) {
+        return RequestResources.of("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                Map.of("modelId", modelId)).stream().filter(arn -> !arn.contains(":project/")).toList();
     }
 
     /**
@@ -1330,6 +2144,94 @@ class RequestResourcesTest {
                 json("{\"Name\":\"s\",\"NamespaceId\":\"ns-a\"}")));
     }
 
+    /**
+     * The Bedrock user guide authorizes retrieving, canceling and deleting a stored response of the Responses API
+     * "each on the project", and "Only the default project is supported": each is checked on the account's default
+     * project, in the request's partition and Region, whatever response its path names.
+     */
+    @Test
+    void aStoredResponseIsCheckedOnTheDefaultProject() {
+        Map<String, String> response = Map.of("id", "resp_1");
+        for (String operation : List.of("bedrock:GetInvoke", "bedrock:CancelInvoke", "bedrock:DeleteInvoke")) {
+            assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws", "us-east-1", "000000000000",
+                            null, response), operation);
+            assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws-cn", "cn-north-1",
+                            "000000000000", null, response), operation);
+        }
+    }
+
+    /**
+     * The Claude Managed Agents API reference authorizes "An operation on a resource ... on that resource's ARN. The
+     * list operations are authorized on the project ARN, and the creates on project-arn/anthropic-type/*", in the
+     * project its {@code anthropic-workspace-id} header names, "as a project ID such as default or proj_..., or a
+     * project ARN. Without it, the request goes to the default project": an agent its path names is checked in the
+     * header's project, the one a project ARN names, or the default project with none.
+     */
+    @Test
+    void aManagedAgentsRequestIsCheckedInTheProjectItsHeaderNames() {
+        String agent = "/anthropic/v1/agents/agent_1";
+        Map<String, String> agentId = Map.of("id", "agent_1");
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws-cn", "cn-north-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId,
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-memory-store/memstore_1"),
+                anthropic("bedrock:GetAnthropicMemory", "GET", "/anthropic/v1/memory_stores/memstore_1/memories/mem_1",
+                        Map.of("id", "memstore_1", "memory_id", "mem_1"), "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-session/*"),
+                anthropic("bedrock:CreateAnthropicSession", "POST", "/anthropic/v1/sessions", Map.of(), "proj_1",
+                        "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(), null, "aws",
+                        "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(),
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/"
+                        + "anthropic-encryption-configuration/default"),
+                anthropic("bedrock:GetAnthropicEncryptionConfiguration", "GET",
+                        "/anthropic/v1/bedrock/encryption_configuration", Map.of(), "proj_1", "aws", "us-east-1"));
+    }
+
+    /**
+     * The user guide's security page gives the Claude Managed Agents tag routes the shared tagging actions, "where
+     * <type> is agents, memory_stores, or sessions": a tag request is checked on the resource its route names alone,
+     * in the header's project or the default one, never on another route's type, though they share the action.
+     */
+    @Test
+    void aManagedAgentsTagRequestIsCheckedOnTheResourceItsRouteNamesAlone() {
+        String project = "arn:aws:bedrock:us-east-1:000000000000:project/";
+        assertEquals(List.of(project + "default/anthropic-agent/agent_1"),
+                anthropic("bedrock:TagResource", "POST", "/anthropic/v1/agents/agent_1/tags", Map.of("id", "agent_1"),
+                        null, "aws", "us-east-1"));
+        assertEquals(List.of(project + "proj_1/anthropic-memory-store/memstore_1"),
+                anthropic("bedrock:UntagResource", "POST", "/anthropic/v1/memory_stores/memstore_1/untag",
+                        Map.of("id", "memstore_1"), "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of(project + "proj_2/anthropic-session/sesn_1"),
+                anthropic("bedrock:ListTagsForResource", "GET", "/anthropic/v1/sessions/sesn_1/tags",
+                        Map.of("id", "sesn_1"), project + "proj_2", "aws", "us-east-1"));
+    }
+
+    /**
+     * The resources of a Claude Managed Agents request on {@code path}, whose route's labels it gives, naming its
+     * project in a header if given.
+     */
+    private static List<String> anthropic(String operation, String method, String path, Map<String, String> labels,
+                                          String project, String partition, String region) {
+        ContainerRequestContext request = rest(method, null, Map.of());
+        when(request.getUriInfo().getRequestUri()).thenReturn(URI.create("http://localhost" + path));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(request.getHeaderString("anthropic-workspace-id")).thenReturn(project);
+        return RequestResources.of(operation, request, partition, region, "000000000000", null, labels);
+    }
+
     /** A CodeBuild build is checked on the project its service holds it under, and none for an id it holds none of. */
     @Test
     void aBuildIsCheckedOnItsProject() {
@@ -1364,8 +2266,7 @@ class RequestResourcesTest {
      * A restore whose service asks KMS, as the caller, to decrypt with the key its snapshot records is also checked
      * as {@code kms:Decrypt} on that key, found in the snapshot's own account and Region, the caller's or another's;
      * one KMS no longer holds is forwarded as the value the snapshot records, not held, which refuses it; a snapshot
-     * recording no key, or one under a key AWS manages, whose policy lets the account use it through the service,
-     * forwards nothing.
+     * recording no key forwards nothing. A key AWS manages is forwarded as any other, its key policy deciding it.
      */
     @Test
     void aRestoreForwardsDecryptOnTheKeyItsSnapshotRecords() {
@@ -1415,11 +2316,6 @@ class RequestResourcesTest {
                 return "key".equals(type) && names.equals(List.of("alias/theirs"))
                         ? Optional.of("arn:aws:kms:" + region + ":" + account + ":key/k-theirs") : Optional.empty();
             }
-
-            @Override
-            public boolean grantsItsAccountThroughServices(String arn) {
-                return awsKey.equals(arn);
-            }
         };
         String operation = "redshift-serverless:RestoreFromSnapshot";
         assertEquals(List.of(
@@ -1428,7 +2324,8 @@ class RequestResourcesTest {
                 new RequestResources.Forwarded("kms:Decrypt", "arn:aws:kms:eu-west-1:" + owner + ":key/k-theirs",
                         "kms:ViaService", "redshift-serverless", true),
                 new RequestResources.Forwarded("kms:Decrypt", "deleted", "kms:ViaService", "redshift-serverless",
-                        false)),
+                        false),
+                new RequestResources.Forwarded("kms:Decrypt", awsKey, "kms:ViaService", "redshift-serverless", true)),
                 RequestResources.forwarded(operation, List.of("*", own, shared, plain, lost, managed), caller,
                         serverless, namespace -> "kms".equals(namespace) ? kms : null));
         // Without the snapshot's or the key's service, or for an operation forwarding nothing, nothing is forwarded.
@@ -1672,11 +2569,15 @@ class RequestResourcesTest {
                         form("Action=DeleteClusterSnapshot&SnapshotClusterIdentifier=prod&SnapshotIdentifier=backup-1")));
         assertEquals(List.of(redshift + "cluster:prod", redshift + "snapshot:prod/*"),
                 of("redshift:DeleteClusterSnapshot", form("Action=DeleteClusterSnapshot&SnapshotClusterIdentifier=prod")));
-        assertEquals(List.of(redshift + "dbuser:prod/analyst"), of("redshift:GetClusterCredentials",
-                form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst")));
-        assertEquals(List.of(redshift + "dbname:prod/dev", redshift + "dbuser:prod/analyst"),
-                of("redshift:GetClusterCredentials",
-                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst&DbName=dev")));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(redshift + "dbuser:prod/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials",
+                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials",
+                        List.of(redshift + "dbname:prod/dev", redshift + "dbuser:prod/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials",
+                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst&DbName=dev"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
     }
 
     /**
@@ -1863,6 +2764,46 @@ class RequestResourcesTest {
         when(uriInfo.getQueryParameters()).thenReturn(parameters);
         when(request.getUriInfo()).thenReturn(uriInfo);
         return request;
+    }
+
+    @Test
+    void whatATaggingOperationChecksForAResourceHoldsItsArnAsTheRequestPathSpellsIt() {
+        String stage = "arn:aws:apigateway:us-east-1::/restapis/abc/stages/dev";
+        assertEquals(List.of("arn:aws:apigateway:us-east-1::/tags/"
+                        + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fabc%2Fstages%2Fdev", "*"),
+                RequestResources.taggedThrough("apigateway:TagResource", List.of(stage, "*"), "aws", "us-east-1",
+                        "123456789012"));
+        assertEquals(List.of(stage), RequestResources.taggedThrough("apigateway:GetRestApis", List.of(stage), "aws",
+                "us-east-1", "123456789012"));
+    }
+
+    @Test
+    void aRoutedCreateMakesEachApisOwnFormOfWhatItNames() {
+        List<String> made = RequestResources.created("apigateway:CreateStage", null,
+                SentRequest.json(JacksonConfig.jsonMapper().readTree("{\"restApiId\":\"abc\",\"stageName\":\"dev\","
+                        + "\"deploymentId\":\"d1\"}")), "aws", "us-east-1", "123456789012");
+        assertTrue(made.contains("arn:aws:apigateway:us-east-1::/restapis/abc/stages/dev"), made.toString());
+        assertFalse(made.contains("arn:aws:apigateway:us-east-1::/apis/abc/stages/dev"), made.toString());
+    }
+
+    @Test
+    void theArnsOfAnActionsTypesAreThoseOfTheirFormats() {
+        String privateDomain = "arn:aws:apigateway:us-east-1:123456789012:/domainnames/private.example.com+abc123";
+        assertEquals(List.of(privateDomain), RequestResources.arnsOfTypes("apigateway:CreateAccessAssociation",
+                List.of("PrivateDomainName"), List.of(privateDomain,
+                        "arn:aws:apigateway:us-east-1::/domainnames/public.example.com", privateDomain)));
+    }
+
+    @Test
+    void whatARecordHoldsByIdentifierIsOfItsTypeInTheHoldersRegionAndAccount() {
+        String cluster = "arn:aws-cn:rds:cn-north-1:123456789012:cluster:c1";
+        String elsewhere = "arn:aws:rds:us-east-1:210987654321:db:other";
+        assertEquals(List.of("arn:aws-cn:rds:cn-north-1:123456789012:db:i1", elsewhere),
+                RequestResources.heldOfTypes("rds:DeleteDBInstance", List.of("db"), List.of("i1", elsewhere),
+                        cluster));
+        // Of two types, an identifier names neither.
+        assertEquals(List.of(), RequestResources.heldOfTypes("rds:DeleteDBInstance", List.of("cluster", "db"),
+                List.of("i1"), cluster));
     }
 
     private static ContainerRequestContext form(String body) {

@@ -17,14 +17,12 @@ import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.ComparisonOperator;
 import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
 import software.amazon.awssdk.services.cloudwatch.model.Statistic;
-import software.amazon.awssdk.services.cloudwatch.model.Tag;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -35,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * CloudWatch's Query handler reads every member a list numbers, past a gap, so IAM checks each of them: a caller
  * allowed only the alarms and dashboards named {@code allowed-*} is refused a delete that names one of those and
- * another after a gap, and nothing is deleted; and a tag past a gap is a request tag, which a policy can require or
- * deny.
+ * another after a gap, and nothing is deleted; and a tag past a gap is a request tag a policy can deny, while the
+ * request is also checked with the tags an SDK numbers, which stop at the gap.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -95,7 +93,8 @@ class CloudWatchQueryListGapIamIntegrationTest {
     }
 
     /**
-     * A tag past a gap is one the alarm gets, so a policy requiring it allows the alarm and one denying it refuses it.
+     * A tag past a gap is one the alarm gets, so a policy denying it refuses the alarm. A policy requiring it refuses
+     * the alarm too: the request is also checked with the tags an SDK numbers, from 1 to the first gap, which lack it.
      */
     @Test
     void aTagPastAGapIsARequestTag() {
@@ -112,11 +111,9 @@ class CloudWatchQueryListGapIamIntegrationTest {
                 {"Effect":"Allow","Action":"cloudwatch:PutMetricAlarm","Resource":"*",
                 "Condition":{"StringEquals":{"aws:RequestTag/owner":"x"}}},
                 {"Effect":"Allow","Action":"cloudwatch:TagResource","Resource":"*"}""");
-        gappedTags(requiring, required).then().statusCode(200);
+        denied(gappedTags(requiring, required));
         try (CloudWatchClient admin = admin()) {
-            String arn = admin.describeAlarms(r -> r.alarmNames(required)).metricAlarms().getFirst().alarmArn();
-            assertEquals(Map.of("team", "blue", "owner", "x"), admin.listTagsForResource(r -> r.resourceARN(arn))
-                    .tags().stream().collect(Collectors.toMap(Tag::key, Tag::value)));
+            assertTrue(admin.describeAlarms(r -> r.alarmNames(required)).metricAlarms().isEmpty());
         }
 
         AwsRequestSigner denying = allowedOnly("deny-" + suffix, """

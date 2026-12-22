@@ -13,7 +13,89 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
-import io.floci.aws.services.ec2.model.*;
+import io.floci.aws.services.ec2.model.Address;
+import io.floci.aws.services.ec2.model.AsnAssociation;
+import io.floci.aws.services.ec2.model.BlockDeviceMapping;
+import io.floci.aws.services.ec2.model.CapacityReservation;
+import io.floci.aws.services.ec2.model.DhcpConfiguration;
+import io.floci.aws.services.ec2.model.DhcpOptions;
+import io.floci.aws.services.ec2.model.EbsBlockDevice;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGatewayListResult;
+import io.floci.aws.services.ec2.model.FlowLog;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
+import io.floci.aws.services.ec2.model.Host;
+import io.floci.aws.services.ec2.model.IamInstanceProfileAssociation;
+import io.floci.aws.services.ec2.model.Image;
+import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
+import io.floci.aws.services.ec2.model.InstanceCreditSpecification;
+import io.floci.aws.services.ec2.model.InstanceCreditSpecificationListResult;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
+import io.floci.aws.services.ec2.model.InternetGateway;
+import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
+import io.floci.aws.services.ec2.model.Ipam;
+import io.floci.aws.services.ec2.model.IpamPool;
+import io.floci.aws.services.ec2.model.IpamPoolAllocation;
+import io.floci.aws.services.ec2.model.IpamPoolCidr;
+import io.floci.aws.services.ec2.model.IpamScope;
+import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.KeyPair;
+import io.floci.aws.services.ec2.model.LaunchSpecification;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.ManagedPrefixList;
+import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NetworkAcl;
+import io.floci.aws.services.ec2.model.NetworkAclAssociation;
+import io.floci.aws.services.ec2.model.NetworkAclEntry;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceAssociation;
+import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.NetworkInterfacePermission;
+import io.floci.aws.services.ec2.model.NetworkInterfacePrivateIpAddress;
+import io.floci.aws.services.ec2.model.PrefixList;
+import io.floci.aws.services.ec2.model.PrefixListEntry;
+import io.floci.aws.services.ec2.model.PrefixListId;
+import io.floci.aws.services.ec2.model.ReferencedSecurityGroup;
+import io.floci.aws.services.ec2.model.Reservation;
+import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.SecurityGroupRule;
+import io.floci.aws.services.ec2.model.Snapshot;
+import io.floci.aws.services.ec2.model.SpotInstanceRequest;
+import io.floci.aws.services.ec2.model.SpotPrice;
+import io.floci.aws.services.ec2.model.SpotPriceHistoryResult;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
+import io.floci.aws.services.ec2.model.TransitGatewayOptions;
+import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
+import io.floci.aws.services.ec2.model.TransitGatewayRoute;
+import io.floci.aws.services.ec2.model.TransitGatewayRouteTable;
+import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
+import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
+import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachmentOptions;
+import io.floci.aws.services.ec2.model.UserIdGroupPair;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ec2.model.VolumeModification;
+import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
+import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcPeeringConnection;
+import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -25,9 +107,24 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.endResponse;
@@ -217,6 +314,10 @@ public class Ec2QueryHandler {
                         handleModifyTransitGatewayVpcAttachment(params, region);
                 case "DeleteTransitGatewayVpcAttachment" ->
                         handleDeleteTransitGatewayVpcAttachment(params, region);
+                case "AcceptTransitGatewayVpcAttachment" ->
+                        handleAcceptTransitGatewayVpcAttachment(params, region);
+                case "RejectTransitGatewayVpcAttachment" ->
+                        handleRejectTransitGatewayVpcAttachment(params, region);
                 case "CreateTransitGatewayPeeringAttachment" ->
                         handleCreateTransitGatewayPeeringAttachment(params, region);
                 case "DescribeTransitGatewayPeeringAttachments" ->
@@ -895,7 +996,7 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterValue", "MaxCount must be greater than or equal to MinCount", 400);
         }
         String keyName = p.getFirst("KeyName");
-        String subnetId = p.getFirst("SubnetId");
+        String subnetId = Ec2LaunchTemplateInputs.requestSubnetId(p);
         // The launch-time public-IP override arrives either on the primary
         // network interface spec (the shape Terraform's
         // associate_public_ip_address sends) or as the legacy top-level
@@ -906,9 +1007,6 @@ public class Ec2QueryHandler {
             assocParam = p.getFirst("AssociatePublicIpAddress");
         }
         Boolean associatePublicIp = assocParam == null ? null : Boolean.parseBoolean(assocParam);
-        if (subnetId == null) {
-            subnetId = p.getFirst("NetworkInterface.1.SubnetId");
-        }
         // The primary private address arrives in three shapes. Terraform's aws_instance moves
         // private_ip onto the interface spec whenever it sends one, and the AWS CLI moves
         // --private-ip-address there too, as the primary PrivateIpAddresses entry, once an
@@ -927,20 +1025,16 @@ public class Ec2QueryHandler {
         int networkInterfaceDeviceIndex = parseIntParam(p, "NetworkInterface.1.DeviceIndex", 0);
         Boolean explicitDeleteOnTermination = parseOptionalBoolean(p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
         String clientToken = p.getFirst("ClientToken");
-        List<String> sgIds = getList(p, "SecurityGroupId");
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
-        List<String> interfaceSgIds = networkInterfaceDeviceIndex == 0
-                ? getList(p, "NetworkInterface.1.SecurityGroupId") : List.of();
-        if (!interfaceSgIds.isEmpty()) {
-            if (!sgIds.isEmpty()) {
-                throw new AwsException("InvalidParameterCombination",
-                        "Network interfaces and an instance-level security groups may not be specified on "
-                                + "the same request", 400);
-            }
-            sgIds = interfaceSgIds;
+        if (networkInterfaceDeviceIndex == 0 && !getList(p, "SecurityGroupId").isEmpty()
+                && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level security groups may not be specified on "
+                            + "the same request", 400);
         }
+        List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
         String userDataEncoded = p.getFirst("UserData");
@@ -961,16 +1055,20 @@ public class Ec2QueryHandler {
                 p.getFirst("IamInstanceProfile.Name"), p.getFirst("IamInstanceProfile.Arn"));
 
         // Absent fields stay null so the launch default, or the launch template's value, applies.
-        LaunchTemplateData.MetadataOptions metadataOptions = parseMetadataOptions(p, "MetadataOptions.");
+        LaunchTemplateData.MetadataOptions metadataOptions = Ec2LaunchTemplateInputs.metadataOptions(p,
+                "MetadataOptions.");
         String creditSpecificationCpuCredits = p.getFirst("CreditSpecification.CpuCredits");
         String marketType = p.getFirst("InstanceMarketOptions.MarketType");
 
         List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings =
-                parseLaunchTemplateBlockDeviceMappings(p, "");
+                Ec2LaunchTemplateInputs.blockDeviceMappings(p, "");
 
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
-        boolean suppliedInterfaces = p.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));
+        boolean suppliedInterfaces = Ec2LaunchTemplateInputs.suppliesInterfaces(p);
+        // What the launch takes from its template, as its authorization read it (Ec2StoredResourceArns).
+        LaunchTemplateData taken = launchTemplateData == null ? null
+                : Ec2LaunchTemplateInputs.taken(launchTemplateData, p);
         boolean anyInterfaces = suppliedInterfaces
                 || launchTemplateData != null && !launchTemplateData.getNetworkInterfaces().isEmpty();
         if (p.getFirst("SubnetId") != null && anyInterfaces) {
@@ -985,42 +1083,31 @@ public class Ec2QueryHandler {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
             }
-            // Checked on each side before the merge, which would fold a device named twice into one;
-            // a request entry spelling a template device differently ("xvdf") then merges into it.
-            Ec2Service.requireValidLaunchDevices(launchTemplateData.getBlockDeviceMappings());
-            Ec2Service.requireValidLaunchDevices(blockDeviceMappings);
-            blockDeviceMappings = LaunchTemplateData.BlockDeviceMapping.merge(
-                    launchTemplateData.getBlockDeviceMappings(),
-                    Ec2Service.spelledAs(launchTemplateData.getBlockDeviceMappings(), blockDeviceMappings));
-            if (!suppliedInterfaces) {
-                // With neither request interfaces nor, after the checks above, a request SubnetId
-                // or PrivateIpAddress, the template's primary interface places the launch.
-                LaunchTemplateData.NetworkInterface primary = launchTemplateData.primaryNetworkInterface();
-                if (primary != null) {
-                    subnetId = primary.getSubnetId();
-                    privateIpAddress = primary.getPrivateIpAddress();
-                    if (associatePublicIp == null) {
-                        associatePublicIp = primary.getAssociatePublicIpAddress();
-                    }
-                    // An existing interface the template names is the instance's primary, as one
-                    // named on the request would be.
-                    if (isSet(primary.getNetworkInterfaceId())) {
-                        networkInterfaceId = primary.getNetworkInterfaceId();
-                        networkInterfaceDeviceIndex = 0;
-                    }
+            blockDeviceMappings = Ec2LaunchTemplateInputs.launchMappings(launchTemplateData, blockDeviceMappings);
+            // With neither request interfaces nor, after the checks above, a request SubnetId
+            // or PrivateIpAddress, the template's primary interface places the launch.
+            LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
+            if (templatePrimary != null) {
+                subnetId = templatePrimary.getSubnetId();
+                privateIpAddress = templatePrimary.getPrivateIpAddress();
+                if (associatePublicIp == null) {
+                    associatePublicIp = templatePrimary.getAssociatePublicIpAddress();
+                }
+                // An existing interface the template names is the instance's primary, as one
+                // named on the request would be.
+                if (isSet(templatePrimary.getNetworkInterfaceId())) {
+                    networkInterfaceId = templatePrimary.getNetworkInterfaceId();
+                    networkInterfaceDeviceIndex = 0;
                 }
             }
-            if (launchTemplateData.getMetadataOptions() != null) {
-                metadataOptions = LaunchTemplateData.MetadataOptions.merge(
-                        launchTemplateData.getMetadataOptions(), metadataOptions);
-            }
+            metadataOptions = Ec2LaunchTemplateInputs.launchMetadataOptions(launchTemplateData, metadataOptions);
             if (launchTemplateData.getCreditSpecification() != null) {
                 creditSpecificationCpuCredits = firstNonBlank(creditSpecificationCpuCredits,
                         launchTemplateData.getCreditSpecification().getCpuCredits());
             }
-            imageId = firstNonBlank(imageId, launchTemplateData.getImageId());
-            instanceType = firstNonBlank(instanceType, launchTemplateData.getInstanceType());
-            keyName = firstNonBlank(keyName, launchTemplateData.getKeyName());
+            imageId = firstNonBlank(imageId, taken.getImageId());
+            instanceType = Ec2LaunchTemplateInputs.instanceType(p, taken);
+            keyName = firstNonBlank(keyName, taken.getKeyName());
             if (userDataEncoded == null || userDataEncoded.isBlank()) {
                 userData = launchTemplateData.getUserData();
                 userDataEncoded = launchTemplateData.getEncodedUserData();
@@ -1029,7 +1116,7 @@ public class Ec2QueryHandler {
                 iamInstanceProfileArn = service.iamInstanceProfileArn(launchTemplateData);
             }
             if (sgIds.isEmpty()) {
-                sgIds = new ArrayList<>(launchTemplateData.effectiveSecurityGroupIds());
+                sgIds = new ArrayList<>(taken.getSecurityGroupIds());
             }
             instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
             networkInterfaceTags = withTemplateTags(launchTemplateData.tagsForResource("network-interface"),
@@ -1037,8 +1124,8 @@ public class Ec2QueryHandler {
             volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
 
-        LaunchTemplateData.CapacityReservationSpecification capacitySpecification = launchTemplateData == null
-                ? null : launchTemplateData.getCapacityReservationSpecification();
+        LaunchTemplateData.CapacityReservationSpecification capacitySpecification = taken == null
+                ? null : taken.getCapacityReservationSpecification();
         if (anyParamStartsWith(p, "CapacityReservationSpecification.")) {
             capacitySpecification = new LaunchTemplateData.CapacityReservationSpecification();
             capacitySpecification.setCapacityReservationPreference(
@@ -1082,10 +1169,7 @@ public class Ec2QueryHandler {
         // The request's EbsOptimized wins over a launch template's. Applied after the launch, on this
         // API path only: CloudFormation, Auto Scaling and Fleet launches still read false. Passing it
         // into Ec2Service.runInstances would cover all of them.
-        Boolean ebsOptimized = boolParam(p, "EbsOptimized");
-        if (ebsOptimized == null && launchTemplateData != null) {
-            ebsOptimized = launchTemplateData.getEbsOptimized();
-        }
+        Boolean ebsOptimized = Ec2LaunchTemplateInputs.ebsOptimized(p, taken);
         if (ebsOptimized != null) {
             for (Instance inst : res.getInstances()) {
                 service.modifyInstanceAttribute(region, inst.getInstanceId(), "ebsOptimized", ebsOptimized.toString());
@@ -1189,9 +1273,12 @@ public class Ec2QueryHandler {
      * resource: an instant fleet is represented by the instances it launches, which keeps
      * DescribeInstances and termination behavior consistent with RunInstances.
      *
-     * <p>The EC2 Query model calls this member {@code LaunchTemplateConfigs}, while the wire
-     * location name emitted by SDK serializers is {@code LaunchTemplateConfig.N}. Accept both
-     * spellings because callers in the ecosystem use both forms.</p>
+     * <p>Its configs are read under the wire name botocore gives the operation's
+     * {@code LaunchTemplateConfigs}, as the generated IAM table reads them, and each launch takes
+     * from its config's template what its authorization checks as {@code ec2:RunInstances}
+     * ({@link Ec2LaunchTemplateInputs#fleetConfigs}, {@link Ec2LaunchTemplateInputs#fleetTaken}),
+     * so a fleet launches from no template, and takes nothing from one, its authorization has
+     * not read.</p>
      */
     private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
         String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
@@ -1239,7 +1326,7 @@ public class Ec2QueryHandler {
         List<Reservation> launched = new ArrayList<>(targetCapacity);
         try {
             for (int i = 0; i < targetCapacity; i++) {
-                FleetLaunch launch = launches.get(i % launches.size());
+                FleetLaunch launch = Ec2LaunchTemplateInputs.fleetLaunchAt(launches, i);
                 Reservation reservation = service.runInstances(
                         region,
                         launch.imageId(),
@@ -1347,77 +1434,51 @@ public class Ec2QueryHandler {
 
     private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String base = fleetConfigBase(p, i);
-            if (base == null) {
-                break;
-            }
-            String launchTemplateId = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateId");
-            String launchTemplateName = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateName");
-            String version = p.getFirst(base + ".LaunchTemplateSpecification.Version");
+        List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(p)) {
             LaunchTemplateData template = service.resolveLaunchTemplateData(
-                    region, launchTemplateId, launchTemplateName, version);
-            List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
-
-            boolean hasOverride = false;
-            for (int j = 1; ; j++) {
-                String overrideBase = base + ".Overrides." + j;
-                String instanceType = p.getFirst(overrideBase + ".InstanceType");
-                String imageId = p.getFirst(overrideBase + ".ImageId");
-                String subnetId = p.getFirst(overrideBase + ".SubnetId");
-                String availabilityZone = p.getFirst(overrideBase + ".AvailabilityZone");
-                if (instanceType == null && imageId == null && subnetId == null && availabilityZone == null) {
-                    break;
-                }
-                hasOverride = true;
-                launches.add(fleetLaunch(region, template, launchTemplateId, launchTemplateName, version,
-                        instanceType, imageId, subnetId, availabilityZone, fleetInstanceTags));
-            }
-            if (!hasOverride) {
-                launches.add(fleetLaunch(region, template, launchTemplateId, launchTemplateName, version,
-                        null, null, null, null, fleetInstanceTags));
+                    region, config.launchTemplateId(), config.launchTemplateName(), config.version());
+            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
+                launches.add(fleetLaunch(region, template, config, override, fleetInstanceTags));
             }
         }
         return launches;
     }
 
-    private FleetLaunch fleetLaunch(String region, LaunchTemplateData template, String launchTemplateId,
-                                    String launchTemplateName, String version,
-                                    String overrideInstanceType, String overrideImageId,
-                                    String overrideSubnetId, String overrideAvailabilityZone,
-                                    List<Tag> fleetInstanceTags) {
+    /**
+     * A launch of a fleet's config with one of its overrides: the override's parameters, its block device mappings
+     * merged over its template's, and of its template's, those the launch takes
+     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
+     */
+    private FleetLaunch fleetLaunch(String region, LaunchTemplateData template,
+                                    Ec2LaunchTemplateInputs.FleetConfig config,
+                                    Ec2LaunchTemplateInputs.FleetOverride override, List<Tag> fleetInstanceTags) {
         List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
-        // The primary (device index 0) interface's subnet first; only when that names none does a
-        // fleet fall back, as it always has, to the first interface that names one.
-        LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
-        String templateSubnetId = primary != null && isSet(primary.getSubnetId()) ? primary.getSubnetId()
-                : template.getNetworkInterfaces().stream()
-                        .map(networkInterface -> networkInterface.getSubnetId())
-                        .filter(Ec2QueryHandler::isSet)
-                        .findFirst()
-                        .orElse(null);
-        String subnetId = firstNonBlank(overrideSubnetId, templateSubnetId);
-        String templateAvailabilityZone = template.getPlacement() != null
-                ? template.getPlacement().getAvailabilityZone() : null;
-        String availabilityZone = resolveFleetAvailabilityZone(
-                region, templateSubnetId, templateAvailabilityZone, overrideSubnetId, overrideAvailabilityZone);
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
+        String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
+                : taken.getNetworkInterfaces().getFirst().getSubnetId();
+        String subnetId = firstNonBlank(override.subnetId(), takenSubnetId);
+        String availabilityZone = resolveFleetAvailabilityZone(region,
+                Ec2LaunchTemplateInputs.fleetPlacement(template, override));
         return new FleetLaunch(
-                launchTemplateId,
-                launchTemplateName,
-                version,
-                firstNonBlank(overrideInstanceType, template.getInstanceType()),
-                firstNonBlank(overrideImageId, template.getImageId()),
+                config.launchTemplateId(),
+                config.launchTemplateName(),
+                config.version(),
+                Ec2LaunchTemplateInputs.fleetInstanceType(template, override),
+                firstNonBlank(override.imageId(), taken.getImageId()),
                 subnetId,
                 availabilityZone,
-                template.getKeyName(),
+                taken.getKeyName(),
                 template.getUserData(),
                 template.getEncodedUserData(),
                 service.iamInstanceProfileArn(template),
                 template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(),
-                template.effectiveSecurityGroupIds(),
+                taken.getSecurityGroupIds(),
                 new ArrayList<>(tags),
-                template.getBlockDeviceMappings(), template.getCapacityReservationSpecification());
+                override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
+                        : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
+                taken.getCapacityReservationSpecification());
     }
 
     /**
@@ -1427,36 +1488,16 @@ public class Ec2QueryHandler {
      * Its availability zone therefore also replaces a template placement zone when the override
      * does not carry an explicit zone. Passing the template zone through in that case creates a
      * valid subnet-only AWS override that is incorrectly rejected as a subnet/AZ mismatch. Resolve
-     * the subnet here so both the launch request and the response describe the same placement.</p>
+     * the subnet here so both the launch request and the response describe the same placement. Which zone and subnet
+     * a launch takes is {@link Ec2LaunchTemplateInputs#fleetPlacement}'s, which IAM's check of its instances reads
+     * too.</p>
      */
-    private String resolveFleetAvailabilityZone(String region, String templateSubnetId,
-                                                String templateAvailabilityZone, String overrideSubnetId,
-                                                String overrideAvailabilityZone) {
-        if (isSet(overrideAvailabilityZone)) {
-            return overrideAvailabilityZone;
+    private String resolveFleetAvailabilityZone(String region, Ec2LaunchTemplateInputs.FleetPlacement placement) {
+        if (placement.availabilityZone() != null) {
+            return placement.availabilityZone();
         }
-        if (isSet(overrideSubnetId)) {
-            return service.requireSubnet(region, overrideSubnetId).getAvailabilityZone();
-        }
-        if (isSet(templateAvailabilityZone)) {
-            return templateAvailabilityZone;
-        }
-        if (isSet(templateSubnetId)) {
-            return service.requireSubnet(region, templateSubnetId).getAvailabilityZone();
-        }
-        return null;
-    }
-
-    private String fleetConfigBase(MultivaluedMap<String, String> p, int index) {
-        String singular = "LaunchTemplateConfig." + index;
-        String plural = "LaunchTemplateConfigs." + index;
-        if (anyParamStartsWith(p, singular + ".")) {
-            return singular;
-        }
-        if (anyParamStartsWith(p, plural + ".")) {
-            return plural;
-        }
-        return null;
+        return isSet(placement.subnetId())
+                ? service.requireSubnet(region, placement.subnetId()).getAvailabilityZone() : null;
     }
 
     private record FleetLaunch(String launchTemplateId, String launchTemplateName, String launchTemplateVersion,
@@ -1931,7 +1972,8 @@ public class Ec2QueryHandler {
         if (instanceId == null || instanceId.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter InstanceId", 400);
         }
-        Instance inst = service.modifyInstanceMetadataOptions(region, instanceId, parseMetadataOptions(p, ""),
+        Instance inst = service.modifyInstanceMetadataOptions(region, instanceId,
+                Ec2LaunchTemplateInputs.metadataOptions(p, ""),
                 dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyInstanceMetadataOptionsResponse", AwsNamespaces.EC2)
@@ -1943,16 +1985,6 @@ public class Ec2QueryHandler {
     }
 
     /** Reads the MetadataOptions fields under {@code prefix}, leaving unspecified ones null. */
-    private LaunchTemplateData.MetadataOptions parseMetadataOptions(MultivaluedMap<String, String> p, String prefix) {
-        LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
-        options.setHttpTokens(p.getFirst(prefix + "HttpTokens"));
-        options.setHttpPutResponseHopLimit(intParam(p, prefix + "HttpPutResponseHopLimit"));
-        options.setHttpEndpoint(p.getFirst(prefix + "HttpEndpoint"));
-        options.setHttpProtocolIpv6(p.getFirst(prefix + "HttpProtocolIpv6"));
-        options.setInstanceMetadataTags(p.getFirst(prefix + "InstanceMetadataTags"));
-        return options;
-    }
-
     private void appendMetadataOptions(XmlBuilder xml, String element, LaunchTemplateData.MetadataOptions options) {
         xml.start(element)
                 .elem("state", options.getState() != null ? options.getState() : "applied")
@@ -3327,6 +3359,32 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    private Response handleAcceptTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "AcceptTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.acceptTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    private Response handleRejectTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "RejectTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.rejectTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    /** Accept and reject answer with the attachment, its subnets and tags, under the same member name. */
+    private Response settledVpcAttachmentResponse(MultivaluedMap<String, String> p, String responseName,
+                                                  Function<String, TransitGatewayVpcAttachment> settle) {
+        // As for a peering attachment: DryRun is answered once the id is well formed, before it is looked up.
+        Ec2Service.requirePeeringAttachmentIdForm(p.getFirst("TransitGatewayAttachmentId"));
+        checkDryRun(p);
+        TransitGatewayVpcAttachment attachment = settle.apply(p.getFirst("TransitGatewayAttachmentId"));
+        XmlBuilder xml = new XmlBuilder()
+                .start(responseName, AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("transitGatewayVpcAttachment").raw(vpcAttachmentXml(attachment, true, true))
+                .end("transitGatewayVpcAttachment")
+                .end(responseName);
+        return xmlResponse(xml.build());
+    }
+
     private Response handleCreateTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
         List<Tag> attachmentTags = parseTagsForResource(p, "transit-gateway-attachment");
         // In the real call's order, a missing member, then a malformed gateway, is refused first; an unknown one
@@ -3476,7 +3534,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAssociateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
-        TransitGatewayVpcAttachment attachment = service.associateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.associateTransitGatewayRouteTable(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("TransitGatewayAttachmentId"),
                 dryRun(p));
         // Verified live: the call reports the transitional state even though the association is
@@ -3484,8 +3542,7 @@ public class Ec2QueryHandler {
         return xmlResponse(new XmlBuilder()
                 .start("AssociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, p.getFirst("TransitGatewayRouteTableId"),
-                        "associating", true)).end("association")
+                .start("association").raw(associationXml(association, "associating", true)).end("association")
                 .end("AssociateTransitGatewayRouteTableResponse").build());
     }
 
@@ -3494,12 +3551,12 @@ public class Ec2QueryHandler {
         // us-east-1).
         checkDryRun(p, "TransitGatewayRouteTableId", "TransitGatewayAttachmentId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        TransitGatewayVpcAttachment attachment = service.disassociateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.disassociateTransitGatewayRouteTable(
                 region, routeTableId, p.getFirst("TransitGatewayAttachmentId"));
         return xmlResponse(new XmlBuilder()
                 .start("DisassociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, routeTableId, "disassociating", true))
+                .start("association").raw(associationXml(association, "disassociating", true))
                 .end("association")
                 .end("DisassociateTransitGatewayRouteTableResponse").build());
     }
@@ -3508,16 +3565,15 @@ public class Ec2QueryHandler {
             MultivaluedMap<String, String> p, String region) {
         checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        List<TransitGatewayVpcAttachment> associated =
+        List<TransitGatewayAssociation> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("GetTransitGatewayRouteTableAssociationsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("associations");
-        for (TransitGatewayVpcAttachment attachment : associated) {
+        for (TransitGatewayAssociation association : associated) {
             // The listing form carries no route table id: the caller named it in the request.
-            xml.start("item").raw(associationXml(attachment, routeTableId, attachment.getAssociationState(), false))
-                    .end("item");
+            xml.start("item").raw(associationXml(association, association.getState(), false)).end("item");
         }
         xml.end("associations").end("GetTransitGatewayRouteTableAssociationsResponse");
         return xmlResponse(xml.build());
@@ -3655,15 +3711,15 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    private String associationXml(TransitGatewayVpcAttachment attachment, String routeTableId,
-                                  String state, boolean includeRouteTableId) {
+    private String associationXml(TransitGatewayAssociation association, String state,
+                                  boolean includeRouteTableId) {
         XmlBuilder xml = new XmlBuilder();
         if (includeRouteTableId) {
-            xml.elem("transitGatewayRouteTableId", routeTableId);
+            xml.elem("transitGatewayRouteTableId", association.getTransitGatewayRouteTableId());
         }
-        return xml.elem("transitGatewayAttachmentId", attachment.getTransitGatewayAttachmentId())
-                .elem("resourceId", attachment.getVpcId())
-                .elem("resourceType", "vpc")
+        return xml.elem("transitGatewayAttachmentId", association.getTransitGatewayAttachmentId())
+                .elem("resourceId", association.getResourceId())
+                .elem("resourceType", association.getResourceType())
                 .elem("state", state)
                 .build();
     }
@@ -4830,17 +4886,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.deleteInternetGateway(region, p.getFirst("InternetGatewayId"), dryRun(p));
+        service.deleteInternetGateway(region, requiredParam(p, "InternetGatewayId"), dryRun(p));
         return booleanResponse("DeleteInternetGateway");
     }
 
     private Response handleAttachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.attachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.attachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("AttachInternetGateway");
     }
 
     private Response handleDetachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.detachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.detachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("DetachInternetGateway");
     }
 
@@ -5184,10 +5242,12 @@ public class Ec2QueryHandler {
                 getList(p, "SecondaryPrivateIpAddress"),
                 p.getFirst("SecondaryPrivateIpAddressCount"),
                 resourceTags,
+                p.getFirst("ClientToken"),
                 dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNatGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("natGateway").raw(natGatewayXml(natGateway)).end("natGateway")
                 .end("CreateNatGatewayResponse");
         return xmlResponse(xml.build());
@@ -5305,8 +5365,18 @@ public class Ec2QueryHandler {
                 .start("ipv4")
                 .elem("dnsName", endpoint.getDnsName())
                 .elem("fipsDnsName", endpoint.getFipsDnsName())
-                .end("ipv4")
-                .end("publicDnsNames");
+                .end("ipv4");
+        // The dualstack name pattern AWS uses is not published; this uses the ipv4 name with
+        // "-dualstack" on the first label, so it stays under the single-label TLS wildcard. Only the
+        // member's presence is modelled (InstanceConnectEndpointPublicDnsNames). Endpoints stored
+        // before these names existed have none, and get no member.
+        if (endpoint.getDualstackDnsName() != null) {
+            xml.start("dualstack")
+                    .elem("dnsName", endpoint.getDualstackDnsName())
+                    .elem("fipsDnsName", endpoint.getDualstackFipsDnsName())
+                    .end("dualstack");
+        }
+        xml.end("publicDnsNames");
         xml.raw(tagSetXml(endpoint.getTags()));
         return xml.build();
     }
@@ -5673,14 +5743,15 @@ public class Ec2QueryHandler {
                 .start("DescribeRegionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("regionInfo");
-        for (AwsPartition.Region r : service.describeRegions(partition, allRegions || !requested.isEmpty())) {
+        for (AwsPartition.Region r : service.describeRegions(partition, allRegions || !requested.isEmpty(),
+                getFiltersList(p))) {
             if (!requested.isEmpty() && !requested.contains(r.id())) {
                 continue;
             }
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", r.optIn() ? "not-opted-in" : "opt-in-not-required")
+                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");
@@ -5709,7 +5780,7 @@ public class Ec2QueryHandler {
     private Response handleDescribeInstanceTypes(MultivaluedMap<String, String> p, String region) {
         List<String> typeNames = getList(p, "InstanceType");
         checkDryRun(p);
-        List<Map<String, Object>> types = service.describeInstanceTypes(typeNames);
+        List<Map<String, Object>> types = service.describeInstanceTypes(typeNames, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceTypesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5759,6 +5830,8 @@ public class Ec2QueryHandler {
                             String.valueOf(networkInfo.get("encryptionInTransitSupported")))
                     .elem("defaultNetworkCardIndex", (Integer) networkInfo.get("defaultNetworkCardIndex"))
                     .elem("ipv4AddressesPerInterface", (Integer) networkInfo.get("ipv4AddressesPerInterface"))
+                    .elem("maximumNetworkCards", (Integer) networkInfo.get("maximumNetworkCards"))
+                    .elem("maximumNetworkInterfaces", (Integer) networkInfo.get("maximumNetworkInterfaces"))
                     .start("networkCards");
             for (Map<String, Object> card : (List<Map<String, Object>>) networkInfo.get("networkCards")) {
                 xml.start("item")
@@ -6300,6 +6373,7 @@ public class Ec2QueryHandler {
         if (inst.getPlacement() != null) {
             xml.start("placement")
                     .elem("availabilityZone", inst.getPlacement().getAvailabilityZone())
+                    .elem("availabilityZoneId", inst.getPlacement().getAvailabilityZoneId())
                     .elem("tenancy", inst.getPlacement().getTenancy())
                     .elem("hostId", inst.getPlacement().getHostId())
                     .end("placement");
@@ -6556,8 +6630,16 @@ public class Ec2QueryHandler {
                 .elem("groupOwnerId", rule.getGroupOwnerId())
                 .elem("isEgress", String.valueOf(rule.isEgress()))
                 .elem("ipProtocol", rule.getIpProtocol());
-        if (rule.getFromPort() != null) xml.elem("fromPort", String.valueOf(rule.getFromPort()));
-        if (rule.getToPort() != null) xml.elem("toPort", String.valueOf(rule.getToPort()));
+        // an all-protocol rule has no ports of its own, whatever the request named (Terraform sends 0 and 0): AWS reports -1
+        boolean allProtocols = "-1".equals(rule.getIpProtocol());
+        Integer fromPort = allProtocols ? Integer.valueOf(-1) : rule.getFromPort();
+        Integer toPort = allProtocols ? Integer.valueOf(-1) : rule.getToPort();
+        if (fromPort != null) {
+            xml.elem("fromPort", String.valueOf(fromPort));
+        }
+        if (toPort != null) {
+            xml.elem("toPort", String.valueOf(toPort));
+        }
         xml.elem("cidrIpv4", rule.getCidrIpv4())
                 .elem("cidrIpv6", rule.getCidrIpv6())
                 .elem("prefixListId", rule.getPrefixListId());
@@ -7097,12 +7179,12 @@ public class Ec2QueryHandler {
         // RunInstances itself doesn't have today (it only accepts SecurityGroupId); see
         // docs/services/ec2.md's launch-template section.
         data.setSecurityGroupIds(getList(p, prefix + ".SecurityGroupId"));
-        data.setBlockDeviceMappings(parseLaunchTemplateBlockDeviceMappings(p, prefix));
+        data.setBlockDeviceMappings(Ec2LaunchTemplateInputs.blockDeviceMappings(p, prefix));
         data.setNetworkInterfaces(parseLaunchTemplateNetworkInterfaces(p, prefix));
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));
 
         if (anyParamStartsWith(p, prefix + ".MetadataOptions.")) {
-            data.setMetadataOptions(parseMetadataOptions(p, prefix + ".MetadataOptions."));
+            data.setMetadataOptions(Ec2LaunchTemplateInputs.metadataOptions(p, prefix + ".MetadataOptions."));
         }
 
         Boolean monitoringEnabled = boolParam(p, prefix + ".Monitoring.Enabled");
@@ -7293,36 +7375,6 @@ public class Ec2QueryHandler {
         return new LaunchTemplateData.DoubleRange(min, max);
     }
 
-    private List<LaunchTemplateData.BlockDeviceMapping> parseLaunchTemplateBlockDeviceMappings(
-            MultivaluedMap<String, String> p, String prefix) {
-        List<LaunchTemplateData.BlockDeviceMapping> mappings = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            // An empty prefix reads RunInstances' own top-level BlockDeviceMapping.N members.
-            String base = (prefix.isEmpty() ? "" : prefix + ".") + "BlockDeviceMapping." + i;
-            if (!anyParamStartsWith(p, base + ".")) {
-                break;
-            }
-            LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
-            mapping.setDeviceName(p.getFirst(base + ".DeviceName"));
-            mapping.setVirtualName(p.getFirst(base + ".VirtualName"));
-            mapping.setNoDevice(p.getFirst(base + ".NoDevice"));
-            if (anyParamStartsWith(p, base + ".Ebs.")) {
-                LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
-                ebs.setEncrypted(boolParam(p, base + ".Ebs.Encrypted"));
-                ebs.setDeleteOnTermination(boolParam(p, base + ".Ebs.DeleteOnTermination"));
-                ebs.setIops(intParam(p, base + ".Ebs.Iops"));
-                ebs.setKmsKeyId(p.getFirst(base + ".Ebs.KmsKeyId"));
-                ebs.setSnapshotId(p.getFirst(base + ".Ebs.SnapshotId"));
-                ebs.setVolumeSize(intParam(p, base + ".Ebs.VolumeSize"));
-                ebs.setVolumeType(p.getFirst(base + ".Ebs.VolumeType"));
-                ebs.setThroughput(intParam(p, base + ".Ebs.Throughput"));
-                mapping.setEbs(ebs);
-            }
-            mappings.add(mapping);
-        }
-        return mappings;
-    }
-
     private List<LaunchTemplateData.NetworkInterface> parseLaunchTemplateNetworkInterfaces(
             MultivaluedMap<String, String> p, String prefix) {
         List<LaunchTemplateData.NetworkInterface> interfaces = new ArrayList<>();
@@ -7384,15 +7436,6 @@ public class Ec2QueryHandler {
             specs.add(new LaunchTemplateData.TagSpecification(resourceType, tagList));
         }
         return specs;
-    }
-
-    private boolean anyParamStartsWith(MultivaluedMap<String, String> p, String prefix) {
-        for (String name : p.keySet()) {
-            if (name.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isSet(String value) {
@@ -7553,9 +7596,11 @@ public class Ec2QueryHandler {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");
         String sizeStr = p.getFirst("Size");
-        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 8;
+        // Unset is 0: a volume from a snapshot then takes the snapshot's size, any other the default.
+        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 0;
         String encryptedStr = p.getFirst("Encrypted");
-        boolean encrypted = "true".equalsIgnoreCase(encryptedStr);
+        // Unset is null: only an explicit false is refused for an encrypted snapshot.
+        Boolean encrypted = encryptedStr == null || encryptedStr.isBlank() ? null : "true".equalsIgnoreCase(encryptedStr);
         String iopsStr = p.getFirst("Iops");
         int iops = iopsStr != null ? Integer.parseInt(iopsStr) : 0;
         String throughputStr = p.getFirst("Throughput");
@@ -7572,6 +7617,11 @@ public class Ec2QueryHandler {
         String kmsKeyId = p.getFirst("KmsKeyId");
 
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
+        if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
+            // A dry run naming a snapshot the Region does not hold keeps the real call's error (measured); the real
+            // call checks it once a ClientToken retry is ruled out.
+            service.requireVolumeSnapshot(region, snapshotId, encrypted);
+        }
         // Answered once the parameters and tags are read, everything a real create checks, so a
         // dry run stores no volume and creates no backing file.
         checkDryRun(p);

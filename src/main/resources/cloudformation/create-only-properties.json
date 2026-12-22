@@ -258,6 +258,10 @@
     "ZonalConfig",
     "TrafficRoutingConfig"
   ],
+  "AWS::CodeDeploy::DeploymentGroup": [
+    "DeploymentGroupName",
+    "ApplicationName"
+  ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
     "ConfigurationProperties",
@@ -313,7 +317,9 @@
   "AWS::Config::ConfigRule": [
     "ConfigRuleName"
   ],
-  "AWS::DSQL::Cluster": [],
+  "AWS::DSQL::Cluster": [
+    "Source"
+  ],
   "AWS::DynamoDB::GlobalTable": [
     "TableName"
   ],
@@ -326,6 +332,9 @@
     "TransferAddress",
     "IpamPoolId",
     "Address"
+  ],
+  "AWS::EC2::EgressOnlyInternetGateway": [
+    "VpcId"
   ],
   "AWS::EC2::FlowLog": [
     "DeliverCrossAccountRole",
@@ -700,7 +709,8 @@
     "Name",
     "VpcId",
     "Protocol",
-    "IpAddressType"
+    "IpAddressType",
+    "QuicCidEncryptionEnabled"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
@@ -724,6 +734,9 @@
   ],
   "AWS::EventsV2::EventBus": [
     "Name"
+  ],
+  "AWS::EventsV2::ResourcePolicy": [
+    "EventBusArn"
   ],
   "AWS::EventsV2::Subscriber": [
     "Name",
@@ -839,6 +852,9 @@
     "PrincipalOrgID",
     "Action",
     "EventSourceToken"
+  ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
   ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
@@ -1065,6 +1081,7 @@
   "AWS::SSM::Parameter": [
     "Name"
   ],
+  "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],
@@ -1097,6 +1114,10 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
+  ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",

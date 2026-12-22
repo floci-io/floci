@@ -94,9 +94,51 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
         }
     }
 
+    /**
+     * A bus policy allowing a publish only for some sources and detail types, as the user guide's example policy for a
+     * custom bus does, is checked with the source and detail type of each entry. The CBOR request is read the same way
+     * as a JSON one, and each entry is checked on its own, so a plain {@code StringEquals} holds for every entry.
+     */
+    @Test
+    void aBusPolicyAllowingSomeSourcesAndDetailTypesGrantsOnlyThose() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String user = "v2-policy-source-" + suffix;
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
+                cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (EventBridgeV2Client root = rootClient();
+             EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
+                     credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String bus = createBus(cleanup, root, "policy-source-" + suffix);
+            root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{"
+                    + "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":user/" + user + "\"},"
+                    + "\"Action\":\"events:PutEvents\",\"Resource\":\"" + bus + "\",\"Condition\":{"
+                    + "\"ForAllValues:StringEquals\":{\"events:source\":\"com.example.store\","
+                    + "\"events:detail-type\":\"orderCreated\"}}}]}"));
+
+            assertNotNull(put(limited, bus, "com.example.store", "orderCreated"));
+            assertDenied(() -> put(limited, bus, "com.example.other", "orderCreated"));
+            assertDenied(() -> put(limited, bus, "com.example.store", "orderShipped"));
+
+            root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{"
+                    + "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":user/" + user + "\"},"
+                    + "\"Action\":\"events:PutEvents\",\"Resource\":\"" + bus + "\",\"Condition\":{"
+                    + "\"StringEquals\":{\"events:source\":\"com.example.store\"}}}]}"));
+            assertNotNull(limited.putEvents(r -> r.eventBusArn(bus).entries(
+                    entry -> entry.source("com.example.store").detailType("a").detail("{}"),
+                    entry -> entry.source("com.example.store").detailType("b").detail("{}"))));
+            assertDenied(() -> limited.putEvents(r -> r.eventBusArn(bus).entries(
+                    entry -> entry.source("com.example.store").detailType("a").detail("{}"),
+                    entry -> entry.source("com.example.other").detailType("a").detail("{}"))));
+        }
+    }
+
     private static Object put(EventBridgeV2Client client, String bus) {
-        return client.putEvents(r -> r.eventBusArn(bus).entries(entry -> entry.source("test.policy")
-                .detailType("t").detail("{}")));
+        return put(client, bus, "test.policy", "t");
+    }
+
+    private static Object put(EventBridgeV2Client client, String bus, String source, String detailType) {
+        return client.putEvents(r -> r.eventBusArn(bus).entries(entry -> entry.source(source)
+                .detailType(detailType).detail("{}")));
     }
 
     private static String policy(String bus, String user, String effect, String action) {

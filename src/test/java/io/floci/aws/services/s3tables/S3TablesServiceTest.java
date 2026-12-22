@@ -39,9 +39,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,7 +59,7 @@ class S3TablesServiceTest {
             + "or equal to 1]";
     private static final String VALUE_LENGTH = "Value at 'tags' failed to satisfy constraint: Map value must satisfy "
             + "constraint: [Member must have length less than or equal to 256]";
-    private static final Pattern UUID_FORM = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Pattern UUID_FORM = Pattern.compile(UUID_PATTERN);
 
     private S3TablesService service;
     private S3Service s3Service;
@@ -426,6 +428,41 @@ class S3TablesServiceTest {
         assertEquals(Map.of("team", "data"), service.listTagsForResource(bucket.getArn(), REGION));
         assertEquals(Map.of("owner", "alice"), service.listTagsForResource(table.getArn(), REGION));
         assertEquals(Map.of("owner", "alice"), service.storedTags(table.getArn()));
+    }
+
+    @Test
+    void aFailedSaveLeavesTheBucketEncryptionAndItsTablesAsTheyWere() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "events");
+        Map<String, String> kms = Map.of("sseAlgorithm", "aws:kms",
+                "kmsKeyArn", "arn:aws:kms:us-east-1:000000000000:key/9f135f7d-d012-4be8-951a-e8517782f780");
+        Mockito.doThrow(new IllegalStateException("disk full")).when(store).put(Mockito.anyString(), Mockito.any());
+
+        assertThrows(IllegalStateException.class, () -> service.putTableBucketEncryption(arn, kms, REGION));
+
+        Mockito.doCallRealMethod().when(store).put(Mockito.anyString(), Mockito.any());
+        assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
+        assertNull(service.getTable(arn, "analytics", "events", REGION).getEncryptionConfiguration());
+        service.putTableBucketEncryption(arn, kms, REGION);
+        Mockito.doThrow(new IllegalStateException("disk full")).when(store).put(Mockito.anyString(), Mockito.any());
+
+        assertThrows(IllegalStateException.class, () -> service.deleteTableBucketEncryption(arn, REGION));
+
+        Mockito.doCallRealMethod().when(store).put(Mockito.anyString(), Mockito.any());
+        assertEquals(kms, service.getTableBucketEncryption(arn, REGION));
+    }
+
+    @Test
+    void putTableBucketEncryptionRefusesAnUnknownAlgorithmOrAKmsConfigurationWithoutAKey() {
+        String arn = createBucket().getArn();
+
+        assertBadRequest("encryptionConfiguration is required.",
+                () -> service.putTableBucketEncryption(arn, null, REGION));
+        assertBadRequest("sseAlgorithm must be AES256 or aws:kms.",
+                () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "bogus"), REGION));
+        assertBadRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.",
+                () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "aws:kms"), REGION));
+        assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
     }
 
     @Test

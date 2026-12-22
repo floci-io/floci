@@ -325,6 +325,32 @@ class RamServiceTest {
         assertFalse(service.reachedInItsAccount(share.getResourceShareArn(), ACCEPTER));
     }
 
+    /**
+     * The record IAM reads a share's or an invitation's condition keys from is the one RAM answers the caller with, the
+     * caller being the account the store reads for: a share it may see, with its name, and an invitation sent to it,
+     * with its share's name; a share another account keeps to itself and an invitation sent elsewhere give nothing.
+     */
+    @Test
+    void theRecordIamReadsIsTheShareOrInvitationTheCallerSees() {
+        String caller = "000000000000";
+        ResourceShare shared = service.createResourceShare(
+                "shared", List.of(caller), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        ResourceShare kept = service.createResourceShare(
+                "kept", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        String received = service.getResourceShareInvitations(caller, List.of(), List.of(), "us-east-1")
+                .get(0).resourceShareInvitationArn();
+        String sentElsewhere = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .get(0).resourceShareInvitationArn();
+
+        assertEquals(Map.of("name", List.of("shared")), service.recordedValues(shared.getResourceShareArn(),
+                List.of("name", "resourceShareConfiguration.retainSharingOnAccountLeaveOrganization")));
+        assertEquals(Map.of(), service.recordedValues(kept.getResourceShareArn(), List.of("name")));
+        assertEquals(Map.of("resourceShareName", List.of("shared")),
+                service.recordedValues(received, List.of("resourceShareName")));
+        assertEquals(Map.of(), service.recordedValues(sentElsewhere, List.of("resourceShareName")));
+        assertEquals(Map.of(), service.recordedValues("not-an-arn", List.of("name")));
+    }
+
     /** A resource share is regional: the listing operations answer for the request's region only. */
     @Test
     void listingsAnswerForTheRequestsRegionOnly() {

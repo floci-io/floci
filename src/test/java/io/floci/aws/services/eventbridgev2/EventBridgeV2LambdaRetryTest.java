@@ -127,7 +127,7 @@ class EventBridgeV2LambdaRetryTest {
                     trace.add("wait " + duration.toMillis());
                     clock.advance(duration.plus(oversleep));
                     return false;
-                });
+                }, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         AtomicInteger attempts = new AtomicInteger();

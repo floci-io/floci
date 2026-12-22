@@ -45,6 +45,24 @@ public class SqsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
+     * What the message move task a request names by its {@code TaskHandle} records in {@code described}, as
+     * botocore names the members of the task ListMessageMoveTasks lists: its {@code SourceArn}, the queue it moves
+     * messages out of, or its {@code DestinationArn}, where it names one. None for another member, or a handle naming
+     * no task, which CancelMessageMoveTask refuses.
+     */
+    @Override
+    public Optional<String> described(String member, String value, String described, String region) {
+        if (!"TaskHandle".equals(member)) {
+            return Optional.empty();
+        }
+        return sqs.moveTask(value).map(task -> switch (described) {
+            case "SourceArn" -> task.sourceArn();
+            case "DestinationArn" -> task.destinationArn();
+            default -> null;
+        });
+    }
+
+    /**
      * The tags of the queue whose ARN is {@code arn}, in the queue's account, including when the caller belongs to
      * another account. An ARN other than the one {@link #find} gives the queue names none. The queue is
      * read in place by the Region and the name the ARN gives. A tag without

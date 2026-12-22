@@ -71,6 +71,7 @@ AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigura
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
+AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner
 AWS::CodePipeline::CustomActionType	CodePipelineCfnProvisioner
 AWS::CodePipeline::Pipeline	CodePipelineCfnProvisioner
 AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
@@ -87,6 +88,7 @@ AWS::DSQL::Cluster	DsqlCfnProvisioner
 AWS::DynamoDB::GlobalTable	DynamoDbCfnProvisioner
 AWS::DynamoDB::Table	DynamoDbCfnProvisioner
 AWS::EC2::EIP	Ec2NetworkCfnProvisioner
+AWS::EC2::EgressOnlyInternetGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::FlowLog	Ec2FlowLogCfnProvisioner
 AWS::EC2::Instance	Ec2InstanceCfnProvisioner
 AWS::EC2::InternetGateway	Ec2NetworkCfnProvisioner
@@ -145,6 +147,7 @@ AWS::Events::EventBus	EventsCfnProvisioner
 AWS::Events::EventBusPolicy	EventsCfnProvisioner
 AWS::Events::Rule	EventsCfnProvisioner
 AWS::EventsV2::EventBus	EventsV2CfnProvisioner
+AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
@@ -171,6 +174,7 @@ AWS::Lambda::LayerVersion	LambdaCfnProvisioner
 AWS::Lambda::MicrovmImage	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::NetworkConnector	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::Permission	LambdaAddressingCfnProvisioner
+AWS::Lambda::ResourcePolicy	LambdaResourcePolicyCfnProvisioner
 AWS::Lambda::Url	LambdaAddressingCfnProvisioner
 AWS::Lambda::Version	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::WebFunction	LambdaWebCfnProvisioner
@@ -218,6 +222,7 @@ AWS::SNS::TopicPolicy	SnsCfnProvisioner
 AWS::SQS::Queue	SqsCfnProvisioner
 AWS::SQS::QueuePolicy	SqsCfnProvisioner
 AWS::SSM::Parameter	SsmCfnProvisioner
+AWS::SSO::Instance	SsoInstanceCfnProvisioner
 AWS::Scheduler::Schedule	SchedulerScheduleCfnProvisioner
 AWS::Scheduler::ScheduleGroup	SchedulerScheduleGroupCfnProvisioner
 AWS::SecretsManager::Secret	SecretsManagerCfnProvisioner
@@ -227,6 +232,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
+AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner

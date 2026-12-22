@@ -444,8 +444,10 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
      * emulator's own publish path always writes: nothing in the real npm publish protocol
      * requires a client-chosen {@code dist.tarball} name to follow that convention, so {@code
      * CodeArtifactNpmDataPlane}'s own download-side Archived guard resolves the real coordinate
-     * here instead of guessing from the filename's own text. Empty when the package doesn't
-     * exist, or no version's own tarball matches.
+     * here instead of guessing from the filename's own text. {@code filename} is the download
+     * route's parameter, decoded; a client requests a version's {@code dist.tarball} as written,
+     * so its basename is decoded the same way before the two are compared. Empty when the package
+     * doesn't exist, or no version's own tarball matches.
      */
     public Optional<String> versionForTarballFilename(String repositoryContainerId, String domain,
             String repository, String namespace, String packageName, String filename) {
@@ -457,7 +459,9 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
         Iterator<String> versions = document.path("versions").propertyNames().iterator();
         while (versions.hasNext()) {
             String version = versions.next();
-            if (filename.equals(tarballFilenameFor(document, version))) {
+            String tarballFilename = tarballFilenameFor(document, version);
+            if (tarballFilename != null
+                    && CodeArtifactNpmDataPlane.decoded(tarballFilename).filter(filename::equals).isPresent()) {
                 return Optional.of(version);
             }
         }

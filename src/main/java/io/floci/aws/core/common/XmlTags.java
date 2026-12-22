@@ -1,8 +1,10 @@
 package io.floci.aws.core.common;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** The final tag map attached by an XML tagging request. */
 public final class XmlTags {
@@ -20,6 +22,20 @@ public final class XmlTags {
             tags.put(key, group.getOrDefault(valueMember, ""));
         }
         return tags;
+    }
+
+    /**
+     * Refuses a body whose tags name a key twice, reading them as {@link #parse} does. A tag with no key is left for
+     * {@link #parse} to refuse.
+     */
+    public static void requireDistinctKeys(String body, String element, String keyMember) {
+        Set<String> keys = new HashSet<>();
+        for (Map<String, String> group : XmlParser.extractGroups(body, element)) {
+            String key = group.get(keyMember);
+            if (key != null && !key.isEmpty() && !keys.add(key)) {
+                throw new AwsException("InvalidTag", "Cannot provide multiple Tags with the same key", 400);
+            }
+        }
     }
 
     /**

@@ -15,7 +15,6 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -62,7 +61,7 @@ public class LambdaResponseStreamController {
         requireWithinLimit(body);
         validate(headers.getHeaderString("X-Amz-Log-Type"), headers.getHeaderString("X-Amz-Invocation-Type"),
                 qualifier);
-        requireJson(body);
+        LambdaPayloads.requireJson(body);
         LambdaService.InvokeTarget target = lambdaService.resolveInvokeTarget(region, functionName, qualifier);
         String clientContext = LambdaController.decodeClientContext(objectMapper,
                 headers.getHeaderString("X-Amz-Client-Context"));
@@ -120,19 +119,6 @@ public class LambdaResponseStreamController {
     private static void addEnumViolation(List<String> violations, String value, String field, List<String> allowed) {
         if (value != null && !allowed.contains(value)) {
             violations.add(SmithyValidationErrors.notInEnum(value, field, allowed));
-        }
-    }
-
-    private void requireJson(byte[] body) {
-        if (body.length == 0) {
-            return;
-        }
-        try {
-            objectMapper.readTree(body);
-        } catch (JacksonException e) {
-            throw new AwsException("InvalidRequestContentException",
-                    "Could not parse request body into json: Could not parse payload into json: " + e.getMessage(),
-                    400);
         }
     }
 }

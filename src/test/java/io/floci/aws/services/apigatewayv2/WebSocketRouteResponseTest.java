@@ -33,6 +33,7 @@ class WebSocketRouteResponseTest {
     private static String integrationId;
     private static String routeWithResponseId;
     private static String routeWithoutResponseId;
+    private static String routeResponseOnlyId;
 
     // ──────────────────────────── Setup ────────────────────────────
 
@@ -101,26 +102,27 @@ class WebSocketRouteResponseTest {
                 .extract().path("integrationId");
 
         // Route WITH routeResponseSelectionExpression (response should be sent back)
-        routeWithResponseId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"routeKey":"withResponse","target":"integrations/%s","routeResponseSelectionExpression":"$default"}
-                        """.formatted(integrationId))
-                .when().post("/v2/apis/" + wsApiId + "/routes")
-                .then()
-                .statusCode(201)
-                .extract().path("routeId");
+        routeWithResponseId = createRoute("""
+                {"routeKey":"withResponse","target":"integrations/%s","routeResponseSelectionExpression":"$default"}
+                """.formatted(integrationId));
 
         // Route WITHOUT routeResponseSelectionExpression (response should NOT be sent back)
-        routeWithoutResponseId = given()
+        routeWithoutResponseId = createRoute("""
+                {"routeKey":"noResponse","target":"integrations/%s"}
+                """.formatted(integrationId));
+
+        // A $default route response without the expression, as Terraform's aws_apigatewayv2_route_response adds one
+        routeResponseOnlyId = createRoute("""
+                {"routeKey":"routeResponseOnly","target":"integrations/%s"}
+                """.formatted(integrationId));
+        given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"noResponse","target":"integrations/%s"}
-                        """.formatted(integrationId))
-                .when().post("/v2/apis/" + wsApiId + "/routes")
+                        {"routeResponseKey":"$default"}
+                        """)
+                .when().post("/v2/apis/" + wsApiId + "/routes/" + routeResponseOnlyId + "/routeresponses")
                 .then()
-                .statusCode(201)
-                .extract().path("routeId");
+                .statusCode(201);
     }
 
     // ──────────────────────────── Test 1: Response returned when routeResponseSelectionExpression set ────────────────────────────
@@ -129,7 +131,8 @@ class WebSocketRouteResponseTest {
     @Order(10)
     void responseReturnedWhenRouteResponseExpressionSet() throws Exception {
         // When a route has a non-null routeResponseSelectionExpression,
-        // the integration response body is sent back to the client
+        // the integration response body is sent back to the client.
+        // AWS sends it only when the route also has a route response; Floci keeps answering this route.
         WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
         WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
         assertNotNull(ws);
@@ -168,6 +171,21 @@ class WebSocketRouteResponseTest {
         Thread.sleep(500);
     }
 
+    @Test
+    @Order(25)
+    void responseReturnedWhenTheRouteHasARouteResponseWithoutTheExpression() throws Exception {
+        // AWS answers a route that has a route response, whether or not it has a selection expression (measured).
+        WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
+        WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
+        assertNotNull(ws);
+
+        ws.sendText("{\"action\":\"routeResponseOnly\",\"data\":\"hello\"}", true).join();
+
+        assertEquals("extracted-body", capture.getResponse(15, TimeUnit.SECONDS));
+
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+    }
+
     // ──────────────────────────── Test 3: Body field extracted from Lambda response ────────────────────────────
 
     @Test
@@ -203,6 +221,17 @@ class WebSocketRouteResponseTest {
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
+
+    /** Creates a route on the test API from its JSON body and returns the route's id. */
+    private static String createRoute(String json) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(json)
+                .when().post("/v2/apis/" + wsApiId + "/routes")
+                .then()
+                .statusCode(201)
+                .extract().path("routeId");
+    }
 
     private WebSocket connectWebSocketWithListener(String apiId, String stageName, WebSocketTestSupport.MessageCapture capture)
             throws Exception {

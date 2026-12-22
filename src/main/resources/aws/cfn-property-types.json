@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-22",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -25,10 +25,13 @@
     "AWS::EMRServerless::Application": "AWS::EMRServerless::Application",
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
+    "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
+    "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
-    "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination"
+    "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
+    "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy"
   },
   "shapes": {
     "AWS::AutoScaling::LaunchConfiguration": {
@@ -119,7 +122,8 @@
         "AccountId": "String",
         "Status": "AWS::CloudWatch::OTelEnrichment/Status",
         "IncludeFilters": "AWS::CloudWatch::OTelEnrichment.IncludeFilters",
-        "ExcludeFilters": "AWS::CloudWatch::OTelEnrichment.ExcludeFilters"
+        "ExcludeFilters": "AWS::CloudWatch::OTelEnrichment.ExcludeFilters",
+        "EnableTagEnrichment": "Boolean"
       }
     },
     "AWS::CloudWatch::OTelEnrichment.ExcludeFilters": {
@@ -211,28 +215,30 @@
     "AWS::DSQL::Cluster": {
       "type": "structure",
       "members": {
-        "Status": "String",
-        "PolicyVersion": "String",
-        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
-        "KmsEncryptionKey": "String",
-        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
+        "DeletionProtectionEnabled": "Boolean",
+        "Tags": "AWS::DSQL::Cluster.Tags",
         "ResourceArn": "String",
         "Identifier": "String",
-        "VpcEndpointServiceName": "String",
-        "VpcEndpoint": "String",
-        "Endpoint": "String",
-        "MetricGroups": "AWS::DSQL::Cluster.MetricGroups",
         "CreationTime": "String",
+        "Status": "String",
+        "VpcEndpointServiceName": "String",
+        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
+        "KmsEncryptionKey": "String",
+        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
+        "Endpoint": "String",
+        "VpcEndpoint": "String",
+        "PolicyVersion": "String",
         "PolicyDocument": "String",
-        "DeletionProtectionEnabled": "Boolean",
-        "Tags": "AWS::DSQL::Cluster.Tags"
+        "MetricGroups": "AWS::DSQL::Cluster.MetricGroups",
+        "RecoveryPeriodInDays": "Integer",
+        "Source": "AWS::DSQL::Cluster.Source"
       }
     },
     "AWS::DSQL::Cluster.EncryptionDetails": {
       "type": "structure",
       "members": {
-        "EncryptionType": "String",
         "EncryptionStatus": "String",
+        "EncryptionType": "String",
         "KmsKeyArn": "String"
       }
     },
@@ -245,14 +251,24 @@
     "AWS::DSQL::Cluster.MultiRegionProperties": {
       "type": "structure",
       "members": {
+        "WitnessRegion": "String",
         "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters",
-        "WitnessRegion": "String"
+        "MultiRegionEnabled": "Boolean"
       }
     },
     "AWS::DSQL::Cluster.MultiRegionProperties.Clusters": {
       "type": "list",
       "member": "String",
       "uniqueItems": true
+    },
+    "AWS::DSQL::Cluster.Source": {
+      "type": "structure",
+      "members": {
+        "PointInTime": "AWS::DSQL::Cluster/PointInTimeSource"
+      },
+      "required": [
+        "PointInTime"
+      ]
     },
     "AWS::DSQL::Cluster.Tags": {
       "type": "list",
@@ -268,11 +284,29 @@
         "MetricGroup"
       ]
     },
+    "AWS::DSQL::Cluster/PointInTimeSource": {
+      "type": "structure",
+      "members": {
+        "SourceClusterIdentifier": "String",
+        "Target": "AWS::DSQL::Cluster/PointInTimeTarget"
+      },
+      "required": [
+        "SourceClusterIdentifier",
+        "Target"
+      ]
+    },
+    "AWS::DSQL::Cluster/PointInTimeTarget": {
+      "type": "structure",
+      "members": {
+        "Timestamp": "String",
+        "Timespec": "AWS::DSQL::Cluster/Timespec"
+      }
+    },
     "AWS::DSQL::Cluster/Tag": {
       "type": "structure",
       "members": {
-        "Value": "AWS::DSQL::Cluster/Tag.Value",
-        "Key": "AWS::DSQL::Cluster/Tag.Key"
+        "Key": "AWS::DSQL::Cluster/Tag.Key",
+        "Value": "AWS::DSQL::Cluster/Tag.Value"
       },
       "required": [
         "Key",
@@ -288,6 +322,16 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256
+    },
+    "AWS::DSQL::Cluster/Timespec": {
+      "type": "structure",
+      "members": {
+        "Seconds": "Integer",
+        "Nanoseconds": "Integer"
+      },
+      "required": [
+        "Seconds"
+      ]
     },
     "AWS::EC2::Instance": {
       "type": "structure",
@@ -4245,6 +4289,29 @@
         "Arn"
       ]
     },
+    "AWS::EventsV2::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "EventBusArn": "AWS::EventsV2::ResourcePolicy.EventBusArn",
+        "PolicyDocument": "Json",
+        "RevisionId": "AWS::EventsV2::ResourcePolicy.RevisionId"
+      },
+      "required": [
+        "EventBusArn",
+        "PolicyDocument"
+      ]
+    },
+    "AWS::EventsV2::ResourcePolicy.EventBusArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):event-busv2\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}$"
+    },
+    "AWS::EventsV2::ResourcePolicy.RevisionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
     "AWS::Lambda::Function": {
       "type": "structure",
       "members": {
@@ -4660,6 +4727,22 @@
         "S3Key"
       ]
     },
+    "AWS::Lambda::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "Json",
+        "ResourceArn": "AWS::Lambda::ResourcePolicy.ResourceArn"
+      },
+      "required": [
+        "ResourceArn",
+        "PolicyDocument"
+      ]
+    },
+    "AWS::Lambda::ResourcePolicy.ResourceArn": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 1024
+    },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",
       "members": {
@@ -4788,6 +4871,23 @@
       "minLength": 36,
       "maxLength": 1024,
       "pattern": "^arn:aws[a-z0-9-]*:sns:[a-z0-9-]+:\\d{12}:[^:]+$"
+    },
+    "AWS::SQS::QueuePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "Json",
+        "Queues": "AWS::SQS::QueuePolicy.Queues",
+        "Id": "String"
+      },
+      "required": [
+        "PolicyDocument",
+        "Queues"
+      ]
+    },
+    "AWS::SQS::QueuePolicy.Queues": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
     },
     "Boolean": {
       "type": "boolean"

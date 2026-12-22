@@ -117,6 +117,7 @@ class WebSocketMappingTemplateIntegrationTest {
                 {"connectionId":"$context.connectionId","routeKey":"$context.routeKey",\
                 "eventType":"$context.eventType","apiId":"$context.apiId","stage":"$context.stage",\
                 "requestId":"$context.requestId","extendedRequestId":"$context.extendedRequestId",\
+                "messageId":"$context.messageId",\
                 "connectedAt":"$context.connectedAt","requestTimeEpoch":"$context.requestTimeEpoch",\
                 "requestTime":"$context.requestTime","domainName":"$context.domainName",\
                 "sourceIp":"$context.identity.sourceIp","userAgent":"$context.identity.userAgent"}""", null);

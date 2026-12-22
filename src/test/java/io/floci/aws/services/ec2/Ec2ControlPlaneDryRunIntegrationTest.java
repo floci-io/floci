@@ -72,6 +72,8 @@ class Ec2ControlPlaneDryRunIntegrationTest {
             "DisassociateAddress|AssociationId=eipassoc-0123456789abcdef0",
             "DeleteFlowLogs|FlowLogId.1=fl-0123456789abcdef0",
             "AcceptTransitGatewayPeeringAttachment|TransitGatewayAttachmentId=" + ATTACHMENT,
+            "AcceptTransitGatewayVpcAttachment|TransitGatewayAttachmentId=" + ATTACHMENT,
+            "RejectTransitGatewayVpcAttachment|TransitGatewayAttachmentId=" + ATTACHMENT,
             // Measured on AWS: answered before any lookup, for unknown or malformed resources and destinations.
             "CreateTransitGateway|",
             "CreateTransitGateway|Options.AmazonSideAsn=1",
@@ -154,6 +156,9 @@ class Ec2ControlPlaneDryRunIntegrationTest {
                     + "|InvalidRouteTableID.NotFound",
             "AcceptTransitGatewayPeeringAttachment|TransitGatewayAttachmentId=not-an-attachment"
                     + "|InvalidTransitGatewayAttachmentID.Malformed",
+            "AcceptTransitGatewayVpcAttachment|TransitGatewayAttachmentId=not-an-attachment"
+                    + "|InvalidTransitGatewayAttachmentID.Malformed",
+            "RejectTransitGatewayVpcAttachment||MissingParameter",
             // Measured on AWS: a malformed gateway, or none, is refused first.
             "CreateTransitGatewayRouteTable|TransitGatewayId=tgw-xyz|InvalidTransitGatewayID.Malformed",
             "CreateTransitGatewayRouteTable||MissingParameter",

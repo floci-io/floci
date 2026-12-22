@@ -2,8 +2,8 @@ package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.BackendAuthenticator;
-import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -351,13 +351,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
         try {
             byte[] salt = Arrays.copyOf(BackendAuthenticator.hmac(Base64.getDecoder().decode(secret),
                     ("scram-salt:" + backendRole).getBytes(StandardCharsets.UTF_8)), SCRAM_SALT_BYTES);
-            byte[] salted = BackendAuthenticator.saltedPassword(derive(secret, backendRole), salt, SCRAM_ITERATIONS);
-            byte[] clientKey = BackendAuthenticator.hmac(salted, "Client Key".getBytes(StandardCharsets.UTF_8));
-            byte[] storedKey = Digests.sha256(clientKey);
-            byte[] serverKey = BackendAuthenticator.hmac(salted, "Server Key".getBytes(StandardCharsets.UTF_8));
-            Base64.Encoder base64 = Base64.getEncoder();
-            return "SCRAM-SHA-256$" + SCRAM_ITERATIONS + ":" + base64.encodeToString(salt) + "$"
-                    + base64.encodeToString(storedKey) + ":" + base64.encodeToString(serverKey);
+            return BackendAuthenticator.scramVerifier(derive(secret, backendRole), salt, SCRAM_ITERATIONS);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("SCRAM-SHA-256 is not available", e);
         }
@@ -604,7 +598,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
      * does, would otherwise hold a start, a deletion or Floci's shutdown forever.
      */
     private Connection connect(String database) throws SQLException {
-        String url = "jdbc:postgresql://" + host() + ":" + external().port() + "/" + database;
+        String url = JdbcConnections.postgresUrl(host(), external().port(), database, null);
         Properties properties = new Properties();
         properties.setProperty("user", external().username());
         properties.setProperty("password", external().password().orElse(""));

@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -31,6 +33,19 @@ final class Ec2ClientTokens {
             throw new AwsException("IdempotentParameterMismatch", mismatch, 400);
         }
         return first;
+    }
+
+    /**
+     * As above, for a create that keeps the request it was sent with: its {@code parameters}, in a fixed order, and
+     * its creation {@code tags}. A reused token whose parameters or tags differ from the first request's fails with
+     * IdempotentParameterMismatch.
+     */
+    static <T> Optional<T> replay(String clientToken, Supplier<Stream<T>> candidates, Function<T, String> tokenOf,
+                                  List<String> parameters, Map<String, String> tags,
+                                  Function<T, List<String>> parametersOf, Function<T, Map<String, String>> tagsOf) {
+        return replay(clientToken, candidates, tokenOf,
+                first -> parameters.equals(parametersOf.apply(first)) && tags.equals(tagsOf.apply(first)),
+                "Parameters differ from the previous request with this ClientToken.");
     }
 
     /** As above, for a create whose replay is not compared with the first request. */

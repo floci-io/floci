@@ -24,6 +24,7 @@ import io.floci.aws.services.ec2.Ec2InstanceLaunchListener;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ipv4Cidrs;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -160,6 +161,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> nodeGroupsAwaitingNodes = new ConcurrentHashMap<>();
     // Storage hands every caller the same live Cluster, and Cluster keeps identity equality.
     private final Set<Cluster> clustersBeingDeleted = ConcurrentHashMap.newKeySet();
     /** Held by every tag change, so two of them on one resource cannot lose one another's tags. */
@@ -333,6 +335,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         cluster.getName(), entry.accountId());
                 cluster.setStatus(ClusterStatus.FAILED);
                 putClusterForAccount(entry.accountId(), cluster);
+                settleRestoredNodeGroups(entry.accountId(), cluster);
                 continue;
             }
             try {
@@ -359,6 +362,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
             putClusterForAccount(entry.accountId(), cluster);
+            settleRestoredNodeGroups(entry.accountId(), cluster);
         }
     }
 
@@ -564,10 +568,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             synchronized (clustersBeingDeleted) {
                 if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
                     aware.deleteForAccount(accountId, clusterKey);
-                    return;
+                } else {
+                    storage.delete(clusterKey);
                 }
-                storage.delete(clusterKey);
             }
+            nodeGroupsAwaitingNodes.remove(capacityKey(accountId, clusterKey));
         } finally {
             if (cluster != null) {
                 clustersBeingDeleted.remove(cluster);
@@ -596,7 +601,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             List<Tag> tags = List.of(
                     new Tag("Name", groupName),
-                    new Tag("kubernetes.io/cluster/" + clusterName, "owned"),
+                    new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + clusterName, "owned"),
                     new Tag("aws:eks:cluster-name", clusterName)
             );
             ec2Service.createSystemTags(region, List.of(sg.getGroupId()), tags);
@@ -1246,6 +1251,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     static final List<String> DEFAULT_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0");
+    /** EKS's default for an IPv6 cluster: {@code 0.0.0.0/0} "and additionally {@code ::/0}" (API reference). */
+    static final List<String> DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0", "::/0");
+
+    /** EKS's default {@code publicAccessCidrs} for a cluster of {@code ipFamily}: every address of its families. */
+    static List<String> defaultPublicAccessCidrs(String ipFamily) {
+        return "ipv6".equals(ipFamily) ? DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS : DEFAULT_PUBLIC_ACCESS_CIDRS;
+    }
+
+    /** As {@link #defaultPublicAccessCidrs(String)}, for a stored cluster's {@code ipFamily}. */
+    public static List<String> defaultPublicAccessCidrs(Cluster cluster) {
+        KubernetesNetworkConfig network = cluster == null ? null : cluster.getKubernetesNetworkConfig();
+        return defaultPublicAccessCidrs(network == null ? null : network.getIpFamily());
+    }
 
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
@@ -1291,7 +1309,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean storedPublic = vpc == null || vpc.getEndpointPublicAccess() == null ? Boolean.TRUE : vpc.getEndpointPublicAccess();
         Boolean storedPrivate = vpc == null || vpc.getEndpointPrivateAccess() == null ? Boolean.FALSE : vpc.getEndpointPrivateAccess();
         List<String> storedCidrs = vpc == null || vpc.getPublicAccessCidrs() == null
-                ? DEFAULT_PUBLIC_ACCESS_CIDRS : vpc.getPublicAccessCidrs();
+                ? defaultPublicAccessCidrs(cluster) : vpc.getPublicAccessCidrs();
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
@@ -1351,6 +1369,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
+        boolean[] computeWasOn = new boolean[1];
         boolean loadBalancingWasOn = ElasticLoadBalancing.loadBalancingOn(
                 elasticLoadBalancing(cluster.getKubernetesNetworkConfig()));
 
@@ -1363,6 +1383,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            computeWasOn[0] = EksClusterManager.computeOn(current);
             savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
@@ -1435,15 +1456,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
-        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
-                && clusterManager != null) {
-            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
-            clusterManager.endpointAccessChanged(savedCluster[0]);
+        if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
+            // An endpoint update changes the access (requireEndpointChange): its node answers the private endpoint, or
+            // stops, its name resolves, or no longer, and port 443 serves the public endpoint to whom it allows.
+            clusterManager.endpointAccessChanged(savedCluster[0], !finalPrivateAccess.equals(storedPrivate));
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
-            clusterManager.applyBlockStorage(cluster.getContainerId(), requireClusterInRequestRegion(name));
+            Cluster updated = requireClusterInRequestRegion(name);
+            clusterManager.applyBlockStorage(cluster.getContainerId(), updated);
+            clusterManager.blockStorageDriverChanged(updated);
         }
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1457,6 +1480,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 clusterManager.applyCompute(updated.getContainerId(), updated);
                 // Auto Mode's nodes may now run the pods the node ran, or no longer.
                 clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
+            }
+            if (nextAutoMode.computeOn() && !computeWasOn[0]) {
+                // Auto Mode runs the EKS Pod Identity Agent built in: a node standing for its nodes answers on its address.
+                clusterManager.autoModeComputeTurnedOn(updated);
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -1664,12 +1691,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
-        Cluster[] privateAccessChanged = {null};
+        Cluster[] accessChanged = {null};
+        boolean[] privateChanged = {false};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
-                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
-                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
-                    privateAccessChanged[0] = current;
+                // Unset values read as EKS's defaults: private off, public on, every address.
+                ResourcesVpcConfig stored = current.getResourcesVpcConfig();
+                privateChanged[0] = Boolean.TRUE.equals(stored.getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess());
+                if (privateChanged[0]
+                        || Boolean.FALSE.equals(stored.getEndpointPublicAccess())
+                        != Boolean.FALSE.equals(endpoint.getEndpointPublicAccess())
+                        || !Objects.equals(Objects.requireNonNullElse(stored.getPublicAccessCidrs(),
+                                defaultPublicAccessCidrs(current)), Objects.requireNonNullElse(
+                                endpoint.getPublicAccessCidrs(), defaultPublicAccessCidrs(current)))) {
+                    accessChanged[0] = current;
                 }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
@@ -1692,8 +1728,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
-        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
-            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        if (accessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(accessChanged[0], privateChanged[0]);
         }
     }
 
@@ -1880,19 +1916,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * As above; a caller in another VPC gets the private endpoint too when {@code reachesNode} holds for it, as for
-     * one whose traffic reaches the node through a VPC peering connection ({@link #reachesNodeThroughPeering}).
+     * one whose traffic reaches the node through a VPC peering connection or a transit gateway
+     * ({@link #reachesNodeThroughRouter}).
      * {@code caller} is null for one no VPC source claims.
      */
     public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
         Optional<String> privateEndpoint = privateEndpoint(cluster);
         if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            ClientVpc from = caller;
-            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
-                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
-                return privateEndpoint.get();
-            }
-            if (reachesNode.test(from)) {
+            if (inClusterVpc(cluster, caller) || reachesNode.test(caller)) {
                 return privateEndpoint.get();
             }
         }
@@ -1900,18 +1931,46 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
-     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs.
-     * The caller is a running EC2 instance there whose most specific route to the node's address, among those its
-     * namespace holds from Floci's last programming that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to
-     * an active connection's router on its VPC's network. The most specific route back to the instance's private address,
-     * among the routes the node holds from Floci's last programming that succeeded
-     * ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes to the
-     * same connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in
-     * which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
+     * The endpoint a stack's {@code Endpoint} attribute holds: the endpoint name while every caller is given it
+     * ({@link EksClusterManager#endpointNameForEveryCaller}), else the endpoint published on the Docker host, since a
+     * stack's outputs are read from the host.
+     */
+    public String stackEndpoint(Cluster cluster) {
+        Optional<String> named = clusterManager == null ? Optional.empty()
+                : clusterManager.endpointNameForEveryCaller(cluster);
+        return named.orElse(cluster.getEndpoint());
+    }
+
+    /** Whether {@code client} is in the cluster's VPC, in its account and Region; false for a null client. */
+    public static boolean inClusterVpc(Cluster cluster, ClientVpc client) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        if (client == null || vpc == null || vpc.getVpcId() == null || cluster.getArn() == null) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+        return arn.accountId().equals(client.accountId()) && arn.region().equals(client.region())
+                && vpc.getVpcId().equals(client.vpcId());
+    }
+
+    /**
+     * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's Region,
+     * reaches the cluster's node through a VPC peering connection or a transit gateway, both ways, by the routes Floci
+     * programs; or, from any Region, through two peered transit gateways. The caller is a running EC2 instance there
+     * whose most specific route to the node's address, among those its namespace holds from Floci's last programming
+     * that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to a router's tunnel on its VPC's network. The most
+     * specific route back to the instance's private address, among the routes the node holds from Floci's last
+     * programming that succeeded ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the
+     * cluster), goes to the same router's tunnel on the cluster's VPC's network. That router is an active peering
+     * connection's, or a transit gateway's whose route tables, as its router runs them, carry the instance's traffic to
+     * the node and the node's back ({@link Ec2Service#transitGatewayCarriesBothWays}); either is one a route of the
+     * cluster's VPC goes to. From a VPC of any Region, the two routers may also be those of two transit gateways peered
+     * with each other, one a route of the caller's VPC goes to, the other one a route of the cluster's VPC goes to,
+     * whose route tables carry the traffic over their peering attachment both ways
+     * ({@link Ec2Service#transitGatewayCarriesBothWaysOverPeering}). A caller that isn't an EC2 instance (an ECS task,
+     * in which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
      * programmed yet, a blackhole, or a route to anything else leaves the caller with the published endpoint.
      */
-    public boolean reachesNodeThroughPeering(Cluster cluster, ClientVpc caller, String callerAddress) {
+    public boolean reachesNodeThroughRouter(Cluster cluster, ClientVpc caller, String callerAddress) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
         String nodeAddress = cluster.getNodePrivateIp();
         if (ec2Service == null || caller == null || callerAddress == null || vpc == null || vpc.getVpcId() == null
@@ -1919,8 +1978,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-        if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())
-                || clusterManager == null) {
+        boolean sameRegion = arn.region().equals(caller.region());
+        if ((sameRegion && caller.vpcId().equals(vpc.getVpcId())) || clusterManager == null) {
             return false;
         }
         // The routes the node holds, as last programmed: without them there is no way back over the tunnel.
@@ -1954,23 +2013,73 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
                     Map.of("vpc-id", List.of(vpc.getVpcId())));
+            List<Route> clusterRoutes = clusterTables.stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .toList();
+            VpcRouters.Side callerSide = new VpcRouters.Side(caller.accountId(), caller.region(), caller.vpcId());
+            VpcRouters.Side clusterSide = new VpcRouters.Side(arn.accountId(), arn.region(), vpc.getVpcId());
             // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
             // deleted one keeps its router until its removal runs, and its tunnel goes with it.
-            return clusterTables.stream()
-                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
-                    .map(Route::getVpcPeeringConnectionId)
-                    .filter(id -> id != null && !id.isBlank())
-                    .distinct()
+            boolean throughPeering = sameRegion && routerTargets(clusterRoutes, Route::getVpcPeeringConnectionId)
                     .anyMatch(id -> ec2Service.isVpcPeeringConnectionActive(id)
-                            && out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
-                                    caller.region(), caller.vpcId()))
-                            && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
-                                    vpc.getVpcId())));
+                            && routerHas(side -> ec2Service.vpcPeeringRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get()));
+            if (throughPeering) {
+                return true;
+            }
+            // The transit gateway whose router has those two addresses, and whose route tables send the instance's
+            // traffic into the cluster's VPC's attachment and the node's back into the caller's.
+            boolean throughGateway = sameRegion && routerTargets(clusterRoutes, Route::getTransitGatewayId)
+                    .anyMatch(id -> routerHas(side -> ec2Service.transitGatewayRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get())
+                            && ec2Service.transitGatewayCarriesBothWays(id, callerSide, from.get(), clusterSide,
+                                    to.get()));
+            if (throughGateway) {
+                return true;
+            }
+            // Two peered transit gateways, in any Regions: the instance's route goes to the router of a gateway a
+            // route of its VPC goes to, the node's back to that of one a route of the cluster's VPC goes to, and both
+            // gateways' route tables carry it over their peering attachment, both ways.
+            List<Route> callerRoutes = ec2Service.describeRouteTables(caller.accountId(), caller.region(), List.of(),
+                            Map.of("vpc-id", List.of(caller.vpcId()))).stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .toList();
+            List<String> clusterGateways = routerTargets(clusterRoutes, Route::getTransitGatewayId)
+                    .filter(id -> ec2Service.transitGatewayRouterAddress(id, clusterSide.accountId(),
+                            clusterSide.region(), clusterSide.vpcId()).filter(back.get()::equals).isPresent())
+                    .toList();
+            return routerTargets(callerRoutes, Route::getTransitGatewayId)
+                    .filter(id -> ec2Service.transitGatewayRouterAddress(id, callerSide.accountId(),
+                            callerSide.region(), callerSide.vpcId()).filter(out.get()::equals).isPresent())
+                    .anyMatch(id -> clusterGateways.stream().anyMatch(peer -> ec2Service
+                            .availableTransitGatewayPeerings(caller.region(), id, arn.region(), peer).stream()
+                            .anyMatch(attachmentId -> ec2Service.transitGatewayCarriesBothWaysOverPeering(id,
+                                    callerSide, from.get(), attachmentId, peer, clusterSide, to.get()))));
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection;"
+            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection or a"
+                    + " transit gateway;"
                     + " it is given the published endpoint", callerAddress, cluster.getName());
             return false;
         }
+    }
+
+    /**
+     * The distinct ids {@code target} reads off {@code routes}: the peering connections, or the transit gateways, whose
+     * routers they go to.
+     */
+    private static Stream<String> routerTargets(List<Route> routes, Function<Route, String> target) {
+        return routes.stream().map(target).filter(id -> id != null && !id.isBlank()).distinct();
+    }
+
+    /**
+     * Whether the router whose address on a VPC's network {@code addressOn} gives is at {@code out} on the network of
+     * {@code callerSide} and at {@code back} on that of {@code clusterSide}.
+     */
+    private static boolean routerHas(Function<VpcRouters.Side, Optional<String>> addressOn,
+                                     VpcRouters.Side callerSide, String out, VpcRouters.Side clusterSide,
+                                     String back) {
+        return addressOn.apply(callerSide).filter(out::equals).isPresent()
+                && addressOn.apply(clusterSide).filter(back::equals).isPresent();
     }
 
     private static Optional<Long> addressValue(String address) {
@@ -1979,21 +2088,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * The router a peering route of {@code routes} takes {@code address} to: the address of the most specific route
-     * that holds it, when that route goes over a peering connection's tunnel; empty for any other route, or none.
+     * The router a route of {@code routes} takes {@code address} to: the address of the most specific route that holds
+     * it, when that route goes over a peering connection's or a transit gateway's tunnel; empty for any other route,
+     * or none.
      */
     private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
-        EksVpcRouteProgramming.VpcRouteEntry best = null;
-        int bestPrefix = -1;
-        for (EksVpcRouteProgramming.VpcRouteEntry route : routes) {
-            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
-            if (destination.isPresent() && destination.get().containsAddress(address)
-                    && destination.get().prefix() > bestPrefix) {
-                best = route;
-                bestPrefix = destination.get().prefix();
-            }
-        }
-        return best == null || !best.tunnel() ? Optional.empty() : Optional.ofNullable(best.gatewayIp());
+        return Cidr4.mostSpecific(routes, EksVpcRouteProgramming.VpcRouteEntry::destinationCidrBlock, address)
+                .filter(EksVpcRouteProgramming.VpcRouteEntry::tunnel)
+                .map(EksVpcRouteProgramming.VpcRouteEntry::gatewayIp);
     }
 
     /** The cluster {@code name} in the request's Region. */
@@ -2153,7 +2255,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (cluster.getAccountId() == null) {
                 cluster.setAccountId(regionResolver.getAccountId());
             }
-            return deleteClusterHoldingCapacity(name, cluster);
+            Cluster deleted = deleteClusterHoldingCapacity(name, cluster);
+            nodeGroupsAwaitingNodes.remove(capacityKey(regionResolver.getAccountId(), requestClusterKey(name)));
+            return deleted;
         }
     }
 
@@ -2332,7 +2436,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         nodeGroup.setLabels(request.getLabels() != null ? new HashMap<>(request.getLabels()) : null);
         nodeGroup.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
-        String capacityKey = accountId + "/" + clusterKey;
+        String capacityKey = capacityKey(accountId, clusterKey);
         Object capacityLock = capacityLock(accountId, clusterKey);
         boolean hasUserData = launchTemplateData != null && launchTemplateData.getUserData() != null
                 && !launchTemplateData.getUserData().isBlank();
@@ -2346,9 +2450,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             currentCluster = describeCluster(clusterName);
             pendingFirst = pendingFirstNodeGroups.get(capacityKey);
-            boolean firstGroup = firstNodeGroup(clusterKey, accountId).isEmpty() && pendingFirst == null;
+            boolean nodesAwaited = hasNodeGroupsAwaitingNodes(capacityKey);
+            boolean firstGroup = firstNodeGroup(clusterKey, accountId).isEmpty() && pendingFirst == null && !nodesAwaited;
+            boolean awaitingNodes = nodesAwaited;
             if (firstGroup && !config.services().eks().mock() && clusterManager != null) {
-                applyFirstNodeGroupCapacity(clusterName, nodegroupName, currentCluster, nodeGroup);
+                awaitingNodes = applyFirstNodeGroupCapacity(clusterName, nodegroupName, currentCluster, nodeGroup)
+                        || awaitingNodes;
                 if (currentCluster.getContainerId() != null && currentCluster.getStatus() == ClusterStatus.ACTIVE) {
                     LOG.infov("EKS cluster {0} is already running; nodegroup {1} node labels and taints are not applied to the running node",
                             clusterName, nodegroupName);
@@ -2374,16 +2481,26 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 });
             }
 
-            if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE && (hasUserData || pendingFirst != null)) {
+            if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE && (hasUserData || pendingFirst != null || awaitingNodes)) {
                 nodeGroup.setStatus(NodegroupStatus.CREATING);
                 if (firstGroup && hasUserData) {
                     pendingFirst = new CompletableFuture<>();
                     ownsPendingFirst = true;
                 }
             }
+            if (hasUserData && nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                nodeGroup.setBootstrapPending(true);
+            }
+            if (awaitingNodes && nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                awaitNodes(capacityKey, nodegroupName);
+            }
             nodeGroupStorage.put(storageKey, nodeGroup);
-            if (pendingFirst == null && nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+            if (pendingFirst == null && (nodeGroup.getStatus() != NodegroupStatus.CREATING || !hasUserData)) {
                 // Finish a synchronous create under the swap's lock before a waiting delete removes the cluster.
+                // With no user data to run and no first node group to wait for, nothing happens outside the lock,
+                // so one awaiting its nodes finishes here too: released and taken again, the lock would let a delete
+                // waiting on the swap in between, and the node group would get no Auto Scaling group while the delete
+                // removed one never made.
                 storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
                 if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
                     applyControlPlaneTaint(clusterName);
@@ -2394,15 +2511,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 pendingFirstNodeGroups.put(capacityKey, pendingFirst);
             }
         }
+        Runnable released = capacityLockReleasedHook;
+        if (released != null) {
+            released.run();
+        }
         if (nodeGroup.getStatus() == NodegroupStatus.CREATING && hasUserData) {
             try {
                 applyNodeGroupUserData(currentCluster, nodegroupName, launchTemplateData.getUserData(), nodeGroup);
+                nodeGroup.setBootstrapPending(false);
             } catch (Throwable e) {
                 synchronized (capacityLock) {
                     if (nodeGroupStorage.get(storageKey)
                             .filter(saved -> arn.equals(saved.getNodegroupArn())).isPresent()) {
                         nodeGroupStorage.delete(storageKey);
                     }
+                    forgetNodeGroupAwaitingNodes(capacityKey, nodegroupName);
                     if (ownsPendingFirst) {
                         pendingFirstNodeGroups.remove(capacityKey, pendingFirst);
                         pendingFirst.complete(false);
@@ -2420,12 +2543,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 if (nodeGroupStorage.get(storageKey)
                         .filter(saved -> arn.equals(saved.getNodegroupArn())).isPresent()) {
                     if (nodeGroup.getStatus() == NodegroupStatus.CREATING) {
-                        if (!ownsPendingFirst && firstNodeGroup(clusterKey, accountId).isEmpty()
+                        if (!ownsPendingFirst && !isAwaitingNodes(capacityKey, nodegroupName)
+                                && firstNodeGroup(clusterKey, accountId).isEmpty()
                                 && !config.services().eks().mock() && clusterManager != null) {
                             Cluster refreshedCluster = describeCluster(clusterName);
-                            applyFirstNodeGroupCapacity(clusterName, nodegroupName, refreshedCluster, nodeGroup);
+                            if (applyFirstNodeGroupCapacity(clusterName, nodegroupName, refreshedCluster, nodeGroup)) {
+                                awaitNodes(capacityKey, nodegroupName);
+                            }
                         }
-                        if (nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                        if (nodeGroup.getStatus() == NodegroupStatus.CREATING
+                                && !isAwaitingNodes(capacityKey, nodegroupName)) {
                             nodeGroup.setStatus(NodegroupStatus.ACTIVE);
                         }
                     }
@@ -2488,14 +2615,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         storage.put(clusterKey(cluster), cluster);
     }
 
-    private void applyFirstNodeGroupCapacity(String clusterName, String nodegroupName,
-                                              Cluster currentCluster, Nodegroup nodeGroup) {
+    /**
+     * Changes the shared node's capacity for the first node group. Answers true when a new node was started
+     * for it, which the node group then reports as CREATING until the readiness poller finalizes that node.
+     */
+    private boolean applyFirstNodeGroupCapacity(String clusterName, String nodegroupName,
+                                                 Cluster currentCluster, Nodegroup nodeGroup) {
         String selectedType = selectedNodeInstanceType(nodeGroup);
         String previousType = EksClusterManager.nodeInstanceType(currentCluster);
         currentCluster.setNodeInstanceType(selectedType);
+        boolean replacedNode = false;
         if (currentCluster.getContainerId() != null && !selectedType.equals(previousType)) {
             try {
-                if (!clusterManager.restartForNodeCapacity(currentCluster, previousType)) {
+                if (clusterManager.restartForNodeCapacity(currentCluster, previousType)) {
+                    replacedNode = true;
+                } else {
                     nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
                     nodeGroup.setHealth(failedNodeGroupHealth(nodegroupName,
                             "Could not apply node capacity; the previous node was restored"));
@@ -2514,6 +2648,85 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         }
         storage.put(clusterKey(currentCluster), currentCluster);
+        return replacedNode;
+    }
+
+    private void awaitNodes(String capacityKey, String nodegroupName) {
+        nodeGroupsAwaitingNodes.computeIfAbsent(capacityKey, key -> ConcurrentHashMap.newKeySet()).add(nodegroupName);
+    }
+
+    private boolean hasNodeGroupsAwaitingNodes(String capacityKey) {
+        Set<String> awaiting = nodeGroupsAwaitingNodes.get(capacityKey);
+        return awaiting != null && !awaiting.isEmpty();
+    }
+
+    private boolean isAwaitingNodes(String capacityKey, String nodegroupName) {
+        Set<String> awaiting = nodeGroupsAwaitingNodes.get(capacityKey);
+        return awaiting != null && awaiting.contains(nodegroupName);
+    }
+
+    private void forgetNodeGroupAwaitingNodes(String capacityKey, String nodegroupName) {
+        nodeGroupsAwaitingNodes.computeIfPresent(capacityKey, (key, awaiting) -> {
+            awaiting.remove(nodegroupName);
+            return awaiting.isEmpty() ? null : awaiting;
+        });
+    }
+
+    /**
+     * Reports the node groups that waited for a replaced node as ACTIVE once the readiness poller has verified it,
+     * as EKS reports them ACTIVE once their nodes are up, and applies the control plane taint to the verified node.
+     * A group whose launch template user data is still running is left to its create call: once that bootstrap ends,
+     * the create call finds the node already verified and reports the group ACTIVE itself.
+     */
+    private void activateNodeGroupsAwaitingNodes(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        String capacityKey = capacityKey(accountId, clusterKey);
+        boolean activated = false;
+        synchronized (capacityLock(accountId, clusterKey)) {
+            Set<String> awaiting = nodeGroupsAwaitingNodes.remove(capacityKey);
+            if (awaiting == null) {
+                return;
+            }
+            for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+                if (nodeGroup.getStatus() == NodegroupStatus.CREATING && !nodeGroup.isBootstrapPending()
+                        && awaiting.contains(nodeGroup.getNodegroupName())) {
+                    nodeGroup.setStatus(NodegroupStatus.ACTIVE);
+                    putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+                    activated = true;
+                }
+            }
+        }
+        if (activated && cluster.getContainerId() != null) {
+            clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
+        }
+    }
+
+    /**
+     * A node group still CREATING after a restart has no create call left to finish it. One whose launch template
+     * user data was running fails, as a restart cannot resume that bootstrap. Any other waits for the restored node,
+     * or settles with its cluster when there is no node to wait for.
+     */
+    private void settleRestoredNodeGroups(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+            if (nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+                continue;
+            }
+            if (nodeGroup.isBootstrapPending()) {
+                nodeGroup.setBootstrapPending(false);
+                nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
+                nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
+                        "Floci restarted before the launch template user data of this node group finished, "
+                                + "and cannot resume it"));
+            } else if (cluster.getStatus() == ClusterStatus.CREATING) {
+                awaitNodes(capacityKey(accountId, clusterKey), nodeGroup.getNodegroupName());
+                continue;
+            } else {
+                nodeGroup.setStatus(cluster.getStatus() == ClusterStatus.FAILED
+                        ? NodegroupStatus.CREATE_FAILED : NodegroupStatus.ACTIVE);
+            }
+            putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+        }
     }
 
     private String selectedNodeInstanceType(Nodegroup group) {
@@ -2594,7 +2807,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** Serializes node group capacity changes and cluster deletion; taken before clustersBeingDeleted. */
     private Object capacityLock(String accountId, String clusterKey) {
-        return nodeGroupCapacityLocks.computeIfAbsent(accountId + "/" + clusterKey, ignored -> new Object());
+        return nodeGroupCapacityLocks.computeIfAbsent(capacityKey(accountId, clusterKey), ignored -> new Object());
+    }
+
+    private static String capacityKey(String accountId, String clusterKey) {
+        return accountId + "/" + clusterKey;
     }
 
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
@@ -2607,6 +2824,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
+            forgetNodeGroupAwaitingNodes(capacityKey(regionResolver.getAccountId(), clusterKey), nodegroupName);
         }
         applyControlPlaneTaint(clusterName);
         return nodeGroup;
@@ -2967,7 +3185,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     request.getEndpointPrivateAccess() != null ? request.getEndpointPrivateAccess() : Boolean.FALSE);
             requireValidPublicAccessCidrs(request.getPublicAccessCidrs(), ipFamily);
             response.setPublicAccessCidrs(
-                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs() : DEFAULT_PUBLIC_ACCESS_CIDRS);
+                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs()
+                            : defaultPublicAccessCidrs(ipFamily));
             response.setControlPlaneEgressMode(requireEgressMode(request.getControlPlaneEgressMode()));
         } else {
             response.setSubnetIds(List.of());
@@ -2975,7 +3194,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             response.setVpcId("");
             response.setEndpointPublicAccess(Boolean.TRUE);
             response.setEndpointPrivateAccess(Boolean.FALSE);
-            response.setPublicAccessCidrs(DEFAULT_PUBLIC_ACCESS_CIDRS);
+            response.setPublicAccessCidrs(defaultPublicAccessCidrs(ipFamily));
         }
         // AWS reports AWS_MANAGED for a cluster that named no mode.
         if (response.getControlPlaneEgressMode() == null) {
@@ -3346,6 +3565,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     static volatile Runnable userDataClaimWaitingHook;
 
+    /** For tests: run where a node group's create has let its cluster's capacity lock go, before it takes it again. */
+    static volatile Runnable capacityLockReleasedHook;
+
     private void applyNodeGroupUserData(Cluster cluster, String nodegroupName, String userData, Nodegroup nodeGroup) {
         String clusterKey = cluster.getArn() != null ? cluster.getArn() : cluster.getName();
         CompletableFuture<UserDataPipeline.ExecutionResult> future = new CompletableFuture<>();
@@ -3504,6 +3726,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         } else {
                             LOG.infov("EKS cluster {0} is now ACTIVE", cluster.getName());
                         }
+                        activateNodeGroupsAwaitingNodes(entry.accountId(), cluster);
                         restoreJoinedInstancesAsync(entry.accountId(), cluster);
                     }
                 } else if (cluster.getStatus() == ClusterStatus.ACTIVE && hasPendingJoinedInstances(cluster)) {

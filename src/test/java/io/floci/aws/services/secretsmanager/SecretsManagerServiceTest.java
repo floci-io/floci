@@ -596,6 +596,22 @@ class SecretsManagerServiceTest {
     }
 
     @Test
+    void findInAccountFindsTheSecretANameNamesInThatAccountAlone() {
+        AccountAwareStorageBackend<Secret> accountAware =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        SecretsManagerService svc = new SecretsManagerService(accountAware, 30);
+        Secret otherAccount = new Secret();
+        otherAccount.setName("app/core");
+        otherAccount.setArn("arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core-AbCdEf");
+        accountAware.putForAccount("111122223333", REGION + "::app/core", otherAccount);
+
+        assertEquals(otherAccount.getArn(),
+                svc.findInAccount("Secret", List.of("app/core"), "111122223333", REGION).orElseThrow());
+        assertTrue(svc.findInAccount("Secret", List.of("app/core"), "000000000000", REGION).isEmpty());
+        assertTrue(svc.findInAccount("Secret", List.of("app/core", "x"), "111122223333", REGION).isEmpty());
+    }
+
+    @Test
     void findArnResolvesANameOrAnArnTheWayTheOperationsDo() {
         Secret core = service.createSecret("app/core", "value", null, null, null, null, REGION);
         String partialArn = core.getArn().substring(0, core.getArn().length() - "-AbCdEf".length());

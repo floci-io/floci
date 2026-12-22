@@ -3,6 +3,8 @@ package io.floci.aws.services.pipes;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -336,5 +338,83 @@ class PipesIntegrationTest {
             .post("/v1/pipes/pf-wrong-source-pipe")
         .then()
             .statusCode(400);
+    }
+    @Test
+    @Order(17)
+    void listPipesPagesByLimitAndNextToken() {
+        for (String name : List.of("paging-c", "paging-a", "paging-b")) {
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "Source": "arn:aws:sqs:us-east-1:000000000000:paging-source",
+                        "Target": "arn:aws:sqs:us-east-1:000000000000:paging-target",
+                        "RoleArn": "arn:aws:iam::000000000000:role/pipe-role",
+                        "DesiredState": "STOPPED"
+                    }
+                    """)
+            .when()
+                .post("/v1/pipes/" + name)
+            .then()
+                .statusCode(200);
+        }
+
+        String token = given()
+            .queryParam("NamePrefix", "paging-")
+            .queryParam("Limit", 2)
+        .when()
+            .get("/v1/pipes")
+        .then()
+            .statusCode(200)
+            .body("Pipes.Name", contains("paging-a", "paging-b"))
+            .body("NextToken", notNullValue())
+            .extract().path("NextToken");
+
+        given()
+            .queryParam("NamePrefix", "paging-")
+            .queryParam("Limit", 2)
+            .queryParam("NextToken", token)
+        .when()
+            .get("/v1/pipes")
+        .then()
+            .statusCode(200)
+            .body("Pipes.Name", contains("paging-c"))
+            .body("$", not(hasKey("NextToken")));
+    }
+
+    @Test
+    @Order(18)
+    void listPipesRefusesALimitAboveOneHundred() {
+        given()
+            .queryParam("Limit", 101)
+        .when()
+            .get("/v1/pipes")
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-ErrorType", startsWith("ValidationException"))
+            .body("message", equalTo("Page size must be between 1 and 100."));
+    }
+
+    @Test
+    @Order(19)
+    void listPipesRefusesANonNumericLimit() {
+        given()
+            .queryParam("Limit", "abc")
+        .when()
+            .get("/v1/pipes")
+        .then()
+            .statusCode(400)
+            .body("message", equalTo("Limit must be an integer."));
+    }
+    @Test
+    @Order(20)
+    void listPipesRefusesAnEmptyNextToken() {
+        given()
+            .urlEncodingEnabled(false)
+        .when()
+            .get("/v1/pipes?NextToken=")
+        .then()
+            .statusCode(400)
+            .body("message", equalTo("Parameter NextToken is not valid. Reason: Token invalid."));
     }
 }

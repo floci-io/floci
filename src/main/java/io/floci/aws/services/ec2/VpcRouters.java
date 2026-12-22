@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -70,11 +71,28 @@ public abstract class VpcRouters {
     record Refused(String reason, boolean warn) implements Plan {}
 
     /**
-     * The router joins {@code sides}; {@code script} configures it, given its address on each, and {@code routes}
-     * describes what it routes, for the log.
+     * The router joins {@code sides}; {@code script} configures it, given its address on each, {@code routes}
+     * describes what it routes, for the log, and {@code configured} is told those addresses once the script has run
+     * and the router is recorded. {@code joined} is given the router's container once it is on the sides' networks,
+     * before the script is worked out: to join any other network the script needs.
      */
     record Routed(List<Side> sides, Function<Map<Side, String>, String> script,
-                  Function<Map<Side, String>, String> routes) implements Plan {}
+                  Function<Map<Side, String>, String> routes, Consumer<Map<Side, String>> configured,
+                  Consumer<String> joined)
+            implements Plan {
+
+        /** As above, joining nothing else. */
+        Routed(List<Side> sides, Function<Map<Side, String>, String> script,
+               Function<Map<Side, String>, String> routes, Consumer<Map<Side, String>> configured) {
+            this(sides, script, routes, configured, containerId -> { });
+        }
+
+        /** As above, with nothing told once it is configured. */
+        Routed(List<Side> sides, Function<Map<Side, String>, String> script,
+               Function<Map<Side, String>, String> routes) {
+            this(sides, script, routes, addresses -> { });
+        }
+    }
 
     /** An address a router holds on a VPC's network. */
     private record Held(Side side, String address) {}
@@ -197,6 +215,8 @@ public abstract class VpcRouters {
                     return false;
                 }
                 Routed routed = (Routed) plan;
+                // What it was configured with no longer holds from here: its networks and its script change.
+                configuring(resourceId);
                 String containerId = runningRouter(resourceId).orElse(null);
                 if (containerId != null && (replace.remove(resourceId)
                         || !leave(resourceId, containerId, routed.sides()))) {
@@ -221,6 +241,7 @@ public abstract class VpcRouters {
                 for (Side side : routed.sides()) {
                     addresses.put(side, join(resourceId, side, containerId));
                 }
+                routed.joined().accept(containerId);
                 String script = routed.script().apply(addresses);
                 if (!fitsInAnArgument(script)) {
                     // Past what Linux takes in one argument: a gateway with many routes. Run from a file instead.
@@ -243,6 +264,7 @@ public abstract class VpcRouters {
                     }
                     Router previous = routers.put(resourceId, router);
                     lastRouted.put(resourceId, Set.copyOf(addresses.keySet()));
+                    routed.configured().accept(addresses);
                     if (adopted.remove(resourceId) || !router.equals(previous)) {
                         LOG.infov("{0} {1} routes {2}", capitalized(), resourceId, routed.routes().apply(addresses));
                     }
@@ -262,6 +284,13 @@ public abstract class VpcRouters {
                 }
             }
         }
+    }
+
+    /**
+     * Called as an update of the router of {@code resourceId} begins to change it, before it leaves or joins a
+     * network or its script runs: what a subclass recorded of its last configuration no longer holds. Nothing here.
+     */
+    protected void configuring(String resourceId) {
     }
 
     /** The file a configuration too long for one argument is run from, in {@code /tmp}. */

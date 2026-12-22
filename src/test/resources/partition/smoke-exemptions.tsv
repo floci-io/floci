@@ -17,6 +17,7 @@ detective	the graph exists only once an organization admin is designated, and no
 docdb	CreateDBCluster starts a container under the test config and the package has no lighter resource; its parameter and subnet groups are RDS's, covered there
 globalaccelerator	no non-commercial partition publishes the service, so a case would be skipped in every partition
 iam	covered by IamPartitionArnIntegrationTest (all partitions)
+identitystore	the only ARNs it builds are the identity store, group, user and membership an IAM check names, in the request Region's partition, and they never reach the wire, so a case has nothing to assert
 kms	covered by PartitionArnMintingIntegrationTest (all partitions)
 lightsail	no non-commercial partition publishes the service, so a case would be skipped in every partition
 macie2	no non-commercial partition publishes the service, so a case would be skipped in every partition

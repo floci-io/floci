@@ -155,12 +155,19 @@ final class PassedRoleMembers {
     }
 
     /**
-     * The file: the members of each operation read from it, the operations it says are not read, the Automation
-     * runbooks AWS owns, each with the parameter naming the role it runs with ({@code ownedRunbooks}), and the system
-     * variables a runbook names the account ({@code account}) and the partition ({@code partition}) it runs in by
-     * ({@code runbookVariables}).
+     * The action passing a role and the condition key naming the service it is passed to, as the Service Reference
+     * gives them: the one key any operation's authorized action carries a context of, and the one action carrying it.
      */
-    record Table(Map<String, List<Member>> members, Set<String> notRead,
+    record Passing(String action, String serviceKey) {
+    }
+
+    /**
+     * The file: the action passing a role ({@code passing}), the members of each operation read from it, the
+     * operations it says are not read, the Automation runbooks AWS owns, each with the parameter naming the role it
+     * runs with ({@code ownedRunbooks}), and the system variables a runbook names the account ({@code account}) and the
+     * partition ({@code partition}) it runs in by ({@code runbookVariables}).
+     */
+    record Table(Passing passing, Map<String, List<Member>> members, Set<String> notRead,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, String> ownedRunbooks, Map<String, String> runbookVariables) {
     }
@@ -180,6 +187,11 @@ final class PassedRoleMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /** The action passing a role and the condition key naming the service it is passed to. */
+    static Passing passing() {
+        return Holder.TABLE.passing();
     }
 
     /**
@@ -204,6 +216,12 @@ final class PassedRoleMembers {
         if (!operations.isObject() || operations.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
+        String action = JsonNodes.asText(document.path("passing").path("action"), "");
+        String serviceKey = JsonNodes.asText(document.path("passing").path("serviceKey"), "");
+        if (action.indexOf(':') <= 0 || serviceKey.indexOf(':') <= 0) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no action passing a role, or no key naming the "
+                    + "service it is passed to");
+        }
         Map<String, List<Member>> members = new LinkedHashMap<>();
         Set<String> notRead = new LinkedHashSet<>();
         operations.properties().forEach(operation -> {
@@ -220,7 +238,7 @@ final class PassedRoleMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
         });
-        return new Table(Map.copyOf(members), Set.copyOf(notRead),
+        return new Table(new Passing(action, serviceKey), Map.copyOf(members), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),

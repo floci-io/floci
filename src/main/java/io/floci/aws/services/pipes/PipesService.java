@@ -3,7 +3,10 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -51,12 +54,20 @@ public class PipesService implements TagHandler, ResourceProvider {
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
+    // ListPipes models Limit as 1-100 and NextToken as 1-2048 characters.
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_TOKEN_LENGTH = 2048;
+    // AWS's answer for a token reused with other filters (the AWS emulator evaluation suite's
+    // check_list_pipes_next_token_with_changed_arguments_rejected); a signed marker cannot tell that
+    // token from one it never issued, so every token it does not recognise gets the same answer.
+    private static final String INVALID_TOKEN = "Parameter NextToken is not valid. Reason: Token invalid.";
 
     // CreatePipe refuses a target parameter that starts with $. and does not match this.
     private static final Pattern TARGET_PARAMETER_PATH = Pattern.compile("\\$(?:\\.[\\w/-]+|\\[(?:\\d+|\\*)])+");
 
     private final StorageBackend<String, Pipe> storage;
     private final RegionResolver regionResolver;
+    private final SignedMarkers listMarkers = new SignedMarkers(MAX_TOKEN_LENGTH);
     private final PipesPoller poller;
 
     @Inject
@@ -288,6 +299,34 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .filter(pipe -> desiredState == null || pipe.getDesiredState() == desiredState)
                 .filter(pipe -> currentState == null || pipe.getCurrentState() == currentState)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * One page of {@link #listPipes(String, String, String, DesiredState, PipeState, String)} in name order.
+     * ListPipes models Limit as 1 to 100 and NextToken as 1 to 2,048 characters. A token is signed for the
+     * account, the Region and the filters it was issued for, which it does not carry, so long filters
+     * cannot push it past that length and a token this instance did not issue is refused.
+     */
+    public PaginatedResult<Pipe> listPipes(String namePrefix, String sourcePrefix, String targetPrefix,
+                                           DesiredState desiredState, PipeState currentState,
+                                           Integer limit, String nextToken, String region) {
+        int pageSize = Pagination.checkPageSize(limit, MAX_PAGE_SIZE, MAX_PAGE_SIZE, "ValidationException");
+        return Pagination.slice(listPipes(namePrefix, sourcePrefix, targetPrefix, desiredState, currentState, region),
+                Pipe::getName, pageSize, nextToken, listMarkers,
+                listScope(region, namePrefix, sourcePrefix, targetPrefix, desiredState, currentState),
+                token -> new AwsException("ValidationException", INVALID_TOKEN, 400));
+    }
+
+    private String listScope(String region, String namePrefix, String sourcePrefix, String targetPrefix,
+                             DesiredState desiredState, PipeState currentState) {
+        String[] parts = {regionResolver.getAccountId(), region, namePrefix, sourcePrefix, targetPrefix,
+                desiredState == null ? null : desiredState.name(),
+                currentState == null ? null : currentState.name()};
+        StringBuilder scope = new StringBuilder("pipes:ListPipes");
+        for (String part : parts) {
+            scope.append(':').append(part == null ? "-1:" : part.length() + ":" + part);
+        }
+        return scope.toString();
     }
 
     public synchronized Pipe startPipe(String name, String region) {
@@ -557,7 +596,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         if (source.startsWith("smk://")) {
             requireKafkaParameters(sourceParameters, "SelfManagedKafkaParameters");
-        } else if (source.contains(":kafka:")) {
+        } else if (AwsArnUtils.isArnFor(source, "kafka")) {
             requireKafkaParameters(sourceParameters, "ManagedStreamingKafkaParameters");
         }
         validateParallelizationFactor(source, sourceParameters);
@@ -630,9 +669,9 @@ public class PipesService implements TagHandler, ResourceProvider {
             return;
         }
         validateParallelizationFactorBlock(sourceParameters, "KinesisStreamParameters",
-                "Kinesis stream", source.contains(":kinesis:"));
+                "Kinesis stream", AwsArnUtils.isArnFor(source, "kinesis"));
         validateParallelizationFactorBlock(sourceParameters, "DynamoDBStreamParameters",
-                "DynamoDB Stream", source.contains(":dynamodb:"));
+                "DynamoDB Stream", AwsArnUtils.isArnFor(source, "dynamodb"));
     }
 
     private void validateParallelizationFactorBlock(JsonNode sourceParameters, String parameterBlock,

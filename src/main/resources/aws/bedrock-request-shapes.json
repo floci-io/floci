@@ -1,0 +1,591 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_bedrock_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateGuardrail": "CreateGuardrailRequest",
+    "UpdateGuardrail": "UpdateGuardrailRequest"
+  },
+  "shapes": {
+    "AutomatedReasoningConfidenceFilterThreshold": {
+      "type": "double",
+      "min": 0,
+      "max": 1
+    },
+    "AutomatedReasoningPolicyArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:automated-reasoning-policy/[a-z0-9]{12}(:([1-9][0-9]{0,11}))?"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CreateGuardrailRequest": {
+      "type": "structure",
+      "required": [
+        "name",
+        "blockedInputMessaging",
+        "blockedOutputsMessaging"
+      ],
+      "members": {
+        "name": "GuardrailName",
+        "description": "GuardrailDescription",
+        "topicPolicyConfig": "GuardrailTopicPolicyConfig",
+        "contentPolicyConfig": "GuardrailContentPolicyConfig",
+        "wordPolicyConfig": "GuardrailWordPolicyConfig",
+        "sensitiveInformationPolicyConfig": "GuardrailSensitiveInformationPolicyConfig",
+        "contextualGroundingPolicyConfig": "GuardrailContextualGroundingPolicyConfig",
+        "automatedReasoningPolicyConfig": "GuardrailAutomatedReasoningPolicyConfig",
+        "crossRegionConfig": "GuardrailCrossRegionConfig",
+        "blockedInputMessaging": "GuardrailBlockedMessaging",
+        "blockedOutputsMessaging": "GuardrailBlockedMessaging",
+        "kmsKeyId": "KmsKeyId",
+        "tags": "TagList",
+        "clientRequestToken": "IdempotencyToken"
+      }
+    },
+    "GuardrailAutomatedReasoningPolicyConfig": {
+      "type": "structure",
+      "required": [
+        "policies"
+      ],
+      "members": {
+        "policies": "GuardrailAutomatedReasoningPolicyConfigPoliciesList",
+        "confidenceThreshold": "AutomatedReasoningConfidenceFilterThreshold"
+      }
+    },
+    "GuardrailAutomatedReasoningPolicyConfigPoliciesList": {
+      "type": "list",
+      "min": 1,
+      "max": 2,
+      "member": "AutomatedReasoningPolicyArn"
+    },
+    "GuardrailBlockedMessaging": {
+      "type": "string",
+      "min": 1,
+      "max": 500,
+      "sensitive": true
+    },
+    "GuardrailContentFilterAction": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "NONE"
+      ],
+      "sensitive": true
+    },
+    "GuardrailContentFilterConfig": {
+      "type": "structure",
+      "required": [
+        "type",
+        "inputStrength",
+        "outputStrength"
+      ],
+      "members": {
+        "type": "GuardrailContentFilterType",
+        "inputStrength": "GuardrailFilterStrength",
+        "outputStrength": "GuardrailFilterStrength",
+        "inputModalities": "GuardrailModalities",
+        "outputModalities": "GuardrailModalities",
+        "inputAction": "GuardrailContentFilterAction",
+        "outputAction": "GuardrailContentFilterAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailContentFilterType": {
+      "type": "string",
+      "enum": [
+        "SEXUAL",
+        "VIOLENCE",
+        "HATE",
+        "INSULTS",
+        "MISCONDUCT",
+        "PROMPT_ATTACK"
+      ]
+    },
+    "GuardrailContentFiltersConfig": {
+      "type": "list",
+      "min": 1,
+      "max": 6,
+      "member": "GuardrailContentFilterConfig"
+    },
+    "GuardrailContentFiltersTierConfig": {
+      "type": "structure",
+      "required": [
+        "tierName"
+      ],
+      "members": {
+        "tierName": "GuardrailContentFiltersTierName"
+      }
+    },
+    "GuardrailContentFiltersTierName": {
+      "type": "string",
+      "enum": [
+        "CLASSIC",
+        "STANDARD"
+      ],
+      "sensitive": true
+    },
+    "GuardrailContentPolicyConfig": {
+      "type": "structure",
+      "required": [
+        "filtersConfig"
+      ],
+      "members": {
+        "filtersConfig": "GuardrailContentFiltersConfig",
+        "tierConfig": "GuardrailContentFiltersTierConfig"
+      }
+    },
+    "GuardrailContextualGroundingAction": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "NONE"
+      ],
+      "sensitive": true
+    },
+    "GuardrailContextualGroundingFilterConfig": {
+      "type": "structure",
+      "required": [
+        "type",
+        "threshold"
+      ],
+      "members": {
+        "type": "GuardrailContextualGroundingFilterType",
+        "threshold": "GuardrailContextualGroundingFilterConfigThresholdDouble",
+        "action": "GuardrailContextualGroundingAction",
+        "enabled": "Boolean"
+      }
+    },
+    "GuardrailContextualGroundingFilterConfigThresholdDouble": {
+      "type": "double",
+      "min": 0
+    },
+    "GuardrailContextualGroundingFilterType": {
+      "type": "string",
+      "enum": [
+        "GROUNDING",
+        "RELEVANCE"
+      ]
+    },
+    "GuardrailContextualGroundingFiltersConfig": {
+      "type": "list",
+      "min": 1,
+      "member": "GuardrailContextualGroundingFilterConfig"
+    },
+    "GuardrailContextualGroundingPolicyConfig": {
+      "type": "structure",
+      "required": [
+        "filtersConfig"
+      ],
+      "members": {
+        "filtersConfig": "GuardrailContextualGroundingFiltersConfig",
+        "tierConfig": "GuardrailContextualGroundingTierConfig"
+      }
+    },
+    "GuardrailContextualGroundingTierConfig": {
+      "type": "structure",
+      "required": [
+        "tierName"
+      ],
+      "members": {
+        "tierName": "GuardrailContextualGroundingTierName"
+      }
+    },
+    "GuardrailContextualGroundingTierName": {
+      "type": "string",
+      "enum": [
+        "CLASSIC",
+        "STANDARD"
+      ],
+      "sensitive": true
+    },
+    "GuardrailCrossRegionConfig": {
+      "type": "structure",
+      "required": [
+        "guardrailProfileIdentifier"
+      ],
+      "members": {
+        "guardrailProfileIdentifier": "GuardrailCrossRegionGuardrailProfileIdentifier"
+      }
+    },
+    "GuardrailCrossRegionGuardrailProfileIdentifier": {
+      "type": "string",
+      "min": 15,
+      "max": 2048,
+      "pattern": "[a-z0-9-]+[.]{1}guardrail[.]{1}v[0-9:]+|arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail-profile/[a-z0-9-]+[.]{1}guardrail[.]{1}v[0-9:]+"
+    },
+    "GuardrailDescription": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "sensitive": true
+    },
+    "GuardrailFilterStrength": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ]
+    },
+    "GuardrailIdentifier": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "(([a-z0-9]+)|(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail/[a-z0-9]+))"
+    },
+    "GuardrailManagedWordListsConfig": {
+      "type": "list",
+      "member": "GuardrailManagedWordsConfig"
+    },
+    "GuardrailManagedWordsConfig": {
+      "type": "structure",
+      "required": [
+        "type"
+      ],
+      "members": {
+        "type": "GuardrailManagedWordsType",
+        "inputAction": "GuardrailWordAction",
+        "outputAction": "GuardrailWordAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailManagedWordsType": {
+      "type": "string",
+      "enum": [
+        "PROFANITY"
+      ]
+    },
+    "GuardrailModalities": {
+      "type": "list",
+      "min": 1,
+      "max": 2,
+      "member": "GuardrailModality"
+    },
+    "GuardrailModality": {
+      "type": "string",
+      "enum": [
+        "TEXT",
+        "IMAGE"
+      ],
+      "sensitive": true
+    },
+    "GuardrailName": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": "[0-9a-zA-Z-_]+",
+      "sensitive": true
+    },
+    "GuardrailPiiEntitiesConfig": {
+      "type": "list",
+      "min": 1,
+      "member": "GuardrailPiiEntityConfig"
+    },
+    "GuardrailPiiEntityConfig": {
+      "type": "structure",
+      "required": [
+        "type",
+        "action"
+      ],
+      "members": {
+        "type": "GuardrailPiiEntityType",
+        "action": "GuardrailSensitiveInformationAction",
+        "inputAction": "GuardrailSensitiveInformationAction",
+        "outputAction": "GuardrailSensitiveInformationAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailPiiEntityType": {
+      "type": "string",
+      "enum": [
+        "ADDRESS",
+        "AGE",
+        "AWS_ACCESS_KEY",
+        "AWS_SECRET_KEY",
+        "CA_HEALTH_NUMBER",
+        "CA_SOCIAL_INSURANCE_NUMBER",
+        "CREDIT_DEBIT_CARD_CVV",
+        "CREDIT_DEBIT_CARD_EXPIRY",
+        "CREDIT_DEBIT_CARD_NUMBER",
+        "DRIVER_ID",
+        "EMAIL",
+        "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
+        "IP_ADDRESS",
+        "LICENSE_PLATE",
+        "MAC_ADDRESS",
+        "NAME",
+        "PASSWORD",
+        "PHONE",
+        "PIN",
+        "SWIFT_CODE",
+        "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
+        "UK_NATIONAL_INSURANCE_NUMBER",
+        "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER",
+        "URL",
+        "USERNAME",
+        "US_BANK_ACCOUNT_NUMBER",
+        "US_BANK_ROUTING_NUMBER",
+        "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+        "US_PASSPORT_NUMBER",
+        "US_SOCIAL_SECURITY_NUMBER",
+        "VEHICLE_IDENTIFICATION_NUMBER"
+      ]
+    },
+    "GuardrailRegexConfig": {
+      "type": "structure",
+      "required": [
+        "name",
+        "pattern",
+        "action"
+      ],
+      "members": {
+        "name": "GuardrailRegexConfigNameString",
+        "description": "GuardrailRegexConfigDescriptionString",
+        "pattern": "GuardrailRegexConfigPatternString",
+        "action": "GuardrailSensitiveInformationAction",
+        "inputAction": "GuardrailSensitiveInformationAction",
+        "outputAction": "GuardrailSensitiveInformationAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailRegexConfigDescriptionString": {
+      "type": "string",
+      "min": 1,
+      "max": 1000
+    },
+    "GuardrailRegexConfigNameString": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "GuardrailRegexConfigPatternString": {
+      "type": "string",
+      "min": 1,
+      "max": 500
+    },
+    "GuardrailRegexesConfig": {
+      "type": "list",
+      "min": 1,
+      "max": 30,
+      "member": "GuardrailRegexConfig"
+    },
+    "GuardrailSensitiveInformationAction": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "ANONYMIZE",
+        "NONE"
+      ]
+    },
+    "GuardrailSensitiveInformationPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "piiEntitiesConfig": "GuardrailPiiEntitiesConfig",
+        "regexesConfig": "GuardrailRegexesConfig"
+      }
+    },
+    "GuardrailTopicAction": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "NONE"
+      ],
+      "sensitive": true
+    },
+    "GuardrailTopicConfig": {
+      "type": "structure",
+      "required": [
+        "name",
+        "definition",
+        "type"
+      ],
+      "members": {
+        "name": "GuardrailTopicName",
+        "definition": "GuardrailTopicDefinition",
+        "examples": "GuardrailTopicExamples",
+        "type": "GuardrailTopicType",
+        "inputAction": "GuardrailTopicAction",
+        "outputAction": "GuardrailTopicAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailTopicDefinition": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "sensitive": true
+    },
+    "GuardrailTopicExample": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "sensitive": true
+    },
+    "GuardrailTopicExamples": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "GuardrailTopicExample"
+    },
+    "GuardrailTopicName": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "[0-9a-zA-Z-_ !?.]+",
+      "sensitive": true
+    },
+    "GuardrailTopicPolicyConfig": {
+      "type": "structure",
+      "required": [
+        "topicsConfig"
+      ],
+      "members": {
+        "topicsConfig": "GuardrailTopicsConfig",
+        "tierConfig": "GuardrailTopicsTierConfig"
+      }
+    },
+    "GuardrailTopicType": {
+      "type": "string",
+      "enum": [
+        "DENY"
+      ]
+    },
+    "GuardrailTopicsConfig": {
+      "type": "list",
+      "min": 1,
+      "max": 30,
+      "member": "GuardrailTopicConfig"
+    },
+    "GuardrailTopicsTierConfig": {
+      "type": "structure",
+      "required": [
+        "tierName"
+      ],
+      "members": {
+        "tierName": "GuardrailTopicsTierName"
+      }
+    },
+    "GuardrailTopicsTierName": {
+      "type": "string",
+      "enum": [
+        "CLASSIC",
+        "STANDARD"
+      ],
+      "sensitive": true
+    },
+    "GuardrailWordAction": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "NONE"
+      ],
+      "sensitive": true
+    },
+    "GuardrailWordConfig": {
+      "type": "structure",
+      "required": [
+        "text"
+      ],
+      "members": {
+        "text": "GuardrailWordConfigTextString",
+        "inputAction": "GuardrailWordAction",
+        "outputAction": "GuardrailWordAction",
+        "inputEnabled": "Boolean",
+        "outputEnabled": "Boolean"
+      }
+    },
+    "GuardrailWordConfigTextString": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "GuardrailWordPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "wordsConfig": "GuardrailWordsConfig",
+        "managedWordListsConfig": "GuardrailManagedWordListsConfig"
+      }
+    },
+    "GuardrailWordsConfig": {
+      "type": "list",
+      "min": 1,
+      "max": 10000,
+      "member": "GuardrailWordConfig"
+    },
+    "IdempotencyToken": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9]([-a-zA-Z0-9]{0,254}[a-zA-Z0-9])?"
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:aws(-[^:]+)?:kms:[a-zA-Z0-9-]*:[0-9]{12}:((key/[a-zA-Z0-9-]{36})|(alias/[a-zA-Z0-9-_/]+)))|([a-zA-Z0-9-]{36})|(alias/[a-zA-Z0-9-_/]+)"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "key",
+        "value"
+      ],
+      "members": {
+        "key": "TagKey",
+        "value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9\\s._:/=+@-]*"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9\\s._:/=+@-]*"
+    },
+    "UpdateGuardrailRequest": {
+      "type": "structure",
+      "required": [
+        "guardrailIdentifier",
+        "name",
+        "blockedInputMessaging",
+        "blockedOutputsMessaging"
+      ],
+      "members": {
+        "guardrailIdentifier": "GuardrailIdentifier",
+        "name": "GuardrailName",
+        "description": "GuardrailDescription",
+        "topicPolicyConfig": "GuardrailTopicPolicyConfig",
+        "contentPolicyConfig": "GuardrailContentPolicyConfig",
+        "wordPolicyConfig": "GuardrailWordPolicyConfig",
+        "sensitiveInformationPolicyConfig": "GuardrailSensitiveInformationPolicyConfig",
+        "contextualGroundingPolicyConfig": "GuardrailContextualGroundingPolicyConfig",
+        "automatedReasoningPolicyConfig": "GuardrailAutomatedReasoningPolicyConfig",
+        "crossRegionConfig": "GuardrailCrossRegionConfig",
+        "blockedInputMessaging": "GuardrailBlockedMessaging",
+        "blockedOutputsMessaging": "GuardrailBlockedMessaging",
+        "kmsKeyId": "KmsKeyId"
+      }
+    }
+  }
+}

@@ -32,8 +32,9 @@ import java.util.Map;
  *   ARN verbatim, {@code floci.services.lambda.hot-reload.allowed-paths=/home/ci/code} limits
  *   hot-reload mounts to that allow-list, and {@code floci.services.lambda.reactive-s3-sync.async=true}
  *   re-deploys a function in the background rather than inside the upload of its code.
- *   {@code LambdaExternalLayerArnAcceptedIntegrationTest}, {@code LambdaHotReloadAllowListIntegrationTest}
- *   and {@code LambdaAsyncReactiveSyncIntegrationTest} each rely on one of them.</li>
+ *   {@code LambdaExternalLayerArnAcceptedIntegrationTest}, {@code LambdaHotReloadAllowListIntegrationTest},
+ *   {@code CloudFormationLambdaHotReloadIntegrationTest} and {@code LambdaAsyncReactiveSyncIntegrationTest}
+ *   each rely on one of them.</li>
  *   <li>{@code floci.services.sqs.endpoint-strategy=aws} gives queue URLs the AWS form.
  *   {@code SqsAwsEndpointStrategyIntegrationTest} relies on it.</li>
  * </ul>

@@ -4,10 +4,12 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -151,6 +153,39 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * The launches a request makes from things it names whose resources the table checks as another action (see
+     * {@link RequestResources#launches}): CreateFleet's, each config's launch template's resources as
+     * {@code ec2:RunInstances}. Empty for every other operation.
+     */
+    public List<RequestResources.Launch> launches(String credentialScope, String operation,
+                                                  ContainerRequestContext ctx, String region, String accountId,
+                                                  String partition) {
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
+                || !RequestResources.reads(operation)) {
+            return List.of();
+        }
+        return RequestResources.launches(operation, ctx, partition, region, accountId,
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))));
+    }
+
+    /**
+     * The resources a request reaches through a thing it names that its route checks as an action of its own (see
+     * {@link RequestResources#routed}): a Converse naming one of some models' cross-Region inference profiles, the
+     * account's default project as {@code bedrock:InvokeModel}. Empty for every other operation.
+     */
+    public List<RequestResources.Routed> routedChecks(String credentialScope, String operation,
+                                                      ContainerRequestContext ctx, String region, String accountId,
+                                                      String partition) {
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
+                || !RequestResources.routes(operation)) {
+            return List.of();
+        }
+        return RequestResources.routed(operation, ctx, partition, region, accountId,
+                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), labels(credentialScope, ctx))
+                .stream().filter(reached -> reached.action() != null).toList();
+    }
+
+    /**
      * The labels of the request's path, as the route it was routed by gives them, each read as the namespace's
      * {@link RequestPathLabels} reads it where it reads one otherwise.
      */
@@ -199,8 +234,23 @@ public class ResourceArnBuilder {
      */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId) {
+        return requestChecks(operation, request, partition, region, accountId, null);
+    }
+
+    /** As {@link #requestChecks(String, JsonNode, String, String, String)}, {@code roles} finding the roles it passes. */
+    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
+                                                   String accountId, PassedRoleLookups roles) {
+        return requestChecks(operation, SentRequest.json(request), partition, region, accountId, roles);
+    }
+
+    /**
+     * As {@link #requestChecks(String, JsonNode, String, String, String, PassedRoleLookups)}, for a JSON request or a
+     * Query request's form ({@link SentRequest}).
+     */
+    public List<RequestChecks.Check> requestChecks(String operation, SentRequest request, String partition,
+                                                   String region, String accountId, PassedRoleLookups roles) {
         return RequestChecks.of(operation, request, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))));
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles);
     }
 
     /**
@@ -222,7 +272,7 @@ public class ResourceArnBuilder {
     }
 
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
-    private StoredResourceArns storedResourceArns(String namespace) {
+    public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -78,7 +80,7 @@ class DmsServiceTest {
         when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
                         + invocation.getArgument(2));
-        service = new DmsService(storageFactory, ec2Service, regionResolver);
+        service = new DmsService(storageFactory, ec2Service, regionResolver, noWorkers());
     }
 
     @Test
@@ -615,6 +617,259 @@ class DmsServiceTest {
         assertEquals("SerializationException", wrongType.getErrorCode());
     }
 
+    @Test
+    void startReplicationRejectsBothCdcSelectorsAndKeepsTheStatus() {
+        String config = createReplicationConfig("rc-cdc");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing");
+
+        AwsException both = assertThrows(AwsException.class, () -> service.startReplication(
+                byArn.deepCopy().put("CdcStartPosition", "checkpoint:V1#1").put("CdcStartTime", 1_700_000_000), REGION));
+        assertEquals("InvalidParameterValueException", both.getErrorCode());
+        assertEquals("created", replicationStatus(config));
+
+        service.startReplication(byArn.deepCopy().put("CdcStartTime", 1_700_000_000), REGION);
+        assertEquals("running", replicationStatus(config));
+    }
+
+    @Test
+    void startReplicationRejectsAnUnknownTypeAndKeepsTheStatus() {
+        String config = createReplicationConfig("rc-badtype");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        for (ObjectNode bad : List.of(byArn.deepCopy(), byArn.deepCopy().put("StartReplicationType", "bogus"))) {
+            assertEquals("InvalidParameterValueException",
+                    assertThrows(AwsException.class, () -> service.startReplication(bad, REGION)).getErrorCode());
+        }
+        assertEquals("created", replicationStatus(config));
+    }
+
+    @Test
+    void replicationConfigIdentifierHasNoModelledLengthBound() {
+        String identifier = "r" + "a".repeat(299);
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", identifier)
+                .put("SourceEndpointArn", endpoint("rc-long-src", "source"))
+                .put("TargetEndpointArn", endpoint("rc-long-tgt", "target"))
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4);
+        assertEquals(identifier, service.createReplicationConfig(request, REGION).getAttributes()
+                .path("ReplicationConfigIdentifier").asText());
+    }
+
+    @Test
+    void computeConfigMembersMustHaveTheirModelledTypesOnCreateAndModify() {
+        String config = createReplicationConfig("rc-types");
+        for (ObjectNode bad : List.of(
+                mapper.createObjectNode().put("MaxCapacityUnits", "four"),
+                mapper.createObjectNode().put("MinCapacityUnits", 1.5),
+                mapper.createObjectNode().put("MultiAZ", "yes"),
+                mapper.createObjectNode().put("MaxCapacityUnits", 1L << 40),
+                mapper.createObjectNode().put("KmsKeyId", 7),
+                mapper.createObjectNode().set("VpcSecurityGroupIds", mapper.createObjectNode()))) {
+            bad.put("ReplicationSubnetGroupId", "default");
+            ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+            modify.set("ComputeConfig", bad);
+            assertEquals("SerializationException",
+                    assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                            .getErrorCode(), bad.toString());
+        }
+        ObjectNode good = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        good.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", true).putArray("VpcSecurityGroupIds").add("sg-1");
+        assertEquals(4, service.modifyReplicationConfig(good, REGION).getAttributes()
+                .path("ComputeConfig").path("MaxCapacityUnits").asInt());
+    }
+
+    @Test
+    void createAndModifyBothRequireMaxCapacityUnits() {
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", "rc-no-max")
+                .put("SourceEndpointArn", endpoint("rc-no-max-src", "source"))
+                .put("TargetEndpointArn", endpoint("rc-no-max-tgt", "target"))
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.createReplicationConfig(request, REGION))
+                        .getErrorCode());
+
+        String config = createReplicationConfig("rc-partial-modify");
+        ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        modify.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MultiAZ", true);
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                        .getErrorCode());
+        ((ObjectNode) modify.get("ComputeConfig")).put("MaxCapacityUnits", 4);
+        assertTrue(service.modifyReplicationConfig(modify, REGION).getAttributes()
+                .path("ComputeConfig").path("MultiAZ").asBoolean());
+    }
+
+    @Test
+    void modifyChecksASubmittedMaxAgainstTheSavedMin() {
+        String config = createReplicationConfig("rc-saved-min");
+        ObjectNode setMin = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        setMin.putObject("ComputeConfig").put("MaxCapacityUnits", 16).put("MinCapacityUnits", 8);
+        service.modifyReplicationConfig(setMin, REGION);
+        ObjectNode lowerMax = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        lowerMax.putObject("ComputeConfig").put("MaxCapacityUnits", 4);
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(lowerMax, REGION))
+                        .getErrorCode());
+    }
+
+    @Test
+    void availabilityZoneCannotBeSetWithMultiAz() {
+        String config = createReplicationConfig("rc-az");
+        ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        modify.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", true).put("AvailabilityZone", "us-east-1a");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                        .getErrorCode());
+
+        ObjectNode single = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        single.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", false).put("AvailabilityZone", "us-east-1a");
+        assertEquals("us-east-1a", service.modifyReplicationConfig(single, REGION).getAttributes()
+                .path("ComputeConfig").path("AvailabilityZone").asText());
+    }
+
+    @Test
+    void computeConfigCapacityUnitsMustBePositiveAndMinMustNotExceedMax() {
+        String config = createReplicationConfig("rc-units");
+        for (ObjectNode bad : List.of(
+                mapper.createObjectNode().put("MaxCapacityUnits", 0),
+                mapper.createObjectNode().put("MinCapacityUnits", -1),
+                mapper.createObjectNode().put("MaxCapacityUnits", 3),
+                mapper.createObjectNode().put("MaxCapacityUnits", 1000),
+                mapper.createObjectNode().put("MinCapacityUnits", 8).put("MaxCapacityUnits", 4))) {
+            bad.put("ReplicationSubnetGroupId", "default");
+            ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+            modify.set("ComputeConfig", bad);
+            assertEquals("InvalidParameterValueException",
+                    assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                            .getErrorCode(), bad.toString());
+        }
+        ObjectNode equal = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        equal.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default")
+                .put("MinCapacityUnits", 4).put("MaxCapacityUnits", 4);
+        assertEquals(4, service.modifyReplicationConfig(equal, REGION).getAttributes()
+                .path("ComputeConfig").path("MinCapacityUnits").asInt());
+    }
+
+    @Test
+    void startReplicationKeepsTheCdcPositionsItWasGiven() {
+        String config = createReplicationConfig("rc-cdc-pos");
+        ObjectNode start = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "start-replication").put("CdcStartPosition", "checkpoint:1")
+                .put("CdcStopPosition", "server_time:2026-01-01T00:00:00");
+        JsonNode replication = service.startReplication(start, REGION).getAttributes().path("Replication");
+        assertEquals("checkpoint:1", replication.path("CdcStartPosition").asText());
+        assertEquals("server_time:2026-01-01T00:00:00", replication.path("CdcStopPosition").asText());
+
+        service.stopReplication(mapper.createObjectNode().put("ReplicationConfigArn", config), REGION);
+        ObjectNode byTime = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing").put("CdcStartTime", 1767225600);
+        replication = service.startReplication(byTime, REGION).getAttributes().path("Replication");
+        assertEquals(1767225600, replication.path("CdcStartTime").asInt());
+        assertFalse(replication.has("CdcStartPosition"));
+
+        service.stopReplication(mapper.createObjectNode().put("ReplicationConfigArn", config), REGION);
+        ObjectNode badTime = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing").put("CdcStartTime", "yesterday");
+        assertEquals("SerializationException",
+                assertThrows(AwsException.class, () -> service.startReplication(badTime, REGION)).getErrorCode());
+    }
+
+    @Test
+    void storedArnFindsAReplicationConfigByItsIdentifierOrItsArn() {
+        String arn = createReplicationConfig("rc-iam");
+
+        assertEquals(Optional.of(arn), service.storedArn("ReplicationConfig", "rc-iam", REGION));
+        assertEquals(Optional.of(arn), service.storedArn("ReplicationConfig", arn, REGION));
+        assertEquals(Optional.empty(), service.storedArn("ReplicationConfig", "rc-iam", "eu-west-1"));
+        assertEquals(Optional.empty(), service.storedArn("Endpoint", "rc-iam", REGION));
+    }
+
+    @Test
+    void replicationConfigRunsBetweenStartAndStopAndCannotBeDeletedWhileRunning() {
+        String config = createReplicationConfig("rc-unit");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config);
+
+        assertEquals("created", replicationStatus(config));
+        service.startReplication(byArn.deepCopy().put("StartReplicationType", "resume-processing"), REGION);
+        assertEquals("running", replicationStatus(config));
+
+        AwsException running = assertThrows(AwsException.class,
+                () -> service.deleteReplicationConfig(byArn, REGION));
+        assertEquals("InvalidResourceStateFault", running.getErrorCode());
+        assertEquals("running", replicationStatus(config));
+
+        service.stopReplication(byArn, REGION);
+        assertEquals("stopped", replicationStatus(config));
+        assertEquals("Stop Reason NORMAL", service.describeReplications(configFilter(config), REGION).items().getFirst()
+                .getAttributes().path("Replication").path("StopReason").asText());
+        AwsException notRunning = assertThrows(AwsException.class,
+                () -> service.stopReplication(byArn, REGION));
+        assertEquals("InvalidResourceStateFault", notRunning.getErrorCode());
+
+        service.deleteReplicationConfig(byArn, REGION);
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeReplications(configFilter(config), REGION));
+        assertEquals("ResourceNotFoundFault", gone.getErrorCode());
+    }
+
+    @Test
+    void replicationConfigArnIsTaggable() {
+        String config = createReplicationConfig("rc-tags");
+        ObjectNode add = mapper.createObjectNode().put("ResourceArn", config);
+        tagList(add.putArray("Tags"), "team", "data");
+        service.addTagsToResource(add, REGION);
+
+        ObjectNode list = mapper.createObjectNode().put("ResourceArn", config);
+        assertEquals(Map.of("team", "data"), service.listTagsForResource(list, REGION).stream()
+                .collect(Collectors.toMap(ResourceTag::key, ResourceTag::value)));
+    }
+
+    private String createReplicationConfig(String identifier) {
+        String source = endpoint(identifier + "-src", "source");
+        String target = endpoint(identifier + "-tgt", "target");
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", identifier)
+                .put("SourceEndpointArn", source)
+                .put("TargetEndpointArn", target)
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4);
+        String arn = service.createReplicationConfig(request, REGION).getAttributes()
+                .path("ReplicationConfigArn").asText();
+        assertTrue(arn.contains(":dms:" + REGION + ":" + ACCOUNT_ID + ":replication-config:"), arn);
+        return arn;
+    }
+
+    private String endpoint(String identifier, String type) {
+        ObjectNode request = mapper.createObjectNode()
+                .put("EndpointIdentifier", identifier)
+                .put("EndpointType", type)
+                .put("EngineName", "mysql");
+        return service.createEndpoint(request, REGION).getAttributes().path("EndpointArn").asText();
+    }
+
+    private String replicationStatus(String config) {
+        PaginatedResult<DmsResource> page = service.describeReplications(configFilter(config), REGION);
+        assertEquals(1, page.items().size());
+        return page.items().getFirst().getAttributes().path("Replication").path("Status").asText();
+    }
+
+    private ObjectNode configFilter(String config) {
+        ObjectNode request = mapper.createObjectNode();
+        ObjectNode filter = request.putArray("Filters").addObject();
+        filter.put("Name", "replication-config-arn");
+        filter.putArray("Values").add(config);
+        return request;
+    }
+
     private Map<String, String> tagsOf(String identifier) {
         return service.listTagsForResource(arnRequest(identifier), REGION).stream()
                 .collect(Collectors.toMap(ResourceTag::key, ResourceTag::value));
@@ -975,7 +1230,7 @@ class DmsServiceTest {
         when(resolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
                         + invocation.getArgument(2));
-        DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver);
+        DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver, noWorkers());
         String arn = withLegacy.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "legacy-1")
                 .put("EndpointType", "source").put("EngineName", "mysql"), REGION)
                 .getAttributes().path("EndpointArn").asString();
@@ -986,5 +1241,9 @@ class DmsServiceTest {
 
         assertEquals(Optional.of(arn), withLegacy.storedArn("Endpoint", "legacy-1", REGION));
         assertEquals(before, Set.copyOf(raw.keys()));
+    }
+
+    private static DmsTaskRunner noWorkers() {
+        return new DmsTaskRunner(List::of, Runnable::run);
     }
 }

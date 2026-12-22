@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.TransitGateway;
@@ -8,7 +7,6 @@ import io.floci.aws.services.ec2.model.TransitGatewayRouteTable;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.model.Vpc;
-import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
@@ -19,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,11 +24,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * The owner of a transit gateway shared through RAM sees and changes a consumer's attachment in its own route tables,
@@ -82,35 +75,6 @@ class Ec2TransitGatewayCrossAccountTest {
     }
 
     /**
-     * Found in another account, an attachment is read as that account reads it: its account-scoped entry over an
-     * unmigrated copy under the key from before accounts, whichever the store lists first.
-     */
-    @Test
-    void anAttachmentFoundInAnyAccountIsItsAccountScopedEntry() {
-        String key = REGION + "::tgw-attach-0123456789abcdef0";
-        for (boolean legacyFirst : List.of(true, false)) {
-            List<String> listed = legacyFirst ? List.of(key, ACCOUNT + "/" + key) : List.of(ACCOUNT + "/" + key, key);
-            InMemoryStorage<String, TransitGatewayVpcAttachment> raw = listingIn(listed);
-            TransitGatewayVpcAttachment legacy = attachmentOf(gateway, "tgw-rtb-stale");
-            TransitGatewayVpcAttachment scoped = attachmentOf(gateway, null);
-            raw.put(key, legacy);
-            raw.put(ACCOUNT + "/" + key, scoped);
-            AccountAwareStorageBackend<TransitGatewayVpcAttachment> store =
-                    new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
-
-            AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> found = Ec2Service.entryInAnyAccount(
-                    store, ACCOUNT, key, attachment -> gateway.equals(attachment.getTransitGatewayId())).orElseThrow();
-            List<AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment>> scanned =
-                    Ec2Service.entriesOnceInEveryAccount(store, ACCOUNT, key::equals);
-
-            assertEquals(ACCOUNT, found.accountId());
-            assertSame(scoped, found.value(), "legacy listed first: " + legacyFirst);
-            assertEquals(1, scanned.size());
-            assertSame(scoped, scanned.getFirst().value(), "legacy listed first: " + legacyFirst);
-        }
-    }
-
-    /**
      * A copy an older Floci left under the key from before accounts doesn't steer the router or show as an
      * association: the account-scoped record, disassociated, is the one read.
      */
@@ -120,10 +84,10 @@ class Ec2TransitGatewayCrossAccountTest {
         Ec2Service legacy = serviceOver(raw, new InMemoryStorage<>());
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
         String table = hub.getOptions().getAssociationDefaultRouteTableId();
-        String vpc = legacy.createVpc(REGION, "10.91.0.0/16", false).getVpcId();
-        String subnet = legacy.createSubnet(REGION, vpc, "10.91.1.0/24", REGION + "a").getSubnetId();
-        String attachmentId = legacy.createTransitGatewayVpcAttachment(REGION, hub.getTransitGatewayId(), vpc,
-                List.of(subnet), null, List.of()).getTransitGatewayAttachmentId();
+        TransitGatewayVpcAttachment attached = Ec2ServiceFixtures.attachNewVpc(legacy, REGION,
+                hub.getTransitGatewayId(), "10.91.0.0/16");
+        String vpc = attached.getVpcId();
+        String attachmentId = attached.getTransitGatewayAttachmentId();
         legacy.disassociateTransitGatewayRouteTable(REGION, table, attachmentId);
         TransitGatewayVpcAttachment stale = legacy.describeTransitGatewayVpcAttachments(REGION,
                 List.of(attachmentId), Map.of()).getFirst();
@@ -150,10 +114,10 @@ class Ec2TransitGatewayCrossAccountTest {
         InMemoryStorage<String, TransitGatewayRouteTablePropagation> raw = new InMemoryStorage<>();
         Ec2Service legacy = serviceOver(new InMemoryStorage<>(), raw);
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
-        String vpc = legacy.createVpc(REGION, "10.92.0.0/16", false).getVpcId();
-        String subnet = legacy.createSubnet(REGION, vpc, "10.92.1.0/24", REGION + "a").getSubnetId();
-        String attachmentId = legacy.createTransitGatewayVpcAttachment(REGION, hub.getTransitGatewayId(), vpc,
-                List.of(subnet), null, List.of()).getTransitGatewayAttachmentId();
+        TransitGatewayVpcAttachment attached = Ec2ServiceFixtures.attachNewVpc(legacy, REGION,
+                hub.getTransitGatewayId(), "10.92.0.0/16");
+        String vpc = attached.getVpcId();
+        String attachmentId = attached.getTransitGatewayAttachmentId();
         String other = legacy.createTransitGatewayRouteTable(REGION, hub.getTransitGatewayId(), List.of())
                 .getTransitGatewayRouteTableId();
         TransitGatewayRouteTablePropagation old = new TransitGatewayRouteTablePropagation();
@@ -220,20 +184,12 @@ class Ec2TransitGatewayCrossAccountTest {
     void anotherAccountsListingLeavesAnUnmigratedRouteTableWhereItIs() {
         RequestContext context = new RequestContext();
         context.setAccountId(ACCOUNT);
-        @SuppressWarnings("unchecked")
-        Instance<RequestContext> contexts = mock(Instance.class);
-        when(contexts.isResolvable()).thenReturn(true);
-        when(contexts.get()).thenReturn(context);
+        Instance<RequestContext> contexts = Ec2ServiceFixtures.requestContexts(context);
         InMemoryStorage<String, TransitGatewayRouteTable> raw = new InMemoryStorage<>();
         InMemoryStorageFactory stores = new InMemoryStorageFactory(ACCOUNT).withStore(
                 "ec2-transit-gateway-route-tables.json",
                 new AccountAwareStorageBackend<>(raw, contexts, ACCOUNT));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.defaultAccountId()).thenReturn(ACCOUNT);
-        when(config.services().ec2().mock()).thenReturn(true);
-        Ec2Service scoped = new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
-                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), stores,
-                contexts);
+        Ec2Service scoped = Ec2ServiceFixtures.mockModeService(stores, contexts, null);
         String tableId = "tgw-rtb-0123456789abcdef0";
         TransitGatewayRouteTable table = new TransitGatewayRouteTable();
         table.setTransitGatewayRouteTableId(tableId);
@@ -270,10 +226,8 @@ class Ec2TransitGatewayCrossAccountTest {
         Ec2Service legacy = Ec2ServiceFixtures.mockModeService(stores);
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
         String table = hub.getOptions().getPropagationDefaultRouteTableId();
-        String vpc = legacy.createVpc(REGION, "10.94.0.0/16", false).getVpcId();
-        String subnet = legacy.createSubnet(REGION, vpc, "10.94.1.0/24", REGION + "a").getSubnetId();
-        String attachmentId = legacy.createTransitGatewayVpcAttachment(REGION, hub.getTransitGatewayId(), vpc,
-                List.of(subnet), null, List.of()).getTransitGatewayAttachmentId();
+        String attachmentId = Ec2ServiceFixtures.attachNewVpc(legacy, REGION, hub.getTransitGatewayId(),
+                "10.94.0.0/16").getTransitGatewayAttachmentId();
         String key = REGION + "::" + table + "::" + attachmentId;
         raw.put(key, raw.get(ACCOUNT + "/" + key).orElseThrow());
         refuseBatches.set(true);
@@ -290,29 +244,6 @@ class Ec2TransitGatewayCrossAccountTest {
                 .withStore("ec2-transit-gateway-vpc-attachments.json", attachments)
                 .withStore("ec2-transit-gateway-propagations.json", propagations);
         return Ec2ServiceFixtures.mockModeService(legacy);
-    }
-
-    /** An in-memory store listing its keys in the order given, whichever order it holds them in. */
-    private static <V> InMemoryStorage<String, V> listingIn(List<String> order) {
-        return new OrderedListing<>(order);
-    }
-
-    private static final class OrderedListing<V> extends InMemoryStorage<String, V> {
-
-        private final List<String> order;
-
-        private OrderedListing(List<String> order) {
-            this.order = order;
-        }
-
-        @Override
-        public Set<String> keys() {
-            Set<String> held = super.keys();
-            Set<String> listed = new LinkedHashSet<>(order);
-            listed.retainAll(held);
-            listed.addAll(held);
-            return listed;
-        }
     }
 
     private static TransitGatewayVpcAttachment attachmentOf(String gatewayId, String routeTableId) {

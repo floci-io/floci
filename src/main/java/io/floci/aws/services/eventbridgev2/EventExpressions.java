@@ -8,6 +8,7 @@ import io.floci.aws.services.stepfunctions.JsonataEvaluator.JsonataEvaluationExc
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.util.Optional;
 
 /**
  * The JSONata a target parameter or a transformer may hold: one expression in {@code {% %}} evaluated with
@@ -55,7 +56,9 @@ final class EventExpressions {
         try {
             result = evaluator.evaluateEvents(value, events, now);
         } catch (JsonataEvaluationException e) {
-            throw parameterFailure(EVALUATION_FAILED + e.getMessage());
+            Optional<String> syntaxError = JsonataEvaluator.syntaxError(value);
+            throw parameterFailure(syntaxError.isPresent() ? "Invalid JSONata syntax: " + syntaxError.get()
+                    : EVALUATION_FAILED + e.getMessage());
         }
         if (result.isMissingNode() || result.isNull()) {
             return null;
@@ -64,6 +67,16 @@ final class EventExpressions {
             throw parameterFailure("expression must evaluate to a string, got: " + typeName(result));
         }
         return result.stringValue(null);
+    }
+
+    /** What the expression gives for the events, which fails the batch with {@code failurePrefix} before its reason. */
+    JsonNode evaluate(String expression, JsonNode events, Instant now, String failurePrefix) {
+        try {
+            return evaluator.evaluateEvents(expression, events, now);
+        } catch (JsonataEvaluationException e) {
+            throw new DeliveryFailureException(new Failure("CUSTOMER_VALIDATION",
+                    failurePrefix + EVALUATION_FAILED + e.getMessage(), null));
+        }
     }
 
     /** The text to deliver in place of an event. */

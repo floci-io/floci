@@ -1,18 +1,13 @@
 package io.floci.aws.testing;
 
-import com.sun.net.httpserver.HttpServer;
-import io.restassured.RestAssured;
-import io.restassured.config.RestAssuredConfig;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -22,28 +17,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.PORTS)
 class StepFunctionsExecutionsTest {
 
     private static final String EXECUTION_ARN = "arn:aws:states:eu-west-3:000000000000:execution:machine:run";
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final List<String> authorizationHeaders = new CopyOnWriteArrayList<>();
     private final AtomicInteger descriptions = new AtomicInteger();
-    private HttpServer server;
-    private String previousBaseUri;
-    private int previousPort;
-    private RestAssuredConfig previousConfig;
+    private RestAssuredHttpServer server;
     private volatile String terminalStatus = "SUCCEEDED";
     private volatile boolean requireRegion = true;
 
     @BeforeEach
     void startServer() throws Exception {
-        previousBaseUri = RestAssured.baseURI;
-        previousPort = RestAssured.port;
-        previousConfig = RestAssured.config;
-        RestAssuredJsonUtils.configureAwsContentTypes();
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
+        server = new RestAssuredHttpServer(exchange -> {
             String action = exchange.getRequestHeaders().getFirst("X-Amz-Target");
             String authorization = exchange.getRequestHeaders().getFirst("Authorization");
             requests.add(action);
@@ -77,17 +64,14 @@ class StepFunctionsExecutionsTest {
                 exchange.getResponseBody().write(bytes);
             }
         });
-        server.start();
-        RestAssured.baseURI = "http://127.0.0.1";
-        RestAssured.port = server.getAddress().getPort();
+        RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
     @AfterEach
     void stopServer() {
-        server.stop(0);
-        RestAssured.baseURI = previousBaseUri;
-        RestAssured.port = previousPort;
-        RestAssured.config = previousConfig;
+        if (server != null) {
+            server.close();
+        }
     }
 
     @ParameterizedTest

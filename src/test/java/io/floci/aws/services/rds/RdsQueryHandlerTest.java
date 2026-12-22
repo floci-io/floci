@@ -70,6 +70,8 @@ class RdsQueryHandlerTest {
     @BeforeEach
     void setUp() {
         service = mock(RdsService.class);
+        when(service.effectivePerformanceInsights(any())).thenAnswer(
+                invocation -> RdsService.PerformanceInsightsSettings.forInstance(invocation.getArgument(0)));
         when(service.getDbCluster(any(), any())).thenAnswer(inv -> makeCluster(inv.getArgument(0)));
         when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> makeCluster(inv.getArgument(0)));
@@ -80,7 +82,8 @@ class RdsQueryHandlerTest {
         EmulatorConfig.RdsServiceConfig rdsConfig = mock(EmulatorConfig.RdsServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.rds()).thenReturn(rdsConfig);
-        when(config.defaultAvailabilityZone()).thenReturn("us-east-1a");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAvailabilityZone()).thenReturn("us-east-1c");
         docDbHandler = mock(DocDbQueryHandler.class);
         neptuneHandler = mock(NeptuneQueryHandler.class);
         exportTaskService = mock(RdsExportTaskService.class);
@@ -334,6 +337,7 @@ class RdsQueryHandlerTest {
         when(service.modifyDbInstance(eq("mydb"), isNull(), eq(enabled), isNull(), any(), isNull(), any(),
                 isNull(), settings.capture(), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull()))
                 .thenReturn(makeInstance("mydb"));
+        when(service.getDbInstance(eq("mydb"), any())).thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
         // Encryption is not a ModifyDBInstance request member and remains ignored.
@@ -458,6 +462,33 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_anInstanceWithNoZoneReportsTheDefaultZoneOfItsRegion() {
+        DbInstance elsewhere = makeInstance("elsewhere");
+        elsewhere.setDbInstanceArn("arn:aws:rds:eu-west-1:000000000000:db:elsewhere");
+        DbInstance china = makeInstance("china");
+        china.setDbInstanceArn("arn:aws-cn:rds:cn-north-1:000000000000:db:china");
+        DbInstance home = makeInstance("home");
+        home.setDbInstanceArn("arn:aws:rds:us-east-1:000000000000:db:home");
+        DbInstance stored = makeInstance("stored-without-arn");
+
+        assertEquals("eu-west-1a", describedZone(elsewhere));
+        assertEquals("cn-north-1a", describedZone(china));
+        // The configured zone describes the configured default Region, and a record with no ARN is in it.
+        assertEquals("us-east-1c", describedZone(home));
+        assertEquals("us-east-1c", describedZone(stored));
+    }
+
+    private String describedZone(DbInstance instance) {
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        String open = "<AvailabilityZone>";
+        int start = body.indexOf(open) + open.length();
+        assertEquals("<Name>" + body.substring(start, body.indexOf("</AvailabilityZone>")) + "</Name>",
+                body.substring(body.indexOf("<Name>"), body.indexOf("</Name>") + "</Name>".length()), body);
+        return body.substring(start, body.indexOf("</AvailabilityZone>"));
+    }
+
+    @Test
     void describeDbInstances_standardStorageReportsZeroThroughput() {
         // The API refuses StorageType=standard, so only a stored record can carry it.
         DbInstance instance = makeInstance("std");
@@ -485,6 +516,53 @@ class RdsQueryHandlerTest {
             assertTrue(body.contains("<Iops>" + row[1] + "</Iops>"), body);
             assertTrue(body.contains("<StorageThroughput>" + row[2] + "</StorageThroughput>"), body);
         }
+    }
+
+    @Test
+    void describeDbInstances_reportsTheStandbyZoneOfAMultiAzInstance() {
+        // No request field sets the standby zone: RDS picks a second zone from the DB subnet group,
+        // and Terraform's aws_db_instance reads the answer back as drift when it is absent.
+        DbInstance instance = makeInstance("multiaz");
+        instance.setMultiAz(true);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        when(service.standbyAvailabilityZone(instance)).thenReturn("us-east-1b");
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<SecondaryAvailabilityZone>us-east-1b</SecondaryAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeDbInstances_reportsNoStandbyZoneForAClusterMember() {
+        // A cluster member reports MultiAZ for the cluster, but the cluster owns the zone pairing.
+        DbInstance instance = makeInstance("clustermember");
+        instance.setAvailabilityZone("us-east-1a");
+        instance.setMultiAz(true);
+        instance.setDbClusterIdentifier("cluster-multiaz");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>clustermember</DBInstanceIdentifier>"), body);
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
+    void describeDbInstances_reportsNoStandbyZoneWithoutMultiAz() {
+        DbInstance instance = makeInstance("singleaz");
+        instance.setAvailabilityZone("us-east-1a");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>singleaz</DBInstanceIdentifier>"), body);
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }
 
     @Test
@@ -810,6 +888,63 @@ class RdsQueryHandlerTest {
                 List.of("db-RESOURCE123", "db-RESOURCE456"), null);
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterId_keepsOnlyThatClustersInstances() {
+        DbInstance writer = makeInstance("c1-writer");
+        writer.setDbClusterIdentifier("c1");
+        DbInstance other = makeInstance("c2-writer");
+        other.setDbClusterIdentifier("c2");
+        DbInstance standalone = makeInstance("standalone");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(writer, other, standalone));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-cluster-id");
+        p.add("Filters.Filter.1.Values.Value.1", "c1");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertTrue(body.contains("<DBInstanceIdentifier>c1-writer</DBInstanceIdentifier>"));
+        assertFalse(body.contains("c2-writer"), "an instance of another cluster must not be listed");
+        assertFalse(body.contains("standalone"), "an instance outside any cluster must not be listed");
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterId_acceptsAClusterArnAndSeveralValues() {
+        DbInstance first = makeInstance("c1-writer");
+        first.setDbClusterIdentifier("c1");
+        DbInstance second = makeInstance("c2-writer");
+        second.setDbClusterIdentifier("C2");
+        DbInstance third = makeInstance("c3-writer");
+        third.setDbClusterIdentifier("c3");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(first, second, third));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-cluster-id");
+        p.add("Filters.Filter.1.Values.Value.1", "arn:aws:rds:us-east-1:000000000000:cluster:c1");
+        p.add("Filters.Filter.1.Values.Value.2", "c2");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertTrue(body.contains("<DBInstanceIdentifier>c1-writer</DBInstanceIdentifier>"));
+        assertTrue(body.contains("<DBInstanceIdentifier>c2-writer</DBInstanceIdentifier>"),
+                "the identifier is matched without regard to case");
+        assertFalse(body.contains("c3-writer"));
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterIdAndInstanceId_appliesBoth() {
+        DbInstance writer = makeInstance("c1-writer");
+        writer.setDbClusterIdentifier("c1");
+        when(service.listDbInstances("c1-writer", null)).thenReturn(List.of(writer));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-instance-id");
+        p.add("Filters.Filter.1.Values.Value.1", "c1-writer");
+        p.add("Filters.Filter.2.Name", "db-cluster-id");
+        p.add("Filters.Filter.2.Values.Value.1", "another-cluster");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertFalse(body.contains("c1-writer"), "both filters must hold: the instance is not in that cluster");
     }
 
     @Test
@@ -1439,7 +1574,7 @@ class RdsQueryHandlerTest {
                 eq(20), eq(false), eq(null), eq("missing-subnet-group"), eq(null), eq(null), eq(false),
                 eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
                 .thenThrow(new AwsException("DBSubnetGroupNotFoundFault",
-                        "DB subnet group missing-subnet-group not found.", 404));
+                        "DBSubnetGroup 'missing-subnet-group' not found.", 404));
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
@@ -4068,6 +4203,124 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<Type>Receiver</Type>"), body);
         assertTrue(body.contains("<Code>InternalFailure</Code>"), body);
         assertTrue(body.contains("<Message>Unexpected error: Docker daemon connection failed</Message>"), body);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "ManageMasterUserPassword=true,MasterUserPassword=Secret123!|InvalidParameterValue|"
+                    + "MasterUserPassword and ManageMasterUserPassword are mutually exclusive. "
+                    + "Specify only one of these parameters.",
+            "MasterUserSecretKmsKeyId=kms-key-1|InvalidParameterCombination|"
+                    + "You can't specify MasterUserSecretKmsKeyId without also specifying "
+                    + "ManageMasterUserPassword as true."})
+    void modifyDbInstanceRefusesInvalidManagedPasswordCombinations(String members, String code, String message) {
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "mydb");
+        when(service.getDbInstance(eq("mydb"), any())).thenReturn(makeInstance("mydb"));
+        for (String member : members.split(",")) {
+            p.add(member.substring(0, member.indexOf('=')), member.substring(member.indexOf('=') + 1));
+        }
+        Response response = handler.handle("ModifyDBInstance", p);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>" + code + "</Code>"), body);
+        assertTrue(body.contains("<Message>" + message.replace("'", "&apos;") + "</Message>"), body);
+    }
+
+    @Test
+    void modifyDbClusterAnswersTheManagedPasswordConflictBeforeAMissingCluster() {
+        when(service.getDbCluster(eq("missing"), any()))
+                .thenThrow(new AwsException("DBClusterNotFoundFault", "DBCluster missing not found.", 404));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "missing");
+        p.add("ManageMasterUserPassword", "true");
+        p.add("MasterUserPassword", "Secret123!");
+
+        Response response = handler.handle("ModifyDBCluster", p);
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>InvalidParameterValue</Code>"));
+    }
+
+    @Test
+    void modifyDbInstanceAcceptsSecretKeyOnAnAlreadyManagedInstance() {
+        DbInstance instance = makeInstance("mydb");
+        instance.setMasterUserSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-123456");
+        when(service.getDbInstance(eq("mydb"), any())).thenReturn(instance);
+        when(service.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any())).thenReturn(instance);
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "mydb");
+        p.add("MasterUserSecretKmsKeyId", "kms-key-1");
+
+        assertEquals(200, handler.handle("ModifyDBInstance", p).getStatus());
+    }
+
+    @Test
+    void modifyDbInstanceAnswersNotFoundBeforeTheSecretKeyRule() {
+        when(service.getDbInstance(eq("missing"), any()))
+                .thenThrow(new AwsException("DBInstanceNotFound", "DB instance missing not found.", 404));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "missing");
+        p.add("MasterUserSecretKmsKeyId", "kms-key-1");
+
+        Response response = handler.handle("ModifyDBInstance", p);
+
+        assertEquals(404, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>DBInstanceNotFound</Code>"));
+    }
+
+    private Response modifyInstanceManage(boolean managed, String password) {
+        DbInstance instance = makeInstance("mydb");
+        if (managed) {
+            instance.setMasterUserSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-123456");
+        }
+        when(service.getDbInstance(eq("mydb"), any())).thenReturn(instance);
+        when(service.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any())).thenReturn(instance);
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "mydb");
+        p.add("ManageMasterUserPassword", "false");
+        if (password != null) {
+            p.add("MasterUserPassword", password);
+        }
+        return handler.handle("ModifyDBInstance", p);
+    }
+
+    @Test
+    void modifyDbInstanceRefusesUnmanagingWithoutAPassword() {
+        Response response = modifyInstanceManage(true, null);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>InvalidParameterCombination</Code>"), body);
+        assertTrue(body.contains("<Message>You must specify MasterUserPassword when you stop managing the "
+                + "master user password with Amazon Web Services Secrets Manager.</Message>"), body);
+    }
+
+    @Test
+    void modifyDbInstanceRefusesUnmanagingWithABlankPasswordAsInvalidValue() {
+        // A supplied blank value is a password-policy failure, not a missing parameter, and it must be
+        // refused before the managed secret is released with no replacement.
+        for (String blank : new String[] {"", "   ", "abc"}) {
+            Response response = modifyInstanceManage(true, blank);
+
+            assertEquals(400, response.getStatus());
+            String body = (String) response.getEntity();
+            assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
+            assertTrue(body.contains("The parameter MasterUserPassword is not a valid password"), body);
+        }
+    }
+
+    @Test
+    void modifyDbInstanceAcceptsUnmanagingWithAPassword() {
+        assertEquals(200, modifyInstanceManage(true, "Other123!").getStatus());
+    }
+
+    @Test
+    void modifyDbInstanceAcceptsFalseWithoutAPasswordOnAnUnmanagedInstance() {
+        assertEquals(200, modifyInstanceManage(false, null).getStatus());
     }
 
     @Test

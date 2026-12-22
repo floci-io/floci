@@ -92,6 +92,18 @@ Vectors requires: one of another partition or Region is refused with a `Validati
 component"), and one of another account with an `AccessDeniedException`.
 
 Encryption settings are stored and returned; Floci does not perform KMS encryption.
+`CreateVectorBucket` and `CreateIndex` check `encryptionConfiguration` before anything else, against the
+constraints in `src/main/resources/aws/s3vectors-request-shapes.json` (generated from botocore's S3 Vectors model
+by `tools/aws/regen_s3vectors_shapes.py`): `sseType` is `AES256` or `aws:kms`, and `kmsKeyArn` is the ARN of a
+KMS key, so a key ID, an alias name or an alias ARN is refused. A violation is a `ValidationException` worded as
+S3 Vectors words a name of the wrong length, "1 validation error detected. Value at
+'/encryptionConfiguration/kmsKeyArn' failed to satisfy constraint: Member must satisfy regular expression
+pattern: ...", with a `fieldList` of the member's `path` and `message`. A `kmsKeyArn` then goes only with
+`sseType` `aws:kms`, which the API reference allows it "if and only if", and a vector bucket's `aws:kms` needs
+one, the CloudFormation reference requiring a bucket's key "if and only if SseType is set to aws:kms"; an index's
+`aws:kms` without a key is kept, as no reference requires one there. Those two are refused with a
+`ValidationException` whose wording is Floci's, the references giving none. The CloudFormation `AWS::S3Vectors`
+resources apply the same rules.
 `TagResource`, `UntagResource`, and `ListTagsForResource` work with vector bucket
 and index ARNs. Tagging merges keys and replaces the values of existing keys;
 untagging removes only the requested keys. Each resource can have up to 50 tags,

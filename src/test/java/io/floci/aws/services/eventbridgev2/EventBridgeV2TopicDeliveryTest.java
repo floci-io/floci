@@ -87,7 +87,7 @@ class EventBridgeV2TopicDeliveryTest {
                 config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     clock.advance(duration);
                     return false;
-                });
+                }, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(snsService.publishBatch(any(), any(), any())).thenAnswer(this::publish);
@@ -548,7 +548,7 @@ class EventBridgeV2TopicDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
         awaitWorker();
     }
 

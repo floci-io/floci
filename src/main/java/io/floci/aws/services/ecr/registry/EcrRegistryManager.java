@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -13,7 +14,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
@@ -24,21 +24,30 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -67,6 +76,19 @@ public class EcrRegistryManager implements ShutdownHook {
     private static final Logger LOG = Logger.getLogger(EcrRegistryManager.class);
     private static final int CONTAINER_INTERNAL_PORT = 5000;
     private static final int REPOSITORY_DELETION_TIMEOUT_SECONDS = 10;
+    /** The registry user Floci authenticates as. */
+    static final String REGISTRY_USER = "floci";
+    /**
+     * Where the registry reads its htpasswd file: a directory of its own, outside the storage it serves and whatever
+     * the image's own layout, which the copy makes.
+     */
+    static final String HTPASSWD_DIRECTORY = "/auth";
+    static final String HTPASSWD_FILE = "htpasswd";
+    /**
+     * bcrypt's lowest cost, since the registry checks every request: the password is 256 random bits, which no cost
+     * would make any harder to guess.
+     */
+    private static final int HTPASSWD_BCRYPT_COST = 4;
     private static final int REPOSITORY_DELETION_KILL_GRACE_SECONDS = 1;
     private static final String NAMED_VOLUME = "ecr-registry-data";
     private static final String REPOSITORIES_PATH = "/var/lib/registry/docker/registry/v2/repositories/";
@@ -113,6 +135,10 @@ public class EcrRegistryManager implements ShutdownHook {
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    /** The registry's credential, as the {@code Authorization} value of a request: minted once, held only here. */
+    private final String registryAuthorization;
+    /** The registry's htpasswd entry for that credential: its bcrypt hash, never the password. */
+    private final byte[] htpasswd;
     private volatile Clock clock;
     private volatile Sleeper sleeper;
 
@@ -168,6 +194,18 @@ public class EcrRegistryManager implements ShutdownHook {
         this.portAllocator = portAllocator;
         this.config = config;
         this.regionResolver = regionResolver;
+        // Seeded at run time, never in a native image's heap.
+        SecureRandom random = new SecureRandom();
+        byte[] secretBytes = new byte[32];
+        random.nextBytes(secretBytes);
+        char[] secret = Base64.getUrlEncoder().withoutPadding().encodeToString(secretBytes).toCharArray();
+        byte[] salt = new byte[16];
+        random.nextBytes(salt);
+        this.htpasswd = (REGISTRY_USER + ":" + OpenBSDBCrypt.generate("2y", secret, salt, HTPASSWD_BCRYPT_COST) + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+        this.registryAuthorization = "Basic " + Base64.getEncoder().encodeToString(
+                (REGISTRY_USER + ":" + new String(secret)).getBytes(StandardCharsets.UTF_8));
+        Arrays.fill(secret, '\0');
         this.hostPort = config.services().ecr().registryBasePort();
         this.clock = clock;
         this.sleeper = sleeper;
@@ -397,9 +435,10 @@ public class EcrRegistryManager implements ShutdownHook {
             // Not the container name: deleting the last repository replaces the container, and a
             // name lookup Floci cached for the old one keeps answering with its address.
             String address = registryAddress;
-            return new RegistryHttpClient(address != null ? "http://" + address : internalEndpoint());
+            return new RegistryHttpClient(address != null ? "http://" + address : internalEndpoint(),
+                    registryAuthorization);
         }
-        return new RegistryHttpClient("http://localhost:" + effectivePort());
+        return new RegistryHttpClient("http://localhost:" + effectivePort(), registryAuthorization);
     }
 
     /**
@@ -530,8 +569,11 @@ public class EcrRegistryManager implements ShutdownHook {
                 LOG.infov("Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
             } else if (!runsInit(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
+            } else if (!authenticates(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with authentication", adoptedName);
             } else if (!onAnotherNetwork(existing.get())) {
                 this.activeContainerName = adoptedName;
+                renewCredential(existing.get().getId());
                 adoptExisting(existing.get());
                 completeStartup();
                 return;
@@ -546,7 +588,8 @@ public class EcrRegistryManager implements ShutdownHook {
                     config.services().ecr().registryBasePort(),
                     config.services().ecr().registryMaxPort(),
                     port -> {
-                        ContainerInfo info = lifecycleManager.createAndStart(registryContainerSpec(name, port));
+                        ContainerInfo info = lifecycleManager.createAndStart(registryContainerSpec(name, port),
+                                this::installCredential);
                         this.containerId = info.containerId();
                         rememberRegistryAddress(info);
                         return port;
@@ -563,7 +606,11 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void completeStartup() {
-        SidecarHealthHelper.waitForHealth(httpClient().baseUrl(), "/v2/");
+        // Ready only once the registry takes Floci's own credential and refuses a request without it: one that refuses
+        // the credential would refuse every request, and one that answers without it would serve its storage to anyone
+        // on its network, so that one is not used at all.
+        RegistryHttpClient client = httpClient();
+        SidecarHealthHelper.waitForHealth(client.baseUrl(), client::ready);
         runReconcileOnce();
         this.ready = true;
     }
@@ -572,7 +619,12 @@ public class EcrRegistryManager implements ShutdownHook {
         List<String> env = new ArrayList<>(List.of(
                 "REGISTRY_STORAGE_DELETE_ENABLED=true",
                 "REGISTRY_HTTP_ADDR=0.0.0.0:" + CONTAINER_INTERNAL_PORT,
-                "REGISTRY_HTTP_RELATIVEURLS=true"
+                "REGISTRY_HTTP_RELATIVEURLS=true",
+                // Set only together with the file, which is copied in before the registry starts: given the path of
+                // a file that is missing, registry:2 makes a user of its own and logs its password.
+                "REGISTRY_AUTH=htpasswd",
+                "REGISTRY_AUTH_HTPASSWD_REALM=floci-ecr-backing-registry",
+                "REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE
         ));
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(config.services().ecr().registryImage())
                 .withName(name)
@@ -1030,6 +1082,63 @@ public class EcrRegistryManager implements ShutdownHook {
     private boolean onAnotherNetwork(Container survivor) {
         return containerDetector.isRunningInContainer() && ContainerNetworks.onAnotherNetwork(
                 survivor, containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()).orElse(null));
+    }
+
+    /**
+     * Copies this process's htpasswd entry into the registry container {@code containerId}, before it starts, with the
+     * directory it goes in: the archive is unpacked at the root, which every image has.
+     */
+    private void installCredential(String containerId) {
+        RetryingTarCopier.copyArchive(lifecycleManager.getDockerClient(), containerId, "/", HTPASSWD_FILE,
+                htpasswdArchive());
+    }
+
+    /** A tar of {@code auth/}, with only the htpasswd entry in it: the hash, which is no secret, readable to all. */
+    private byte[] htpasswdArchive() {
+        String directory = HTPASSWD_DIRECTORY.substring(1);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+            TarArchiveEntry folder = new TarArchiveEntry(directory + "/");
+            folder.setMode(040755);
+            tar.putArchiveEntry(folder);
+            tar.closeArchiveEntry();
+            TarArchiveEntry file = new TarArchiveEntry(directory + "/" + HTPASSWD_FILE);
+            file.setMode(0100444);
+            file.setSize(htpasswd.length);
+            tar.putArchiveEntry(file);
+            tar.write(htpasswd);
+            tar.closeArchiveEntry();
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not build the ECR registry's htpasswd archive", e);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * Gives a surviving registry this process's credential: the one it was started with went with the process that
+     * minted it. It is stopped, given the new entry and then started again by the adoption, which reads it as it
+     * starts; one that cannot be given it is never adopted, so no request reaches a registry Floci cannot
+     * authenticate to.
+     */
+    private void renewCredential(String containerId) {
+        if (!lifecycleManager.stop(containerId, REPOSITORY_DELETION_TIMEOUT_SECONDS)) {
+            throw new IllegalStateException("Could not stop ECR backing registry " + containerId
+                    + " to give it this process's credential");
+        }
+        installCredential(containerId);
+    }
+
+    /** Whether a surviving registry authenticates as this process sets it up: htpasswd, from the file Floci copies. */
+    private boolean authenticates(Container container) {
+        InspectContainerResponse inspected = lifecycleManager.getDockerClient()
+                .inspectContainerCmd(container.getId()).exec();
+        String[] env = inspected.getConfig() == null ? null : inspected.getConfig().getEnv();
+        if (env == null) {
+            return false;
+        }
+        List<String> settings = List.of(env);
+        return settings.contains("REGISTRY_AUTH=htpasswd")
+                && settings.contains("REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE);
     }
 
     private boolean runsInit(Container container) {

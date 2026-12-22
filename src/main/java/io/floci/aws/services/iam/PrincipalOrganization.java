@@ -1,5 +1,8 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,7 +35,11 @@ public interface PrincipalOrganization {
      * One account's organization, as the keys that name it are populated.
      *
      * @param organizationId      the organization's own id, which {@code aws:PrincipalOrgID} carries
-     * @param managementAccountId the account that created the organization
+     * @param descriptions        the organization's descriptions by the name AWS Organizations gives the structure
+     *                            of each ({@code Organization}), each its text members by name, which the keys of the
+     *                            organization context the global condition keys page does not describe are read from
+     *                            by name ({@link IamGlobalConditionKeys#contextMembers}): {@code MasterAccountId}, the
+     *                            account that created the organization, for {@code aws:PrincipalOrgMasterAccountId}
      * @param path                the Organizations path down to the account's parent. A path is
      *                            "a text representation of the structure of an AWS Organizations
      *                            entity", built "using the IDs of the organization, root, and all
@@ -44,7 +51,7 @@ public interface PrincipalOrganization {
      *                            held against therefore stops at the parent and does not carry
      *                            the account's own id, which the entity path of an account does
      */
-    record OrganizationContext(String organizationId, String managementAccountId, String path) {
+    record OrganizationContext(String organizationId, Map<String, Map<String, String>> descriptions, String path) {
 
         /**
          * Writes the organization keys onto a request context, beside the principal keys
@@ -54,15 +61,21 @@ public interface PrincipalOrganization {
          */
         public void putOrganizationKeys(Map<String, List<String>> context) {
             if (organizationId != null) {
-                context.put("aws:PrincipalOrgID", List.of(organizationId));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ORG_ID, List.of(organizationId));
             }
-            if (managementAccountId != null) {
-                context.put("aws:PrincipalOrgMasterAccountId", List.of(managementAccountId));
-            }
+            IamGlobalConditionKeys.contextMembers().forEach((structure, members) -> {
+                Map<String, String> described = descriptions.getOrDefault(structure, Map.of());
+                members.forEach((key, member) -> {
+                    String value = described.get(member);
+                    if (value != null) {
+                        context.put(key, List.of(value));
+                    }
+                });
+            });
             if (path != null) {
                 // Multivalued by publication, one path per principal: the account sits in one
                 // place in the hierarchy, so a ForAnyValue condition is held to that one path.
-                context.put("aws:PrincipalOrgPaths", List.of(path));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ORG_PATHS, List.of(path));
             }
         }
     }

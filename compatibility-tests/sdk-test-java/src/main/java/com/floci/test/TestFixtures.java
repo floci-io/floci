@@ -1363,9 +1363,13 @@ public final class TestFixtures {
     }
 
     public static CloudTrailClient cloudTrailClient() {
+        return cloudTrailClient(REGION);
+    }
+
+    public static CloudTrailClient cloudTrailClient(Region region) {
         return CloudTrailClient.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
@@ -1806,6 +1810,14 @@ public final class TestFixtures {
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static BedrockClient bedrockClient(String accountId) {
+        return BedrockClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 

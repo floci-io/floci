@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -31,7 +32,7 @@ public class ElastiCacheMemcachedService {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedService.class);
     private static final String ENGINE = "memcached";
-    private static final String ENGINE_VERSION = "1.6.22";
+    static final String ENGINE_VERSION = "1.6.22";
     /** Memcached's well-known port, used as the endpoint port when no backing container exists. */
     private static final int BACKEND_PORT = 11211;
     /** The node type a create that names none is reported with, the same as for redis. */
@@ -162,7 +163,7 @@ public class ElastiCacheMemcachedService {
                     ? new ArrayList<>(request.securityGroupIds()) : null);
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
-                    ? request.preferredAvailabilityZone() : regionResolver.getRegion() + "a");
+                    ? request.preferredAvailabilityZone() : AvailabilityZones.first(regionResolver.getRegion()));
             cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {

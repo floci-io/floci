@@ -1193,6 +1193,27 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("lambda").delete("/2026-04-04/network-connectors/" + connector));
     }
 
+    /**
+     * A Cloud Control request is checked as the {@code cloudformation:} action of its name, and one naming a role in
+     * {@code RoleArn} ("The Amazon Resource Name (ARN) of the Identity and Access Management (IAM) role for Cloud
+     * Control API to use when performing this resource operation.") needs PassRole on it for CloudFormation.
+     */
+    @Test
+    void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
+        String role = role("cloudcontrol");
+        User user = user("passrole-cloudcontrol");
+        String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
+        String actions = allow("cloudformation:ListResources", "*");
+
+        // A grant to pass the role to Lambda does not cover CloudFormation; with no role the request passes none.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(cloudControl(user, "ListResources").body(list).post("/").then());
+        cloudControl(user, "ListResources").body("{\"TypeName\":\"AWS::S3::Bucket\"}").post("/").then()
+                .statusCode(200);
+        user.policy(actions + "," + passRole(role, "cloudformation.amazonaws.com"));
+        cloudControl(user, "ListResources").body(list).post("/").then().statusCode(200);
+    }
+
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
         String role = role("cloudformation");
@@ -1461,10 +1482,12 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "{\"namespaceName\":\"%s\",\"snapshotNamePrefix\":\"nightly\"}}}")
                 .formatted(action, namespace, role, namespace);
         String updateAction = "{\"scheduledActionName\":\"%s\",\"roleArn\":\"%s\"}".formatted(action, role);
+        // A scheduled action whose target creates a snapshot needs redshift-serverless:CreateSnapshot too.
         String actions = allow("redshift-serverless:CreateNamespace", "*") + ","
                 + allow("redshift-serverless:UpdateNamespace", "*") + ","
                 + allow("redshift-serverless:CreateScheduledAction", "*") + ","
-                + allow("redshift-serverless:UpdateScheduledAction", "*");
+                + allow("redshift-serverless:UpdateScheduledAction", "*") + ","
+                + allow("redshift-serverless:CreateSnapshot", "*");
 
         // A grant to pass the role to Redshift does not cover Redshift Serverless.
         user.policy(actions + "," + passRole(role, REDSHIFT));
@@ -1826,6 +1849,26 @@ class IamPassRoleEnforcementIntegrationTest {
                 .body(not(containsString("iam:PassRole")));
     }
 
+    /**
+     * AWSEC2-SQLServerDBRestore's page names its role parameter only in its required permissions ("The
+     * AutomationAssumeRole parameter requires the following actions to successfully use the runbook."), and starting
+     * it needs PassRole on the role that parameter is given, for SSM, as for any runbook AWS owns.
+     */
+    @Test
+    void startingARunbookWhosePageNamesItsRoleOnlyInItsRequiredPermissionsNeedsPassRoleForSsm() {
+        String role = role("runbook-restore");
+        User user = user("passrole-runbook-restore");
+        String start = "{\"DocumentName\":\"AWSEC2-SQLServerDBRestore\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
     /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
     private void createRunbook(User user, String content) {
         String name = "passrole-" + suffix();
@@ -2125,6 +2168,11 @@ class IamPassRoleEnforcementIntegrationTest {
         return user.query("monitoring", "PutMetricStream").formParam("Name", name)
                 .formParam("FirehoseArn", "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/passrole")
                 .formParam("RoleArn", role).formParam("OutputFormat", "json");
+    }
+
+    /** Cloud Control speaks JSON 1.0. */
+    private static RequestSpecification cloudControl(User user, String operation) {
+        return user.json("cloudcontrolapi", "CloudApiService." + operation).contentType("application/x-amz-json-1.0");
     }
 
     private static RequestSpecification ssm(User user, String operation) {

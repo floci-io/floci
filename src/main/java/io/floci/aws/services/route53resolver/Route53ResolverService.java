@@ -627,12 +627,16 @@ public class Route53ResolverService {
     }
 
     /**
-     * The rules of {@code region} matching every filter of {@code filters}, a rule matching a filter when its field
-     * equals any of the filter's values. A filter name may also be given in the legacy upper-case form
-     * ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters nothing.
+     * A page of {@code region}'s rules matching every filter of {@code filters}, a rule matching a filter when its field
+     * equals any of the filter's values, resuming after the rule {@code nextToken} names. A filter name may also be
+     * given in the legacy upper-case form ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters
+     * nothing.
      */
-    public List<ObjectNode> listResolverRules(JsonNode filters, String region) {
-        return filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS, "DomainName"::equals);
+    public ObjectNode listResolverRules(JsonNode filters, JsonNode maxResults, String nextToken, String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS,
+                "DomainName"::equals);
+        return page(matching, rule -> text(rule, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rules", "ResolverRules", ArrayNode::add);
     }
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {
@@ -827,8 +831,8 @@ public class Route53ResolverService {
      * <p>Route 53 Resolver is regional: a rule created in one region governs nothing in another. The
      * stores carry no region in their keys, so the rule's own region comes from the ARN this service
      * minted for it, the same place {@link #replayOf} reads it from. A stored rule with no parseable
-     * ARN has no region to claim and is treated as belonging to the region asking, which no create
-     * path can produce and which cannot leak another region's rule.
+     * ARN, which no create path can produce, has no region to claim and belongs to none, rather than
+     * to every region that asks.
      */
     public Optional<ObjectNode> resolverRuleIn(String accountId, String region, String ruleId) {
         if (accountId == null || accountId.isBlank() || region == null || region.isBlank()
@@ -836,7 +840,7 @@ public class Route53ResolverService {
             return Optional.empty();
         }
         return storedRule(accountId, ruleId)
-                .filter(rule -> region.equals(AwsArnUtils.regionOrDefault(text(rule, "Arn"), region)))
+                .filter(rule -> arnNamesRegion(rule, region))
                 .map(ObjectNode::deepCopy);
     }
 
@@ -1319,13 +1323,18 @@ public class Route53ResolverService {
      * ARN this service minted for the record, read as {@link #resolverRuleIn} reads a rule's on the DNS path, and for a
      * rule association, which has no ARN, from its rule. An association whose rule is gone, which only a rule deleted
      * before such deletes were refused leaves, has no Region to claim and belongs to none, rather than to every Region.
+     * So does a record whose ARN is missing or does not parse, which no create path can produce.
      */
     private boolean inRegion(ObjectNode record, String region) {
         String ruleId = text(record, "ResolverRuleId");
         if (!record.has("Arn") && ruleId != null) {
             return ruleStore.get(ruleId).map(rule -> inRegion(rule, region)).orElse(false);
         }
-        return region.equals(AwsArnUtils.regionOrDefault(text(record, "Arn"), region));
+        return arnNamesRegion(record, region);
+    }
+
+    private boolean arnNamesRegion(ObjectNode record, String region) {
+        return AwsArnUtils.regionIfArn(text(record, "Arn")).filter(region::equals).isPresent();
     }
 
     /**

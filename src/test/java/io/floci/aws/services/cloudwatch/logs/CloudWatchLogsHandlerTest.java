@@ -1,11 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 /**
  * Handler-level tests for ARN-based log group/stream resolution (issue #1164).
@@ -37,41 +32,42 @@ import static org.mockito.Mockito.mock;
  */
 class CloudWatchLogsHandlerTest {
 
-    private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = CloudWatchLogsHandlerTestSupport.REGION;
+    private static final String ACCOUNT = CloudWatchLogsHandlerTestSupport.ACCOUNT;
     private static final String GROUP = "/aws/rds/instance/mypostgres-dsf/postgresql";
     private static final String STREAM = "postgresql.log.2026-06-04";
     private static final String GROUP_ARN =
             "arn:aws:logs:" + REGION + ":" + ACCOUNT + ":log-group:" + GROUP;
     private static final String GROUP_ARN_WILDCARD = GROUP_ARN + ":*";
     private static final String STREAM_ARN = GROUP_ARN + ":log-stream:" + STREAM;
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CloudWatchLogsHandlerTestSupport.MAPPER;
 
     private CloudWatchLogsService service;
     private CloudWatchLogsHandler handler;
 
     @BeforeEach
     void setUp() {
-        service = new CloudWatchLogsService(
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                10_000,
-                new RegionResolver(REGION, ACCOUNT)
-        );
-        handler = new CloudWatchLogsHandler(
-                service,
-                new CloudWatchLogsCrossAccountService(
-                        new InMemoryStorage<>(), new InMemoryStorage<>(),
-                        new RegionResolver(REGION, ACCOUNT), MAPPER),
-                new CloudWatchLogsMetricFilterService(service,
-                        mock(CloudWatchMetricsService.class), new RegionResolver(REGION, ACCOUNT)),
-                MAPPER);
+        CloudWatchLogsHandlerTestSupport.Fixture fixture = CloudWatchLogsHandlerTestSupport.create();
+        service = fixture.service();
+        handler = fixture.handler();
 
         service.createLogGroup(GROUP, null, null, REGION);
         service.createLogStream(GROUP, STREAM, REGION);
+    }
+
+    @Test
+    void putRetentionPolicyDoesNotWrapAnOutOfRangeRetentionIntoAnOfferedOne() {
+        service.putRetentionPolicy(GROUP, 14, REGION);
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP);
+        request.put("retentionInDays", 4294967303L);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("PutRetentionPolicy", request, REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(14, service.describeLogGroups(GROUP, null, null, REGION, 50, null)
+                .items().getFirst().getRetentionInDays());
     }
 
     // ──────────────────────────── DescribeLogStreams ────────────────────────────

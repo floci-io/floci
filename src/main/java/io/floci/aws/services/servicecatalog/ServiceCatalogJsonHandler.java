@@ -664,14 +664,7 @@ public class ServiceCatalogJsonHandler {
             pageSize = Math.max(0, Math.min(20, JsonNodes.asInt(pageSizeNode, 0)));
         }
         String pageToken = text(request, "PageToken");
-        int offset = 0;
-        if (pageToken != null && !pageToken.isBlank()) {
-            try {
-                offset = Integer.parseInt(pageToken);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidParametersException", "Invalid PageToken: " + pageToken, 400);
-            }
-        }
+        int offset = parsePageToken(pageToken);
 
         List<ObjectNode> all = service.listProvisionedProductPlans(provisionProductId);
         List<ObjectNode> page = all.stream().skip(offset).limit(pageSize).toList();
@@ -693,6 +686,21 @@ public class ServiceCatalogJsonHandler {
             response.put("NextPageToken", String.valueOf(nextOffset));
         }
         return Response.ok(response).build();
+    }
+
+    private static int parsePageToken(String pageToken) {
+        if (pageToken == null || pageToken.isBlank()) {
+            return 0;
+        }
+        try {
+            int offset = Integer.parseInt(pageToken);
+            if (offset < 0) {
+                throw new AwsException("InvalidParametersException", "Invalid PageToken: " + pageToken, 400);
+            }
+            return offset;
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidParametersException", "Invalid PageToken: " + pageToken, 400);
+        }
     }
 
     private Response listProvisioningArtifactsForServiceAction(JsonNode request) {
@@ -795,15 +803,8 @@ public class ServiceCatalogJsonHandler {
     private Response scanProvisionedProducts(JsonNode request) {
         List<ObjectNode> all = service.scanProvisionedProducts();
         int pageSize = JsonNodes.asInt(request.path("PageSize"), 0);
-        int offset = 0;
         String pageToken = text(request, "PageToken");
-        if (pageToken != null && !pageToken.isBlank()) {
-            try {
-                offset = Integer.parseInt(pageToken);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidParametersException", "Invalid PageToken: " + pageToken, 400);
-            }
-        }
+        int offset = parsePageToken(pageToken);
         int start = Math.min(offset, all.size());
         int end = pageSize > 0 ? Math.min(start + pageSize, all.size()) : all.size();
         ObjectNode response = objectMapper.createObjectNode();

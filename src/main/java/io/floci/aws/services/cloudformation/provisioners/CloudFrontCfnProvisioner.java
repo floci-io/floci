@@ -59,8 +59,9 @@ import java.util.function.Function;
  * flattened form that codec stores. {@code Name} and {@code Comment} are model fields, not part of
  * the map.
  *
- * <p>A committed in-place update is not reverted when a later resource fails the update; the stack
- * keeps the new policy configuration, the same limit the Cognito user pool has.
+ * <p>When a later resource fails the update, the engine puts an in-place update back by provisioning
+ * the previous properties for the types {@code rollback-policy.tsv} marks {@code replay}. The other
+ * types keep the new configuration.
  */
 @ApplicationScoped
 public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
@@ -103,7 +104,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case DISTRIBUTION -> provisionDistribution(r, props, ctx);
             case RESPONSE_HEADERS_POLICY -> provisionResponseHeadersPolicy(r, props, ctx);
@@ -117,7 +117,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             case DISTRIBUTION_TENANT -> provisionDistributionTenant(r, props, ctx);
             default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
@@ -156,9 +155,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * deletes, so the replacement stayed behind.
      *
      * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded
-     * and this answers false. Putting a committed in-place change back needs a configuration
-     * snapshot this provisioner does not keep, so that case still reports as not rolled back, as
-     * it does for {@code AWS::Cognito::UserPool}.
+     * and this answers false. The engine then provisions the previous properties again for a type
+     * {@code rollback-policy.tsv} marks {@code replay}, and reports any other as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -530,7 +528,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * {@code GetFunction} serves the template text back.
      *
      * <p>When publishing or tagging fails, a function this call created is deleted again. An
-     * in-place update is not reverted, the same limit as the policy types above.
+     * in-place update is not reverted: code an update published to LIVE would stay there.
      */
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = requireText(FUNCTION, "Name", props, ctx);

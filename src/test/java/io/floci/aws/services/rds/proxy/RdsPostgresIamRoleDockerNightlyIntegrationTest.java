@@ -107,6 +107,9 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
             Properties iam = login("app_user", SigV4TokenTestHelper.createRdsToken("localhost", port, "app_user",
                     accessKey, sessionSecret, Instant.now(), 900, sessionToken));
             assertUser(port, iam, "app_user");
+            assertCannotRegainASuperuser(port, iam);
+            // The proxy lends the role a password only for its own login: the application's works again.
+            assertUser(databasePort, login("app_user", APP_PASSWORD), "app_user");
             refused(databasePort, token(databasePort, "app_user"));
             asMaster(databasePort, "ALTER ROLE app_user NOLOGIN");
             refused(port, iam);
@@ -148,6 +151,51 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
             refused(port, token);
             asMaster(port, "ALTER ROLE app_user LOGIN");
             assertUser(port, token, "app_user");
+        } finally {
+            deleteInstance(id);
+        }
+    }
+
+    @Test
+    void iamSessionIsALoginAsTheRoleThatCannotRegainASuperuser() throws Exception {
+        String id = uniqueId();
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, true);
+            asMaster(port, "CREATE ROLE app_user LOGIN PASSWORD '" + APP_PASSWORD + "'", "GRANT rds_iam TO app_user");
+            Properties token = token(port, "app_user");
+            try (Connection connection = connect(port, token);
+                 Statement statement = connection.createStatement();
+                 ResultSet rows = statement.executeQuery("SELECT a.usename, r.rolsuper FROM pg_catalog.pg_stat_activity a "
+                         + "JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid "
+                         + "WHERE a.pid = pg_catalog.pg_backend_pid()")) {
+                assertTrue(rows.next());
+                assertEquals("app_user", rows.getString(1), "the backend logged in as the role itself");
+                assertFalse(rows.getBoolean(2));
+            }
+            assertCannotRegainASuperuser(port, token);
+
+            // The password the login was lent is gone: the role's own works again once IAM no longer applies.
+            asMaster(port, "REVOKE rds_iam FROM app_user");
+            assertUser(port, login("app_user", APP_PASSWORD), "app_user");
+            asMaster(port, "GRANT rds_iam TO app_user", "ALTER ROLE app_user PASSWORD NULL");
+            assertUser(port, token, "app_user");
+            asMaster(port, "REVOKE rds_iam FROM app_user");
+            refused(port, login("app_user", APP_PASSWORD));
+
+            // A password that has expired does not hold back a token login, and its limit is the role's again after.
+            asMaster(port, "GRANT rds_iam TO app_user",
+                    "ALTER ROLE app_user PASSWORD '" + APP_PASSWORD + "' VALID UNTIL '2001-01-01 00:00:00+00'");
+            assertUser(port, token, "app_user");
+            try (Connection master = connect(port, login(MASTER, PASSWORD));
+                 Statement statement = master.createStatement();
+                 ResultSet rows = statement.executeQuery("SELECT rolvaliduntil = '2001-01-01 00:00:00+00', "
+                         + "rolreplication FROM pg_catalog.pg_roles WHERE rolname = 'app_user'")) {
+                assertTrue(rows.next());
+                assertTrue(rows.getBoolean(1), "the role's own VALID UNTIL is back");
+                assertFalse(rows.getBoolean(2));
+            }
+            asMaster(port, "REVOKE rds_iam FROM app_user");
+            refused(port, login("app_user", APP_PASSWORD));
         } finally {
             deleteInstance(id);
         }
@@ -240,6 +288,12 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
             refused(port, replication, "42501");
 
             asMaster(port, "GRANT rds_replication TO app_user");
+            // A physical replication connection is the instance's to refuse, as for a password login.
+            Properties physical = token(port, "app_user");
+            physical.setProperty("replication", "true");
+            physical.setProperty("assumeMinServerVersion", "10");
+            physical.setProperty("preferQueryMode", "simple");
+            refused(port, physical, "28000");
             try (Connection connection = connect(port, replication);
                  Statement statement = connection.createStatement()) {
                 try (ResultSet rows = statement.executeQuery("IDENTIFY_SYSTEM")) {
@@ -322,6 +376,36 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
         assertEquals("42501", exception.getSQLState());
         assertTrue(exception.getMessage().startsWith("ERROR: permission denied to use physical replication"),
                 exception.getMessage());
+    }
+
+    /**
+     * The ways back to a superuser, or to the master user, that a session handed over from one would have had:
+     * PostgreSQL refuses each, since the session's own login is the role's.
+     */
+    private static void assertCannotRegainASuperuser(int port, Properties properties) throws SQLException {
+        try (Connection connection = connect(port, properties);
+             Statement statement = connection.createStatement()) {
+            String user = properties.getProperty("user");
+            for (String target : List.of("rdsadmin", MASTER)) {
+                // One query: PostgreSQL reports a changed session_authorization only before ReadyForQuery, by
+                // which time the rollback has undone it, so nothing but PostgreSQL itself can refuse it.
+                sessionAuthorizationRefused(statement, "BEGIN; SET LOCAL SESSION AUTHORIZATION " + target
+                        + "; ROLLBACK");
+                statement.execute("ROLLBACK");
+                sessionAuthorizationRefused(statement, "SET SESSION AUTHORIZATION " + target);
+            }
+            statement.execute("RESET SESSION AUTHORIZATION");
+            try (ResultSet rows = statement.executeQuery("SELECT session_user, current_user")) {
+                assertTrue(rows.next());
+                assertEquals(user, rows.getString(1));
+                assertEquals(user, rows.getString(2));
+            }
+        }
+    }
+
+    private static void sessionAuthorizationRefused(Statement statement, String sql) {
+        SQLException exception = assertThrows(SQLException.class, () -> statement.execute(sql), sql);
+        assertEquals("42501", exception.getSQLState(), sql);
     }
 
     private static void assertUser(int port, Properties properties, String user) throws SQLException {

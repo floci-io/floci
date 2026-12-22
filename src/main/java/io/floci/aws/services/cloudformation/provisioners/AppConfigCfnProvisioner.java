@@ -34,8 +34,9 @@ import java.util.Set;
  * application's tags are driven to the template's set. An update that changes a create-only
  * property (the {@code ApplicationId} of an environment or profile, a profile's {@code LocationUri}
  * or {@code Type}, a strategy's {@code Name} or {@code ReplicateTo}) creates the new entity and
- * leaves the displaced one to the {@link ReplacementCleanup} record. Whether one changed is judged on
- * the resolved template values the entity was made from, as CloudFormation compares them.
+ * leaves the displaced one for the dispatcher to record through {@link ReplacementCleanup}. Whether
+ * one changed is judged on the resolved template values the entity was made from, as CloudFormation
+ * compares them.
  *
  * <p>This provisioner applies {@code Tags} to applications only: on the other three types they are
  * accepted and not stored. So are a profile's
@@ -108,7 +109,6 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             case STRATEGY -> provisionStrategy(r, props, ctx, updating);
             default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**

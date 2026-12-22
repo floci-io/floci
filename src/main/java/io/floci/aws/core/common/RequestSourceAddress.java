@@ -4,6 +4,7 @@ import io.floci.aws.config.ProxyPeerAddresses;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.InstanceHandle;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
@@ -21,6 +22,14 @@ public final class RequestSourceAddress {
     private RequestSourceAddress() {
     }
 
+    /**
+     * The address of the request {@code current} holds, or null off a request ({@link RequestConnection#ofCurrent}).
+     */
+    public static String ofCurrent(CurrentVertxRequest current) {
+        RequestConnection connection = RequestConnection.ofCurrent(current);
+        return connection == null ? null : connection.sourceIp();
+    }
+
     /** The request's remote host, or null when the connection names none. */
     public static String of(HttpServerRequest request) {
         return of(request, proxyPeerAddresses());
@@ -28,12 +37,21 @@ public final class RequestSourceAddress {
 
     /** As above, with {@code peers} the registry of the clients Floci's TLS proxy carries, or null for none. */
     public static String of(HttpServerRequest request, ProxyPeerAddresses peers) {
+        SocketAddress client = socketAddressOf(request, peers);
+        return client == null ? null : client.host();
+    }
+
+    /**
+     * The socket address the request was made from, its port included: the client Floci's TLS proxy accepted, or
+     * the request's remote address. Null when the connection names none.
+     */
+    public static SocketAddress socketAddressOf(HttpServerRequest request) {
+        return socketAddressOf(request, proxyPeerAddresses());
+    }
+
+    private static SocketAddress socketAddressOf(HttpServerRequest request, ProxyPeerAddresses peers) {
         SocketAddress client = proxyClient(request, peers);
-        if (client != null) {
-            return client.host();
-        }
-        SocketAddress remote = request.remoteAddress();
-        return remote == null ? null : remote.host();
+        return client != null ? client : request.remoteAddress();
     }
 
     /**
@@ -46,10 +64,7 @@ public final class RequestSourceAddress {
         if (connection == null) {
             return null;
         }
-        SocketAddress remote = connection.remoteAddress();
-        SocketAddress client = peers.resolve(remote, connection.localAddress());
-        // The registry hands back the remote address it was given when no proxy connection has the tuple.
-        return client == remote ? null : client;
+        return peers.peerOf(connection.remoteAddress(), connection.localAddress());
     }
 
     /** The application's registry, or null off a running application (a plain unit test). */

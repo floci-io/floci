@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -36,6 +37,10 @@ final class EventBridgeV2DeliveryFixture {
     static EventBridgeV2DeliveryRole allowingRole() {
         EventBridgeV2DeliveryRole role = mock(EventBridgeV2DeliveryRole.class);
         when(role.mayCall(any(), any(), any())).thenReturn(true);
+        when(role.mayCall(any(), any(), any(), any())).thenReturn(true);
+        when(role.mayCallWithRequestKeys(any(), any(), any(), any())).thenReturn(true);
+        when(role.mayPerform(any(), any(), any())).thenReturn(true);
+        when(role.access(any(), any(), any())).thenReturn(EventBridgeV2DeliveryRole.Access.ALLOWED);
         return role;
     }
 
@@ -56,11 +61,21 @@ final class EventBridgeV2DeliveryFixture {
     }
 
     static EventBridgeV2Service service(EventBridgeV2Delivery delivery, Clock clock) {
+        return service(delivery, clock, AccountAwareStorageBackend.inMemory(ACCOUNT));
+    }
+
+    static EventBridgeV2Service service(EventBridgeV2Delivery delivery, Clock clock,
+            AccountAwareStorageBackend<RetainedEventV2> retained) {
+        return service(delivery, clock, AccountAwareStorageBackend.inMemory(ACCOUNT), retained);
+    }
+
+    static EventBridgeV2Service service(EventBridgeV2Delivery delivery, Clock clock,
+            AccountAwareStorageBackend<SubscriberV2> subscribers, AccountAwareStorageBackend<RetainedEventV2> retained) {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
-        return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT), subscribers, retained,
+                regionResolver, delivery, eventSources, clock, true);
     }
 }

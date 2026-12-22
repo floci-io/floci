@@ -204,8 +204,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
      * session tags page has it: with {@code aws:RequestTag} "you can allow the principal to pass the specified
      * session tags, but only with the specified values", and with {@code aws:TagKeys} "pass only session tags with
      * the specified tag keys". A request passing none carries neither, so a statement requiring a tag does not allow
-     * it. The tags are read as STS reads the list, so one it takes from the bare {@code Tags.N} form, or past a gap in
-     * the numbering, satisfies the statement as it does the session.
+     * it. The tags are read as an SDK sends them, under {@code Tags.member.N} from 1, so one under the bare
+     * {@code Tags.N} form, or past a gap in the numbering, leaves the request checked with no tags as well, and the
+     * statement requiring the tag does not allow it.
      */
     @Test
     void aTrustConditionReadsTheTagsTheRequestPasses() {
@@ -216,8 +217,8 @@ class AssumeRoleTrustConditionsIntegrationTest {
                     "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]}}}]}""".formatted(TRUSTED_ACCOUNT));
 
         assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
-        assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue").then().statusCode(200);
-        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")).then().statusCode(200);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue"), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, ""), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "red")), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue") + tag(2, "Team", "a")),

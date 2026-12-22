@@ -121,11 +121,9 @@ class CloudFormationDeletionPolicyIntegrationTest {
         .then()
             .statusCode(200);
 
-        CfnStackWaits.deleteStack(stackName);
-
         // A deleted bucket would have failed on its objects instead (issue #1539), so reaching
         // DELETE_COMPLETE is itself evidence that the bucket was never touched.
-        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
 
         given()
         .when()
@@ -159,8 +157,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String stackId = createStack(stackName, template);
         cleanup.register(() -> deleteBucket(bucket));
         CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
-        CfnStackWaits.deleteStack(stackName);
-        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
 
         assertBucketExists(bucket);
     }
@@ -241,8 +238,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String stackId = createStack(stackName, template);
         CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
-        CfnStackWaits.deleteStack(stackName);
-        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
 
         assertBucketDeleted(defaulted);
         assertBucketDeleted(explicitDelete);

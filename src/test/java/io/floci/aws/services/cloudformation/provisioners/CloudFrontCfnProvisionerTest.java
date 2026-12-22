@@ -653,7 +653,7 @@ class CloudFrontCfnProvisionerTest {
                     p.setLastModifiedTime(MODIFIED);
                 }));
         StackResource r = resource(RESPONSE_HEADERS_POLICY, ID, Map.of("Id", ID, "LastModifiedTime", "old-time"));
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"ResponseHeadersPolicyConfig": {"Name": "policy"}}
                 """), ctx(ID));
         assertEquals("new-id", r.getPhysicalId());
@@ -694,7 +694,7 @@ class CloudFrontCfnProvisionerTest {
                 }));
         StackResource r = resource(CACHE_POLICY, ID, Map.of("Id", ID));
 
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"CachePolicyConfig": {"Name": "policy"}}
                 """), ctx(ID));
 
@@ -1168,7 +1168,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.listTagsForResource(FUNCTION_ARN)).thenReturn(Map.of("Env", "test", "Old", "x"));
         StackResource r = resource(FUNCTION, FUNCTION_ARN, Map.of("FunctionARN", FUNCTION_ARN));
 
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"Name": "my-function", "AutoPublish": true, "FunctionCode": "new code",
                  "FunctionConfig": {"Comment": "second", "Runtime": "cloudfront-js-2.0"},
                  "Tags": [{"Key": "Env", "Value": "test"}]}
@@ -1192,7 +1192,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.describeFunction("my-function", null)).thenReturn(function("my-function", ETAG));
         StackResource r = resource(FUNCTION, FUNCTION_ARN, Map.of("FunctionARN", FUNCTION_ARN));
 
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"Name": "renamed-function", "FunctionCode": "code",
                  "FunctionConfig": {"Comment": "example", "Runtime": "cloudfront-js-2.0"}}
                 """), distributionCtx(FUNCTION_ARN));
@@ -1517,7 +1517,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.getConnectionGroup("cg_new")).thenReturn(created);
         StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
 
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"Name": "renamed-group", "Enabled": false}
                 """), connectionCtx("cg_prior"));
 
@@ -1543,7 +1543,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.getConnectionGroup("cg_new")).thenReturn(created);
         StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
 
-        provisioner.provision(r, json("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"Name": "renamed-group", "Enabled": false}
                 """), connectionCtx("cg_prior"));
         assertEquals("cg_new", r.getPhysicalId());

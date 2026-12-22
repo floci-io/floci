@@ -374,6 +374,54 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    void buildProxyResponseAnswersTheDefaultContentTypeWhenTheChosenOneHoldsALineBreak() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"headers":{"Content-Type":"text/plain\\r\\nX-Injected: yes"},"body":"hi"}
+                """), false)) {
+            assertEquals(200, response.getStatus());
+            assertEquals(List.of("application/json"), response.getStringHeaders().get("Content-Type"));
+        }
+    }
+
+    @Test
+    void buildProxyResponseAnswersTheHttpApiDefaultContentTypeWhenTheChosenOneHoldsAControlCharacter() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"multiValueHeaders":{"content-type":["text/html\\u0001"]},"body":"hi"}
+                """), true, false)) {
+            assertEquals(MediaType.valueOf("text/plain; charset=utf-8"), response.getMediaType());
+        }
+    }
+
+    @Test
+    void buildProxyResponseTakesTheHeadersContentTypeWhenTheMultiValueOneHoldsALineBreak() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"multiValueHeaders":{"Content-Type":["text/plain\\r\\nX-Injected: yes"]},
+                 "headers":{"Content-Type":"text/csv"},"body":"a,b"}
+                """), false)) {
+            assertEquals(List.of("text/csv"), response.getStringHeaders().get("Content-Type"));
+        }
+    }
+
+    @Test
+    void responseContentTypeTakesTheFirstCandidateThatCanBeSent() {
+        assertEquals("text/plain", ApiGatewayExecuteController.responseContentType("text/plain", "text/html"));
+        assertEquals("text/html", ApiGatewayExecuteController.responseContentType(null, "text/html"));
+        assertEquals("text/html",
+                ApiGatewayExecuteController.responseContentType("text/plain\r\nX-Injected: yes", "text/html"));
+    }
+
+    @Test
+    void responseContentTypeAnswersJsonWhenNoCandidateCanBeSent() {
+        assertEquals(MediaType.APPLICATION_JSON,
+                ApiGatewayExecuteController.responseContentType("text/plain\r\nX-Injected: yes", "text/html\u0001"));
+        assertEquals(MediaType.APPLICATION_JSON, ApiGatewayExecuteController.responseContentType(null, "text/html\n"));
+        assertEquals(MediaType.APPLICATION_JSON, ApiGatewayExecuteController.responseContentType((String) null));
+    }
+
+    @Test
     void buildProxyResponseMatchesLowercaseContentType() {
         // The AWS Lambda Web Adapter sidecar (and many handlers) emit lowercase header names.
         ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());

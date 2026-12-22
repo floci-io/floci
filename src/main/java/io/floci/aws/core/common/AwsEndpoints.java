@@ -25,6 +25,36 @@ public final class AwsEndpoints {
     }
 
     /**
+     * The Region an AWS-shaped service host names: the label just before {@code serviceLabel} when it is a Region
+     * and the labels after it are that Region's partition DNS suffix, as {@code us-west-2} in
+     * {@code db.abc.us-west-2.rds.amazonaws.com} for {@code rds}. {@code null} for any other host.
+     */
+    public static String regionOfServiceHost(String host, String serviceLabel) {
+        if (host == null || host.isBlank()) {
+            return null;
+        }
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
+        if (normalized.endsWith(".")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        String marker = "." + serviceLabel + ".";
+        int serviceAt = normalized.lastIndexOf(marker);
+        if (serviceAt <= 0) {
+            return null;
+        }
+        int regionAt = normalized.lastIndexOf('.', serviceAt - 1);
+        if (regionAt < 0) {
+            return null;
+        }
+        String candidate = normalized.substring(regionAt + 1, serviceAt);
+        if (!AwsRegions.isRegionId(candidate)) {
+            return null;
+        }
+        String suffix = normalized.substring(serviceAt + marker.length());
+        return suffix.equals(AwsRegions.dnsSuffixFor(candidate)) ? candidate : null;
+    }
+
+    /**
      * The identifier every RDS endpoint of an account in a region carries, {@code abcdefghijkl} in
      * {@code db1.abcdefghijkl.us-east-1.rds.amazonaws.com}. The RDS user guide calls it "a unique identifier
      * for a specific combination of AWS Region and AWS account" that "doesn't change" for it, so all of an
@@ -84,6 +114,11 @@ public final class AwsEndpoints {
     /** {@code <apiId>.execute-api.<region>.<dnsSuffix>}. */
     public static String executeApiHost(String apiId, String region) {
         return apiId + "." + host("execute-api", region);
+    }
+
+    /** The region-less S3 service host, {@code s3.<dnsSuffix>}, which a request naming no bucket is sent to. */
+    public static String s3ServiceHost(String region) {
+        return "s3." + AwsRegions.dnsSuffixFor(region);
     }
 
     /** The region-less bucket host, {@code <bucket>.s3.<dnsSuffix>} (CloudFormation's {@code DomainName}). */

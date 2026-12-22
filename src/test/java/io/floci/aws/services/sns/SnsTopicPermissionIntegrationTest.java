@@ -49,9 +49,10 @@ class SnsTopicPermissionIntegrationTest {
         assertEquals(1, policy.getList("Statement").size());
         assertEquals("__default_statement_ID", policy.getString("Statement[0].Sid"));
         assertEquals("*", policy.getString("Statement[0].Principal.AWS"));
-        assertEquals(List.of("SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
-                        "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
-                        "SNS:ListSubscriptionsByTopic", "SNS:Publish"),
+        // In the order the Amazon SNS developer guide's get-topic-attributes example prints them.
+        assertEquals(List.of("SNS:Subscribe", "SNS:ListSubscriptionsByTopic", "SNS:DeleteTopic",
+                        "SNS:GetTopicAttributes", "SNS:Publish", "SNS:RemovePermission", "SNS:AddPermission",
+                        "SNS:SetTopicAttributes"),
                 policy.getList("Statement[0].Action"));
         assertEquals(topicArn, policy.getString("Statement[0].Resource"));
         assertEquals(ACCOUNT_ID, policy.getString("Statement[0].Condition.StringEquals.'AWS:SourceOwner'"));

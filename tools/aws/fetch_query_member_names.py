@@ -9,7 +9,11 @@ whose model of the client speaks Query (`RELEASES`) gives each name. This script
 name of every top-level request member whose Query name is not its own: its `locationName`, or else the one of the shape
 it holds, as botocore's Query serializer names it: `TagQueue`'s `Tags` holds a `TagMap` whose `locationName` is `Tag`.
 A flattened list whose elements give their own name goes by that name instead, as the serializer replaces the list's:
-`UntagQueue`'s `TagKeys` is a flattened `TagKeyList` of elements named `TagKey` (`TagKey.1`). `--verify` checks the
+`UntagQueue`'s `TagKeys` is a flattened `TagKeyList` of elements named `TagKey` (`TagKey.1`). Of each such member it
+also copies how the serializer numbers it: whether it is flattened, its elements numbered right under its name rather
+than under `member` or `entry`, and for a map the names of each entry's key and value, `key` and `value` unless the
+map's shapes name them: `CreateQueue`'s `tags` is a flattened map whose key and value go by `Key` and `Value`
+(`Tag.1.Key`). `--verify` checks the
 release still gives them, and that it is the last one: the next release's model of the client no longer speaks Query.
 Nothing in the output is written by hand, and which clients need a release is not chosen here either: the tag-on-create
 generator requires one for exactly the clients Floci serves over Query whose pinned model does not speak it.
@@ -76,6 +80,31 @@ def query_names(model: dict) -> dict[str, dict[str, str]]:
     return names
 
 
+def numbering(member: dict, model: dict) -> dict | None:
+    """How botocore's Query serializer numbers a list or map member: `flattened` where its elements are numbered right
+    under its name, and for a map the names its entries' key and value go by, their shapes' `locationName` or else
+    `key` and `value`. None for a member that is neither a list nor a map."""
+    shape = model["shapes"].get(member.get("shape"), {})
+    if shape.get("type") == "list":
+        return {"flattened": bool(shape.get("flattened"))}
+    if shape.get("type") == "map":
+        return {"flattened": bool(shape.get("flattened")), "key": shape.get("key", {}).get("locationName", "key"),
+                "value": shape.get("value", {}).get("locationName", "value")}
+    return None
+
+
+def query_numbering(model: dict, names: dict[str, dict[str, str]]) -> dict[str, dict[str, dict]]:
+    """How the serializer numbers each renamed member of `names` that is a list or a map, by operation and name."""
+    found = {}
+    for operation, renamed in names.items():
+        members = model["shapes"][model["operations"][operation]["input"]["shape"]].get("members", {})
+        numbered = {name: numbering(members[name], model) for name in renamed}
+        numbered = {name: how for name, how in numbered.items() if how is not None}
+        if numbered:
+            found[operation] = numbered
+    return found
+
+
 def release_model(client: str, release: str, version: str, fetch=fetch_bytes) -> dict:
     """botocore `release`'s model of `client`. A release that cannot be read raises OSError, as an unreachable page
     does, so a caller tells an outage from a model that now says something else."""
@@ -95,7 +124,9 @@ def read_client(client: str, release: str, version: str, fetch=fetch_bytes) -> d
     if speaks_query(release_model(client, after, version, fetch)):
         raise ValueError(f"botocore {after}'s {client} model still speaks Query, so {release} is not the last release "
                          f"that does")
-    return {"release": release, "next": after, "apiVersion": version, "operations": query_names(older)}
+    names = query_names(older)
+    return {"release": release, "next": after, "apiVersion": version, "operations": names,
+            "numbering": query_numbering(older, names)}
 
 
 def build(versions: dict[str, str], fetch=fetch_bytes) -> dict:
@@ -108,8 +139,9 @@ def build(versions: dict[str, str], fetch=fetch_bytes) -> dict:
                        for client, entry in clients.items()],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "The Query name of each top-level request member whose name it is not, from the last botocore "
-                    "release whose model of the client speaks Query, copied as it stands.",
+            "note": "The Query name of each top-level request member whose name it is not, and how the Query "
+                    "serializer numbers it where it is a list or a map, from the last botocore release whose model of "
+                    "the client speaks Query, copied as it stands.",
         },
         "clients": clients,
     }

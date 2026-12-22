@@ -284,9 +284,8 @@ class IamRestRouteEnforcementIntegrationTest {
 
     /**
      * An AppSync route is checked on the GraphQL API or the custom domain name it names, by the id or the name in its
-     * path, as the Service Reference gives their own operations; one on an API's data sources on {@code *}, as AWS
-     * checks an action with no resource type; and an {@code aws:ResourceTag} condition reads the tags AppSync holds on
-     * the API or the domain name.
+     * path, as the Service Reference gives their own operations and the listing of an API's data sources; and an
+     * {@code aws:ResourceTag} condition reads the tags AppSync holds on the API or the domain name.
      */
     @Test
     void anAppSyncRouteIsCheckedOnTheGraphqlApiOrDomainNameItNames() {
@@ -299,11 +298,11 @@ class IamRestRouteEnforcementIntegrationTest {
         request(user, "appsync", "GET", "/v1/apis/" + tagged, null).statusCode(200);
         refused(request(user, "appsync", "GET", "/v1/apis/" + other, null), "appsync:GetGraphqlApi");
 
-        // Listing an API's data sources acts on no resource type, so only a grant on every resource covers it.
-        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + tagged));
+        // Listing an API's data sources is checked on that API.
+        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + other));
         refused(request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null),
                 "appsync:ListDataSources");
-        policy(user, allow("appsync:ListDataSources", "*"));
+        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + tagged));
         request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null).statusCode(200);
 
         policy(user, onTeam("Allow", "appsync:GetGraphqlApi", "data"));
@@ -802,6 +801,10 @@ class IamRestRouteEnforcementIntegrationTest {
             {"GET", "/2019-09-30/functions/" + name + "/concurrency", "lambda:GetFunctionConcurrency"},
             {"PUT", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:PutFunctionRecursionConfig"},
             {"GET", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:GetFunctionRecursionConfig"},
+            {"PUT", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:PutRuntimeManagementConfig"},
+            {"GET", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:GetRuntimeManagementConfig"},
             {"PUT", "/2019-09-25/functions/" + name + "/event-invoke-config", "lambda:PutFunctionEventInvokeConfig"},
             {"GET", "/2020-06-30/functions/" + name + "/code-signing-config", "lambda:GetFunctionCodeSigningConfig"},
         };
@@ -1144,6 +1147,89 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(granted, "appconfig").delete(deployments + "2").then(), "appconfig:StopDeployment");
         as(denied, "appconfig").get(deployments + "2").then().statusCode(404);
         as(denied, "appconfig").delete(deployments + "2").then().statusCode(404);
+    }
+
+    /**
+     * AppConfig's {@code GetHostedConfigurationVersion} and {@code DeleteHostedConfigurationVersion} are checked on the
+     * configuration profile their path names, besides its application, as the Service Reference gives the hosted
+     * version the profile's own ARN
+     * ({@code application/${ApplicationId}/configurationprofile/${ConfigurationProfileId}}): a grant on that profile
+     * lets a request for its version through, and refuses one for another profile's.
+     */
+    @Test
+    void hostedConfigurationVersionCallsAreCheckedOnTheirConfigurationProfile() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-hosted-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String profile = hostedProfile(application, "route-hosted-profile");
+        String otherProfile = hostedProfile(application, "route-hosted-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String granted = user("route-hosted-granted");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"appconfig:GetHostedConfigurationVersion",
+                "appconfig:DeleteHostedConfigurationVersion"}) {
+            grants.add(allow(action, applicationArn));
+            grants.add(allow(action, applicationArn + "/configurationprofile/" + profile));
+        }
+        policy(granted, String.join(",", grants));
+
+        refused(as(granted, "appconfig").get(hostedVersion(application, otherProfile)).then(),
+                "appconfig:GetHostedConfigurationVersion");
+        refused(as(granted, "appconfig").delete(hostedVersion(application, otherProfile)).then(),
+                "appconfig:DeleteHostedConfigurationVersion");
+        as(granted, "appconfig").get(hostedVersion(application, profile)).then().statusCode(200);
+        as(granted, "appconfig").delete(hostedVersion(application, profile)).then().statusCode(204);
+    }
+
+    /**
+     * AppConfig's deprecated {@code GetConfiguration} is checked on the configuration profile its path names, by its
+     * name or its id, besides the application and the environment: its route spells the configuration's ARN, whose
+     * last segment is the profile's id ({@code configuration/${ConfigurationProfileId}}). A grant on that profile lets
+     * a request naming everything by id or by name through, and refuses one naming another profile.
+     */
+    @Test
+    void getConfigurationIsCheckedOnTheConfigurationProfileItNames() {
+        String applicationName = "route-legacy-" + suffix();
+        String application = adminOf("appconfig").body("{\"Name\":\"" + applicationName + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-legacy-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = hostedProfile(application, "route-legacy-profile");
+        String otherProfile = hostedProfile(application, "route-legacy-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String user = user("route-legacy-config");
+        policy(user, String.join(",", allow("appconfig:GetConfiguration", applicationArn),
+                allow("appconfig:GetConfiguration", applicationArn + "/environment/" + environment),
+                allow("appconfig:GetConfiguration", applicationArn + "/configurationprofile/" + profile)));
+
+        // Past the check, AppConfig answers that nothing is deployed to the environment.
+        for (String path : new String[] {legacyConfiguration(application, environment, profile),
+                legacyConfiguration(applicationName, "route-legacy-env", "route-legacy-profile")}) {
+            as(user, "appconfig").queryParam("client_id", "client").get(path).then().statusCode(400);
+        }
+        refused(as(user, "appconfig").queryParam("client_id", "client")
+                .get(legacyConfiguration(application, environment, otherProfile)).then(), "appconfig:GetConfiguration");
+    }
+
+    /** A hosted configuration profile of {@code application} named {@code name}, holding one version. */
+    private String hostedProfile(String application, String name) {
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"" + name + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        adminOf("appconfig").body("{\"enabled\":true}")
+                .post("/applications/" + application + "/configurationprofiles/" + profile
+                        + "/hostedconfigurationversions").then().statusCode(201);
+        return profile;
+    }
+
+    private static String hostedVersion(String application, String profile) {
+        return "/applications/" + application + "/configurationprofiles/" + profile + "/hostedconfigurationversions/1";
+    }
+
+    private static String legacyConfiguration(String application, String environment, String profile) {
+        return "/applications/" + application + "/environments/" + environment + "/configurations/" + profile;
     }
 
     private String createFileSystem() {
@@ -2241,6 +2327,29 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:GetView");
     }
 
+    /**
+     * BatchGetView needs resource-explorer-2:GetView on each view it names, as its API reference's minimum permissions
+     * say ("Resource: the ARN of each view you want to retrieve"), beside its own action on {@code *}.
+     */
+    @Test
+    void batchGetViewIsCheckedAsGetViewOnEachViewItNames() {
+        String service = "resource-explorer-2";
+        String view = adminOf(service).body("{\"ViewName\":\"route-batch-" + suffix() + "\"}").post("/CreateView")
+                .then().statusCode(200).extract().path("View.ViewArn");
+        cleanup.register(() -> adminOf(service).body("{\"ViewArn\":\"" + view + "\"}").post("/DeleteView"));
+        String other = "arn:aws:resource-explorer-2:us-east-1:" + ACCOUNT + ":view/other/1";
+        String user = user("route-re2-batch");
+
+        policy(user, allow("resource-explorer-2:BatchGetView", "*"));
+        refused(request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}"),
+                "resource-explorer-2:GetView");
+        policy(user, allow("resource-explorer-2:BatchGetView", "*") + "," + allow("resource-explorer-2:GetView", view));
+        request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}")
+                .statusCode(200).body("Views[0].ViewArn", equalTo(view));
+        refused(request(user, service, "POST", "/BatchGetView",
+                "{\"ViewArns\":[\"" + view + "\",\"" + other + "\"]}"), "resource-explorer-2:GetView");
+    }
+
     @Test
     void createsActingOnNoResourceTypeAreCheckedForTheirTagsOnWhatTheyMake() {
         String service = "resource-explorer-2";
@@ -2447,7 +2556,8 @@ class IamRestRouteEnforcementIntegrationTest {
      * resources read: a grant on one cluster lets the caller run a statement against it and not against another, and
      * the secret the request names is no cluster. Floci also runs statements on a DB instance, which AWS's Data API
      * does not serve and gives no resource type: one names no resource the check reads, so it is checked on
-     * {@code *}, and a grant on a cluster does not cover it.
+     * {@code *}, and a grant on a cluster does not cover it. The secret it names needs
+     * {@code secretsmanager:GetSecretValue} as well, which the Data API reads as its caller.
      */
     @Test
     void anRdsDataStatementIsCheckedOnTheClusterItsBodyNames() {
@@ -2464,7 +2574,13 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "rds-data").body(statement.formatted("arn:aws:rds:us-east-1:" + ACCOUNT + ":db:route-db"))
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
-                .body(not(containsString("rds-data:ExecuteStatement")));
+                .body(not(containsString("rds-data:ExecuteStatement")))
+                .body(not(containsString("secretsmanager:GetSecretValue")));
+
+        // The Data API reads the secret the request names as its caller, as the Aurora user guide says.
+        policy(user, allow("rds-data:ExecuteStatement", allowed));
+        refused(as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then(),
+                "secretsmanager:GetSecretValue");
     }
 
     /**
@@ -2594,6 +2710,67 @@ class IamRestRouteEnforcementIntegrationTest {
         cleanup.register(() -> adminOf("iot").delete("/rules/{name}", rule));
     }
 
+    /**
+     * A route Floci serves under a method AWS IoT does not give it is no operation, so nothing a caller's policies
+     * allow covers it: it is refused and does nothing, signed, unsigned, or carrying a credential that cannot be read.
+     */
+    @Test
+    void aMethodIotDoesNotGiveOnItsPathIsRefusedWhateverTheCallerIsAllowed() {
+        String user = user("route-iot-alias");
+        policy(user, allow("*", "*"));
+        String rule = "route_iot_alias_" + suffix();
+        String path = "/rules/" + rule;
+        String body = "{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[]}";
+        String malformed = "AWS4-HMAC-SHA256 Credential=" + keys.get(user) + "/20260101/us-east-1/iot, "
+                + "SignedHeaders=host, Signature=not-a-real-signature";
+
+        methodNotAllowed(as(user, "iot").body(body).put(path).then());
+        // Whatever service it is signed for, S3 too, whose PutObject takes the same path: IoT is the one that would run it.
+        methodNotAllowed(as(user, "ec2").body(body).put(path).then());
+        methodNotAllowed(as(user, "s3").body(body).put(path).then());
+        given().contentType("application/json").body(body).put(path).then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        for (String authorization : List.of(malformed, "Bearer not-an-aws-credential")) {
+            given().header("Authorization", authorization).contentType("application/json").body(body).put(path)
+                    .then().statusCode(400).body(containsString("IncompleteSignatureException"));
+        }
+        as(user, "iot").get(path).then().statusCode(not(equalTo(200)));
+
+        String policy = iotPolicy("route_iot_alias_" + suffix());
+        methodNotAllowed(as(user, "iot").get("/policy-targets/" + policy).then());
+        methodNotAllowed(as(user, "iot").get("/attached-policies/arn:aws:iot:us-east-1:" + ACCOUNT + ":cert/abc")
+                .then());
+
+        // AWS's own method is checked as the operation it is, and runs.
+        as(user, "iot").post("/policy-targets/" + policy).then().statusCode(200);
+        as(user, "iot").body(body).post(path).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete(path));
+    }
+
+    private static void methodNotAllowed(ValidatableResponse response) {
+        response.statusCode(405).header("x-amzn-ErrorType", equalTo("MethodNotAllowedException"))
+                .body("message", equalTo("The specified combination of HTTP verb and URI is not supported."));
+    }
+
+    /**
+     * A route GuardDuty, Macie and Security Hub share is refused unsigned as any of theirs is, and checked as the
+     * service it is signed for.
+     */
+    @Test
+    void aRouteSeveralSecurityServicesShareIsRefusedUnsignedAndCheckedAsTheSignedOne() {
+        String user = user("route-security");
+        for (String path : List.of("/admin", "/members")) {
+            given().get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        }
+        given().contentType("application/json").body("{}").post("/members").then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+
+        refused(as(user, "macie2").get("/admin").then(), "macie2:ListOrganizationAdminAccounts");
+        refused(as(user, "guardduty").get("/admin").then(), "guardduty:ListOrganizationAdminAccounts");
+        refused(as(user, "securityhub").get("/members").then(), "securityhub:ListMembers");
+    }
+
     /** Creates an IoT policy as the account's admin, removed afterwards, and returns its name. */
     private String iotPolicy(String name) {
         adminOf("iot").body("{\"policyDocument\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{"
@@ -2686,11 +2863,51 @@ class IamRestRouteEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * A Marketplace change set is checked once for each change, with {@code catalog:ChangeType}, a key AWS types as one
+     * value, holding that change's type: an allow limited to {@code UpdateInformation} does not let a second change of
+     * another type through, and a deny on {@code ReleaseProduct} refuses it wherever it is listed.
+     */
+    @Test
+    void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
+        String user = user("route-marketplace-change-type");
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+        String release = update.replace("UpdateInformation", "ReleaseProduct");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+
+        policy(user, allow("aws-marketplace:StartChangeSet", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"catalog:ChangeType\":\"ReleaseProduct\"}}}");
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(release, update)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+    }
+
+    /** A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given. */
+    private static String changes(String... changes) {
+        return changeSet("", changes);
+    }
+
+    /**
+     * A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given, followed by the
+     * {@code more} members, each led by its comma.
+     */
+    private static String changeSet(String more, String... changes) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]" + more + "}";
+    }
+
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
-        return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"
-                        + "\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},"
-                        + "\"DetailsDocument\":{}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+        return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
     }
 
@@ -3352,6 +3569,49 @@ class IamRestRouteEnforcementIntegrationTest {
                 + ":agentEndpoint/" + endpoint).then().statusCode(400).body(containsString("ValidationException"));
     }
 
+    /**
+     * Bedrock AgentCore's {@code GetAgentRuntimeEndpoint}, {@code UpdateAgentRuntimeEndpoint} and
+     * {@code DeleteAgentRuntimeEndpoint} are checked on the endpoint their {@code endpointName} names, besides its
+     * runtime, as the Service Reference gives the endpoint's ARN
+     * ({@code runtime/${RuntimeId}/runtime-endpoint/${Name}}): a grant on one endpoint of a runtime lets requests for
+     * it through, and refuses them for the runtime's other one.
+     */
+    @Test
+    void agentRuntimeEndpointCallsAreCheckedOnTheEndpointTheyName() {
+        ExtractableResponse<Response> runtime = adminOf("bedrock-agentcore").body("{\"agentRuntimeName\":"
+                        + "\"routeAgentCoreEndpoints" + suffix() + "\",\"agentRuntimeArtifact\":"
+                        + "{\"containerConfiguration\":{\"containerUri\":\"x:latest\"}},"
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},"
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-runtime\"}")
+                .put("/runtimes/").then().statusCode(202).extract();
+        String id = runtime.path("agentRuntimeId");
+        String runtimeArn = runtime.path("agentRuntimeArn");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/runtimes/" + id + "/"));
+        for (String name : new String[] {"granted", "other"}) {
+            adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\"}")
+                    .put("/runtimes/" + id + "/runtime-endpoints/").then().statusCode(202);
+        }
+        String user = user("route-agentcore-endpoints");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"bedrock-agentcore:GetAgentRuntimeEndpoint",
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint", "bedrock-agentcore:DeleteAgentRuntimeEndpoint"}) {
+            grants.add(allow(action, runtimeArn));
+            grants.add(allow(action, runtimeArn + "/runtime-endpoint/granted"));
+        }
+        policy(user, String.join(",", grants));
+        String endpoints = "/runtimes/" + id + "/runtime-endpoints/";
+
+        refused(as(user, "bedrock-agentcore").get(endpoints + "other/").then(),
+                "bedrock-agentcore:GetAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").body("{}").put(endpoints + "other/").then(),
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").delete(endpoints + "other/").then(),
+                "bedrock-agentcore:DeleteAgentRuntimeEndpoint");
+        as(user, "bedrock-agentcore").get(endpoints + "granted/").then().statusCode(200);
+        as(user, "bedrock-agentcore").body("{}").put(endpoints + "granted/").then().statusCode(202);
+        as(user, "bedrock-agentcore").delete(endpoints + "granted/").then().statusCode(202);
+    }
+
     /** Creates an AgentCore browser tagged with the team as the admin, removed afterwards, and returns its id. */
     private String agentCoreBrowser(String name, String team) {
         String id = adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\","
@@ -3426,6 +3686,16 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "batch").body(job).post("/v1/submitjob").then(), "batch:SubmitJob");
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2"));
         as(user, "batch").body(job).post("/v1/submitjob").then().statusCode(not(403));
+
+        // Its tags are checked on the job it makes alone, not on the queue and definition it names.
+        String tagged = "{\"jobName\":\"route-tagged\",\"jobQueue\":\"" + queue + "\",\"jobDefinition\":\""
+                + definition + "\",\"tags\":{\"team\":\"data\"}}";
+        String submits = queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2");
+        policy(user, submits + "," + allow("batch:TagResource", prefix + "job/*"));
+        as(user, "batch").body(tagged).post("/v1/submitjob").then().statusCode(not(403));
+        policy(user, submits + "," + allow("batch:TagResource", "*") + ","
+                + deny("batch:TagResource", prefix + "job/*"));
+        refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:TagResource");
 
         policy(user, allow("batch:DeregisterJobDefinition", prefix + "job-definition/" + definition + ":1"));
         refused(as(user, "batch").body("{\"jobDefinition\":\"" + definition + ":2\"}")

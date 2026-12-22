@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
+import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,13 +27,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.LongPredicate;
 
 @ApplicationScoped
@@ -40,7 +44,7 @@ public class DynamoDbStreamService {
 
     private static final Logger LOG = Logger.getLogger(DynamoDbStreamService.class);
 
-    /** The first shard of every stream, which a stream with one shard that never rolls over keeps for good. */
+    /** The first shard of a table's first stream, which a stream with one shard that never rolls over keeps. */
     static final String SHARD_ID = shardId(1, 0);
     /** The most records a stream keeps across its shards unless configured otherwise; the oldest goes first. */
     static final int MAX_RECORDS = 1000;
@@ -51,6 +55,7 @@ public class DynamoDbStreamService {
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
+    private static final Duration TIMESTAMP_FUTURE_TOLERANCE = Duration.ofSeconds(1);
 
     private static final DateTimeFormatter STREAM_LABEL_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
@@ -102,8 +107,10 @@ public class DynamoDbStreamService {
     /** What a shard iterator carries: the shard it reads, where, and when it was returned. */
     private record IteratorToken(String streamArn, String shardId, Cursor cursor, Instant issuedAt) {}
 
-    /** Keyed by table ARN, which is unique per partition, region, account and table. */
+    /** The latest stream of each table, by table ARN, which is unique per partition, region, account and table. */
     private final ConcurrentHashMap<String, StreamDescription> streams = new ConcurrentHashMap<>();
+    /** Every stream by its ARN: a table's earlier streams and those of a deleted table stay readable, as on AWS. */
+    private final ConcurrentHashMap<String, StreamDescription> history = new ConcurrentHashMap<>();
     /** Keyed by stream ARN. */
     private final ConcurrentHashMap<String, StreamState> states = new ConcurrentHashMap<>();
     /** Per stream (the stream ARN embeds account + region + table) so accounts never share a counter. */
@@ -148,18 +155,33 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** A table's latest stream comes back with its policy, and disabled when it was, though without its records. */
     private void loadPersistedStream(TableDefinition table) {
-        if (table.isStreamEnabled()) {
-            enableStream(table.getTableName(), table.getTableArn(), table.getStreamViewType(),
-                    AwsArnUtils.parse(table.getTableArn()).region(), table.getStreamArn());
+        if (table.getStreamArn() == null) {
+            return;
+        }
+        StreamDescription sd = enableStream(table, table.getStreamViewType(),
+                AwsArnUtils.parse(table.getTableArn()).region(), table.getStreamArn());
+        StreamResourcePolicy policy = table.getStreamResourcePolicies() == null ? null
+                : table.getStreamResourcePolicies().get(sd.getStreamLabel());
+        if (policy != null) {
+            sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId()));
+        }
+        if (!table.isStreamEnabled()) {
+            disableStream(table.getTableArn(),
+                    table.getStreamDisabledAt() != null ? table.getStreamDisabledAt() : clock.instant());
         }
     }
 
-    public StreamDescription enableStream(String tableName, String tableArn, String viewType, String region) {
-        return enableStream(tableName, tableArn, viewType, region, null);
+    public StreamDescription enableStream(TableDefinition table, String viewType, String region) {
+        return enableStream(table, viewType, region, null);
     }
 
-    public StreamDescription enableStream(String tableName, String tableArn, String viewType, String region, String streamArnInput) {
+    private StreamDescription enableStream(TableDefinition table, String viewType, String region,
+                                           String streamArnInput) {
+        String tableName = table.getTableName();
+        String tableArn = table.getTableArn();
+        dropExpiredStreams();
         StreamDescription existing = streams.get(tableArn);
         if (existing != null && "ENABLED".equals(existing.getStreamStatus())) {
             // Re-enabling a live stream with a different view type retargets it. The records this
@@ -175,6 +197,13 @@ public class DynamoDbStreamService {
 
         String streamArn = streamArnInput;
         Instant now = clock.instant();
+        if (existing != null && streamArn == null && existing.getCreationDateTime() != null) {
+            // A stream enabled again within the same millisecond must not take the old stream's label.
+            Instant next = existing.getCreationDateTime().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+            if (now.isBefore(next)) {
+                now = next;
+            }
+        }
         String label;
         if (streamArn == null){
             label = STREAM_LABEL_FORMAT.format(now);
@@ -192,49 +221,64 @@ public class DynamoDbStreamService {
         sd.setTableName(tableName);
         sd.setCreationDateTime(now);
         sd.setStartingSequenceNumber(String.format("%021d", 1));
+        sd.setKeySchema(table.getKeySchema() == null ? List.of() : List.copyOf(table.getKeySchema()));
 
+        int generation = 1;
+        StreamState previous = existing == null ? null : states.get(existing.getStreamArn());
+        if (previous != null) {
+            // The new stream's shards take ids none of the table's earlier shards had.
+            synchronized (previous) {
+                generation = previous.lastGeneration + 1;
+            }
+        }
         StreamState state = new StreamState(counter(streamArn));
         synchronized (state) {
             for (int slot = 0; slot < settings.shardCount(); slot++) {
-                state.open(1, slot, null, now);
+                state.open(generation, slot, null, now);
             }
         }
         // Shards first, so a write that already sees the stream has somewhere to land.
         states.put(streamArn, state);
+        history.put(streamArn, sd);
         streams.put(tableArn, sd);
         LOG.infov("Enabled stream for table {0} in region {1}: {2} ({3} shards)",
                 tableName, region, streamArn, settings.shardCount());
         return sd;
     }
 
-    /** Disabling a stream closes its open shards, as on AWS; what they hold stays readable. */
-    public void disableStream(String tableArn) {
-        StreamDescription sd = streams.get(tableArn);
-        if (sd != null) {
-            sd.setStreamStatus("DISABLED");
-            StreamState state = states.get(sd.getStreamArn());
-            if (state != null) {
-                synchronized (state) {
-                    Instant now = clock.instant();
-                    state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, now));
-                }
-            }
-            LOG.infov("Disabled stream for table {0}", tableArn);
-        }
+    /**
+     * Disabling a stream closes its open shards, as on AWS; what they hold stays readable. Returns when the stream was
+     * first disabled, or null when the table has no stream.
+     */
+    public Instant disableStream(String tableArn) {
+        return disableStream(tableArn, clock.instant());
     }
 
-    public void deleteStream(String tableArn) {
-        StreamDescription sd = streams.remove(tableArn);
-        if (sd != null) {
-            states.remove(sd.getStreamArn());
-            sequenceCounters.remove(sd.getStreamArn());
-            LOG.infov("Deleted stream for table {0}", tableArn);
+    private Instant disableStream(String tableArn, Instant at) {
+        StreamDescription sd = streams.get(tableArn);
+        if (sd == null) {
+            return null;
         }
+        sd.setStreamStatus("DISABLED");
+        StreamState state = states.get(sd.getStreamArn());
+        Instant disabledAt = at;
+        if (state != null) {
+            synchronized (state) {
+                state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, at));
+                if (state.disabledAt == null) {
+                    state.disabledAt = at;
+                }
+                disabledAt = state.disabledAt;
+            }
+        }
+        LOG.infov("Disabled stream for table {0}", tableArn);
+        return disabledAt;
     }
 
     /** Emulator reset: drops every stream and its records. Sequence numbers stay monotonic. */
     public void clear() {
         streams.clear();
+        history.clear();
         states.clear();
     }
 
@@ -264,7 +308,6 @@ public class DynamoDbStreamService {
         record.setEventName(eventName);
         record.setEventSource("aws:dynamodb");
         record.setAwsRegion(region);
-        record.setApproximateCreationDateTime(clock.instant().getEpochSecond());
         record.setKeys(keys);
         record.setNewImage(newImage);
         record.setOldImage(oldImage);
@@ -277,12 +320,17 @@ public class DynamoDbStreamService {
         }
         int slot = slotOf(keys, table);
         synchronized (state) {
-            maintain(state, clock.instant());
+            Instant now = clock.instant();
+            maintain(state, now);
+            record.setApproximateCreationDateTime(now.getEpochSecond());
             Shard shard = state.openShard(slot);
             if (shard == null) {
                 // Disabled since the status check above, which closed every shard.
                 return;
             }
+            // Kept in order when the clock steps back, as AT_TIMESTAMP binary-searches them.
+            shard.lastCreatedAtMillis = Math.max(shard.lastCreatedAtMillis, now.toEpochMilli());
+            record.setCreatedAtMillis(shard.lastCreatedAtMillis);
             record.setSequenceNumber(sequence(state.counter.incrementAndGet()));
             shard.records.addLast(record);
             shard.lastSequence = record.getSequenceNumber();
@@ -323,9 +371,35 @@ public class DynamoDbStreamService {
         };
     }
 
+    /** With retention on, a stream goes 24 hours after it is disabled, when AWS has deleted its records. */
+    private void dropExpiredStreams() {
+        if (!settings.retention()) {
+            return;
+        }
+        Instant disabledBefore = clock.instant().minus(RETENTION);
+        for (StreamDescription sd : history.values()) {
+            StreamState state = states.get(sd.getStreamArn());
+            if (state == null) {
+                continue;
+            }
+            boolean expired;
+            synchronized (state) {
+                expired = state.disabledAt != null && state.disabledAt.isBefore(disabledBefore);
+            }
+            if (expired) {
+                history.remove(sd.getStreamArn());
+                states.remove(sd.getStreamArn());
+                sequenceCounters.remove(sd.getStreamArn());
+                streams.values().remove(sd);
+            }
+        }
+    }
+
+    /** Newest first within a table, as AWS lists streams in descending ARN order. */
     public List<StreamDescription> listStreams(String tableNameFilter, String accountId, String region) {
+        dropExpiredStreams();
         List<StreamDescription> result = new ArrayList<>();
-        for (StreamDescription sd : streams.values()) {
+        for (StreamDescription sd : history.values()) {
             if (tableNameFilter != null && !tableNameFilter.equals(sd.getTableName())) {
                 continue;
             }
@@ -335,17 +409,22 @@ public class DynamoDbStreamService {
             }
             result.add(sd);
         }
+        result.sort(Comparator.comparing(StreamDescription::getStreamArn).reversed());
         return result;
     }
 
+    /** The stream {@code streamArn} names, a table's earlier streams and a deleted table's included, or null. */
+    StreamDescription findStream(String streamArn) {
+        dropExpiredStreams();
+        return history.get(streamArn);
+    }
+
     StreamDescription describeStream(String streamArn) {
-        for (StreamDescription sd : streams.values()) {
-            if (streamArn.equals(sd.getStreamArn())) {
-                return sd;
-            }
+        StreamDescription sd = findStream(streamArn);
+        if (sd == null) {
+            throw streamNotFound(streamArn);
         }
-        throw new AwsException("ResourceNotFoundException",
-                "Stream not found: " + streamArn, 400);
+        return sd;
     }
 
     /** The stream's shards after {@code exclusiveStartShardId}, in shard ID order, a page of at most {@code limit}. */
@@ -376,22 +455,81 @@ public class DynamoDbStreamService {
         return new ShardsPage(List.copyOf(page), more ? page.get(page.size() - 1).shardId() : null);
     }
 
+    /**
+     * Refuses a GetShardIterator request whose iterator type does not fit its sequence number or timestamp, as AWS
+     * does before it looks for the stream.
+     */
+    void requireIteratorRequest(String iteratorType, String sequenceNumber, Instant timestamp) {
+        switch (iteratorType) {
+            case "AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER" -> {
+                if (sequenceNumber == null) {
+                    throw invalidParameter("SequenceNumber cannot be null");
+                }
+                if (timestamp != null) {
+                    throw invalidParameter("Timestamp should not be passed for this iterator type");
+                }
+            }
+            case "AT_TIMESTAMP" -> {
+                if (timestamp == null || timestamp.toEpochMilli() <= 0) {
+                    throw invalidParameter("Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
+                }
+                if (sequenceNumber != null) {
+                    throw invalidParameter("SequenceNumber should not be passed for this iterator type");
+                }
+                if (timestamp.isAfter(clock.instant().plus(TIMESTAMP_FUTURE_TOLERANCE))) {
+                    throw invalidParameter("Timestamp parameter cannot be greater than the current timestamp");
+                }
+            }
+            default -> {
+                if (timestamp != null) {
+                    throw invalidParameter("Timestamp should not be passed for this iterator type");
+                }
+            }
+        }
+    }
+
+    private static AwsException invalidParameter(String detail) {
+        return new AwsException("ValidationException", "One or more parameter values were invalid: " + detail, 400);
+    }
+
     String getShardIterator(String streamArn, String shardId,
                             String iteratorType, String sequenceNumber) {
-        StreamDescription sd = describeStream(streamArn);
-        if (!"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Stream not found: " + streamArn, 400);
-        }
-        boolean bySequence = "AT_SEQUENCE_NUMBER".equals(iteratorType) || "AFTER_SEQUENCE_NUMBER".equals(iteratorType);
-        if (!bySequence && !"TRIM_HORIZON".equals(iteratorType) && !"LATEST".equals(iteratorType)) {
-            throw new AwsException("ValidationException", "Unknown iterator type: " + iteratorType, 400);
-        }
-        if (bySequence && (sequenceNumber == null || sequenceNumber.isBlank())) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: SequenceNumber cannot be null", 400);
-        }
+        return issueIterator(streamArn, shardId, (state, shard) -> switch (iteratorType) {
+            case "TRIM_HORIZON", "LATEST" -> {
+                if (sequenceNumber != null) {
+                    throw invalidParameter("SequenceNumber should not be passed for this iterator type");
+                }
+                yield "LATEST".equals(iteratorType) ? latest(shard) : oldest(shard);
+            }
+            default -> {
+                if (settings.retention()) {
+                    requireHeld(state, shard, sequenceNumber);
+                }
+                yield new Cursor(sequenceNumber, "AT_SEQUENCE_NUMBER".equals(iteratorType));
+            }
+        });
+    }
 
+    /**
+     * An iterator at the first record written at or after {@code timestamp}, compared to the millisecond. With none
+     * yet, AWS starts at the shard's tip, so a record written later but before {@code timestamp} is read too.
+     */
+    String getShardIteratorAt(String streamArn, String shardId, Instant timestamp) {
+        long millis = timestamp.toEpochMilli();
+        return issueIterator(streamArn, shardId, (state, shard) -> {
+            int index = shard.records.firstIndexWhere(record -> record.getCreatedAtMillis() >= millis);
+            return index == shard.records.size()
+                    ? latest(shard) : new Cursor(shard.records.get(index).getSequenceNumber(), true);
+        });
+    }
+
+    /** An iterator where {@code start} puts it in the shard, called under the stream's monitor. */
+    private String issueIterator(String streamArn, String shardId, BiFunction<StreamState, Shard, Cursor> start) {
+        dropExpiredStreams();
+        StreamDescription sd = history.get(streamArn);
+        if (sd == null || !"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
+            throw streamDoesNotExist();
+        }
         StreamState state = states.get(streamArn);
         if (state == null) {
             throw shardNotFound();
@@ -404,20 +542,19 @@ public class DynamoDbStreamService {
             if (shard == null) {
                 throw shardNotFound();
             }
-            cursor = switch (iteratorType) {
-                case "TRIM_HORIZON" -> shard.records.isEmpty()
-                        ? shard.afterTrimmed() : new Cursor(shard.records.getFirst().getSequenceNumber(), true);
-                case "LATEST" -> shard.records.isEmpty()
-                        ? shard.afterTrimmed() : new Cursor(shard.records.getLast().getSequenceNumber(), false);
-                default -> {
-                    if (settings.retention()) {
-                        requireHeld(state, shard, sequenceNumber);
-                    }
-                    yield new Cursor(sequenceNumber, "AT_SEQUENCE_NUMBER".equals(iteratorType));
-                }
-            };
+            cursor = start.apply(state, shard);
         }
         return encodeIterator(new IteratorToken(streamArn, shardId, cursor, now));
+    }
+
+    private static Cursor oldest(Shard shard) {
+        return shard.records.isEmpty()
+                ? shard.afterTrimmed() : new Cursor(shard.records.getFirst().getSequenceNumber(), true);
+    }
+
+    private static Cursor latest(Shard shard) {
+        return shard.records.isEmpty()
+                ? shard.afterTrimmed() : new Cursor(shard.records.getLast().getSequenceNumber(), false);
     }
 
     /**
@@ -459,8 +596,7 @@ public class DynamoDbStreamService {
         }
         StreamState state = states.get(iterator.streamArn());
         if (state == null) {
-            return new GetRecordsResult(List.of(), encodeIterator(
-                    new IteratorToken(iterator.streamArn(), iterator.shardId(), iterator.cursor(), now)));
+            throw shardNotFound();
         }
         Cursor cursor = iterator.cursor();
         List<DynamoDbStreamRecord> page;
@@ -632,6 +768,18 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** How DescribeStream answers a stream it does not know. */
+    static AwsException streamNotFound(String streamArn) {
+        return new AwsException("ResourceNotFoundException",
+                "Requested resource not found: Stream: " + streamArn + " not found", 400);
+    }
+
+    /** How GetShardIterator answers a stream it does not know. */
+    static AwsException streamDoesNotExist() {
+        return new AwsException("ResourceNotFoundException", "Requested resource not found: Stream does not exist",
+                400);
+    }
+
     private static AwsException shardNotFound() {
         return new AwsException("ResourceNotFoundException", "Requested resource not found: Shard does not exist", 400);
     }
@@ -654,6 +802,8 @@ public class DynamoDbStreamService {
         final AtomicLong counter;
         /** Records kept across every shard, held to {@link Settings#maxRecords()}. */
         int retained;
+        int lastGeneration;
+        Instant disabledAt;
 
         StreamState(AtomicLong counter) {
             this.counter = counter;
@@ -661,6 +811,7 @@ public class DynamoDbStreamService {
 
         void open(int generation, int slot, String parentId, Instant now) {
             shards.add(new Shard(generation, slot, parentId, sequence(counter.get() + 1), now));
+            lastGeneration = Math.max(lastGeneration, generation);
         }
 
         Shard find(String shardId) {
@@ -720,6 +871,7 @@ public class DynamoDbStreamService {
         final RingBuffer<DynamoDbStreamRecord> records = new RingBuffer<>();
         /** The sequence number of the newest record ever added, or null. */
         String lastSequence;
+        long lastCreatedAtMillis;
         /** The sequence number of the newest record trimmed away, or null: a cursor at or before it lost records. */
         String trimmedThrough;
         String endingSequenceNumber;

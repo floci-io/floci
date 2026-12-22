@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.Reservation;
+import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
 
 import java.util.ArrayList;
@@ -20,7 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** DescribeInstances pages by instance with MaxResults and NextToken. */
+/**
+ * DescribeInstances pages by instance with MaxResults and NextToken, and refuses a filter name its API reference
+ * does not list before it looks at the page size.
+ */
 @QuarkusTest
 class Ec2DescribeInstancesPaginationIntegrationTest {
 
@@ -93,6 +97,67 @@ class Ec2DescribeInstancesPaginationIntegrationTest {
             Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.describeInstances(
                     request -> request.instanceIds("i-0123456789abcdef0").maxResults(4)));
             assertEquals("InvalidParameterCombination", error.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void aFilterNameTheReferenceDoesNotListIsRefused() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            for (String name : List.of("instance-state", "subnetId", "subnet_id", "availabilityZone")) {
+                Filter unknown = Filter.builder().name(name).values("x").build();
+                Ec2Exception error = assertThrows(Ec2Exception.class,
+                        () -> client.describeInstances(request -> request.filters(unknown)));
+                assertEquals("InvalidParameterValue", error.awsErrorDetails().errorCode());
+                assertEquals("The filter '" + name + "' is invalid", error.awsErrorDetails().errorMessage());
+            }
+        }
+    }
+
+    @Test
+    void anUnknownFilterNameIsReportedBeforeMaxResultsBelowFive() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            Filter unknown = Filter.builder().name("bogus-filter-name").values("x").build();
+            Ec2Exception error = assertThrows(Ec2Exception.class,
+                    () -> client.describeInstances(request -> request.filters(unknown).maxResults(1)));
+            assertEquals("InvalidParameterValue", error.awsErrorDetails().errorCode());
+            assertEquals("The filter 'bogus-filter-name' is invalid", error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void instanceIdsWithMaxResultsReportTheCombinationBeforeAnUnknownFilterName() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            Filter unknown = Filter.builder().name("bogus-filter-name").values("x").build();
+            Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.describeInstances(
+                    request -> request.instanceIds("i-0123456789abcdef0").filters(unknown).maxResults(5)));
+            assertEquals("InvalidParameterCombination", error.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void documentedFilterNamesAndTagFiltersAreAccepted() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            RunInstancesResponse run = client.runInstances(request -> request.imageId("ami-0abcdef1234567890")
+                    .instanceType("t3.micro").minCount(1).maxCount(1)
+                    .tagSpecifications(spec -> spec.resourceType(ResourceType.INSTANCE)
+                            .tags(tag -> tag.key("filter-names").value("documented"))));
+            String id = run.instances().getFirst().instanceId();
+            try {
+                List<Filter> filters = List.of(
+                        Filter.builder().name("tag:filter-names").values("documented").build(),
+                        Filter.builder().name("tag-key").values("filter-names").build(),
+                        Filter.builder().name("tag-value").values("documented").build(),
+                        Filter.builder().name("instance-id").values(id).build(),
+                        Filter.builder().name("network-interface.addresses.private-ip-address").values("*").build(),
+                        Filter.builder().name("capacity-reservation-specification.capacity-reservation-target"
+                                + ".capacity-reservation-resource-group-arn").values("*").build());
+                assertEquals(List.of(id),
+                        instanceIds(client.describeInstances(request -> request.filters(filters))));
+                assertEquals(List.of(id),
+                        instanceIds(client.describeInstances(request -> request.filters(filters).maxResults(5))));
+            } finally {
+                client.terminateInstances(request -> request.instanceIds(id));
+            }
         }
     }
 

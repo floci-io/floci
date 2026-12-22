@@ -27,6 +27,11 @@ source "$HOME/.sdkman/bin/sdkman-init.sh"
 sdk install java 25-open
 ```
 
+The EMR shell-fixture tests execute the scripts used by Linux containers and require Bash 4+
+and GNU-compatible `stat`. On macOS install them with `brew install bash coreutils`. The test
+fixture finds compatible tools on `PATH` or in the standard Homebrew locations, preserves the
+container script body, and supplies those tools only to its temporary test directory.
+
 ### Build & Run
 
 This project includes a Maven wrapper, so you don't need to install Maven separately:

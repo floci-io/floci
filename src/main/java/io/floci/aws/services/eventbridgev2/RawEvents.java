@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -12,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -23,9 +25,10 @@ final class RawEvents {
     static final String JSON = "application/json";
     static final int MAX_TOTAL_BYTES = 1_048_576;
 
-    private static final String AVRO = "application/avro";
-    private static final String PROTOBUF = "application/protobuf";
-    private static final int MAX_JSON_DEPTH = 999;
+    static final String AVRO = "application/avro";
+    static final String PROTOBUF = "application/protobuf";
+    static final long NOT_COUNTED = -1;
+    static final int MAX_JSON_DEPTH = 999;
 
     private RawEvents() {
     }
@@ -33,42 +36,47 @@ final class RawEvents {
     /**
      * An entry read as far as it is accepted: {@code refusal} is the {@code ValidationError} message when it is
      * refused, and otherwise {@code data} is the element filters read and {@code rawData} the text a {@code RAW}
-     * delivery passes on.
+     * delivery passes on. {@code size} is what the total checked after reading counts for its data, or
+     * {@link #NOT_COUNTED}.
      */
-    record Entry(String refusal, JsonNode data, String rawData) {
+    record Entry(String refusal, JsonNode data, String rawData, String schemaId, String registryType, long size) {
 
         static Entry refused(String message) {
-            return new Entry(message, null, null);
+            return new Entry(message, null, null, null, null, NOT_COUNTED);
+        }
+
+        static Entry refusedCounted(String message, long size) {
+            return new Entry(message, null, null, null, null, size);
         }
     }
 
-    static Entry read(JsonNode request, JsonNode entry) {
+    @FunctionalInterface
+    interface OpenFormat {
+        Entry read(JsonNode registry, String contentType, byte[] data);
+    }
+
+    static Entry read(JsonNode request, JsonNode entry, OpenFormat openFormat) {
         String contentType = JsonNodes.asText(entry.path("SystemMetadata").path("ContentType"));
         byte[] bytes = entry.get("Data").binaryValue();
         return switch (contentType) {
             case JSON -> readJson(bytes);
             case PublishedEvent.OCTET_STREAM -> readBytes(bytes);
-            case AVRO, PROTOBUF -> Entry.refused(openFormatRefusal(request.path("SchemaRegistryConfiguration"),
-                    contentType));
+            case AVRO, PROTOBUF -> openFormat.read(request.path("SchemaRegistryConfiguration"),
+                    contentType, bytes);
             default -> Entry.refused("Unsupported contentType: " + contentType + ". Supported types: " + JSON + ", "
                     + AVRO + ", " + PROTOBUF + ", " + PublishedEvent.OCTET_STREAM + ".");
         };
     }
 
-    private static String openFormatRefusal(JsonNode registry, String contentType) {
-        if (registry.isMissingNode() || registry.isNull()) {
-            return "SchemaRegistryConfiguration is required for open-format events";
-        }
-        if (JsonNodes.asText(registry.path("RegistryUri")).startsWith("https://")
-                && !registry.hasNonNull("ConfluentPublicRegistryConfiguration")) {
-            return "ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL";
-        }
-        return "Floci does not deserialize " + contentType + " events.";
+    /** A forwarded event's bytes: Floci's events are JSON, the envelope included, or bytes. */
+    static Entry readForwarded(String contentType, byte[] bytes) {
+        return PublishedEvent.OCTET_STREAM.equals(contentType) ? readBytes(bytes) : readJson(bytes);
     }
 
     private static Entry readBytes(byte[] bytes) {
         String text = Base64.getEncoder().encodeToString(bytes);
-        return new Entry(null, bytes.length == 0 ? NullNode.getInstance() : StringNode.valueOf(text), text);
+        return new Entry(null, bytes.length == 0 ? NullNode.getInstance() : StringNode.valueOf(text), text,
+                null, null, bytes.length);
     }
 
     private static Entry readJson(byte[] bytes) {
@@ -83,14 +91,14 @@ final class RawEvents {
         if (value.isEmpty()) {
             return Entry.refused("Data is not valid JSON but contentType is " + JSON);
         }
-        return new Entry(null, value.get(), text.get());
+        return new Entry(null, value.get(), text.get(), null, null, bytes.length);
     }
 
     /**
      * Whether the first value of the text nests deeper than AWS reads, found while its tokens are walked, so a value
      * that is never closed counts too. Text that breaks before it gets that deep does not.
      */
-    private static boolean exceedsDepth(String text) {
+    static boolean exceedsDepth(String text) {
         int depth = 0;
         try (JsonParser parser = WebhookEvents.strictParser(text)) {
             for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
@@ -115,10 +123,23 @@ final class RawEvents {
 
     /** The bytes of {@code Data} and the UTF-8 bytes of the metadata keys and values. */
     static long size(JsonNode entry) {
-        long size = entry.get("Data").binaryValue().length;
-        for (Map.Entry<String, JsonNode> field : entry.path("Metadata").properties()) {
+        return size(entry.get("Data").binaryValue(), metadata(entry));
+    }
+
+    static AwsException overTheSizeLimit() {
+        return new AwsException("InvalidInputException",
+                "Total size of the entries in the request is over the limit.", 400);
+    }
+
+    static long size(byte[] data, Map<String, String> metadata) {
+        return data.length + metadataSize(metadata);
+    }
+
+    static long metadataSize(Map<String, String> metadata) {
+        long size = 0;
+        for (Map.Entry<String, String> field : metadata.entrySet()) {
             size += field.getKey().getBytes(StandardCharsets.UTF_8).length
-                    + JsonNodes.asText(field.getValue()).getBytes(StandardCharsets.UTF_8).length;
+                    + field.getValue().getBytes(StandardCharsets.UTF_8).length;
         }
         return size;
     }
@@ -131,7 +152,7 @@ final class RawEvents {
     }
 
     /** The metadata in the order AWS delivers it, that of a default hash map. */
-    private static Map<String, String> metadata(JsonNode entry) {
+    static Map<String, String> metadata(JsonNode entry) {
         Map<String, String> copied = new HashMap<>();
         for (Map.Entry<String, JsonNode> field : entry.path("Metadata").properties()) {
             copied.put(field.getKey(), JsonNodes.asText(field.getValue()));
@@ -141,8 +162,13 @@ final class RawEvents {
 
     static PublishedEvent event(Entry read, JsonNode entry, EventIds ids, Instant ingested, String eventId,
                                 String sequenceNumber) {
+        Map<String, String> afterIngestion = new LinkedHashMap<>();
+        if (read.schemaId() != null) {
+            afterIngestion.put("aws:SchemaId", read.schemaId());
+            afterIngestion.put("aws:RegistryType", read.registryType());
+        }
         return WebhookEvents.event(read.data(), read.rawData(), metadata(entry), ids,
-                JsonNodes.asText(entry.path("SystemMetadata").path("ContentType")), ingested, eventId,
-                sequenceNumber);
+                JsonNodes.asText(entry.path("SystemMetadata").path("ContentType")), afterIngestion, ingested,
+                eventId, sequenceNumber);
     }
 }

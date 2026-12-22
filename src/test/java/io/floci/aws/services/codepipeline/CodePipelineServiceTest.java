@@ -71,6 +71,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class CodePipelineServiceTest {
 
+    private static final String MINIMUM_BATCH_SIZE_MESSAGE = "1 validation error detected: "
+            + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
@@ -84,6 +86,42 @@ class CodePipelineServiceTest {
             mock(CodeDeployService.class),
             lambdaService,
             mock(S3Service.class), configWithPollInterval(500L));
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void pollForJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
+        AwsException error = assertInvalidPollMaximum("PollForJobs", "Custom", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void pollForThirdPartyJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
+        AwsException error = assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1\"", "1.5", "true", "4294967297"})
+    void pollForJobsRequiresInt32MaxBatchSize(String value) throws Exception {
+        assertInvalidPollMaximum("PollForJobs", "Custom", value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1\"", "1.5", "true", "4294967297"})
+    void pollForThirdPartyJobsRequiresInt32MaxBatchSize(String value) throws Exception {
+        assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", value);
+    }
+
+    private AwsException assertInvalidPollMaximum(String operation, String owner, String maxBatchSize) throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> handle(operation, """
+                {"actionTypeId":{"category":"Build","owner":"%s","provider":"Test","version":"1"},
+                 "maxBatchSize":%s}
+                """.formatted(owner, maxBatchSize)));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        return error;
+    }
 
     @Test
     void pollingConfigDefaultsKeepWorkerAndSourceIntervalsIndependent() {

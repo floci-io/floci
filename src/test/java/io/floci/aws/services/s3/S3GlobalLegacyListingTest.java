@@ -116,7 +116,7 @@ class S3GlobalLegacyListingTest {
         AccountResolver accounts = mock(AccountResolver.class);
         when(accounts.extractS3AccessKeyId(anyString())).thenAnswer(invocation -> request.getAccountId());
         controller = new S3Controller(s3, null, region, null, vertx, null, trail, accounts,
-                request, null, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
+                request, null, null, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
         headers = mock(HttpHeaders.class);
         uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
@@ -226,6 +226,7 @@ class S3GlobalLegacyListingTest {
     void defaultFirehoseDeliveriesStayInEachStreamsAccount() {
         when(config.services().firehose().enabled()).thenReturn(true);
         when(config.services().firehose().tickIntervalSeconds()).thenReturn(10L);
+        when(config.services().firehose().appendRecordNewline()).thenReturn(true);
         FirehoseService firehose = new FirehoseService(factory, s3, new KinesisService(factory, region),
                 region, Clock.systemUTC(), config, mock(FirehoseParquetConverter.class),
                 mock(FirehoseLambdaTransformer.class));

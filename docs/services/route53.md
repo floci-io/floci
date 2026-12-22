@@ -92,6 +92,8 @@ An `A` or `AAAA` query for a name under an emulator suffix (`localhost.floci.io`
 
 ## Default Nameservers
 
+For a public hosted zone, CloudFormation's `Fn::GetAtt` returns `NameServers` as a list of DNS names. A custom resource can use that list directly as a property. [CloudFormation hosted zone attributes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-hostedzone.html#aws-resource-route53-hostedzone-return-values)
+
 By default, new public zones without a reusable delegation set and new standalone reusable sets receive four nameservers shaped like `ns-2048.awsdns-64.com`. Floci derives their numbers from each resource ID and uses the `org`, `net`, `com`, and `co.uk` TLDs. An occasional server name can overlap between resources, as with Route 53. With no explicit nameserver overrides, private zones keep these names:
 
 ```

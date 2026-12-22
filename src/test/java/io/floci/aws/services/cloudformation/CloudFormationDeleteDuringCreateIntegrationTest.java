@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -96,13 +97,13 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         String stackName = "delete-during-create-" + suffix;
         String topicName = "after-probe-" + suffix;
         String exportName = "delete-during-create-export-" + suffix;
-        cfn(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
+        postUnsignedQuery(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", template(topicName, exportName)));
         String stackId = stackId(stackName);
-        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
 
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
         releaseCreate.countDown();
 
         assertTrue(deleteReceived.await(10, TimeUnit.SECONDS),
@@ -110,17 +111,18 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
         assertEquals(List.of("Create", "Delete"), requests);
         assertFalse(topicExists(topicName), "the resource after the custom resource was created");
-        assertFalse(cfn(Map.of("Action", "ListExports")).contains(exportName), "the export was registered");
+        String exports = postUnsignedQuery(Map.of("Action", "ListExports"));
+        assertFalse(exports.contains(exportName), "the export was registered");
 
         String otherStack = "delete-during-create-other-" + suffix;
-        cfn(Map.of("Action", "CreateStack", "StackName", otherStack,
+        postUnsignedQuery(Map.of("Action", "CreateStack", "StackName", otherStack,
                 "TemplateBody", exportingTemplate(exportName)));
         try {
             CfnStackWaits.awaitStatus(stackId(otherStack), "CREATE_COMPLETE");
         } finally {
-            cfn(Map.of("Action", "DeleteStack", "StackName", otherStack));
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", otherStack));
         }
-        assertTrue(cfn(Map.of("Action", "DescribeStacks", "StackName", stackId))
+        assertTrue(postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackId))
                 .contains("<StackStatus>DELETE_COMPLETE</StackStatus>"));
     }
 
@@ -129,10 +131,10 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "delete-during-create-failing-" + suffix;
         String bucketName = "delete-during-create-" + suffix;
-        cfn(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
+        postUnsignedQuery(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", bucketTemplate(bucketName)));
         String stackId = stackId(stackName);
-        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
         given().body("keeps the bucket").when().put("/" + bucketName + "/object.txt").then().statusCode(200);
 
@@ -144,7 +146,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
             CfnStackWaits.awaitStatus(stackId, "DELETE_FAILED");
         } finally {
             given().when().delete("/" + bucketName + "/object.txt");
-            cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
         }
     }
 
@@ -210,21 +212,11 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
     }
 
     private static boolean topicExists(String topicName) {
-        return cfn(Map.of("Action", "ListTopics")).contains(":" + topicName + "</TopicArn>");
+        return postUnsignedQuery(Map.of("Action", "ListTopics")).contains(":" + topicName + "</TopicArn>");
     }
 
     private static String stackId(String stackName) {
-        return XmlParser.extractFirst(cfn(Map.of("Action", "DescribeStacks", "StackName", stackName)), "StackId", null);
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
+        String xml = postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackName));
+        return XmlParser.extractFirst(xml, "StackId", null);
     }
 }

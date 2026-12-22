@@ -45,8 +45,11 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`; an id Floci never issued answers `InvalidParameterException` (`Invalid ExpectedRevisionId`), as on `PutResourcePolicy` |
 | `PutDestination` | Create or update a cross-account subscription destination, with optional tags on creation |
 | `PutDestinationPolicy` | Create or update the access policy for a destination |
+| `DescribeDestinations` | List destinations in name order, filtered by name prefix and paged |
+| `DeleteDestination` | Delete a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
 | `DescribeAccountPolicies` | List account-level Logs policies by type and optional name |
+| `DeleteAccountPolicy` | Delete an account-level Logs policy by name and type. `dryRun` applies only to retention policies, which Floci does not store, so `dryRun: true` answers `InvalidParameterException` |
 | `GetDataProtectionPolicy` | Return the resolved log group identifier (see note below) |
 | `StartQuery` | Start a Logs Insights query (see [Logs Insights](#logs-insights)) |
 | `GetQueryResults` | Get the status and results of a Logs Insights query |
@@ -72,6 +75,14 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 Set `limit` to an integer from 1 to 50 and pass the returned `nextToken` with the same region
 and name prefix to continue. The final page omits `nextToken`.
 
+`logGroupNamePattern` keeps the groups whose names contain it, case-sensitively, and each group
+then carries only `arn`, `creationTime` and `logGroupName`, as on AWS. It cannot be combined with
+`logGroupNamePrefix`: that request is an `InvalidParameterException`. Continue a page with the
+same pattern.
+
+`logGroupIdentifiers` keeps only the groups it names, by name or by ARN. An ARN of another account or Region names no local group, and an empty or malformed list is refused rather than ignored. Floci does not refuse it
+alongside the other filters; AWS documents `includeLinkedAccounts` as the only one allowed with it.
+
 `CreateLogGroup` stores `logGroupClass` as `STANDARD` (the default), `INFREQUENT_ACCESS`, or
 `DELIVERY`. `DescribeLogGroups` returns the stored class and applies an optional `logGroupClass`
 filter before pagination. Continue with the same class filter when using `nextToken`.
@@ -94,6 +105,10 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `InvalidParameterException`, and so is a request that names no log group by `logGroupName` or
 `logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
 `logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
+
+`GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
+A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
+configured event cap per query.
 
 ### Saved query definitions
 
@@ -499,6 +514,13 @@ decompressed body is limited to 5 MiB: a larger one returns HTTP 413
 `InvalidRequestException`, and an empty body reads as no input. Other JSON operations do not
 decompress their body.
 
+`PutMetricData` checks the request before any datum, in this order. Each `EntityMetricData` entry
+needs a non-empty `MetricData`. `EntityMetricData` with entries needs `StrictEntityValidation`. The
+request needs at least one datum. Then a non-empty `Namespace` is required. In a Query request, a
+`MetricData` or `EntityMetricData` index missing below the highest one is an empty member, so the
+request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
+more than 10 members fails the request with `MalformedInput`.
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;
@@ -520,7 +542,7 @@ five operations on the same metrics and alarms, with these request members: `Put
 (`Namespace`, `MetricName`, `Dimensions`, `NextToken`), `DescribeAlarms` (`AlarmNames`,
 `AlarmNamePrefix`, `MaxRecords`, `NextToken`), `GetMetricStatistics` (`Namespace`, `MetricName`,
 `Dimensions`, `StartTime`, `EndTime`, `Period`, `Statistics`, `Unit`) and `DeleteAlarms`
-(`AlarmNames`). Every result comes back at once, so `MaxRecords` and `NextToken` change nothing.
+(`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK prefix.
 Console metric publication accepts a nonempty array of metric objects with either a finite
 numeric `Value` or a complete numeric `StatisticValues` object (`SampleCount`, `Sum`, `Minimum`,
 `Maximum`, with positive sample count), with string dimension names and values. Timestamps may
@@ -551,6 +573,7 @@ returns HTTP 404.
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
+| `DescribeAlarmsForMetric` | List the standard alarms on one metric, optionally narrowed by statistic, period or unit |
 | `DeleteAlarms` | Delete alarms |
 | `DisableAlarmActions` | Disable actions for named metric and composite alarms |
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |
@@ -874,6 +897,13 @@ Alarms stored before Floci recorded it report their last state update.
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
 
+A state set by `SetAlarmState` is held against the alarm evaluator until the alarm's next
+evaluation: 10 seconds for an alarm with a 10, 20 or 30 second period, 60 seconds for a longer
+period, and the `EvaluationInterval` for a PromQL alarm. The first evaluation after the hold
+returns the alarm to its evaluated state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
+its actions are enabled, the alarm's action targets (such as scaling policies) are invoked
+once, as on AWS; setting the state it already has invokes nothing.
+
 ### PromQL alarms {#promql-alarms}
 
 `PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics
@@ -1145,7 +1175,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
 
 ### DescribeAlarms filters {#describealarms-filters}
 
@@ -1160,7 +1190,12 @@ lists the composite alarms whose rules name an alarm, with only their name and A
 the alarm it names. Either one with any other member except `MaxRecords` and `NextToken` is refused
 with `ValidationError`, as is a `StateValue` outside `OK`, `ALARM` and `INSUFFICIENT_DATA`, an
 empty or over-long `ActionPrefix`, and an empty or over-long alarm name in either member.
-`MaxRecords` and `NextToken` are accepted, but every match comes back in one response.
+
+`DescribeAlarms` pages its matches, metric and composite alarms together in name order: `MaxRecords`
+from 1 to 100 sets the page size, 50 when it is left out (the API reference gives no default), and
+`NextToken` continues a listing with the same filters. As in AWS, `DescribeAlarms` never refuses a
+`NextToken`: one Floci never issued lists the first page, as if none had been sent, and so does a
+token from a listing with other filters.
 
 ### Alarm history {#alarm-history}
 

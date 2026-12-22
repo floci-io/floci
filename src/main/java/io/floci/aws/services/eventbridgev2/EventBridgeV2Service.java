@@ -11,14 +11,16 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -85,6 +87,9 @@ public class EventBridgeV2Service implements Resettable {
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
     private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
+    private static final Pattern CLASSIC_EVENT_BUS_RESOURCE = Pattern.compile("event-bus/[^/]+");
+    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile("event-busv2/[^/]+/[^/]+");
+    private static final int MAX_BUS_METADATA_ENTRIES = 100;
     private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
@@ -100,18 +105,18 @@ public class EventBridgeV2Service implements Resettable {
             + "or the event bus was recreated since that revision was read. Re-read the policy and re-evaluate "
             + "before retrying. A recent policy change can take up to a minute to be reflected on all endpoints, "
             + "so a read taken immediately after one may still return the earlier revision.";
-    private static final String PUT_EVENTS_CONTENT_TYPE = "application/eventbridge+json";
+    static final String PUT_EVENTS_CONTENT_TYPE = "application/eventbridge+json";
 
     private final AccountAwareStorageBackend<EventBusV2> buses;
     private final AccountAwareStorageBackend<SubscriberV2> subscribers;
+    private final RetainedEvents retained;
     private final RegionResolver regionResolver;
     private final EventBridgeV2Delivery delivery;
     private final EventBridgeV2EventSources eventSources;
     private final Clock clock;
     private final boolean enabled;
     private final SecureRandom random = new SecureRandom();
-    private final ConcurrentMap<String, OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>>> deliveriesByBus =
-            new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, OrderedQueue<BusDelivery>> deliveriesByBus = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.Batch>> invocationsBySubscriber =
             new ConcurrentHashMap<>();
     private final Object invocationsLock = new Object();
@@ -126,15 +131,19 @@ public class EventBridgeV2Service implements Resettable {
                         new TypeReference<Map<String, EventBusV2>>() {}),
                 storageFactory.create("eventbridgev2", "eventbridgev2-subscribers.json",
                         new TypeReference<Map<String, SubscriberV2>>() {}),
+                storageFactory.create("eventbridgev2", "eventbridgev2-retained-events.json",
+                        new TypeReference<Map<String, RetainedEventV2>>() {}, WriteProfile.APPEND_HEAVY),
                 regionResolver, delivery, eventSources, Clock.systemUTC(), config.services().eventbridgev2().enabled());
     }
 
     EventBridgeV2Service(AccountAwareStorageBackend<EventBusV2> buses,
-                         AccountAwareStorageBackend<SubscriberV2> subscribers, RegionResolver regionResolver,
+                         AccountAwareStorageBackend<SubscriberV2> subscribers,
+                         AccountAwareStorageBackend<RetainedEventV2> retained, RegionResolver regionResolver,
                          EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources, Clock clock,
                          boolean enabled) {
         this.buses = buses;
         this.subscribers = subscribers;
+        this.retained = new RetainedEvents(retained);
         this.regionResolver = regionResolver;
         this.delivery = delivery;
         this.eventSources = eventSources;
@@ -276,6 +285,7 @@ public class EventBridgeV2Service implements Resettable {
         if (retention != null && !retention.isNull()) {
             int days = JsonNodes.intValue(retention);
             if (days != Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1)) {
+                retained.expire(bus.getArn(), retentionCutoff(bus));
                 changed.setRetentionPeriodInDays(days);
                 modified = true;
             }
@@ -312,6 +322,7 @@ public class EventBridgeV2Service implements Resettable {
             subscribers.delete(subscriberKey(region, bus.getName(), orphan.getName()));
         }
         buses.delete(storageKey(region, bus.getName()));
+        retained.forget(bus.getArn());
         deliveriesByBus.remove(bus.getArn());
         serviceEventDeduplication.forget(bus.getArn());
         putEventsDeduplication.forget(bus.getArn());
@@ -455,16 +466,28 @@ public class EventBridgeV2Service implements Resettable {
      * to its target, an Amazon SQS queue of the caller's. A retry with the {@code ClientToken} of an earlier create
      * returns that subscriber when it repeats the request, and fails when it changes it.
      */
-    public synchronized SubscriberV2 createSubscriber(JsonNode request, String region) {
+    public SubscriberV2 createSubscriber(JsonNode request, String region) {
+        return started(storeSubscriber(request, region));
+    }
+
+    private record StoredSubscriber(SubscriberV2 subscriber, OrderedQueue<BusDelivery> queued) {
+    }
+
+    private SubscriberV2 started(StoredSubscriber stored) {
+        if (stored.queued() != null) {
+            send(stored.queued());
+        }
+        return stored.subscriber();
+    }
+
+    private synchronized StoredSubscriber storeSubscriber(JsonNode request, String region) {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
         Map<String, String> tags = readTags(request.get("Tags"));
         String clientToken = optionalClientToken(request);
         refuseReservedTagKeys(tags.keySet());
         JsonNode filterConfiguration = optionalStructure(request, "FilterConfiguration");
-        if (filterConfiguration != null) {
-            SubscriberFilters.validate(filterConfiguration);
-        }
+        requirePointType(request);
         String createRequest = withoutClientToken(request);
         List<SubscriberV2> inRegion = clientToken == null ? List.of()
                 : subscribers.scan(key -> key.startsWith(region + "::"));
@@ -474,7 +497,7 @@ public class EventBridgeV2Service implements Resettable {
                 clientToken, createRequest, SubscriberV2::getClientToken, SubscriberV2::getCreateRequest,
                 () -> idempotentMismatch(clientToken));
         if (retried.isPresent()) {
-            return retried.get();
+            return new StoredSubscriber(retried.get(), null);
         }
         EventBusV2 bus = requireEventBus(eventBusArn, region);
         String key = subscriberKey(region, bus.getName(), name);
@@ -490,39 +513,63 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
                 "LATEST"));
-        subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request, subscriber.getStartingPosition()));
+        subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request));
         applySettings(subscriber, request, filterConfiguration, region);
+        requireFilters(filterConfiguration);
+        requirePointInTime(request, subscriber, bus);
         requireStoredTagLimit(tags.size());
+        requireDeliverable(subscriber);
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
         subscriber.setClientToken(clientToken);
         subscriber.setCreateRequest(createRequest);
+        boolean pointInTime = "POINT_IN_TIME".equals(subscriber.getStartingPosition());
+        if (!RUNNING.equals(subscriber.getState())) {
+            subscriber.setResumeSequenceNumber(followingSequenceNumber(bus));
+            subscriber.setReplayPending(pointInTime);
+        }
+        List<PublishedEvent> replay = pointInTime && RUNNING.equals(subscriber.getState())
+                ? replayRange(bus, subscriber, null) : List.of();
         subscribers.put(key, subscriber);
-        return subscriber;
+        return new StoredSubscriber(subscriber, enqueueRetained(bus, subscriber, replay));
     }
 
     /**
      * Sets a subscriber's description, target, filters, transformer, delivery settings, state and tags to what the
      * request gives, clearing those it leaves out, as a CloudFormation update of the subscriber's template does.
-     * Its name, bus, type and starting position are its identity and are not read.
+     * Its name, bus, type and starting position are its identity and are not read. Its {@code ResumePosition} applies
+     * only to an update that moves {@code State} from {@code STOPPED} to {@code RUNNING}, as the resource type says.
      */
-    public synchronized SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
+    public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
+        return started(replaceSettings(subscriberArn, request, region));
+    }
+
+    private synchronized StoredSubscriber replaceSettings(String subscriberArn, JsonNode request, String region) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
         requireStoredTagLimit(tags.size());
-        return changeSettings(subscriber, request, region);
+        boolean resuming = !RUNNING.equals(subscriber.getState()) && !"STOPPED".equals(text(request, "State"));
+        return changeSettings(subscriber, request, region, resuming ? text(request, "ResumePosition") : null);
     }
 
     /**
      * Changes the settings an {@code UpdateSubscriber} request gives and leaves those it omits as they are. The
      * target stays the subscriber's own: the request's {@code InvokeConfiguration} carries the role and target
-     * parameters but no {@code TargetArn}. Events are not retained, so {@code ResumePosition} is checked and has no
-     * effect.
+     * parameters but no {@code TargetArn}.
      */
-    public synchronized SubscriberV2 updateSubscriber(JsonNode request, String region) {
+    public SubscriberV2 updateSubscriber(JsonNode request, String region) {
+        return started(storeUpdate(request, region));
+    }
+
+    private synchronized StoredSubscriber storeUpdate(JsonNode request, String region) {
+        String resumePosition = text(request, "ResumePosition");
+        List<String> resumePositions = List.of("LAST_PROCESSED", "LATEST");
+        if (resumePosition != null && !resumePositions.contains(resumePosition)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.notInEnum(resumePosition, "resumePosition", resumePositions));
+        }
         SubscriberV2 subscriber = requireSubscriber(requireText(request, "SubscriberArn"), region);
-        optionalEnum(request, "ResumePosition", Set.of("LAST_PROCESSED", "LATEST"), null);
         JsonNode invokeConfiguration = optionalStructure(request, "InvokeConfiguration");
         if (invokeConfiguration != null && invokeConfiguration.has("TargetArn")) {
             throw invalidInput("InvokeConfiguration.TargetArn cannot be updated.");
@@ -539,26 +586,69 @@ public class EventBridgeV2Service implements Resettable {
             invoke.set("TargetArn", subscriber.getInvokeConfiguration().get("TargetArn"));
             settings.set("InvokeConfiguration", invoke);
         }
-        return changeSettings(subscriber, settings, region);
+        return changeSettings(subscriber, settings, region, resumePosition);
     }
 
     /**
      * Stores a new subscriber with {@code subscriber}'s identity and {@code settings}, so a refused change changes
      * nothing and a reader sees the subscriber before or after the change, never part way through it.
      */
-    private SubscriberV2 changeSettings(SubscriberV2 subscriber, JsonNode settings, String region) {
+    private StoredSubscriber changeSettings(SubscriberV2 subscriber, JsonNode settings, String region,
+                                            String resumePosition) {
         JsonNode filterConfiguration = optionalStructure(settings, "FilterConfiguration");
-        if (filterConfiguration != null) {
-            SubscriberFilters.validate(filterConfiguration);
-        }
         SubscriberV2 changed = copyOf(subscriber);
         applySettings(changed, settings, filterConfiguration, region);
+        requireFilters(filterConfiguration);
         if (subscriber.isRevoked()) {
             throw new AwsException("InvalidStateException", "Subscriber is revoked and cannot be updated", 409);
         }
+        boolean stopped = !RUNNING.equals(subscriber.getState());
+        boolean resuming = stopped && RUNNING.equals(changed.getState());
+        if (resumePosition != null && !resuming) {
+            throw invalidInput("ResumePosition may only be provided on an UpdateSubscriber call that transitions "
+                    + "State from STOPPED to RUNNING");
+        }
+        if ("LATEST".equals(resumePosition) && subscriber.isReplayPending()) {
+            throw invalidInput("ResumePosition LATEST is not allowed while the subscriber is still catching up to the "
+                    + "latest events. Use LAST_PROCESSED to resume delivery"
+                    + (hasEndPoint(subscriber) ? "." : ", or use LATEST once the subscriber has caught up."));
+        }
+        requireDeliverable(changed);
+        if (!stopped && !RUNNING.equals(changed.getState())) {
+            changed.setResumeSequenceNumber(followingSequenceNumber(requireEventBus(subscriber.getEventBusArn(),
+                    region)));
+        }
+        EventBusV2 bus = null;
+        List<PublishedEvent> backlog = List.of();
+        if (resuming) {
+            bus = requireEventBus(subscriber.getEventBusArn(), region);
+            backlog = backlog(subscriber, changed, bus, !"LATEST".equals(resumePosition));
+            changed.setResumeSequenceNumber(null);
+            changed.setReplayPending(false);
+        }
         changed.setLastModifiedTime(clock.instant());
         subscribers.put(keyOf(subscriber, region), changed);
-        return changed;
+        return new StoredSubscriber(changed, backlog.isEmpty() ? null : enqueueRetained(bus, changed, backlog));
+    }
+
+    /**
+     * The events a stopped subscriber receives when it resumes. One created {@code STOPPED} at a point in time first
+     * replays the events retained before its create. With {@code LAST_PROCESSED}, it then receives the events
+     * published while it was stopped, as live events.
+     */
+    private List<PublishedEvent> backlog(SubscriberV2 stopped, SubscriberV2 resumed, EventBusV2 bus,
+                                         boolean lastProcessed) {
+        String from = stopped.getResumeSequenceNumber();
+        if (from == null) {
+            return List.of();
+        }
+        retained.expire(bus.getArn(), retentionCutoff(bus));
+        List<PublishedEvent> events = new ArrayList<>(
+                stopped.isReplayPending() ? replayRange(bus, resumed, from) : List.of());
+        if (lastProcessed && !hasEndPoint(resumed)) {
+            retained.from(bus.getArn(), from).forEach(kept -> events.add(retainedAs(kept, "LIVE")));
+        }
+        return events;
     }
 
     /** The subscriber {@code SubscriberArn} names. */
@@ -883,6 +973,8 @@ public class EventBridgeV2Service implements Resettable {
         copy.setClientToken(subscriber.getClientToken());
         copy.setCreateRequest(subscriber.getCreateRequest());
         copy.setRevoked(subscriber.isRevoked());
+        copy.setResumeSequenceNumber(subscriber.getResumeSequenceNumber());
+        copy.setReplayPending(subscriber.isReplayPending());
         return copy;
     }
 
@@ -941,23 +1033,31 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
-    public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
         JsonNode entries = request.path("Entries");
+        long rawSize = 0;
+        for (JsonNode entry : entries) {
+            rawSize += RawEvents.size(entry);
+        }
+        requireTotalSize(rawSize);
+        List<RawEvents.Entry> reads = new ArrayList<>();
         long totalSize = 0;
         for (JsonNode entry : entries) {
-            totalSize += RawEvents.size(entry);
+            RawEvents.Entry read = RawEvents.read(request, entry, openFormat);
+            reads.add(read);
+            if (read.size() != RawEvents.NOT_COUNTED) {
+                totalSize += read.size() + RawEvents.metadataSize(RawEvents.metadata(entry));
+            }
         }
-        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
-            throw new AwsException("InvalidInputException",
-                    "Total size of the entries in the request is over the limit.", 400);
-        }
+        requireTotalSize(totalSize);
         boolean contentBased = contentBasedDeduplication(request);
         List<Draft> drafts = new ArrayList<>();
-        for (JsonNode entry : entries) {
-            RawEvents.Entry read = RawEvents.read(request, entry);
+        for (int i = 0; i < reads.size(); i++) {
+            JsonNode entry = entries.get(i);
+            RawEvents.Entry read = reads.get(i);
             if (read.refusal() != null) {
                 drafts.add(Draft.refused("ValidationError", read.refusal()));
                 continue;
@@ -967,6 +1067,58 @@ public class EventBridgeV2Service implements Resettable {
                     clock.instant(), UUID.randomUUID().toString(), sequenceNumber)));
         }
         return publish(eventBusArn, region, drafts);
+    }
+
+    /** Publishes events a subscriber forwards from another bus, as {@code PutRawEvents} publishes its entries. */
+    List<PutEventsResult> forwardEvents(String eventBusArn, List<ForwardedEvent> events, boolean contentBased) {
+        String region = AwsArnUtils.parse(eventBusArn).region();
+        long totalSize = 0;
+        for (ForwardedEvent forwarded : events) {
+            totalSize += RawEvents.size(forwarded.data(), forwarded.metadata());
+        }
+        requireTotalSize(totalSize);
+        List<Draft> drafts = new ArrayList<>();
+        for (ForwardedEvent forwarded : events) {
+            RawEvents.Entry read = RawEvents.readForwarded(forwarded.contentType(), forwarded.data());
+            if (read.refusal() != null) {
+                drafts.add(Draft.refused("ValidationError", read.refusal()));
+                continue;
+            }
+            String deduplicationId;
+            if (contentBased) {
+                deduplicationId = WebhookEvents.contentHash(forwarded.data(), forwarded.metadata());
+            } else if (forwarded.deduplicationId() != null) {
+                deduplicationId = forwarded.deduplicationId();
+            } else {
+                deduplicationId = UUID.randomUUID().toString();
+            }
+            EventIds ids = new EventIds(forwarded.groupId() == null ? deduplicationId : forwarded.groupId(),
+                    deduplicationId);
+            drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> {
+                Map<String, String> afterIngestion = new LinkedHashMap<>();
+                if (forwarded.source() != null) {
+                    afterIngestion.put("aws:Source", forwarded.source());
+                }
+                if (forwarded.detailType() != null) {
+                    afterIngestion.put("aws:DetailType", forwarded.detailType());
+                }
+                PublishedEvent event = WebhookEvents.event(read.data(), read.rawData(), forwarded.metadata(), ids,
+                        forwarded.contentType(), afterIngestion, clock.instant(),
+                        UUID.randomUUID().toString(), sequenceNumber);
+                return new PublishedEvent(event.data(), event.metadata(), event.systemMetadata(), event.rawData(),
+                        forwarded.forwardedFrom(), forwarded.awsService(), false);
+            }));
+        }
+        if (drafts.stream().anyMatch(draft -> draft.refusal() == null)) {
+            EventBridgeV2EventSources.requireBus(eventBusArn, name -> buses.get(storageKey(region, name)));
+        }
+        return publish(eventBusArn, region, drafts);
+    }
+
+    private static void requireTotalSize(long totalSize) {
+        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
+            throw RawEvents.overTheSizeLimit();
+        }
     }
 
     /** An entry ready to publish, or the refusal that stands for it in the results. */
@@ -1010,12 +1162,11 @@ public class EventBridgeV2Service implements Resettable {
         }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
+        List<PublishedEvent> accepted = new ArrayList<>();
+        OrderedQueue<BusDelivery> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
-            List<SubscriberV2> running = subscribersOf(bus, region).stream()
-                    .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
-                    .toList();
+            List<SubscriberV2> running = takingLiveEvents(bus, region);
             Map<EventIds, PutEventsResult> publishedInCall = new LinkedHashMap<>();
             long block = 0;
             for (Draft draft : drafts) {
@@ -1037,6 +1188,7 @@ public class EventBridgeV2Service implements Resettable {
                 }
                 String sequenceNumber = sequenceNumberOf(block + publishedInCall.size());
                 PublishedEvent event = accept(running, deliveries, draft.build().apply(bus, sequenceNumber));
+                accepted.add(event);
                 PutEventsResult published = new PutEventsResult(
                         JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
                         JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);
@@ -1044,6 +1196,7 @@ public class EventBridgeV2Service implements Resettable {
                 results.add(published);
             }
             ordered = enqueue(bus, region, deliveries);
+            accepted.forEach(kept -> retain(bus, kept));
             publishedInCall.forEach((key, result) -> putEventsDeduplication.record(bus.getArn(), key, result));
         }
         send(ordered);
@@ -1058,14 +1211,13 @@ public class EventBridgeV2Service implements Resettable {
     PublishedEvent publishWebhookEvent(String eventBusArn, String region, Function<String, PublishedEvent> build) {
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         PublishedEvent event;
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
+        OrderedQueue<BusDelivery> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
-            List<SubscriberV2> running = subscribersOf(bus, region).stream()
-                    .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
-                    .toList();
+            List<SubscriberV2> running = takingLiveEvents(bus, region);
             event = accept(running, deliveries, build.apply(sequenceNumberOf(nextSequenceBlock(bus))));
             ordered = enqueue(bus, region, deliveries);
+            retain(bus, event);
         }
         send(ordered);
         return event;
@@ -1117,18 +1269,106 @@ public class EventBridgeV2Service implements Resettable {
         system.put("aws:EventId", UUID.randomUUID().toString());
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");
-        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system);
+        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system, null, List.of(), true, false);
     }
 
     /** AWS starts a new bus at 3000 and moves it by 1000 per publish. */
     private static long nextSequenceBlock(EventBusV2 bus) {
-        long block = Math.max(bus.getSequenceNumber() + 1000, 3000);
+        long block = followingSequenceBlock(bus);
         bus.setSequenceNumber(block);
         return block;
     }
 
+    private static long followingSequenceBlock(EventBusV2 bus) {
+        return Math.max(bus.getSequenceNumber() + 1000, 3000);
+    }
+
+    private static String followingSequenceNumber(EventBusV2 bus) {
+        return sequenceNumberOf(followingSequenceBlock(bus));
+    }
+
     private static String sequenceNumberOf(long counter) {
         return "1" + String.format(Locale.ROOT, "%019d", counter);
+    }
+
+    private List<SubscriberV2> takingLiveEvents(EventBusV2 bus, String region) {
+        return subscribersOf(bus, region).stream()
+                .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked()
+                        && !hasEndPoint(subscriber))
+                .toList();
+    }
+
+    private static boolean hasEndPoint(SubscriberV2 subscriber) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        return "POINT_IN_TIME".equals(subscriber.getStartingPosition())
+                && configuration != null && configuration.hasNonNull("EndPoint");
+    }
+
+    private Instant retentionCutoff(EventBusV2 bus) {
+        return clock.instant().minus(Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1), ChronoUnit.DAYS);
+    }
+
+    Instant retentionWindowStart(EventBusV2 bus) {
+        Instant cutoff = retentionCutoff(bus);
+        return bus.getCreationTime().isAfter(cutoff) ? bus.getCreationTime() : cutoff;
+    }
+
+    private void retain(EventBusV2 bus, PublishedEvent event) {
+        String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
+        RetainedEventV2 kept = new RetainedEventV2();
+        kept.setEventBusArn(bus.getArn());
+        kept.setSequenceNumber(sequenceNumber);
+        kept.setIngestionTime(Instant.parse(JsonNodes.asText(event.systemMetadata().get("aws:IngestionTime"))));
+        kept.setData(event.data());
+        kept.setMetadata(event.metadata());
+        kept.setSystemMetadata(event.systemMetadata());
+        kept.setRawData(event.rawData());
+        kept.setForwardedFrom(event.forwardedFrom());
+        kept.setAwsService(event.awsService());
+        retained.add(bus.getArn(), kept);
+        retained.expire(bus.getArn(), retentionCutoff(bus));
+    }
+
+    private List<PublishedEvent> replayRange(EventBusV2 bus, SubscriberV2 subscriber, String before) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        Instant start = "HORIZON".equals(configuration.path("PointType").stringValue(null)) ? null
+                : AwsJsonTimestamp.epochSeconds(configuration, "StartingPoint", "InvalidInputException");
+        Instant end = AwsJsonTimestamp.epochSeconds(configuration, "EndPoint", "InvalidInputException");
+        retained.expire(bus.getArn(), retentionCutoff(bus));
+        return retained.range(bus.getArn(), start, end, before).stream()
+                .map(kept -> retainedAs(kept, "REPLAY"))
+                .toList();
+    }
+
+    /** Queues the events behind the bus's earlier live deliveries, so a FIFO subscriber gets them in sequence order. */
+    private OrderedQueue<BusDelivery> enqueueRetained(EventBusV2 bus, SubscriberV2 subscriber,
+                                                      List<PublishedEvent> events) {
+        Map<String, List<PublishedEvent>> blocks = new LinkedHashMap<>();
+        for (PublishedEvent event : events) {
+            if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
+                String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
+                blocks.computeIfAbsent(sequenceNumber.substring(0, sequenceNumber.length() - 3),
+                        block -> new ArrayList<>()).add(event);
+            }
+        }
+        if (blocks.isEmpty()) {
+            return null;
+        }
+        OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
+        OrderedQueue<BusDelivery> ordered = deliveriesOf(bus);
+        ordered.addAll(blocks.values().stream().map(block -> new BusDelivery(subscriber, block, invocations)).toList());
+        return ordered;
+    }
+
+    private OrderedQueue<BusDelivery> deliveriesOf(EventBusV2 bus) {
+        return deliveriesByBus.computeIfAbsent(bus.getArn(), arn -> new OrderedQueue<>());
+    }
+
+    private static PublishedEvent retainedAs(RetainedEventV2 kept, String deliveryType) {
+        ObjectNode system = ((ObjectNode) kept.getSystemMetadata()).deepCopy();
+        system.put("aws:DeliveryType", deliveryType);
+        return new PublishedEvent(kept.getData(), (ObjectNode) kept.getMetadata(), system, kept.getRawData(),
+                kept.getForwardedFrom(), kept.isAwsService(), true);
     }
 
     private PublishedEvent accept(List<SubscriberV2> running,
@@ -1141,15 +1381,15 @@ public class EventBridgeV2Service implements Resettable {
         return event;
     }
 
-    private OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> enqueue(EventBusV2 bus, String region,
+    private OrderedQueue<BusDelivery> enqueue(EventBusV2 bus, String region,
             List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries) {
         buses.put(storageKey(region, bus.getName()), bus);
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered = deliveriesByBus.computeIfAbsent(
-                bus.getArn(), arn -> new OrderedQueue<>());
-        Map<String, Map.Entry<SubscriberV2, List<PublishedEvent>>> perSubscriber = new LinkedHashMap<>();
+        OrderedQueue<BusDelivery> ordered = deliveriesOf(bus);
+        Map<String, BusDelivery> perSubscriber = new LinkedHashMap<>();
         for (Map.Entry<SubscriberV2, PublishedEvent> delivered : deliveries) {
             perSubscriber.computeIfAbsent(delivered.getKey().getArn(),
-                    arn -> Map.entry(delivered.getKey(), new ArrayList<>())).getValue().add(delivered.getValue());
+                    arn -> new BusDelivery(delivered.getKey(), new ArrayList<>(), null)).events()
+                    .add(delivered.getValue());
         }
         ordered.addAll(perSubscriber.values());
         return ordered;
@@ -1161,17 +1401,31 @@ public class EventBridgeV2Service implements Resettable {
      * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
      * have been sent, by itself or by the caller that held the lock before it. Sending a queue's batches means its
-     * first attempt. A topic's or a function's batches are queued to be sent in the background.
+     * first attempt. A topic's or a function's batches, and the retained events a subscriber starts with, are queued
+     * to be sent in the background.
      */
-    private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
+    private void send(OrderedQueue<BusDelivery> ordered) {
         ordered.drain(next -> {
             try {
-                deliverBatches(next.getKey(), delivery.deliver(next.getKey(), next.getValue()));
+                if (next.invocations() != null) {
+                    handOff(next.subscriber(), next.invocations(),
+                            List.of(EventBridgeV2Delivery.waiting(next.subscriber(), next.events())));
+                } else {
+                    deliverBatches(next.subscriber(), delivery.deliver(next.subscriber(), next.events()));
+                }
             } catch (RuntimeException e) {
-                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
-                        next.getValue().size());
+                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.subscriber().getArn(),
+                        next.events().size());
             }
         });
+    }
+
+    /**
+     * Retained events carry the queue the subscriber had when they were queued, so deleting the subscriber
+     * meanwhile drops them. Live events carry none.
+     */
+    private record BusDelivery(SubscriberV2 subscriber, List<PublishedEvent> events,
+                               OrderedQueue<EventBridgeV2Delivery.Batch> invocations) {
     }
 
     private void deliverBatches(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
@@ -1195,6 +1449,9 @@ public class EventBridgeV2Service implements Resettable {
             case FUNCTION -> "eventbridgev2-lambda-delivery";
             case QUEUE -> "eventbridgev2-queue-delivery";
             case TOPIC -> "eventbridgev2-topic-delivery";
+            case BUS -> "eventbridgev2-bus-delivery";
+            case CLASSIC_BUS -> "eventbridgev2-classic-bus-delivery";
+            case UNIVERSAL -> "eventbridgev2-universal-delivery";
         };
         invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), name);
     }
@@ -1252,7 +1509,7 @@ public class EventBridgeV2Service implements Resettable {
                          List<EventBridgeV2Delivery.Batch> batches) {
         synchronized (invocationsLock) {
             if (scope.isClosed()) {
-                LOG.debugv("EventBridge V2 subscriber {0} dropped a failed batch: the subscriber is gone",
+                LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
                         subscriber.getArn());
                 return;
             }
@@ -1264,10 +1521,15 @@ public class EventBridgeV2Service implements Resettable {
     private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsFor(SubscriberV2 subscriber,
                                                                      List<EventBridgeV2Delivery.Batch> batches) {
         synchronized (invocationsLock) {
-            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsBySubscriber.computeIfAbsent(
-                    subscriber.getArn(), arn -> new OrderedQueue<>());
+            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
             invocations.addAll(batches);
             return invocations;
+        }
+    }
+
+    private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsOf(SubscriberV2 subscriber) {
+        synchronized (invocationsLock) {
+            return invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
         }
     }
 
@@ -1345,6 +1607,7 @@ public class EventBridgeV2Service implements Resettable {
     public void clear() {
         buses.clear();
         subscribers.clear();
+        retained.clear();
         deliveriesByBus.values().forEach(OrderedQueue::clear);
         deliveriesByBus.clear();
         synchronized (invocationsLock) {
@@ -1375,16 +1638,38 @@ public class EventBridgeV2Service implements Resettable {
         return settings;
     }
 
+    private static void requireFilters(JsonNode filterConfiguration) {
+        if (filterConfiguration != null) {
+            SubscriberFilters.validate(filterConfiguration);
+        }
+    }
+
+    private static void requireDeliverable(SubscriberV2 subscriber) {
+        String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        if (TargetType.of(subscriber) == TargetType.UNIVERSAL
+                && !UniversalTargets.requireAction(AwsArnUtils.parse(targetArn)).isSqsSendMessage()) {
+            throw invalidInput("Floci delivers EventBridge V2 events to a universal target only through "
+                    + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn + " is not one.");
+        }
+    }
+
     private void applySettings(SubscriberV2 subscriber, JsonNode request, JsonNode filterConfiguration,
                                String region) {
         subscriber.setDescription(optionalDescription(request));
-        subscriber.setInvokeConfiguration(invokeConfiguration(request, region));
+        subscriber.setInvokeConfiguration(invokeConfiguration(request, region, subscriber.getEventBusArn()));
         subscriber.setFilterConfiguration(filterConfiguration);
-        subscriber.setTransformer(transformer(request));
+        TargetType targetType = TargetType.of(subscriber);
+        boolean universal = targetType == TargetType.UNIVERSAL;
+        subscriber.setTransformer(transformer(request, universal, targetType == TargetType.CLASSIC_BUS));
         JsonNode batchConfiguration = boundedIntegers(request, "BatchConfiguration",
                 Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300}));
         if (batchConfiguration != null && !batchConfiguration.equals(subscriber.getBatchConfiguration())) {
             requireTargetMaxBatchSize(TargetType.of(subscriber), batchConfiguration.get("MaxBatchSize"));
+        }
+        if (universal) {
+            requireUniversalBatch(batchConfiguration);
+            requireInvocationTimeout(text(subscriber.getInvokeConfiguration().path(UniversalTargets.BLOCK),
+                    "InvocationTimeoutSeconds"));
         }
         subscriber.setBatchConfiguration(batchConfiguration);
         JsonNode retryPolicy = boundedIntegers(request, "RetryPolicy",
@@ -1393,6 +1678,10 @@ public class EventBridgeV2Service implements Resettable {
             optionalEnum(retryPolicy, "RetryStrategy", Set.of("ALL"), null);
         }
         subscriber.setRetryPolicy(retryPolicy);
+        if (targetType == TargetType.CLASSIC_BUS) {
+            requireSubscriberAccount(AwsArnUtils.parse(
+                    JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"))));
+        }
         subscriber.setOnFailureConfiguration(onFailureConfiguration(request, region));
         JsonNode logConfiguration = optionalStructure(request, "LogConfiguration");
         if (logConfiguration != null) {
@@ -1404,15 +1693,28 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setTags(readTags(request.get("Tags")));
     }
 
+    private static void requireUniversalBatch(JsonNode batchConfiguration) {
+        if (batchConfiguration == null || !batchConfiguration.hasNonNull("MaxBatchSize")
+                || !batchConfiguration.hasNonNull("MaxBatchWindowInSeconds")) {
+            throw invalidInput("BatchConfiguration must be provided with valid MaxBatchSize and MaxBatchWindow "
+                    + "values for USI targets");
+        }
+    }
+
     /**
      * The target and its parameters. Floci delivers to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda
-     * function in the caller's account and Region, so a target of another service is refused, and a parameter block
-     * must be the one of the target's service. A parameter is a literal or a JSONata expression.
+     * function in the caller's account and Region, to an EventBridge V2 event bus in the caller's account, or to a
+     * universal target, so a target of another service is refused, and a parameter block must be the one of the
+     * target's service. A parameter is a literal or a JSONata expression.
      */
-    private JsonNode invokeConfiguration(JsonNode request, String region) {
+    private JsonNode invokeConfiguration(JsonNode request, String region, String ownBusArn) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
         if (configuration == null) {
             throw invalidInput("InvokeConfiguration is required.");
+        }
+        JsonNode universalParameters = optionalStructure(configuration, UniversalTargets.BLOCK);
+        if (universalParameters != null) {
+            UniversalTargets.requireInputShape(text(universalParameters, "Input"));
         }
         String roleArn = requireText(configuration, "RoleArn");
         if (roleArn.length() > 1600 || !ROLE_ARN.matcher(roleArn).matches()) {
@@ -1423,36 +1725,53 @@ public class EventBridgeV2Service implements Resettable {
         if (target == null) {
             throw invalidInput("InvokeConfiguration.TargetArn must be an ARN.");
         }
+        UniversalTargets.Action universalAction = UniversalTargets.isCandidate(target)
+                ? UniversalTargets.requireAction(target) : null;
         TargetType type = TargetType.of(target).orElseThrow(() -> invalidInput("Floci delivers EventBridge V2 "
-                + "events only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; " + targetArn
-                + " is not one."));
+                + "events only to Amazon SQS queues, Amazon SNS topics, AWS Lambda functions, EventBridge V2 "
+                + "event buses, EventBridge event buses and the universal target "
+                + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn + " is not one."));
         if (type == TargetType.FUNCTION && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
         }
-        if (type != TargetType.FUNCTION
+        if (type == TargetType.BUS && !EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                    + "event-busv2/{name}/{id}");
+        }
+        if ((type == TargetType.QUEUE || type == TargetType.TOPIC)
                 && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {"
                     + (type == TargetType.TOPIC ? "topicName" : "queueName") + "}");
         }
+        if (type == TargetType.CLASSIC_BUS && !CLASSIC_EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                    + "event-bus/{name}");
+        }
         requireCallerPartition(target.partition(), region,
                 (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
-        if (!region.equals(target.region())) {
+        if (type != TargetType.BUS && type != TargetType.UNIVERSAL && !region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
         }
-        if (!regionResolver.getAccountId().equals(target.accountId())) {
-            throw invalidInput("Target resource account (" + target.accountId() + ") must match the subscriber "
-                    + "account (" + regionResolver.getAccountId() + ")");
+        if (type != TargetType.UNIVERSAL && type != TargetType.CLASSIC_BUS) {
+            requireSubscriberAccount(target);
         }
         String expectedBlock = type.parametersBlock();
         for (String block : PARAMETER_BLOCKS) {
-            if (!expectedBlock.equals(block) && configuration.hasNonNull(block)) {
+            if (!block.equals(expectedBlock) && configuration.hasNonNull(block)) {
                 throw invalidInput(block + " is not supported for target " + targetArn + ". Expected "
-                        + expectedBlock);
+                        + (expectedBlock == null ? "no target parameters" : expectedBlock));
             }
         }
-        JsonNode parameters = optionalStructure(configuration, expectedBlock);
+        if (type == TargetType.BUS && targetArn.equals(ownBusArn)) {
+            throw invalidInput("InvokeConfiguration.TargetArn must not reference the subscriber's own event bus");
+        }
+        JsonNode parameters = expectedBlock == null ? null : optionalStructure(configuration, expectedBlock);
         switch (type) {
+            case CLASSIC_BUS -> {
+            }
+            case BUS -> requireBusParameters(parameters);
+            case UNIVERSAL -> requireUniversalParameters(parameters, universalAction);
             case FUNCTION -> requireLambdaParameters(parameters);
             case QUEUE -> requireMessageParameters(parameters, expectedBlock,
                     List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds"),
@@ -1462,6 +1781,67 @@ public class EventBridgeV2Service implements Resettable {
                     List.of("MessageAttributes"));
         }
         return configuration;
+    }
+
+    private void requireSubscriberAccount(AwsArnUtils.Arn target) {
+        if (!regionResolver.getAccountId().equals(target.accountId())) {
+            throw invalidInput("Target resource account (" + target.accountId() + ") must match the subscriber "
+                    + "account (" + regionResolver.getAccountId() + ")");
+        }
+    }
+
+    private static void requireUniversalParameters(JsonNode parameters, UniversalTargets.Action action) {
+        if (parameters == null) {
+            throw invalidInput("UniversalTargetParameters is required when TargetArn is a USI target");
+        }
+        UniversalTargets.requireInput(action, text(parameters, "Input"));
+    }
+
+    /** {@code EventBusV2Parameters.Metadata} in the order AWS walks it, that of a hash map sized to it. */
+    static Map<String, String> configuredBusMetadata(JsonNode parameters) {
+        Map<String, String> configured = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : parameters.path("Metadata").properties()) {
+            configured.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+        }
+        return new HashMap<>(configured);
+    }
+
+    private static void requireBusParameters(JsonNode parameters) {
+        if (parameters == null) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        JsonNode metadata = parameters.path("Metadata");
+        if (metadata.size() > MAX_BUS_METADATA_ENTRIES) {
+            violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.constraint(
+                    "invokeConfiguration.eventBusV2Parameters.metadata", null,
+                    "Member must have length less than or equal to " + MAX_BUS_METADATA_ENTRIES));
+        }
+        JsonNode deduplication = parameters.get("DeduplicationConfiguration");
+        if (deduplication != null && !deduplication.isNull()) {
+            String path = "invokeConfiguration.eventBusV2Parameters.deduplicationConfiguration.deduplicationType";
+            String type = text(deduplication, "DeduplicationType");
+            if (type == null) {
+                violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.notNull(path));
+            } else if (!WebhookEvents.CONTENT_BASED.equals(type)) {
+                violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.notInEnum(type, path,
+                        List.of(WebhookEvents.CONTENT_BASED)));
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception("InvalidInputException", violations);
+        }
+        for (Map.Entry<String, String> entry : configuredBusMetadata(parameters).entrySet()) {
+            requireTrimmedExpression(entry.getKey());
+            requireTrimmedExpression(entry.getValue());
+        }
+        JsonNode system = parameters.path("SystemMetadata");
+        for (String name : List.of("DeduplicationId", "EventGroupId")) {
+            String value = text(system, name);
+            if (value != null) {
+                requireTrimmedExpression(value);
+            }
+        }
     }
 
     private static void requireLambdaParameters(JsonNode parameters) {
@@ -1480,28 +1860,20 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
+    static void requireExpression(String value) {
+        requireTrimmedExpression(value);
+        Optional<String> error = JsonataEvaluator.syntaxError(value.strip());
+        if (error.isPresent()) {
+            throw invalidInput("Invalid JSONata syntax: " + error.get());
+        }
+    }
+
     private static void requireInvocationTimeout(String timeout) {
         if (timeout == null) {
             return;
         }
-        String stripped = timeout.strip();
-        if (EventExpressions.isExpression(stripped)) {
-            boolean leading = timeout.stripLeading().length() != timeout.length();
-            boolean trailing = timeout.stripTrailing().length() != timeout.length();
-            if (leading && trailing) {
-                throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
-                        + "spaces");
-            }
-            if (leading) {
-                throw invalidInput("Expression must start with '{%' with no leading spaces");
-            }
-            if (trailing) {
-                throw invalidInput("Expression must end with '%}' with no trailing spaces");
-            }
-            Optional<String> error = JsonataEvaluator.syntaxError(stripped);
-            if (error.isPresent()) {
-                throw invalidInput("Invalid JSONata syntax: " + error.get());
-            }
+        if (EventExpressions.isExpression(timeout.strip())) {
+            requireExpression(timeout);
             return;
         }
         int seconds;
@@ -1512,6 +1884,24 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (seconds < 1 || seconds > 30) {
             throw invalidInput("InvocationTimeoutSeconds must be between 1 and 30");
+        }
+    }
+
+    private static void requireTrimmedExpression(String value) {
+        if (!EventExpressions.isExpression(value.strip())) {
+            return;
+        }
+        boolean leading = value.stripLeading().length() != value.length();
+        boolean trailing = value.stripTrailing().length() != value.length();
+        if (leading && trailing) {
+            throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
+                    + "spaces");
+        }
+        if (leading) {
+            throw invalidInput("Expression must start with '{%' with no leading spaces");
+        }
+        if (trailing) {
+            throw invalidInput("Expression must end with '%}' with no trailing spaces");
         }
     }
 
@@ -1547,7 +1937,7 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
-    private static JsonNode transformer(JsonNode request) {
+    private static JsonNode transformer(JsonNode request, boolean universal, boolean classicBus) {
         JsonNode transformer = optionalStructure(request, "Transformer");
         if (transformer == null) {
             return null;
@@ -1556,6 +1946,11 @@ public class EventBridgeV2Service implements Resettable {
         JsonNode configuration = optionalStructure(transformer, "JsonataConfiguration");
         if (configuration != null) {
             requireExpressionShape(configuration);
+        }
+        if (universal) {
+            throw invalidInput("Transformer can't be set for a Universal target. Specify input transformation in "
+                    + "UniversalTargetParameters.Input instead. JSONata expressions are supported using {% ... %} "
+                    + "syntax.");
         }
         if (type == null) {
             throw invalidInput("Transformer.Type is required when Transformer is provided");
@@ -1568,6 +1963,9 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (configuration != null && JsonataEvaluator.syntaxError(text(configuration, "Expression")).isPresent()) {
             throw invalidInput("JsonataConfiguration.Expression is not a valid JSONata expression.");
+        }
+        if (classicBus && !"RAW".equals(type)) {
+            throw invalidInput("Classic EventBridge targets only support Transformer.Type RAW");
         }
         return transformer;
     }
@@ -1622,14 +2020,75 @@ public class EventBridgeV2Service implements Resettable {
         return configuration;
     }
 
-    private static JsonNode pointInTimeConfiguration(JsonNode request, String startingPosition) {
-        JsonNode configuration = normalizedPointInTime(optionalStructure(request, "PointInTimeConfiguration"));
-        if (configuration != null) {
-            optionalEnum(configuration, "PointType", Set.of("HORIZON", "TIMESTAMP"), null);
-        } else if ("POINT_IN_TIME".equals(startingPosition)) {
-            throw invalidInput("StartingPosition POINT_IN_TIME requires PointInTimeConfiguration.");
+    private static JsonNode pointInTimeConfiguration(JsonNode request) {
+        return normalizedPointInTime(optionalStructure(request, "PointInTimeConfiguration"));
+    }
+
+    private static void requirePointType(JsonNode request) {
+        JsonNode configuration = optionalStructure(request, "PointInTimeConfiguration");
+        if (configuration == null) {
+            return;
         }
-        return configuration;
+        String path = "pointInTimeConfiguration.pointType";
+        String pointType = text(configuration, "PointType");
+        if (pointType == null) {
+            throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.notNull(path));
+        }
+        // AWS lists TIMESTAMP first, unlike botocore's model.
+        List<String> pointTypes = List.of("TIMESTAMP", "HORIZON");
+        if (!pointTypes.contains(pointType)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.notInEnum(pointType, path, pointTypes));
+        }
+    }
+
+    private void requirePointInTime(JsonNode request, SubscriberV2 subscriber, EventBusV2 bus) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        String startingPosition = subscriber.getStartingPosition();
+        if ("POINT_IN_TIME".equals(startingPosition) && configuration == null) {
+            throw invalidInput("PointInTimeConfiguration is required when StartingPosition is POINT_IN_TIME");
+        }
+        if (configuration == null) {
+            return;
+        }
+        if ("LATEST".equals(startingPosition)) {
+            throw invalidInput(request.hasNonNull("StartingPosition")
+                    ? "PointInTimeConfiguration must not be provided when StartingPosition is LATEST"
+                    : "PointInTimeConfiguration must not be provided when StartingPosition is absent");
+        }
+        String pointType = configuration.path("PointType").stringValue(null);
+        Instant start = AwsJsonTimestamp.epochSeconds(configuration, "StartingPoint", "InvalidInputException");
+        Instant end = AwsJsonTimestamp.epochSeconds(configuration, "EndPoint", "InvalidInputException");
+        if ("TIMESTAMP".equals(pointType) && (start == null || start.toEpochMilli() <= 0)) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint is required and must be > 0 when PointType "
+                    + "is TIMESTAMP");
+        }
+        if ("HORIZON".equals(pointType) && start != null) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must not be provided when PointType is "
+                    + "HORIZON");
+        }
+        Instant now = clock.instant();
+        Instant windowStart = retentionWindowStart(bus);
+        if (start != null && start.isAfter(now)) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must not be in the future");
+        }
+        if (start != null && end == null && start.isAfter(now.minus(5, ChronoUnit.MINUTES))) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must be at least 5 minutes in the past");
+        }
+        if (start != null && start.getEpochSecond() < windowStart.getEpochSecond()) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint (" + start
+                    + ") falls outside the bus's retention window");
+        }
+        if (end != null && end.isAfter(now)) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint must not be in the future");
+        }
+        if (end != null && end.getEpochSecond() < windowStart.getEpochSecond()) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint (" + end
+                    + ") falls outside the bus's retention window");
+        }
+        if (start != null && end != null && !end.isAfter(start)) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint must be greater than StartingPoint");
+        }
     }
 
     /**

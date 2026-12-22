@@ -100,7 +100,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getProtocols(), existing.getEndpointType(), existing.getEndpointDetails(),
                     existing.getIdentityProviderDetails(), existing.getLoggingRole(),
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
-                    previousTemplateTagKeys);
+                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()));
             resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
             try {
                 server = transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
@@ -174,6 +174,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
                 previous.endpointType(), previous.endpointDetails(), previous.identityProviderDetails(),
                 previous.loggingRole(), previous.securityPolicyName());
+        if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
+            transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
+        }
         reconcileTags(server.getArn(), previous.newTagKeys(), previous.tags());
         recordServer(resource, server);
         if (previous.previousTemplateTagKeys() == null) {
@@ -218,7 +221,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                          Map<String, Object> endpointDetails,
                                          Map<String, String> identityProviderDetails, String loggingRole,
                                          String securityPolicyName, Map<String, String> tags,
-                                         List<String> newTagKeys, String previousTemplateTagKeys) {
+                                         List<String> newTagKeys, String previousTemplateTagKeys,
+                                         List<String> endpointSecurityGroupIds) {
     }
 
     private static List<String> managedTagKeys(String stored) {

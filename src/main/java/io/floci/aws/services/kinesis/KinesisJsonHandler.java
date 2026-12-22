@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
@@ -15,6 +16,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,6 +37,7 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class KinesisJsonHandler {
 
+    private static final String STREAM = "stream";
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
     private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
@@ -85,6 +88,9 @@ public class KinesisJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "StartStreamEncryption" -> () -> handleStartStreamEncryption(request, region);
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
@@ -133,11 +139,14 @@ public class KinesisJsonHandler {
     }
 
     private String parseStreamNameFromArn(String streamArn) {
-        int streamIdx = streamArn.indexOf(":stream/");
-        if (streamIdx < 0) {
+        if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
         }
-        String after = streamArn.substring(streamIdx + 8);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
+        if (!service.inRegionPartition(arn)) {
+            return null;
+        }
+        String after = arn.resourceAfterType();
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;
@@ -289,10 +298,7 @@ public class KinesisJsonHandler {
         int limit = request.hasNonNull("Limit")
                 ? Math.min(JsonNodes.intValue(request.get("Limit")), DESCRIBE_STREAM_MAX_PAGE_SIZE)
                 : DESCRIBE_STREAM_MAX_PAGE_SIZE;
-        List<KinesisShard> afterStart = stream.getShards().stream()
-                .filter(shard -> exclusiveStartShardId == null
-                        || shard.getShardId().compareTo(exclusiveStartShardId) > 0)
-                .toList();
+        List<KinesisShard> afterStart = shardsAfter(stream.getShards(), exclusiveStartShardId);
         List<KinesisShard> page = afterStart.stream().limit(limit).toList();
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -549,6 +555,36 @@ public class KinesisJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        String policy = JsonNodes.asText(request.path("Policy"), null);
+        requirePolicyDocument(policy);
+        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), policy, region);
+        return Response.ok().build();
+    }
+
+    private void requirePolicyDocument(String policy) {
+        boolean document;
+        try {
+            document = objectMapper.readTree(policy).isObject();
+        } catch (JacksonException e) {
+            document = false;
+        }
+        if (!document) {
+            throw new AwsException("InvalidArgumentException", "Policy must be a JSON policy document.", 400);
+        }
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("Policy", service.getResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
+        return Response.ok().build();
     }
 
     private ArrayNode tagsToArray(Map<String, String> tags) {
@@ -841,12 +877,15 @@ public class KinesisJsonHandler {
 
         KinesisStream stream = service.describeStream(resolvedStreamName, region);
 
-        List<KinesisShard> shards = stream.getShards();
+        List<KinesisShard> shards = shardsAfter(stream.getShards(),
+                JsonNodes.asText(request.path("ExclusiveStartShardId"), null));
         if (request.has("ShardFilter")) {
             JsonNode filter = request.path("ShardFilter");
             String filterType = JsonNodes.asText(filter.path("Type"), null);
             if ("AT_LATEST".equals(filterType)) {
                 shards = shards.stream().filter(s -> !s.isClosed()).toList();
+            } else if ("AFTER_SHARD_ID".equals(filterType)) {
+                shards = shardsAfter(shards, JsonNodes.asText(filter.path("ShardId"), null));
             }
         }
 
@@ -888,6 +927,18 @@ public class KinesisJsonHandler {
         }
 
         return Response.ok(response).build();
+    }
+
+    /**
+     * The shards whose ID follows {@code exclusiveStartShardId}, all of them when it is absent. Shard IDs are
+     * zero-padded, so their order is a string comparison. DescribeStream and ListShards read their
+     * {@code ExclusiveStartShardId}, and ListShards its {@code AFTER_SHARD_ID} filter, this way.
+     */
+    private static List<KinesisShard> shardsAfter(List<KinesisShard> shards, String exclusiveStartShardId) {
+        if (exclusiveStartShardId == null) {
+            return shards;
+        }
+        return shards.stream().filter(shard -> shard.getShardId().compareTo(exclusiveStartShardId) > 0).toList();
     }
 
     /**

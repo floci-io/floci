@@ -126,23 +126,15 @@ class CloudWatchMetricStreamsServiceTest {
     }
 
     @Test
-    void stopRequiresNamesAndReportsAMissingStream() {
-        assertEquals("MissingParameter",
-                assertThrows(AwsException.class, () -> service.stopMetricStreams(List.of(), REGION)).getErrorCode());
-        // The model declares ResourceNotFoundException on GetMetricStream alone.
-        assertEquals("InvalidParameterValue",
-                assertThrows(AwsException.class, () -> service.stopMetricStreams(List.of("nope"), REGION)).getErrorCode());
-    }
-
-    @Test
-    void aBatchNamingAMissingStreamChangesNothing() {
+    void stopAndStartSkipAMissingNameAndAcceptAnEmptyList() {
         service.putMetricStream(stream("ops"), REGION);
 
-        AwsException e = assertThrows(AwsException.class,
-                () -> service.stopMetricStreams(List.of("ops", "nope"), REGION));
+        service.stopMetricStreams(List.of(), REGION);
+        service.startMetricStreams(List.of(), REGION);
+        service.stopMetricStreams(List.of("ops", "nope"), REGION);
 
-        assertEquals("InvalidParameterValue", e.getErrorCode());
-        assertEquals(MetricStream.STATE_RUNNING, service.getMetricStream("ops", REGION).getState());
+        assertEquals(MetricStream.STATE_STOPPED, service.getMetricStream("ops", REGION).getState());
+        assertThrows(AwsException.class, () -> service.getMetricStream("nope", REGION));
     }
 
     @Test

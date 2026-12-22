@@ -3,6 +3,9 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
@@ -82,8 +85,12 @@ public class LambdaWebIamAuth {
         return Map.of(CLOUDFRONT_SOURCE_ARN, distributionArn, CLOUDFRONT_KEY, cloudFrontKey);
     }
 
-    /** What the checks read from a request, copied on the event loop so a worker can check it. */
-    public record Inbound(String method, String path, String query, MultiMap headers, MultiMap params) {
+    /**
+     * What the checks read from a request, copied on the event loop so a worker can check it, with the connection it
+     * arrived on ({@link RequestConnection#of}).
+     */
+    public record Inbound(String method, String path, String query, MultiMap headers, MultiMap params,
+                          RequestConnection connection) {
 
         static Inbound of(HttpServerRequest request) {
             MultiMap params = MultiMap.caseInsensitiveMultiMap();
@@ -93,7 +100,8 @@ public class LambdaWebIamAuth {
                 LOG.debugv("A request to a Lambda Web endpoint has a query that does not decode: {0}", e.getMessage());
             }
             return new Inbound(request.method().name(), request.path(), request.query(),
-                    MultiMap.caseInsensitiveMultiMap().addAll(request.headers()), params);
+                    MultiMap.caseInsensitiveMultiMap().addAll(request.headers()), params,
+                    RequestConnection.of(request));
         }
     }
 
@@ -107,7 +115,7 @@ public class LambdaWebIamAuth {
             return authorizeCloudFront(distributionArn, target);
         }
         String accessKeyId = authenticate(request, target.servingRegion());
-        return accessKeyId != null && authorize(accessKeyId, target);
+        return accessKeyId != null && authorize(accessKeyId, request.connection(), target);
     }
 
     /** The distribution CloudFront signed the request for, or null when it did not sign it. */
@@ -132,7 +140,7 @@ public class LambdaWebIamAuth {
         context.putAll(IamConditionContextResolver.serviceCallContext(principal, endpointArn, target.accountId(),
                 distributionArn, AwsArnUtils.parse(distributionArn).accountId()));
         // The endpoint ARN names the home region, not the region that serves.
-        context.put("aws:RequestedRegion", List.of(target.servingRegion()));
+        IamConditionContextResolver.putRegionCalled(context, target.servingRegion());
         String policy = target.function().policy;
         boolean allowed = evaluator.evaluateServicePrincipal(isBlank(policy) ? null : List.of(policy), principal,
                 ACTION, endpointArn, context) == Decision.ALLOW;
@@ -175,7 +183,7 @@ public class LambdaWebIamAuth {
         return first + String.join("/", segments) + last;
     }
 
-    private boolean authorize(String accessKeyId, WebFunctionTarget target) {
+    private boolean authorize(String accessKeyId, RequestConnection connection, WebFunctionTarget target) {
         if (!config.services().iam().enforcementEnabled() || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             return true;
         }
@@ -184,7 +192,7 @@ public class LambdaWebIamAuth {
             return false;
         }
         boolean allowed = RequestScopes.callAs(callerAccount.get(), target.servingRegion(),
-                () -> evaluate(accessKeyId, callerAccount.get(), target));
+                () -> evaluate(accessKeyId, callerAccount.get(), connection, target));
         if (!allowed) {
             LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}",
                     SigV4RequestValidator.sanitizeForLog(accessKeyId), ACTION, target.endpoint().endpointArn);
@@ -194,9 +202,11 @@ public class LambdaWebIamAuth {
 
     /**
      * Within one account the caller's policies or the function's resource policy can allow the
-     * call, across accounts both have to, and an explicit deny in either refuses it.
+     * call, across accounts both have to, and an explicit deny in either refuses it. The context holds the keys the
+     * connection gives the request ({@link IamConditionContextResolver#connectionContext}).
      */
-    private boolean evaluate(String accessKeyId, String callerAccount, WebFunctionTarget target) {
+    private boolean evaluate(String accessKeyId, String callerAccount, RequestConnection connection,
+                             WebFunctionTarget target) {
         CallerContext caller = iamService.resolveCallerContext(accessKeyId, Instant.now());
         if (caller == null) {
             // A known credential with no policies to evaluate, as the enforcement filter treats it.
@@ -208,6 +218,7 @@ public class LambdaWebIamAuth {
             caller = caller.withScpLevels(scpLevels);
         }
         Map<String, List<String>> context = resourceContext(target);
+        context.putAll(IamConditionContextResolver.connectionContext(connection));
         Optional<CallerArns> callerArns = iamService.resolveCallerArns(accessKeyId);
         if (callerArns.isPresent()) {
             caller = caller.withPrincipalArn(callerArns.get().callerArn());
@@ -229,7 +240,8 @@ public class LambdaWebIamAuth {
     private static Map<String, List<String>> resourceContext(WebFunctionTarget target) {
         Map<String, List<String>> context = new HashMap<>();
         context.put("lambda:Resource/WebFunctionAuthType", List.of(target.endpoint().authType));
-        target.function().tags.forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
+        String resourceTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
+        target.function().tags.forEach((key, value) -> context.put(resourceTag + key, List.of(value)));
         return context;
     }
 

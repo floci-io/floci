@@ -629,20 +629,91 @@ class LambdaServiceTest {
         }
         service.createFunction("eu-west-1", baseRequest("other-region-fn"));
 
-        PaginatedResult<LambdaFunction> first = service.listFunctions(REGION, "10000", null);
+        PaginatedResult<LambdaFunction> first = service.listFunctions(REGION, null, "10000", null);
         assertEquals(50, first.items().size());
         assertEquals("page-fn-000", first.items().getFirst().getFunctionName());
         assertEquals("page-fn-049", first.items().getLast().getFunctionName());
         assertNotNull(first.nextToken());
 
-        PaginatedResult<LambdaFunction> second = service.listFunctions(REGION, "10000", first.nextToken());
+        PaginatedResult<LambdaFunction> second = service.listFunctions(REGION, null, "10000", first.nextToken());
         assertEquals(List.of("page-fn-050", "page-fn-051"),
                 second.items().stream().map(LambdaFunction::getFunctionName).toList());
         assertNull(second.nextToken());
 
         AwsException invalid = assertThrows(AwsException.class,
-                () -> service.listFunctions("eu-west-1", "1", first.nextToken()));
+                () -> service.listFunctions("eu-west-1", null, "1", first.nextToken()));
         assertEquals("InvalidParameterValueException", invalid.getErrorCode());
+    }
+
+    @Test
+    void listFunctionsWithAllListsEveryPublishedVersionBesideLatest() {
+        service.createFunction(REGION, baseRequest("all-versions-fn"));
+        for (int i = 1; i <= 10; i++) {
+            service.publishVersion(REGION, "all-versions-fn", "cut " + i);
+        }
+        service.createFunction(REGION, baseRequest("all-versions-other"));
+        service.createFunction("eu-west-1", baseRequest("all-versions-elsewhere"));
+
+        PaginatedResult<LambdaFunction> all = service.listFunctions(REGION, "ALL", null, null);
+        List<String> listed = all.items().stream().map(fn -> fn.getFunctionName() + ":" + fn.getVersion()).toList();
+        assertEquals(List.of("all-versions-fn:$LATEST", "all-versions-fn:1", "all-versions-fn:2", "all-versions-fn:3",
+                "all-versions-fn:4", "all-versions-fn:5", "all-versions-fn:6", "all-versions-fn:7",
+                "all-versions-fn:8", "all-versions-fn:9", "all-versions-fn:10", "all-versions-other:$LATEST"), listed);
+        assertNull(all.nextToken());
+        assertEquals(List.of("all-versions-fn", "all-versions-other"), service.listFunctions(REGION, null, null, null)
+                .items().stream().map(LambdaFunction::getFunctionName).toList());
+    }
+
+    /** A published version stored before accounts were kept apart stays unprefixed until it is next read. */
+    @Test
+    void listFunctionsWithAllListsAVersionStoredBeforeAccountsWereKeptApart() {
+        InMemoryStorage<String, LambdaFunction> raw = new InMemoryStorage<>();
+        LambdaService partitioned = new LambdaService(
+                new LambdaFunctionStore(new AccountAwareStorageBackend<>(raw, null, "000000000000")),
+                new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(),
+                new RegionResolver(REGION, "000000000000"));
+        partitioned.createFunction(REGION, baseRequest("legacy-version-fn"));
+        LambdaFunction legacyVersion = new LambdaFunction();
+        legacyVersion.setFunctionName("legacy-version-fn");
+        legacyVersion.setAccountId("000000000000");
+        legacyVersion.setVersion("1");
+        legacyVersion.setFunctionArn("arn:aws:lambda:" + REGION + ":000000000000:function:legacy-version-fn:1");
+        raw.put("lambda::" + REGION + "::legacy-version-fn::1", legacyVersion);
+
+        assertEquals(List.of("$LATEST", "1"), partitioned.listFunctions(REGION, "ALL", null, null).items().stream()
+                .map(LambdaFunction::getVersion).toList());
+    }
+
+    @Test
+    void listFunctionsWithAllPagesApartFromTheDefaultListing() {
+        service.createFunction(REGION, baseRequest("marker-fn"));
+        service.publishVersion(REGION, "marker-fn", null);
+        service.createFunction(REGION, baseRequest("marker-other"));
+
+        PaginatedResult<LambdaFunction> first = service.listFunctions(REGION, "ALL", "1", null);
+        assertEquals("$LATEST", first.items().getFirst().getVersion());
+        PaginatedResult<LambdaFunction> second = service.listFunctions(REGION, "ALL", "1", first.nextToken());
+        assertEquals("marker-fn", second.items().getFirst().getFunctionName());
+        assertEquals("1", second.items().getFirst().getVersion());
+
+        AwsException defaultReadsAll = assertThrows(AwsException.class,
+                () -> service.listFunctions(REGION, null, "1", first.nextToken()));
+        assertEquals("InvalidParameterValueException", defaultReadsAll.getErrorCode());
+        String defaultMarker = service.listFunctions(REGION, null, "1", null).nextToken();
+        AwsException allReadsDefault = assertThrows(AwsException.class,
+                () -> service.listFunctions(REGION, "ALL", "1", defaultMarker));
+        assertEquals("InvalidParameterValueException", allReadsDefault.getErrorCode());
+    }
+
+    @Test
+    void listFunctionsRefusesAFunctionVersionOtherThanAll() {
+        for (String functionVersion : List.of("LATEST", "all", "")) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.listFunctions(REGION, functionVersion, null, null));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("1 validation error detected: Value '" + functionVersion + "' at 'functionVersion' failed "
+                    + "to satisfy constraint: Member must satisfy enum value set: [ALL]", error.getMessage());
+        }
     }
 
     @Test
@@ -1274,8 +1345,8 @@ class LambdaServiceTest {
             "/proc/1/root/var/run",
             "/proc/self/root/var/run/docker.sock"
     })
-    void hotReload_withoutAllowListRejectsDirectoriesThatCanHoldTheDockerSocket(String s3Key) {
-        LambdaService svc = serviceWithHotReload(true, null);
+    void hotReload_rejectsDirectoriesThatCanHoldTheDockerSocketEvenUnderAnAllowListOfRoot(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, List.of("/"));
         Map<String, Object> req = baseRequest("hr-socket");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
 
@@ -1287,8 +1358,8 @@ class LambdaServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/var/lib/app", "/varnish", "/running", "/process/code", "/tmp/my-fn", "/home/ci/code"})
-    void hotReload_withoutAllowListStillAcceptsOrdinaryCodeDirectories(String s3Key) {
-        LambdaService svc = serviceWithHotReload(true, null);
+    void hotReload_anAllowListOfRootStillAcceptsOrdinaryCodeDirectories(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, List.of("/"));
         Map<String, Object> req = baseRequest("hr-ordinary");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
 
@@ -1296,19 +1367,58 @@ class LambdaServiceTest {
     }
 
     @Test
-    void hotReload_anExplicitAllowListIsTheOperatorsChoiceAndOverridesTheSocketGuard() {
+    void hotReload_anAllowListInsideRunDoesNotOpenIt() {
         LambdaService svc = serviceWithHotReload(true, List.of("/run/my-code"));
         Map<String, Object> req = baseRequest("hr-explicit");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/run/my-code/app"));
 
-        assertEquals("/run/my-code/app", svc.createFunction(REGION, req).getHotReloadHostPath());
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("Docker socket"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/tmp/my-fn", "/home/ci/code", "/etc", "/home/user/.ssh", "/var/run"})
+    void hotReload_withoutAnAllowListRefusesEveryPath(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, null);
+        Map<String, Object> req = baseRequest("hr-no-allow-list");
+        req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req), s3Key);
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS"), ex.getMessage());
+    }
+
+    @Test
+    void hotReload_anEmptyAllowListRefusesEveryPathToo() {
+        LambdaService svc = serviceWithHotReload(true, List.of());
+        Map<String, Object> req = baseRequest("hr-empty-allow-list");
+        req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/my-fn"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req));
+
+        assertTrue(ex.getMessage().contains("FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS"), ex.getMessage());
+    }
+
+    @Test
+    void hotReload_updateFunctionCodeWithoutAnAllowListIsRefusedAndKeepsTheCode() {
+        LambdaService svc = serviceWithHotReload(true, null);
+        svc.createFunction(REGION, baseRequest("hr-update-no-allow-list"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.updateFunctionCode(REGION,
+                "hr-update-no-allow-list", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/v2")));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertFalse(svc.getFunction(REGION, "hr-update-no-allow-list").isHotReload());
     }
 
     @Test
     void hotReload_dockerHostPathIsAlwaysPosixSeparated() {
-        assertEquals("/home/ci/code/lib", LambdaService.toDockerHostPath(Path.of("/home/ci/code/lib")));
-        assertEquals("/home", LambdaService.toDockerHostPath(Path.of("/home")));
-        assertEquals("/", LambdaService.toDockerHostPath(Path.of("/")));
+        assertEquals("/home/ci/code/lib", HotReloadPathPolicy.toDockerHostPath(Path.of("/home/ci/code/lib")));
+        assertEquals("/home", HotReloadPathPolicy.toDockerHostPath(Path.of("/home")));
+        assertEquals("/", HotReloadPathPolicy.toDockerHostPath(Path.of("/")));
     }
 
     @Test
@@ -1351,7 +1461,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_happyPath_setsHostPathAndClearsCodeLocalPath() {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         Map<String, Object> req = baseRequest("hr-fn");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/my-fn"));
         LambdaFunction fn = svc.createFunction(REGION, req);
@@ -1372,7 +1482,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_updateFunctionCode_setsNewHostPath() {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         svc.createFunction(REGION, baseRequest("hr-update"));
 
         LambdaFunction updated = svc.updateFunctionCode(REGION, "hr-update",
@@ -1384,7 +1494,7 @@ class LambdaServiceTest {
     @Test
     void hotReload_convertFromS3Backed_clearsBucketAndKey() {
         // Clear the previous S3 location so reactive sync cannot overwrite the bind-mounted code.
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         Map<String, Object> req = baseRequest("hr-convert");
         req.put("Code", Map.of("S3Bucket", "my-code-bucket", "S3Key", "fn.zip"));
         // createFunction with a non-existent S3 bucket will fail inside extractZipCodeFromS3
@@ -1404,7 +1514,7 @@ class LambdaServiceTest {
 
     @Test
     void requiredPackageStorageFailurePreservesHotReloadState() {
-        LambdaService svc = serviceWithHotReload(true, null, ZipExtractor.DEFAULT_MAX_ENTRIES, "kubernetes");
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"), ZipExtractor.DEFAULT_MAX_ENTRIES, "kubernetes");
         String name = "hot-reload-storage-failure";
         Map<String, Object> request = baseRequest(name);
         request.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/host-code"));
@@ -1427,7 +1537,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_zipDeploymentConvertsToManagedCodeAndPreservesPublishedVersions() throws Exception {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         String name = "hr-managed-deployment";
         Map<String, Object> request = baseRequest(name);
         request.put("Architectures", List.of("x86_64"));
@@ -1937,6 +2047,17 @@ class LambdaServiceTest {
 
         assertEquals("ValidationException", error.getErrorCode());
         assertNull(service.getFunction(REGION, "update-desc-fn").getDescription());
+    }
+
+    @Test
+    void createFunctionRejectsInvalidMemoryBeforeStoringFunction() {
+        for (Object invalid : List.of("abc", 16, 10241, 4294967552L, 256.5)) {
+            Map<String, Object> request = baseRequest("invalid-memory-create");
+            request.put("MemorySize", invalid);
+            AwsException error = assertThrows(AwsException.class, () -> service.createFunction(REGION, request));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+            assertThrows(AwsException.class, () -> service.getFunction(REGION, "invalid-memory-create"));
+        }
     }
 
     @Test
@@ -3375,6 +3496,23 @@ class LambdaServiceTest {
         assertEquals(Map.of(
                 "ArnLike", Map.of("AWS:SourceArn", "arn:aws:s3:::test-bucket"),
                 "StringEquals", Map.of("AWS:SourceAccount", "111111111111")), statement.get("Condition"));
+    }
+
+    @Test
+    void addPermission_refusesASourceConditionThatIsNoString() {
+        // Catches: a SourceAccount or SourceArn of another JSON type is dropped, saving a broader statement
+        service.createFunction(REGION, baseRequest("perm-typed-fn"));
+
+        for (Map.Entry<String, Object> member : List.<Map.Entry<String, Object>>of(
+                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")))) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.addPermission(REGION, "perm-typed-fn", null, Map.of(
+                            "StatementId", "typed", "Action", "lambda:InvokeFunction",
+                            "Principal", "s3.amazonaws.com", member.getKey(), member.getValue())));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+            assertEquals(member.getKey() + " must be a string", error.getMessage());
+        }
+        assertTrue(service.getFunction(REGION, "perm-typed-fn").getPolicies().isEmpty());
     }
 
     @Test

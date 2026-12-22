@@ -1,0 +1,51 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_codeartifact_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "GetAuthorizationToken": "GetAuthorizationTokenRequest"
+  },
+  "shapes": {
+    "AccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "[0-9]{12}"
+    },
+    "AuthorizationTokenDurationSeconds": {
+      "type": "long",
+      "min": 0,
+      "max": 43200
+    },
+    "DomainName": {
+      "type": "string",
+      "min": 2,
+      "max": 50,
+      "pattern": "[a-z][a-z0-9\\-]{0,48}[a-z0-9]"
+    },
+    "GetAuthorizationTokenRequest": {
+      "type": "structure",
+      "required": [
+        "domain"
+      ],
+      "members": {
+        "domain": "DomainName",
+        "domainOwner": "AccountId",
+        "durationSeconds": "AuthorizationTokenDurationSeconds"
+      }
+    }
+  },
+  "parameterWindows": {
+    "GetAuthorizationToken": {
+      "durationSeconds": {
+        "alone": [
+          0
+        ],
+        "min": 900,
+        "max": 43200,
+        "default": 43200
+      }
+    }
+  }
+}

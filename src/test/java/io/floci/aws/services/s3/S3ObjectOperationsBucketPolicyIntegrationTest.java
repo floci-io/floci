@@ -76,6 +76,27 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
         owner().when().get(bucket + "/doc").then().statusCode(200);
     }
 
+    /**
+     * Its API reference: "If you pass a version ID in your request, you need both the s3:GetObjectVersion and
+     * s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your request, you need the
+     * s3:GetObject and s3:GetObjectAttributes permissions."
+     */
+    @Test
+    void getObjectAttributesNamingAVersionNeedsTheVersionAttributes() {
+        String bucket = bucket(true);
+        String versionId = owner().body("data").when().put(bucket + "/doc").then().statusCode(200)
+                .extract().header("x-amz-version-id");
+
+        policy(bucket, deny("s3:GetObjectVersionAttributes"));
+        owner().queryParam("versionId", versionId).queryParam("attributes", "")
+                .header("x-amz-object-attributes", "ETag").when().get(bucket + "/doc").then().statusCode(403);
+        attributes(bucket + "/doc").then().statusCode(200);
+
+        policy(bucket, deny("s3:GetObjectAttributes"));
+        owner().queryParam("versionId", versionId).queryParam("attributes", "")
+                .header("x-amz-object-attributes", "ETag").when().get(bucket + "/doc").then().statusCode(200);
+    }
+
     @Test
     void aWriteCarryingIfMatchNeedsTheReadAsWell() {
         String bucket = bucket(false);
@@ -168,6 +189,29 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
         given().header("x-amz-tagging", "env=a").body("tagged").when().put(bucket + "/denied")
                 .then().statusCode(403);
         given().body("plain").when().put(bucket + "/plain").then().statusCode(200);
+    }
+
+    /**
+     * The s3:PutObjectAcl an upload's canned ACL needs is offered the keys the upload carries, as the enforcement
+     * filter offers them: a policy denying it for one {@code s3:x-amz-acl} refuses that ACL and no other.
+     */
+    @Test
+    void anUploadsAclActionIsOfferedTheUploadsAclKey() {
+        String bucket = bucket(false);
+        // ACLs enabled, so an upload's ACL is applied rather than refused.
+        owner().body("<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule>"
+                        + "</OwnershipControls>")
+                .when().put(bucket + "?ownershipControls").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:x-amz-acl\":\"bucket-owner-read\"}}", "s3:PutObjectAcl"));
+
+        owner().header("x-amz-acl", "bucket-owner-read").body("x").when().put(bucket + "/read")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-read").queryParam("uploads", "").when().post(bucket + "/upload")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-full-control").body("x").when().put(bucket + "/full")
+                .then().statusCode(200);
+        owner().header("x-amz-acl", "private").body("x").when().put(bucket + "/private")
+                .then().statusCode(200);
     }
 
     @Test

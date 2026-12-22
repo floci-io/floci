@@ -52,7 +52,8 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             + "proname = 'pg_create_logical_replication_slot' AND prolang = 12)";
 
     private static final String EXTENSION_PRIVILEGE_TRIGGERS = "SELECT count(*) FROM pg_event_trigger"
-            + " WHERE evtname IN ('floci_extension_privilege_grant', 'floci_extension_privilege_revoke')";
+            + " WHERE evtname IN ('floci_extension_privilege_grant', 'floci_extension_privilege_revoke',"
+            + " 'floci_extension_guard')";
 
     private static final String UNWRAP = """
             DO $$
@@ -230,7 +231,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             assertEquals("f", asSuperuser(restored, "fresh", UNWRAPPED));
             assertEquals("1", asSuperuser(restored, "fresh", "SELECT count(*) FROM pg_views WHERE viewname = 'changes'"));
             assertEquals("f", asSuperuser(restored, "appdb", UNWRAPPED));
-            assertEquals("2", asSuperuser(restored, "appdb", EXTENSION_PRIVILEGE_TRIGGERS));
+            assertEquals("3", asSuperuser(restored, "appdb", EXTENSION_PRIVILEGE_TRIGGERS));
             assertEquals("f", asSuperuser(restored, "appdb",
                     "SELECT has_function_privilege('app_user', 'pg_drop_replication_slot(name)', 'EXECUTE')"));
         } finally {

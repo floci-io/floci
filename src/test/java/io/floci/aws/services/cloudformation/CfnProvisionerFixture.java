@@ -49,6 +49,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnP
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
@@ -85,6 +86,7 @@ import io.floci.aws.services.cloudformation.provisioners.EmrStudioCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.EventsArchiveCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
@@ -104,6 +106,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaCodeSigningConfig
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventInvokeConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventSourceMappingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
@@ -130,6 +133,8 @@ import io.floci.aws.services.cloudformation.provisioners.SignerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
@@ -204,6 +209,7 @@ import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -323,6 +329,7 @@ final class CfnProvisionerFixture {
         private OrganizationsService organizationsService;
         private SqsService sqsService;
         private DsqlService dsqlService;
+        private SsoAdminService ssoAdminService;
         private WafV2Service wafV2Service;
         private BackupService backupService;
         private ElastiCacheService elastiCacheService;
@@ -381,6 +388,7 @@ final class CfnProvisionerFixture {
             }
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService, s3Service, objectMapper));
+                discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config));
@@ -525,6 +533,7 @@ final class CfnProvisionerFixture {
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService));
+                discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
                 discovered.add(new LambdaVersionAliasCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService));
                 if (lambdaCodeSigningConfigService != null) {
@@ -558,6 +567,10 @@ final class CfnProvisionerFixture {
             }
             if (dsqlService != null) {
                 discovered.add(new DsqlCfnProvisioner(dsqlService));
+            }
+            if (ssoAdminService != null) {
+                discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService,
+                        new RegionResolver("us-east-1", "000000000000")));
             }
             if (sqsService != null) {
                 discovered.add(new SqsCfnProvisioner(sqsService));
@@ -609,6 +622,7 @@ final class CfnProvisionerFixture {
             }
             if (codeDeployService != null) {
                 discovered.add(new CodeDeployCfnProvisioner(codeDeployService));
+                discovered.add(new CodeDeployDeploymentGroupCfnProvisioner(codeDeployService));
             }
             if (emrService != null && emrHandler != null) {
                 discovered.add(new EmrCfnProvisioner(emrService, emrHandler));
@@ -643,6 +657,7 @@ final class CfnProvisionerFixture {
             }
             if (eventBridgeV2Service != null) {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service));
+                discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
@@ -1009,6 +1024,11 @@ final class CfnProvisionerFixture {
 
         public Builder dsql(DsqlService v) {
             this.dsqlService = v;
+            return this;
+        }
+
+        public Builder ssoAdmin(SsoAdminService v) {
+            this.ssoAdminService = v;
             return this;
         }
 

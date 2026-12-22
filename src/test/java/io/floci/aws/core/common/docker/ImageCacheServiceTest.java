@@ -11,10 +11,12 @@ import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.UnauthorizedException;
+import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -764,6 +766,84 @@ class ImageCacheServiceTest {
         }
     }
 
+    @Test
+    void extractRegistryHostFollowsDockerReferenceRules() {
+        assertEquals("docker.io", ImageCacheService.extractRegistryHost("postgres:18.6-alpine"));
+        assertEquals("docker.io", ImageCacheService.extractRegistryHost("floci/floci-ui:0.9.0"));
+        assertEquals("docker.io", ImageCacheService.extractRegistryHost("docker.io/library/postgres:18"));
+        assertEquals("docker.io", ImageCacheService.extractRegistryHost("index.docker.io/library/postgres:18"));
+        assertEquals("registry.example:5000", ImageCacheService.extractRegistryHost(REGISTRY_IMAGE));
+        assertEquals("localhost", ImageCacheService.extractRegistryHost("localhost/app:1"));
+        assertEquals("myregistry", ImageCacheService.extractRegistryHost("MyRegistry/app:1"));
+        assertEquals("public.ecr.aws", ImageCacheService.extractRegistryHost(IMAGE));
+    }
+
+    @Test
+    void pullUsesExplicitCredentialsForDockerHubImages() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        PullImageCmd pullImage = mock(PullImageCmd.class);
+        when(dockerClient.pullImageCmd("postgres:18.6-alpine")).thenReturn(pullImage);
+        when(pullImage.withAuthConfig(any())).thenReturn(pullImage);
+        PullImageResultCallback completed = completedPull();
+        when(pullImage.exec(any(PullImageResultCallback.class))).thenReturn(completed);
+        stubInspectAfterPull(dockerClient, "postgres:18.6-alpine");
+        ImageCacheService service = newService(dockerClient, List.of(credential("docker.io", "user", "pat")));
+
+        service.ensureImageExists("postgres:18.6-alpine");
+
+        ArgumentCaptor<AuthConfig> auth = ArgumentCaptor.forClass(AuthConfig.class);
+        verify(pullImage).withAuthConfig(auth.capture());
+        assertEquals("user", auth.getValue().getUsername());
+        assertEquals("pat", auth.getValue().getPassword());
+    }
+
+    @Test
+    void pullLeavesAuthToDockerJavaWhenNoCredentialMatches() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        PullImageCmd pullImage = mock(PullImageCmd.class);
+        when(dockerClient.pullImageCmd("postgres:18.6-alpine")).thenReturn(pullImage);
+        PullImageResultCallback completed = completedPull();
+        when(pullImage.exec(any(PullImageResultCallback.class))).thenReturn(completed);
+        stubInspectAfterPull(dockerClient, "postgres:18.6-alpine");
+        ImageCacheService service = newService(dockerClient, List.of(credential("registry.example:5000", "u", "p")));
+
+        service.ensureImageExists("postgres:18.6-alpine");
+
+        verify(pullImage, never()).withAuthConfig(any());
+    }
+
+    @Test
+    void pullIgnoresCredentialsWithABlankServer() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        PullImageCmd pullImage = mock(PullImageCmd.class);
+        when(dockerClient.pullImageCmd("postgres:18.6-alpine")).thenReturn(pullImage);
+        PullImageResultCallback completed = completedPull();
+        when(pullImage.exec(any(PullImageResultCallback.class))).thenReturn(completed);
+        stubInspectAfterPull(dockerClient, "postgres:18.6-alpine");
+        ImageCacheService service = newService(dockerClient,
+                List.of(credential("  ", "blank", "x"), credential("", "empty", "x")));
+
+        service.ensureImageExists("postgres:18.6-alpine");
+
+        verify(pullImage, never()).withAuthConfig(any());
+    }
+
+    private static EmulatorConfig.DockerConfig.RegistryCredential credential(String server, String user, String pw) {
+        EmulatorConfig.DockerConfig.RegistryCredential c = mock(EmulatorConfig.DockerConfig.RegistryCredential.class);
+        when(c.server()).thenReturn(server);
+        when(c.username()).thenReturn(user);
+        when(c.password()).thenReturn(pw);
+        return c;
+    }
+
+    private static void stubInspectAfterPull(DockerClient dockerClient, String image) {
+        InspectImageCmd inspect = mock(InspectImageCmd.class);
+        InspectImageResponse response = mock(InspectImageResponse.class);
+        when(response.getId()).thenReturn("sha256:" + "a".repeat(64));
+        when(dockerClient.inspectImageCmd(image)).thenReturn(inspect);
+        when(inspect.exec()).thenThrow(new NotFoundException("none")).thenReturn(response);
+    }
+
     private static PullImageResultCallback completedPull() throws InterruptedException {
         PullImageResultCallback callback = mock(PullImageResultCallback.class);
         when(callback.awaitCompletion(anyLong(), any(TimeUnit.class))).thenReturn(true);
@@ -784,13 +864,24 @@ class ImageCacheServiceTest {
 
     private static ImageCacheService newService(DockerClient dockerClient, int imagePullTimeoutSeconds,
                                                 String daemonArchitecture) {
+        return newService(dockerClient, imagePullTimeoutSeconds, daemonArchitecture, List.of());
+    }
+
+    private static ImageCacheService newService(DockerClient dockerClient,
+                                                List<EmulatorConfig.DockerConfig.RegistryCredential> credentials) {
+        return newService(dockerClient, 300, "amd64", credentials);
+    }
+
+    private static ImageCacheService newService(DockerClient dockerClient, int imagePullTimeoutSeconds,
+                                                String daemonArchitecture,
+                                                List<EmulatorConfig.DockerConfig.RegistryCredential> credentials) {
         InfoCmd infoCmd = mock(InfoCmd.class);
         when(dockerClient.infoCmd()).thenReturn(infoCmd);
         when(infoCmd.exec()).thenReturn(new Info().withOsType("linux").withArchitecture(daemonArchitecture));
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
         when(config.docker()).thenReturn(dockerConfig);
-        when(dockerConfig.registryCredentials()).thenReturn(List.of());
+        when(dockerConfig.registryCredentials()).thenReturn(credentials);
         when(dockerConfig.imagePullTimeoutSeconds()).thenReturn(imagePullTimeoutSeconds);
         return new ImageCacheService(dockerClient, config);
     }

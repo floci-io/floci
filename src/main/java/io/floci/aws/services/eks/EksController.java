@@ -142,13 +142,34 @@ public class EksController {
     @DELETE
     @Path("/clusters/{name}")
     public Response deleteCluster(@PathParam("name") String name) {
+        // Read before the delete: stopping the node forgets what tells whether port 443 served it.
+        String named = endpointNameBeforeDelete(name);
         Cluster cluster = eksService.deleteClusterInRequestRegion(name);
-        return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
+        return Response.ok(Map.of("cluster", toClusterResponse(cluster, named))).build();
+    }
+
+    /**
+     * The endpoint name every caller is given for the cluster about to be deleted ({@link #endpointNameForEveryCaller});
+     * null when it is given none, or when the cluster can't be read.
+     */
+    private String endpointNameBeforeDelete(String name) {
+        try {
+            return endpointNameForEveryCaller(eksService.requireClusterInRequestRegion(name));
+        } catch (AwsException expected) {
+            // The delete looks the cluster up again and reports the same error, so no name is needed here.
+            return null;
+        }
+    }
+
+    /** The endpoint name every caller is given ({@link EksClusterManager#endpointNameForEveryCaller}), or null. */
+    private String endpointNameForEveryCaller(Cluster cluster) {
+        return clusterManager == null ? null : clusterManager.endpointNameForEveryCaller(cluster).orElse(null);
     }
 
     /**
      * The endpoint the current caller is given ({@link EksService#reportedEndpoint(Cluster, ClientVpc, Predicate)}):
-     * the private one in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection.
+     * the private one in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection or a
+     * transit gateway.
      */
     private String reportedEndpoint(Cluster cluster) {
         if (clientVpcs == null) {
@@ -156,21 +177,27 @@ public class EksController {
         }
         Optional<String> address = clientVpcs.currentRequestAddress();
         return EksService.reportedEndpoint(cluster, clientVpcs.ofCurrentRequest().orElse(null),
-                caller -> address.isPresent() && eksService.reachesNodeThroughPeering(cluster, caller, address.get()));
+                caller -> address.isPresent() && eksService.reachesNodeThroughRouter(cluster, caller, address.get()));
     }
 
     /**
      * Sanitizes the cluster model before emitting it as an AWS API response.
      * The endpoint is the one the caller is given ({@link #reportedEndpoint(Cluster)}): the private endpoint for a
-     * caller in the cluster's VPC, or in a peered VPC whose routes reach the node, found from the request's source
-     * address, while Floci's DNS resolves its name there.
+     * caller in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection or a transit
+     * gateway, found from the request's source address, while Floci's DNS resolves its name there.
      * explicitVersion is internal Floci metadata used for container image resolution
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
     private Cluster toClusterResponse(Cluster stored) {
+        return toClusterResponse(stored, stored == null ? null : endpointNameForEveryCaller(stored));
+    }
+
+    /** As above; {@code named} is the endpoint name every caller is given, or null for none. */
+    private Cluster toClusterResponse(Cluster stored, String named) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
-        String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
+        String reported = named != null ? named
+                : cluster == null || EksService.privateEndpoint(cluster).isEmpty()
                 || clusterManager == null || !clusterManager.privateEndpointResolves() ? null
                 : reportedEndpoint(cluster);
         if (cluster != null && reported != null && !Objects.equals(cluster.getEndpoint(), reported)) {
@@ -242,13 +269,17 @@ public class EksController {
         return Response.ok(Map.of("nodegroup", toNodegroupResponse(nodeGroup))).build();
     }
 
-    /** The node group without {@link Nodegroup#isAutoScalingGroupCreated()}, which is Floci's own record. */
+    /**
+     * The node group without {@link Nodegroup#isAutoScalingGroupCreated()} and {@link Nodegroup#isBootstrapPending()},
+     * which are Floci's own records.
+     */
     private static Nodegroup toNodegroupResponse(Nodegroup nodeGroup) {
-        if (!nodeGroup.isAutoScalingGroupCreated()) {
+        if (!nodeGroup.isAutoScalingGroupCreated() && !nodeGroup.isBootstrapPending()) {
             return nodeGroup;
         }
         Nodegroup response = nodeGroup.copy();
         response.setAutoScalingGroupCreated(false);
+        response.setBootstrapPending(false);
         return response;
     }
 

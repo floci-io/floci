@@ -390,6 +390,42 @@ class EventBridgeV2SubscriberIntegrationTest {
     }
 
     @Test
+    void aSubscriberForwardsToAnotherBusWhoseSubscriberReceivesTheEventWithItsMetadata() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-fwd-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String source = events.createEventBus(request -> request.name("v2-fwd-from-" + suffix)).eventBusArn();
+            String target = events.createEventBus(request -> request.name("v2-fwd-to-" + suffix)).eventBusArn();
+            String forwarder = events.createSubscriber(request -> request.name("forward").eventBusArn(source)
+                    .invokeConfiguration(invoke -> invoke.targetArn(target).roleArn(ROLE)
+                            .eventBusV2Parameters(parameters -> parameters.metadata(
+                                    Map.of("origin", "{% $events.Data.source %}"))))).subscriberArn();
+            String receiver = events.createSubscriber(request -> request.name("receive").eventBusArn(target)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))
+                    .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(source).entries(entry -> entry.source("com.shop")
+                    .detailType("Order Placed").detail("{\"id\":\"o-9\"}")));
+
+            List<Message> received = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, queueUrl), messages -> !messages.isEmpty());
+            JsonNode body = MAPPER.readTree(received.getFirst().body());
+            assertEquals("o-9", body.path("Data").path("detail").path("id").asString());
+            assertEquals("com.shop", body.path("Metadata").path("origin").asString());
+            assertNotEquals(body.path("Data").path("id").asString(), body.path("SystemMetadata").path("aws:EventId")
+                    .asString());
+            assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(forwarder));
+            events.deleteSubscriber(request -> request.subscriberArn(receiver));
+            events.deleteEventBus(request -> request.eventBusArn(source));
+            events.deleteEventBus(request -> request.eventBusArn(target));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
     void putEventsFillsTheGroupAndDeduplicationIdsOfTheSystemMetadata() throws Exception {
         String suffix = suffix();
         try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {

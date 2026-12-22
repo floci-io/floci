@@ -16,6 +16,9 @@ import java.util.Map;
 @RegisterForReflection
 public class Organization {
 
+    /** The name AWS Organizations gives the structure describing an organization, which {@link #description} is. */
+    public static final String STRUCTURE = "Organization";
+
     private String id;
     private String arn;
     private String featureSet;
@@ -135,5 +138,22 @@ public class Organization {
 
     public void setResourcePolicyTags(Map<String, String> resourcePolicyTags) {
         this.resourcePolicyTags = resourcePolicyTags;
+    }
+
+    /**
+     * The organization's text members as {@code DescribeOrganization} gives them, by the name its {@code Organization}
+     * gives each, a member the organization holds no value for mapped to null. The members a policy evaluated for one
+     * of its principals reads by name ({@code aws:PrincipalOrgMasterAccountId}, its {@code MasterAccountId}) are read
+     * from here, so they are what the organization's description says.
+     */
+    public Map<String, String> description() {
+        Map<String, String> described = new LinkedHashMap<>();
+        described.put("Id", id);
+        described.put("Arn", arn);
+        described.put("FeatureSet", featureSet);
+        described.put("MasterAccountArn", masterAccountArn);
+        described.put("MasterAccountId", masterAccountId);
+        described.put("MasterAccountEmail", masterAccountEmail);
+        return described;
     }
 }

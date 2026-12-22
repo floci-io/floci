@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.Environment;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -66,8 +68,9 @@ class AppConfigDeploymentLifecycleTest {
         service = service(second, START.plusSeconds(30));
         assertEquals("BAKING", service.getDeployment(scope.app(), scope.env(), baking.getDeploymentNumber()).getState());
         assertEquals("2", service.getActiveVersion(scope.env(), scope.profile()));
-        assertEquals("ROLLED_BACK", service.stopDeployment(
-                scope.app(), scope.env(), baking.getDeploymentNumber(), true).getState());
+        Deployment stopped = service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+        assertEquals("ROLLED_BACK", stopped.getState());
+        assertNull(stopped.getCompletedAt());
         assertEquals("1", service.getActiveVersion(scope.env(), scope.profile()));
         close(second);
 
@@ -112,6 +115,21 @@ class AppConfigDeploymentLifecycleTest {
         service = service(second, START.plusSeconds(120));
         assertEquals("ReadyForDeployment", environmentState(service, scope), "the bake time has passed");
         close(second);
+    }
+
+    @Test
+    void revertingAfterTheBakeDeadlineKeepsTheCompletionTime() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        Deployment baking = deploy(service, scope, "1", scope.bake());
+        close(first);
+
+        AppConfigService restarted = service(factory(), START.plusSeconds(90));
+        Deployment reverted = restarted.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+
+        assertEquals("REVERTED", reverted.getState());
+        assertEquals(START.plusSeconds(60).toString(), reverted.getCompletedAt());
     }
 
     @Test
@@ -224,7 +242,7 @@ class AppConfigDeploymentLifecycleTest {
         StorageFactory storage = factory();
         AppConfigService service = service(storage, START);
         Scope scope = scope(service);
-        deploy(service, scope, previousVersion, scope.fast());
+        storeLegacyDeployment(storage, service, scope, previousVersion);
         Deployment current = deploy(service, scope, "2", scope.fast());
 
         Deployment reverted = service.stopDeployment(scope.app(), scope.env(), current.getDeploymentNumber(), true);
@@ -240,13 +258,52 @@ class AppConfigDeploymentLifecycleTest {
                 current.getDeploymentNumber()).getState());
     }
 
+    @Test
+    void upgradingWithoutAnAllocationCounterReservesADeletedDeployedNumber() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        deploy(service, scope, "2", scope.fast());
+        service.deleteHostedConfigurationVersion(scope.app(), scope.profile(), 2);
+        RegionScopedStorage<Integer> counters = new RegionScopedStorage<>(first,
+                new RegionResolver("us-east-1", "000000000000"), "appconfig", "appconfig-last-version-numbers.json",
+                new TypeReference<>() {});
+        counters.clear();
+        close(first);
+
+        AppConfigService restored = service(factory(), START);
+        int replacement = restored.createHostedConfigurationVersion(scope.app(), scope.profile(), new byte[]{3},
+                "text/plain", null, 1, "replacement").getVersionNumber();
+        assertEquals(3, replacement);
+        assertEquals("2", restored.getActiveVersion(scope.env(), scope.profile()));
+    }
+
+    @Test
+    void aReusedLabelCannotIdentifyTheOriginalTargetOfALegacyRollback() {
+        StorageFactory storage = factory();
+        AppConfigService service = service(storage, START);
+        Scope scope = scope(service);
+        int original = service.createHostedConfigurationVersion(scope.app(), scope.profile(),
+                new byte[]{3}, "text/plain", null, null, "stable").getVersionNumber();
+        storeLegacyDeployment(storage, service, scope, "stable");
+        Deployment current = deploy(service, scope, "2", scope.fast());
+        service.deleteHostedConfigurationVersion(scope.app(), scope.profile(), original);
+        service.createHostedConfigurationVersion(scope.app(), scope.profile(), new byte[]{4}, "text/plain", null, null, "stable");
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.stopDeployment(
+                scope.app(), scope.env(), current.getDeploymentNumber(), true));
+        assertEquals("BadRequestException", failure.getErrorCode());
+        assertEquals("2", service.getActiveVersion(scope.env(), scope.profile()));
+        assertEquals("COMPLETE", service.getDeployment(scope.app(), scope.env(), current.getDeploymentNumber()).getState());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"invalid", "2147483648", "", "0003"})
     void unavailablePreviousVersionRejectsRevertWithoutChangingActiveState(String previousVersion) {
         StorageFactory storage = factory();
         AppConfigService service = service(storage, START);
         Scope scope = scope(service);
-        deploy(service, scope, previousVersion, scope.fast());
+        storeLegacyDeployment(storage, service, scope, previousVersion);
         Deployment current = deploy(service, scope, "2", scope.fast());
 
         AwsException failure = assertThrows(AwsException.class, () -> service.stopDeployment(
@@ -256,6 +313,16 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("COMPLETE", service.getDeployment(scope.app(), scope.env(),
                 current.getDeploymentNumber()).getState());
         assertEquals("COMPLETE", current.getState());
+    }
+
+    private void storeLegacyDeployment(StorageFactory storage, AppConfigService service, Scope scope, String selector) {
+        // Older builds recorded the submitted selector without resolving it at admission.
+        Deployment previous = deploy(service, scope, "1", scope.fast());
+        previous.setConfigurationVersion(selector);
+        RegionScopedStorage<Deployment> deployments = new RegionScopedStorage<>(storage,
+                new RegionResolver("us-east-1", "000000000000"), "appconfig", "appconfig-deployments.json",
+                new TypeReference<>() {});
+        deployments.put(scope.app() + "::" + scope.env() + "::" + previous.getDeploymentNumber(), previous);
     }
 
     private Scope scope(AppConfigService service) {

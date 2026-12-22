@@ -188,6 +188,7 @@ class CloudWatchWeightedSamplesIntegrationTest {
         String prefix = entity ? "EntityMetricData.member.1.MetricData.member.1."
                 : "MetricData.member.2.";
         query().formParam("Namespace", namespace)
+                .formParam("StrictEntityValidation", "false")
                 .formParam("MetricData.member.1.MetricName", "First")
                 .formParam("MetricData.member.1.Value", "7")
                 .formParam(prefix + "MetricName", "Invalid")

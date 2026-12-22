@@ -341,6 +341,54 @@ class Ec2SecurityGroupCfnProvisionerTest {
         assertEquals(443, revoked.getValue().get(0).getFromPort());
     }
 
+    @Test
+    void aRuleRecordedBeforeCidrsWereCanonicalisedIsRevokedWhenTheTemplateDropsIt() throws Exception {
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
+        existing.getIpPermissions().add(tcp(80, "0.0.0.0/0"));
+        existing.getIpPermissions().add(tcp(443, "10.0.5.5/16"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+        // Ownership as an earlier Floci recorded it: the CIDR spelled as the template had it.
+        r.getAttributes().put(Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR,
+                "tcp|80|80|0.0.0.0/0|||\ntcp|443|443|10.0.5.5/16|||");
+
+        provisioner.provision(r, props("""
+                {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
+                 "SecurityGroupIngress": [
+                   {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "0.0.0.0/0"}
+                 ]}
+                """), ctx("sg-1"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<IpPermission>> revoked = ArgumentCaptor.forClass(List.class);
+        verify(ec2).revokeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), revoked.capture());
+        assertEquals(443, revoked.getValue().get(0).getFromPort());
+    }
+
+    @Test
+    void anExplicitAllTrafficEgressRuleMatchesTheDefaultOneStoredWithoutPorts() throws Exception {
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
+        IpPermission allTraffic = new IpPermission();
+        allTraffic.setIpProtocol("-1");
+        allTraffic.setIpRanges(new ArrayList<>(List.of(new IpRange("0.0.0.0/0"))));
+        existing.getIpPermissionsEgress().add(allTraffic);
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+
+        provisioner.provision(r, props("""
+                {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
+                 "SecurityGroupEgress": [
+                   {"IpProtocol": "-1", "FromPort": 0, "ToPort": 0, "CidrIp": "0.0.0.0/0"}
+                 ]}
+                """), ctx("sg-1"));
+
+        verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), anyList());
+    }
+
     private static final String WEB_80_443 = """
             {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
              "SecurityGroupIngress": [

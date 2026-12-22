@@ -5,7 +5,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.GpuDeviceSelection;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Turns an EC2 instance type into a GPU device request on its container, or into a refusal.
@@ -68,9 +75,116 @@ final class Ec2GpuResolver {
         }
     }
 
-    /** Adds the instance type's GPUs to {@code builder}, when it has any and the feature is on. */
-    void applyTo(ContainerBuilder.Builder builder, String instanceType) {
-        select(instanceType).ifPresent(selection -> selection.applyTo(builder));
+    /**
+     * The devices each instance of a launch is given: one entry per instance that can launch, at
+     * most {@code maximum}, each with devices that neither a live instance ({@code inUse}) nor
+     * another instance of this launch holds, taken in allowlist order. An entry is empty when
+     * Floci does not choose the devices: the feature is off, the type has no GPU, or the mode is
+     * {@code count}, where the daemon picks them and Floci cannot know which.
+     *
+     * <p>Fewer than {@code maximum} entries are returned when the free devices run out, as AWS
+     * launches fewer than MaxCount when capacity runs short, but never fewer than
+     * {@code minimum}. The caller must hold a lock across this call and the store of the instances,
+     * or two launches could be given the same free device.
+     *
+     * <p>An instance whose devices cannot be matched to the allowlist is not guessed at. It is one
+     * whose container was given GPUs by count, so the daemon chose them, or one recorded with a
+     * device the allowlist no longer names. Whichever free device a launch were given could be one
+     * of those, so while such an instance exists no device is given out and the launch is refused.
+     *
+     * @param inUse what the other instances hold, read only when this launch takes devices
+     * @throws AwsException {@code InsufficientInstanceCapacity} when fewer than {@code minimum}
+     *                      instances can be given their devices
+     */
+    List<List<String>> reserve(String instanceType, int minimum, int maximum,
+                               Supplier<Ec2GpuDeviceHolds.Held> inUse) {
+        if (!choosesDevices(instanceType)) {
+            return Collections.nCopies(maximum, List.of());
+        }
+        int requested = gpusOf(instanceType);
+        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
+        Set<String> allowed = new LinkedHashSet<>(gpu.devices().orElse(List.of()));
+        Ec2GpuDeviceHolds.Held others = inUse.get();
+        Set<String> held = new HashSet<>();
+        Set<String> unidentified = new LinkedHashSet<>(others.unidentified());
+        others.devices().forEach((instanceId, devices) -> {
+            held.addAll(devices);
+            if (!allowed.containsAll(devices)) {
+                unidentified.add(instanceId);
+            }
+        });
+        if (!unidentified.isEmpty()) {
+            long free = allowed.stream().filter(device -> !held.contains(device)).count();
+            throw new AwsException("InsufficientInstanceCapacity",
+                    unidentifiedRefusal(instanceType, requested, free, unidentified), 400);
+        }
+        List<List<String>> given = new ArrayList<>();
+        while (given.size() < maximum) {
+            try {
+                List<String> devices = GpuDeviceSelection.select(gpu, requested, held, instanceType, SETTINGS_PREFIX)
+                        .devices();
+                held.addAll(devices);
+                given.add(devices);
+            } catch (GpuDeviceSelection.UnavailableException e) {
+                if (given.size() >= minimum) {
+                    break;
+                }
+                String message = given.isEmpty() ? e.getMessage()
+                        : "Only " + given.size() + " of the " + minimum + " " + instanceType + " instances MinCount "
+                                + "asks for can be given GPUs. " + e.getMessage();
+                throw new AwsException("InsufficientInstanceCapacity", message, 400);
+            }
+        }
+        return given;
+    }
+
+    /**
+     * Whether Floci chooses the devices of this type's instances, and so shares them out: the
+     * feature is on, the type has GPUs and the mode names devices. In {@code count} mode the daemon
+     * chooses, and Floci cannot know which.
+     *
+     * @throws AwsException {@code Unsupported} for an accelerated type the table does not list
+     */
+    boolean choosesDevices(String instanceType) {
+        return enabled() && gpusOf(instanceType) > 0
+                && config.services().ec2().gpu().mode() != EmulatorConfig.GpuRequestMode.COUNT;
+    }
+
+    private static String unidentifiedRefusal(String instanceType, int requested, long free,
+                                              Set<String> unidentified) {
+        String instances = String.join(", ", unidentified);
+        return "Instance type " + instanceType + " needs " + requested + " GPU(s), but Floci cannot tell which of "
+                + "the devices allowed by " + SETTINGS_PREFIX + ".devices are held by " + instances
+                + ": each was given GPUs by count, where the daemon chose them, or under a name the list no "
+                + "longer has. Any of the " + free + " device(s) that look free may be among them, so none is "
+                + "given out. Terminate " + instances + " to free them.";
+    }
+
+    /**
+     * Adds the instance type's GPUs to {@code builder}, when it has any and the feature is on: in
+     * {@code cdi} and {@code device-ids} modes exactly the {@code devices} the instance was given
+     * at launch by {@link #reserve}, so the container cannot get devices another instance holds.
+     * Docker keeps the request with the container, so the instance keeps them across a stop and
+     * start.
+     *
+     * @throws IllegalStateException when the instance was not given the devices its type needs
+     */
+    void applyTo(ContainerBuilder.Builder builder, String instanceType, List<String> devices) {
+        Optional<GpuDeviceSelection> selection = select(instanceType);
+        if (selection.isEmpty()) {
+            return;
+        }
+        EmulatorConfig.GpuRequestMode mode = config.services().ec2().gpu().mode();
+        if (mode == EmulatorConfig.GpuRequestMode.COUNT) {
+            selection.get().applyTo(builder);
+            return;
+        }
+        List<String> given = devices == null ? List.of() : devices;
+        if (given.size() != selection.get().count()) {
+            throw new IllegalStateException("Instance type " + instanceType + " needs " + selection.get().count()
+                    + " GPU(s), but its instance was given " + given.size() + " device(s) at launch");
+        }
+        GpuDeviceSelection.of(mode, given).applyTo(builder);
     }
 
     private Optional<GpuDeviceSelection> select(String instanceType) {

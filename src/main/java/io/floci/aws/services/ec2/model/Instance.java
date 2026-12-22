@@ -44,6 +44,11 @@ public class Instance {
     private String rootDeviceName = "/dev/xvda";
     private String rootDeviceType = "ebs";
     private Instant launchTime;
+    /**
+     * The devices of the EBS volumes other than the root attached when the instance last launched or started, as the
+     * instance metadata's {@code block-device-mapping/} lists them until the next start.
+     */
+    private List<String> startBlockDevices = new ArrayList<>();
     private int amiLaunchIndex;
     private String clientToken;
     private List<String> runInstancesRequest;
@@ -103,6 +108,20 @@ public class Instance {
      * restore when {@code publicIpFromServiceNetwork} is on, so reporting it needs no Docker call.
      */
     private String serviceNetworkIp;
+    /**
+     * The local GPU devices this instance's container was given at launch, in {@code cdi} and
+     * {@code device-ids} modes. Held until the instance is terminated and its container is gone,
+     * including while it is stopped, so a launch takes only devices no other container can use.
+     * Null for an instance that holds none. Not part of the AWS wire format.
+     */
+    private List<String> gpuDevices;
+    /**
+     * Set when the instance's container was given GPUs and could not say which: by count, where
+     * the daemon chose them, with no devices recorded here. Stored so that the hold outlives a
+     * restart, and cleared with the devices once the container is gone. Not part of the AWS wire
+     * format.
+     */
+    private boolean gpuDevicesUnidentified;
     private String userData;
     private String encodedUserData;
     private int sshHostPort;
@@ -217,6 +236,11 @@ public class Instance {
     public Instant getLaunchTime() { return launchTime; }
     public void setLaunchTime(Instant launchTime) { this.launchTime = launchTime; }
 
+    public List<String> getStartBlockDevices() { return startBlockDevices; }
+    public void setStartBlockDevices(List<String> startBlockDevices) {
+        this.startBlockDevices = startBlockDevices == null ? new ArrayList<>() : startBlockDevices;
+    }
+
     public int getAmiLaunchIndex() { return amiLaunchIndex; }
     public void setAmiLaunchIndex(int amiLaunchIndex) { this.amiLaunchIndex = amiLaunchIndex; }
 
@@ -321,6 +345,14 @@ public class Instance {
     public String getInstanceInitiatedShutdownBehavior() { return instanceInitiatedShutdownBehavior; }
     public void setInstanceInitiatedShutdownBehavior(String instanceInitiatedShutdownBehavior) {
         this.instanceInitiatedShutdownBehavior = instanceInitiatedShutdownBehavior;
+    }
+
+    public List<String> getGpuDevices() { return gpuDevices; }
+    public void setGpuDevices(List<String> gpuDevices) { this.gpuDevices = gpuDevices; }
+
+    public boolean isGpuDevicesUnidentified() { return gpuDevicesUnidentified; }
+    public void setGpuDevicesUnidentified(boolean gpuDevicesUnidentified) {
+        this.gpuDevicesUnidentified = gpuDevicesUnidentified;
     }
 
     public boolean isClusterNodeCopy() { return clusterNodeCopy; }
