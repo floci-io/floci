@@ -68,6 +68,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -10038,7 +10039,7 @@ class Ec2ServiceTest {
      */
     @Test
     void repeatedDeleteOfAGatewayStillAnswersDeletedAfterAPlainClear() {
-        Ec2Service service = mockModeService();
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
         TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
         String gatewayId = requester.getTransitGatewayId();
         service.deleteTransitGateway("us-east-1", gatewayId);
@@ -10057,7 +10058,7 @@ class Ec2ServiceTest {
      */
     @Test
     void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
-        Ec2Service service = mockModeService();
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
         TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
         String gatewayId = requester.getTransitGatewayId();
         String peerId = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
