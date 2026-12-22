@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -34,7 +33,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -65,18 +63,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
     private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
-
-    /**
-     * How long a trail keeps recording after {@code StopLogging}: on AWS, logging stops shortly
-     * after the call, and events in the following couple of minutes may still be delivered.
-     */
-    static final Duration STOP_LOGGING_DELAY = Duration.ofMinutes(2);
-
-    /**
-     * How long after {@code StartLogging} a trail begins recording: on AWS, the first events a
-     * trail delivers are those of a minute or so after it is started.
-     */
-    static final Duration START_LOGGING_DELAY = Duration.ofSeconds(50);
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
     private final StorageBackend<String, CloudTrailEntry> store;
@@ -99,18 +85,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
     private final CloudTrailEventHistory eventHistory = new CloudTrailEventHistory();
 
-    private volatile Duration stopLoggingDelay = STOP_LOGGING_DELAY;
-    private volatile Duration startLoggingDelay = START_LOGGING_DELAY;
-
     @Inject
-    public CloudTrailService(StorageFactory storageFactory, RegionResolver regionResolver,
-                             IamService iamService, ObjectMapper mapper, EmulatorConfig config) {
-        this(storageFactory, regionResolver, iamService, mapper);
-        this.startLoggingDelay = Duration.ofSeconds(config.services().cloudtrail().startLoggingDelaySeconds());
-        this.stopLoggingDelay = Duration.ofSeconds(config.services().cloudtrail().stopLoggingDelaySeconds());
-    }
-
-    /** A service that records from the moment a trail starts until the moment it stops. */
     public CloudTrailService(StorageFactory storageFactory, RegionResolver regionResolver,
                              IamService iamService, ObjectMapper mapper) {
         this.store = storageFactory.create("cloudtrail", "cloudtrail-trails.json",
@@ -118,8 +93,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.mapper = mapper;
-        this.startLoggingDelay = Duration.ZERO;
-        this.stopLoggingDelay = Duration.ZERO;
     }
 
     // --- Control plane ---
@@ -1025,7 +998,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             if (!regionResolver.partitionForRegion(region).equals(regionResolver.partitionForRegion(trail.homeRegion()))) {
                 continue;
             }
-            if (!recordingAt(entry, occurredAt == null ? System.currentTimeMillis() : occurredAt, occurredAt != null)) {
+            if (occurredAt == null ? !entry.logging() : !loggingWhen(entry, occurredAt)) {
                 continue;
             }
             if (matches.test(entry)) {
@@ -1036,32 +1009,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     /**
-     * Whether the trail records an event that occurred at {@code at} (epoch milliseconds): from
-     * {@link #startLoggingDelay} after a {@code StartLogging}, while it is logging, and for
-     * {@link #stopLoggingDelay} after a {@code StopLogging}, as recording begins and ends a little
-     * after those calls on AWS. A call to CloudTrail itself ({@code beforeChange}) occurred before
-     * it changed the trail, so the {@code StartLogging} that starts a trail is never recorded there.
+     * Whether the trail records a call to CloudTrail that occurred at {@code occurredAt} (epoch milliseconds),
+     * before the call changed the trail: its logging had started before the call and had not stopped before it.
+     * So a {@code StopLogging} reaches the trail it stops, and a {@code StartLogging} not the trail it starts.
      */
-    private boolean recordingAt(CloudTrailEntry entry, long at, boolean beforeChange) {
-        if (entry.startLoggingTime() == null) {
+    private static boolean loggingWhen(CloudTrailEntry entry, long occurredAt) {
+        if (entry.startLoggingTime() == null || entry.startLoggingTime() >= occurredAt) {
             return false;
         }
-        long recordingFrom = entry.startLoggingTime() + startLoggingDelay.toMillis();
-        if (beforeChange ? recordingFrom >= at : recordingFrom > at) {
-            return false;
-        }
-        return entry.logging()
-                || (entry.stopLoggingTime() != null && at <= entry.stopLoggingTime() + stopLoggingDelay.toMillis());
-    }
-
-    /** Sets how long a trail keeps recording after {@code StopLogging}; for tests. */
-    void stopLoggingDelay(Duration delay) {
-        this.stopLoggingDelay = delay;
-    }
-
-    /** Sets how long after {@code StartLogging} a trail begins recording; for tests. */
-    void startLoggingDelay(Duration delay) {
-        this.startLoggingDelay = delay;
+        return entry.logging() || entry.stopLoggingTime() != null && occurredAt <= entry.stopLoggingTime();
     }
 
     private boolean matchesManagementEvent(CloudTrailEntry entry, ObjectNode record) {

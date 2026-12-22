@@ -12,7 +12,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -20,7 +19,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -49,21 +47,12 @@ class CloudTrailApiEventsIntegrationTest {
     @Inject
     CloudTrailLogWriter writer;
 
-    @Inject
-    CloudTrailService service;
-
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    @AfterEach
-    void restoreTheDelaysTestsRunWith() {
-        service.startLoggingDelay(Duration.ZERO);
-        service.stopLoggingDelay(Duration.ZERO);
     }
 
     @Test
@@ -175,40 +164,21 @@ class CloudTrailApiEventsIntegrationTest {
     }
 
     @Test
-    void aStoppedTrailKeepsRecordingForAShortWhile() throws IOException, InterruptedException {
-        service.stopLoggingDelay(Duration.ofSeconds(2));
+    void aTrailRecordsFromItsStartLoggingToItsStopLogging() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String trail = "ct-fading-" + suffix;
-        String logs = "ct-fading-logs-" + suffix;
+        String trail = "ct-span-" + suffix;
+        String logs = "ct-span-logs-" + suffix;
         startTrail(trail, logs);
 
+        cloudTrail(ACCOUNT, "GetTrailStatus", "{\"Name\":\"" + trail + "\"}").statusCode(200);
         cloudTrail(ACCOUNT, "StopLogging", "{\"Name\":\"" + trail + "\"}").statusCode(200);
-        cloudTrail(ACCOUNT, "GetTrailStatus", "{\"Name\":\"" + trail + "\"}").statusCode(200);
-        Thread.sleep(2500);
         cloudTrail(ACCOUNT, "DescribeTrails", "{\"trailNameList\":[\"" + trail + "\"]}").statusCode(200);
 
         List<JsonNode> records = cloudTrailRecords(logs, suffix);
-        assertThat(byName(records, "StopLogging"), hasSize(1));
-        assertThat("a call right after StopLogging is still recorded", byName(records, "GetTrailStatus"), hasSize(1));
-        assertThat("a call after the delay is not", byName(records, "DescribeTrails"), empty());
-    }
-
-    @Test
-    void aStartedTrailBeginsRecordingALittleLater() throws IOException, InterruptedException {
-        service.startLoggingDelay(Duration.ofSeconds(2));
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String trail = "ct-waking-" + suffix;
-        String logs = "ct-waking-logs-" + suffix;
-        startTrail(trail, logs);
-
-        cloudTrail(ACCOUNT, "GetTrailStatus", "{\"Name\":\"" + trail + "\"}").statusCode(200);
-        Thread.sleep(2500);
-        cloudTrail(ACCOUNT, "DescribeTrails", "{\"trailNameList\":[\"" + trail + "\"]}").statusCode(200);
-
-        List<JsonNode> records = cloudTrailRecords(logs, suffix);
-        assertThat("a call right after StartLogging is not recorded yet", byName(records, "GetTrailStatus"), empty());
         assertThat(byName(records, "StartLogging"), empty());
-        assertThat("a call after the delay is", byName(records, "DescribeTrails"), hasSize(1));
+        assertThat("a call right after StartLogging is recorded", byName(records, "GetTrailStatus"), hasSize(1));
+        assertThat(byName(records, "StopLogging"), hasSize(1));
+        assertThat("a call after StopLogging is not", byName(records, "DescribeTrails"), empty());
     }
 
     @Test
