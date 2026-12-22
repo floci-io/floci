@@ -3031,7 +3031,7 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2Ff.log</Key>"));
+                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/f.log</Key>"));
 
             // 4. list-objects-v2 with encoding-type=url and prefix/delimiter with '+' should return encoded fields
             given()
@@ -3040,9 +3040,9 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url&prefix=run_id=2026-06-26T00:00:00%2B00:00/&delimiter=%2B")
             .then()
                 .statusCode(200)
-                .body(containsString("<Prefix>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2F</Prefix>"))
+                .body(containsString("<Prefix>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/</Prefix>"))
                 .body(containsString("<Delimiter>%2B</Delimiter>"))
-                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2Ff.log</Key>"));
+                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/f.log</Key>"));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/run_id=2026-06-26T00:00:00%2B00:00/f.log");
             given().when().delete("/" + bucket);
@@ -3087,7 +3087,7 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Key>percent%2520test%2Ff.log</Key>"));
+                .body(containsString("<Key>percent%2520test/f.log</Key>"));
 
             // 4. list-objects-v2 with prefix with '%20' should return correct fields without double-decoding
             given()
@@ -3096,10 +3096,62 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url&prefix=percent%2520test/")
             .then()
                 .statusCode(200)
-                .body(containsString("<Prefix>percent%2520test%2F</Prefix>"))
-                .body(containsString("<Key>percent%2520test%2Ff.log</Key>"));
+                .body(containsString("<Prefix>percent%2520test/</Prefix>"))
+                .body(containsString("<Key>percent%2520test/f.log</Key>"));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/percent%2520test/f.log");
+            given().when().delete("/" + bucket);
+        }
+    }
+
+    @Test
+    @Order(126)
+    void listingsWithEncodingTypeUrlFormEncodeSpacesAndKeepSlashes() {
+        String bucket = "form-encoding-test-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            given()
+                .urlEncodingEnabled(false)
+                .body("data")
+            .when()
+                .put("/" + bucket + "/runs/a%20b")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?encoding-type=url&prefix=runs/a%20b&marker=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Prefix>runs/a+b</Prefix>"))
+                .body(containsString("<Marker>runs/a+a</Marker>"))
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?versions&encoding-type=url&prefix=runs/a%20b")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url&start-after=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<StartAfter>runs/a+a</StartAfter>"));
+        } finally {
+            given().urlEncodingEnabled(false).when().delete("/" + bucket + "/runs/a%20b");
             given().when().delete("/" + bucket);
         }
     }
@@ -3131,10 +3183,10 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?versions&delimiter=/&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Delimiter>%2F</Delimiter>"))
-                .body(containsString("<Prefix>dir%2F</Prefix>"))
+                .body(containsString("<Delimiter>/</Delimiter>"))
+                .body(containsString("<Prefix>dir/</Prefix>"))
                 .body(containsString("<Key>root.txt</Key>"))
-                .body(not(containsString("<Key>dir%2Fone.txt</Key>")));
+                .body(not(containsString("<Key>dir/one.txt</Key>")));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/dir/one.txt");
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/root.txt");
