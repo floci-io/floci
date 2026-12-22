@@ -27,11 +27,14 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -318,7 +321,7 @@ class EksAutoModeComputeTest {
         lists.put("nodeclasses", """
                 {"items": [{"metadata": {"name": "default"}, "spec": {"role": "auto-node",
                   "subnetSelectorTerms": [{"id": "subnet-a"}], "securityGroupSelectorTerms": [{"id": "sg-cluster"}],
-                  "ephemeralStorage": {"size": "1.5Ti", "iops": 6000, "throughput": 250,
+                  "ephemeralStorage": {"size": "1536Gi", "iops": 6000, "throughput": 250,
                     "kmsKeyID": "arn:aws:kms:us-east-1:000000000000:key/abc"}}}]}""");
 
         compute.reconcile(cluster("prod"), REGION);
@@ -332,12 +335,38 @@ class EksAutoModeComputeTest {
                 devices.getValue().stream().map(EksAutoModeComputeTest::described).toList());
     }
 
+    /**
+     * A size is in GiB, rounded up. The NodeClass kind takes Gi, G, Ti and T up to 64T (59605 GiB), so none overflows;
+     * one Floci can't read counts as unset.
+     */
     @ParameterizedTest
-    @CsvSource({"100Gi, 100", "100G, 94", "1, 1", "lots, 80"})
+    @CsvSource({"100Gi, 100", "100G, 94", "2Ti, 2048", "64T, 59605", "lots, 80"})
     void aDataVolumesSizeIsItsQuantityInGibRoundedUp(String size, int gib) {
         JsonNode nodeClass = JacksonConfig.jsonMapper().readTree("{\"ephemeralStorage\": {\"size\": \"" + size + "\"}}");
 
         assertEquals(gib, EksAutoModeCompute.dataVolume(nodeClass).getEbs().getVolumeSize());
+    }
+
+    /** The data volume's defaults are the ones the bundled NodeClass kind gives a NodeClass without them. */
+    @Test
+    void aDataVolumesDefaultsAreTheNodeClassKinds() throws Exception {
+        String manifest;
+        try (InputStream in = EksAutoModeCompute.class.getResourceAsStream("/eks/auto-mode-compute.yaml")) {
+            manifest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        // Only the kind's own document: the others hold placeholders Floci fills in before applying them.
+        String document = Arrays.stream(manifest.split("\n---\n"))
+                .filter(part -> part.contains("\n  name: nodeclasses.eks.amazonaws.com\n")).findFirst().orElseThrow();
+        JsonNode storage = new YAMLMapper().readTree(document).path("spec").path("versions").path(0).path("schema")
+                .path("openAPIV3Schema").path("properties").path("spec").path("properties").path("ephemeralStorage");
+        JsonNode defaults = JacksonConfig.jsonMapper().readTree("""
+                {"size": "%s", "iops": %d, "throughput": %d}""".formatted(EksAutoModeCompute.DEFAULT_EPHEMERAL_SIZE,
+                EksAutoModeCompute.DEFAULT_EPHEMERAL_IOPS, EksAutoModeCompute.DEFAULT_EPHEMERAL_THROUGHPUT));
+
+        assertEquals(defaults, storage.path("default"));
+        for (String field : List.of("size", "iops", "throughput")) {
+            assertEquals(defaults.path(field), storage.path("properties").path(field).path("default"), field);
+        }
     }
 
     @Test

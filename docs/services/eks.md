@@ -521,9 +521,11 @@ launches nodes on AWS. Floci checks every 10 seconds.
   `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
   AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
 - **Data volume.** Beside the image's root volume, the instance gets the NodeClass's `ephemeralStorage` as its data
-  volume at `/dev/xvdb`, the device the Bottlerocket images Auto Mode's nodes run map it to: an encrypted gp3 volume of
-  its `size` (rounded up to whole GiB), `iops` and `throughput` (80 GiB, 3000 and 125 when unset), with its
-  `kmsKeyID` when given, deleted with the instance. Where Floci backs EBS volumes with block devices (see
+  volume at `/dev/xvdb`, as Auto Mode's launch templates map it (measured): an encrypted gp3 volume of its `size`
+  (rounded up to whole GiB), `iops` and `throughput` (80 GiB, 3000 and 125 when unset), with its `kmsKeyID` when
+  given, deleted with the instance. The NodeClass kind refuses an `ephemeralStorage` outside Auto Mode's limits with
+  the patterns, bounds and defaults of AWS's own NodeClass kind: a `size` of 1 to 59000Gi, 64000G, 58Ti or 64T, `iops`
+  of 3000 to 80000 and `throughput` of 125 to 2000. Where Floci backs EBS volumes with block devices (see
   [EC2](ec2.md)), the node finds it as a block device before its user data runs, and formats and mounts it itself, as
   Auto Mode's own image does, so its containers, images and pod data take that volume's size rather than the host's
   disk.

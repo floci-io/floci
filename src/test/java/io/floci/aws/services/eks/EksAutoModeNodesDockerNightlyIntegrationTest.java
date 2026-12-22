@@ -180,12 +180,56 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
     }
 
     /**
-     * Applies a pool that must be refused, returning the messages the API server refuses it with, one for each field
-     * error, without the value an older API server names ({@code "object": }) before a rule's message.
+     * The NodeClass kind refuses an {@code ephemeralStorage} outside Auto Mode's limits with the patterns and bounds
+     * AWS's NodeClass kind has (measured on an Auto Mode cluster in us-east-1): a size above 59000Gi, of 0, in a unit
+     * other than Gi, G, Ti and T or with a fraction; IOPS below 3000; throughput below 125. Values within them are
+     * accepted (AWS's kind takes up to 80000 IOPS and 2000 MiB/s), and a NodeClass without {@code ephemeralStorage} is
+     * stored with Auto Mode's 80Gi, 3000 and 125.
      */
+    @Test
+    void aNodeClassOutsideAutoModesStorageLimitsIsRefused() {
+        EksTestNode node = clusterWithAnUnschedulablePod("10.74");
+        String size = "spec.ephemeralStorage.size in body should match '^((?:[1-9][0-9]{0,3}|[1-4][0-9]{4}|[5][0-8]"
+                + "[0-9]{3}|59000)Gi|(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|[6][0-3][0-9]{3}|64000)G|([1-9]||[1-5][0-7]|58)"
+                + "Ti|([1-9]||[1-5][0-9]|6[0-3]|64)T)$'";
+
+        for (String tooLarge : List.of("60000Gi", "0Gi", "80Mi", "4Ei", "1.5Ti")) {
+            assertEquals(List.of(size), refusal(node, nodeClass("big", "{size: " + tooLarge + "}")), tooLarge);
+        }
+        assertEquals(List.of("100: spec.ephemeralStorage.iops in body should be greater than or equal to 3000"),
+                refusal(node, nodeClass("slow", "{iops: 100}")));
+        assertEquals(List.of("10: spec.ephemeralStorage.throughput in body should be greater than or equal to 125"),
+                refusal(node, nodeClass("narrow", "{throughput: 10}")));
+        node.apply(nodeClass("fast", "{size: 64T, iops: 20000, throughput: 2000}"));
+        node.apply(nodeClass("defaulted", null));
+        assertEquals("80Gi 3000 125", node.kubectlOutput("get", "nodeclass", "defaulted", "-o",
+                "jsonpath={.spec.ephemeralStorage.size} {.spec.ephemeralStorage.iops} "
+                        + "{.spec.ephemeralStorage.throughput}"));
+    }
+
+    private String nodeClass(String name, String ephemeralStorage) {
+        return """
+                apiVersion: eks.amazonaws.com/v1
+                kind: NodeClass
+                metadata:
+                  name: %s
+                spec:
+                  role: %s
+                  subnetSelectorTerms: [{id: %s}]%s""".formatted(name, role, subnet,
+                ephemeralStorage == null ? "" : "\n  ephemeralStorage: " + ephemeralStorage);
+    }
+
     private static List<String> refusal(EksTestNode node, String name, String lifetime) {
+        return refusal(node, pool(name, lifetime));
+    }
+
+    /**
+     * Applies a manifest that must be refused, returning the messages the API server refuses it with, one for each
+     * field error, without the value an older API server names ({@code "object": }) before a rule's message.
+     */
+    private static List<String> refusal(EksTestNode node, String manifest) {
         ContainerExec.Result result = node.exec("sh", "-c", "cat << 'EOF' | kubectl apply -f -\n"
-                + pool(name, lifetime) + "\nEOF");
+                + manifest + "\nEOF");
         assertEquals(1, result.exitCode(), result::summary);
         String marker = "Invalid value: ";
         return result.stderr().lines().filter(line -> line.contains(marker)).map(line -> {
