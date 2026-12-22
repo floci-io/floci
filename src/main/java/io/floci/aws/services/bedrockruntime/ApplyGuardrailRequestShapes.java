@@ -28,7 +28,7 @@ final class ApplyGuardrailRequestShapes {
     /** The API Reference's {@code ValidationException} for ApplyGuardrail, answered for a union. */
     private static final String INPUT_FAILS = "The input fails to satisfy the constraints specified by Amazon Bedrock.";
 
-    private static final String INCORRECT_FORMAT = "Guardrail was enabled but input is in incorrect format.";
+    static final String INCORRECT_FORMAT = "Guardrail was enabled but input is in incorrect format.";
     private static final String NOT_VALID = "The provided request is not valid";
 
     /** The shape of the guardrail ids AWS mints. */
@@ -53,15 +53,19 @@ final class ApplyGuardrailRequestShapes {
 
     /** Refuses a misshapen identifier first, then a version that is not a number, DRAFT or ENFORCED. */
     static void checkPath(String region, String identifier, String version) {
-        boolean misshapen = AwsArnUtils.looksLikeArn(identifier)
-                ? AwsArnUtils.regionIfArn(identifier).filter(named -> !named.equals(region)).isPresent()
-                : !GUARDRAIL_ID.matcher(identifier).matches();
-        if (misshapen) {
+        if (misshapen(region, identifier)) {
             throw new AwsException(VALIDATION, INCORRECT_FORMAT, 400);
         }
         if (!VERSION_LIKE.matcher(version).matches()) {
             throw new AwsException(VALIDATION, NOT_VALID, 400);
         }
+    }
+
+    /** Whether {@code identifier} is neither shaped like the guardrail ids AWS mints nor an ARN in {@code region}. */
+    static boolean misshapen(String region, String identifier) {
+        return AwsArnUtils.looksLikeArn(identifier)
+                ? AwsArnUtils.regionIfArn(identifier).filter(named -> !named.equals(region)).isPresent()
+                : !GUARDRAIL_ID.matcher(identifier).matches();
     }
 
     /** Refuses a bad path, identifier first, then the body, with every violation at once. */

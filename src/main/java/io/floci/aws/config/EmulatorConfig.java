@@ -3679,7 +3679,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface BedrockGuardrailsConfig {
-        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
         @WithDefault("false")
         boolean enabled();
     }

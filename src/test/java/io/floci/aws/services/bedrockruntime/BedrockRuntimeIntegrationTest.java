@@ -13,6 +13,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
@@ -326,6 +327,27 @@ class BedrockRuntimeIntegrationTest {
 
         assertThat(body, containsString("end_turn"));
         assertThat(body, not(containsString("guardrail_intervened")));
+    }
+
+    @Test
+    void guardrailHeadersAreIgnoredOnInvokeModelWhileGuardrailsAreDisabled() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .header("X-Amzn-Bedrock-GuardrailIdentifier", "absentguardrail0")
+            .header("X-Amzn-Bedrock-Trace", "ENABLED")
+            .body("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 100,
+                 "messages": [{"role": "user", "content": "hi"}],
+                 "amazon-bedrock-guardrailConfig": {"tagSuffix": "not a valid suffix"}}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/invoke")
+        .then()
+            .statusCode(200)
+            .body("stop_reason", equalTo("end_turn"))
+            .body("$", not(hasKey("amazon-bedrock-guardrailAction")))
+            .body("$", not(hasKey("amazon-bedrock-trace")));
     }
 
     @Test

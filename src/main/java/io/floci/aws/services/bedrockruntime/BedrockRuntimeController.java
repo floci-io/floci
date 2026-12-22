@@ -47,6 +47,9 @@ public class BedrockRuntimeController {
     private static final String CACHE_READ_INPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Cache-Read-Input-Token-Count";
     private static final String CACHE_WRITE_INPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Cache-Write-Input-Token-Count";
     private static final String INVOCATION_LATENCY_HEADER = "X-Amzn-Bedrock-Invocation-Latency";
+    private static final String GUARDRAIL_IDENTIFIER_HEADER = "X-Amzn-Bedrock-GuardrailIdentifier";
+    private static final String GUARDRAIL_VERSION_HEADER = "X-Amzn-Bedrock-GuardrailVersion";
+    private static final String GUARDRAIL_TRACE_HEADER = "X-Amzn-Bedrock-Trace";
 
     private final BedrockRuntimeService service;
     private final ObjectMapper objectMapper;
@@ -78,12 +81,13 @@ public class BedrockRuntimeController {
     @Blocking
     @Path("/{modelId:.+}/invoke")
     @Consumes(MediaType.WILDCARD)
-    public Response invokeModel(@PathParam("modelId") String modelId, byte[] body) {
+    public Response invokeModel(@PathParam("modelId") String modelId, @Context HttpHeaders headers, byte[] body) {
         if (modelId == null || modelId.isBlank()) {
             throw invalid("modelId is required.");
         }
         // Bedrock InvokeModel bodies are model-specific opaque blobs; do not parse.
-        InvokeModelResult result = service.buildInvokeModelResponse(modelId, body);
+        InvokeModelResult result = service.buildInvokeModelResponse(modelId, body, guardrailHeaders(headers),
+                () -> regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock InvokeModel: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
         InvokeModelResult.Metrics metrics = result.metrics();
@@ -104,8 +108,10 @@ public class BedrockRuntimeController {
     @Blocking
     @Path("/{modelId:.+}/invoke-with-response-stream")
     @Consumes(MediaType.WILDCARD)
-    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, byte[] body) {
-        Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body);
+    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
+            byte[] body) {
+        Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body,
+                guardrailHeaders(headers), () -> regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock InvokeModelWithResponseStream: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
         return Response.ok(streaming(stream))
@@ -142,6 +148,11 @@ public class BedrockRuntimeController {
         ObjectNode response = objectMapper.createObjectNode().put("inputTokens", inputTokens);
         LOG.debugv("Bedrock CountTokens: modelId={0}, inputTokens={1}", modelId, inputTokens);
         return Response.ok(response).build();
+    }
+
+    private static InvokeModelGuard.Headers guardrailHeaders(HttpHeaders headers) {
+        return new InvokeModelGuard.Headers(headers.getHeaderString(GUARDRAIL_IDENTIFIER_HEADER),
+                headers.getHeaderString(GUARDRAIL_VERSION_HEADER), headers.getHeaderString(GUARDRAIL_TRACE_HEADER));
     }
 
     private static GenericEntity<StreamingOutput> streaming(Consumer<OutputStream> stream) {

@@ -24,8 +24,9 @@ import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /**
- * Applies a Converse or ConverseStream request's {@code guardrailConfig}: the input before the model runs, the answer
- * after. The rules are documented in {@code docs/services/bedrock-runtime.md}.
+ * Applies a guardrail to the input before the model runs and to the answer after: a Converse request's
+ * {@code guardrailConfig}, and InvokeModel's headers through {@link InvokeModelGuard}. The rules are documented in
+ * {@code docs/services/bedrock-runtime.md}.
  */
 final class ConverseGuardrail {
 
@@ -44,23 +45,51 @@ final class ConverseGuardrail {
     private final String version;
     private final String outputScope;
     private final boolean traced;
+    /** The stop reason of an answer the guardrail changed; null keeps a masked one's, a blocked one ends the turn. */
+    private final String interventionStopReason;
     private final ObjectNode guardrailTrace = JSON.objectNode();
     private final ArrayNode grounding = JSON.arrayNode();
+    private final List<String> actionReasons = new ArrayList<>();
+    private boolean intervened;
+    private boolean answerBlocked;
+    private boolean inputBlocked;
 
     /** The request the model reads, and the guardrail's answer when it blocked the input. */
     private record ModelInput(ObjectNode request, JsonNode blocked) {
     }
 
+    /** One checked exchange: the blocked input, or the model's unchanged answer and the guardrail's verdict on it. */
+    record Exchange(JsonNode blockedInput, ObjectNode response, JsonNode intervention) {
+    }
+
     ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, JsonNode request) {
+        this(guardrails, region, mapper, request.path("guardrailConfig").path("guardrailIdentifier").stringValue(null),
+                request.path("guardrailConfig").path("guardrailVersion").stringValue(null),
+                request.path("guardrailConfig").path("trace").stringValue("disabled"));
+    }
+
+    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
+            String version, String trace) {
+        this(guardrails, region, mapper, identifier, version, "enabled_full".equals(trace),
+                "enabled".equals(trace) || "enabled_full".equals(trace), STOP_REASON);
+    }
+
+    /** For InvokeModel: no trace of its own, and the model's stop reason kept when the guardrail intervenes. */
+    ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
+            String version, boolean fullOutputScope) {
+        this(guardrails, region, mapper, identifier, version, fullOutputScope, false, null);
+    }
+
+    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
+            String version, boolean fullOutputScope, boolean traced, String interventionStopReason) {
         this.guardrails = guardrails;
         this.region = region;
         this.mapper = mapper;
-        JsonNode config = request.path("guardrailConfig");
-        this.identifier = config.path("guardrailIdentifier").stringValue(null);
-        this.version = config.path("guardrailVersion").stringValue(null);
-        String trace = config.path("trace").stringValue("disabled");
-        this.outputScope = "enabled_full".equals(trace) ? "FULL" : "INTERVENTIONS";
-        this.traced = "enabled".equals(trace) || "enabled_full".equals(trace);
+        this.identifier = identifier;
+        this.version = version;
+        this.outputScope = fullOutputScope ? "FULL" : "INTERVENTIONS";
+        this.traced = traced;
+        this.interventionStopReason = interventionStopReason;
     }
 
     /** Whether {@code request} carries a {@code guardrailConfig} to apply. */
@@ -70,44 +99,74 @@ final class ConverseGuardrail {
 
     /** Answers {@code request} through {@code model}, the guardrail applied on both sides. */
     ObjectNode converse(ObjectNode request, UnaryOperator<ObjectNode> model) {
-        ModelInput input = assessInput(request);
+        Exchange exchange = exchange(request, guardedOnly(request), model);
+        if (exchange.blockedInput() != null) {
+            return withTrace(blockedResponse(exchange.blockedInput()));
+        }
+        if (exchange.intervention() != null) {
+            applyToAnswer(exchange.response(), exchange.intervention());
+            exchange.response().put("stopReason", STOP_REASON);
+        }
+        return withTrace(exchange.response());
+    }
+
+    /**
+     * Checks the input, runs {@code model} on what the guardrail lets through, and checks its answer, which it leaves
+     * unchanged; with {@code guardedOnly}, messages are checked only through guardContent.
+     */
+    Exchange exchange(ObjectNode request, boolean guardedOnly, UnaryOperator<ObjectNode> model) {
+        ModelInput input = assessInput(request, guardedOnly);
         if (input.blocked() != null) {
-            ObjectNode response = JSON.objectNode();
-            response.putObject("output").putObject("message").put("role", "assistant")
-                    .set("content", outputs(input.blocked()));
-            response.put("stopReason", STOP_REASON);
-            return withTrace(withNoUsage(response));
+            return new Exchange(input.blocked(), null, null);
         }
         ObjectNode response = model.apply(input.request());
-        if (response.path("output").path("message") instanceof ObjectNode message) {
-            JsonNode assessed = assessOutput(textContent(message.path("content")));
-            if (assessed != null && assessed.has("blockedResponse")) {
-                message.set("content", outputs(assessed));
-            } else if (assessed != null) {
-                Iterator<JsonNode> masked = assessed.path("outputs").iterator();
-                for (JsonNode block : message.path("content")) {
-                    if (block instanceof ObjectNode text && text.path(TEXT).isString() && masked.hasNext()) {
-                        text.put(TEXT, masked.next().path(TEXT).stringValue(""));
-                    }
+        JsonNode assessed = response.path("output").path("message") instanceof ObjectNode message
+                ? assessOutput(textContent(message.path("content"))) : null;
+        return new Exchange(null, response, assessed);
+    }
+
+    /** An answer of only the guardrail's message in {@code assessed}, with no usage. */
+    ObjectNode blockedResponse(JsonNode assessed) {
+        ObjectNode response = JSON.objectNode();
+        response.putObject("output").putObject("message").put("role", "assistant").set("content", outputs(assessed));
+        response.put("stopReason", blockedStopReason());
+        return withNoUsage(response);
+    }
+
+    /** Replaces {@code response}'s answer in place: whole where {@code assessed} blocked it, its text where masked. */
+    void applyToAnswer(ObjectNode response, JsonNode assessed) {
+        if (!(response.path("output").path("message") instanceof ObjectNode message)) {
+            return;
+        }
+        if (assessed.has("blockedResponse")) {
+            message.set("content", outputs(assessed));
+        } else {
+            Iterator<JsonNode> masked = assessed.path("outputs").iterator();
+            for (JsonNode block : message.path("content")) {
+                if (block instanceof ObjectNode text && text.path(TEXT).isString() && masked.hasNext()) {
+                    text.put(TEXT, masked.next().path(TEXT).stringValue(""));
                 }
             }
-            if (assessed != null) {
-                response.put("stopReason", STOP_REASON);
-            }
         }
-        return withTrace(response);
     }
 
     /** Like {@link #converse}, as an event stream; the guardrail and the input are checked before this returns. */
     Consumer<OutputStream> converseStream(ObjectNode request, Function<ObjectNode, Consumer<OutputStream>> model) {
-        ModelInput input = assessInput(request);
+        return converseStream(request, guardedOnly(request), model);
+    }
+
+    /** {@link #converseStream}; with {@code guardedOnly}, messages are checked only through guardContent. */
+    Consumer<OutputStream> converseStream(ObjectNode request, boolean guardedOnly,
+            Function<ObjectNode, Consumer<OutputStream>> model) {
+        ModelInput input = assessInput(request, guardedOnly);
+        inputBlocked = input.blocked() != null;
         if (input.blocked() != null) {
             return out -> {
                 AwsEventStreamWriter.writeEvent(mapper, out, "messageStart",
                         JSON.objectNode().put("role", "assistant"));
                 writeText(out, 0, joined(input.blocked()));
                 AwsEventStreamWriter.writeEvent(mapper, out, "messageStop",
-                        JSON.objectNode().put("stopReason", STOP_REASON));
+                        JSON.objectNode().put("stopReason", blockedStopReason()));
                 AwsEventStreamWriter.writeEvent(mapper, out, "metadata", withTrace(withNoUsage(JSON.objectNode())));
             };
         }
@@ -164,7 +223,7 @@ final class ConverseGuardrail {
             } else if (masking && "contentBlockDelta".equals(type)) {
                 answerMasked(out, message, masked);
             } else if (masking && "messageStop".equals(type)) {
-                writeIntervenedStop(out, message);
+                writeIntervenedStop(out, message, interventionStopReason);
             } else {
                 write(out, message.encode());
             }
@@ -191,13 +250,16 @@ final class ConverseGuardrail {
             write(out, message.encode());
             writeText(out, 0, joined(assessed));
         } else if ("messageStop".equals(message.type())) {
-            writeIntervenedStop(out, message);
+            writeIntervenedStop(out, message, blockedStopReason());
         }
     }
 
-    private void writeIntervenedStop(OutputStream out, AwsEventStreamDecoder.Message stop) {
-        if (mapper.readTree(stop.payload()) instanceof ObjectNode event) {
-            AwsEventStreamWriter.writeEvent(mapper, out, stop.type(), event.put("stopReason", STOP_REASON));
+    /** Writes {@code stop} with {@code stopReason}, or as the model sent it when that is null. */
+    private void writeIntervenedStop(OutputStream out, AwsEventStreamDecoder.Message stop, String stopReason) {
+        if (stopReason == null) {
+            write(out, stop.encode());
+        } else if (mapper.readTree(stop.payload()) instanceof ObjectNode event) {
+            AwsEventStreamWriter.writeEvent(mapper, out, stop.type(), event.put("stopReason", stopReason));
         }
     }
 
@@ -205,7 +267,7 @@ final class ConverseGuardrail {
      * Refuses a missing guardrail, then evaluates the input: the model's request carries {@code guardContent} as plain
      * text, and the masked text where the guardrail masked it.
      */
-    private ModelInput assessInput(ObjectNode request) {
+    private ModelInput assessInput(ObjectNode request, boolean guardedOnly) {
         if (identifier == null || version == null) {
             throw new AwsException("ValidationException", MISSING, 400);
         }
@@ -213,12 +275,6 @@ final class ConverseGuardrail {
         List<ObjectNode> blocks = new ArrayList<>();
         List<JsonNode> qualifiers = new ArrayList<>();
         collect(modelRequest.path("system"), true, blocks, qualifiers);
-        boolean guardedOnly = false;
-        for (JsonNode message : request.path("messages")) {
-            for (JsonNode block : message.path("content")) {
-                guardedOnly |= guardedText(block).isString();
-            }
-        }
         for (JsonNode message : modelRequest.path("messages")) {
             collect(message.path("content"), guardedOnly, blocks, qualifiers);
         }
@@ -231,6 +287,7 @@ final class ConverseGuardrail {
         ObjectNode assessed = guardrails.apply(region, identifier, version,
                 applyRequest("INPUT", inputContent(blocks, qualifiers)));
         guardrailTrace.putObject("inputAssessment").set(guardrailId(assessed), assessed.path("assessments").path(0));
+        actionReasons.add(assessed.path("actionReason").stringValue(""));
         if (intervention(assessed) == null) {
             return new ModelInput(modelRequest, null);
         }
@@ -272,7 +329,9 @@ final class ConverseGuardrail {
         checked.addAll(grounding);
         ObjectNode assessed = guardrails.apply(region, identifier, version, applyRequest("OUTPUT", checked));
         guardrailTrace.putObject("outputAssessments").set(guardrailId(assessed), assessed.path("assessments"));
+        actionReasons.add(assessed.path("actionReason").stringValue(""));
         JsonNode intervention = intervention(assessed);
+        answerBlocked = intervention != null && intervention.has("blockedResponse");
         if (intervention != null) {
             ArrayNode modelOutput = guardrailTrace.putArray("modelOutput");
             output.forEach(block -> modelOutput.add(block.path(TEXT).path(TEXT).stringValue(null)));
@@ -284,11 +343,41 @@ final class ConverseGuardrail {
         if (!INTERVENED.equals(assessed.path("action").stringValue(null))) {
             return null;
         }
+        intervened = true;
         String reason = assessed.path("actionReason").stringValue(null);
         if (reason != null) {
             guardrailTrace.put("actionReason", reason);
         }
         return assessed;
+    }
+
+    /** The trace Converse reports: {@code inputAssessment}, {@code outputAssessments} and {@code modelOutput}. */
+    ObjectNode trace() {
+        return guardrailTrace;
+    }
+
+    /** The {@code actionReason} of each check made, in order. */
+    List<String> actionReasons() {
+        return List.copyOf(actionReasons);
+    }
+
+    /** Whether the guardrail blocked or masked the input or the answer. */
+    boolean intervened() {
+        return intervened;
+    }
+
+    /** Whether the guardrail blocked the input of the stream {@link #converseStream} returned. */
+    boolean inputBlocked() {
+        return inputBlocked;
+    }
+
+    /** Whether the guardrail blocked the answer. */
+    boolean answerBlocked() {
+        return answerBlocked;
+    }
+
+    private String blockedStopReason() {
+        return interventionStopReason == null ? "end_turn" : interventionStopReason;
     }
 
     private ObjectNode applyRequest(String source, ArrayNode content) {
@@ -351,6 +440,17 @@ final class ConverseGuardrail {
                 qualifiers.add(MissingNode.getInstance());
             }
         }
+    }
+
+    /** Whether a message of {@code request} holds a {@code guardContent} text block, so only those are checked. */
+    private static boolean guardedOnly(JsonNode request) {
+        boolean guardedOnly = false;
+        for (JsonNode message : request.path("messages")) {
+            for (JsonNode block : message.path("content")) {
+                guardedOnly |= guardedText(block).isString();
+            }
+        }
+        return guardedOnly;
     }
 
     /** The text of {@code block}'s {@code guardContent}, missing unless the block guards text. */

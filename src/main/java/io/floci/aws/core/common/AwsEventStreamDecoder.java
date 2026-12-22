@@ -3,12 +3,14 @@ package io.floci.aws.core.common;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.zip.CRC32;
 
 /** Splits an AWS event stream into its messages, checking the prelude and message CRCs of each. */
@@ -75,6 +77,87 @@ public final class AwsEventStreamDecoder {
             throw new UncheckedIOException("Truncated event stream at byte " + offset, e);
         }
         return messages;
+    }
+
+    /**
+     * An output stream that hands {@code sink} each message once whole, checked as {@link #decode} checks it. A bad
+     * prelude fails as soon as it arrives, and closing it with part of a message left fails as truncated.
+     */
+    public static OutputStream messages(Consumer<Message> sink) {
+        return new MessageStream(sink);
+    }
+
+    /** Keeps the bytes of the message being written, and decodes each message as its last byte arrives. */
+    private static final class MessageStream extends OutputStream {
+
+        private static final int PRELUDE = 12;
+        private static final int PRELUDE_AND_CRC = 16;
+
+        private final Consumer<Message> sink;
+        private byte[] buffer = new byte[1024];
+        private int start;
+        private int end;
+        private long consumed;
+        private boolean preludeChecked;
+
+        MessageStream(Consumer<Message> sink) {
+            this.sink = sink;
+        }
+
+        @Override
+        public void write(int b) {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            if (end + len > buffer.length) {
+                int held = end - start;
+                byte[] grown = held + len > buffer.length ? new byte[Math.max(buffer.length * 2, held + len)] : buffer;
+                System.arraycopy(buffer, start, grown, 0, held);
+                buffer = grown;
+                start = 0;
+                end = held;
+            }
+            System.arraycopy(b, off, buffer, end, len);
+            end += len;
+            forwardWholeMessages();
+        }
+
+        /** Fails as {@link #decode} does when part of a message was written and never finished. */
+        @Override
+        public void close() {
+            if (end > start) {
+                throw new UncheckedIOException("Truncated event stream at byte " + consumed,
+                        new IOException((end - start) + " bytes of an unfinished message"));
+            }
+        }
+
+        private void forwardWholeMessages() {
+            while (end - start >= PRELUDE) {
+                int totalLength = readInt(start);
+                if (!preludeChecked) {
+                    requireCrc(buffer, start, 8, readInt(start + 8), "prelude");
+                    if (totalLength < PRELUDE_AND_CRC) {
+                        throw new IllegalStateException("Bad event stream message length " + totalLength);
+                    }
+                    preludeChecked = true;
+                }
+                if (end - start < totalLength) {
+                    return;
+                }
+                List<Message> decoded = decode(Arrays.copyOfRange(buffer, start, start + totalLength));
+                start += totalLength;
+                consumed += totalLength;
+                preludeChecked = false;
+                decoded.forEach(sink);
+            }
+        }
+
+        private int readInt(int at) {
+            return ((buffer[at] & 0xff) << 24) | ((buffer[at + 1] & 0xff) << 16) | ((buffer[at + 2] & 0xff) << 8)
+                    | (buffer[at + 3] & 0xff);
+        }
     }
 
     private static void requireCrc(byte[] stream, int offset, int length, int expected, String part) {
