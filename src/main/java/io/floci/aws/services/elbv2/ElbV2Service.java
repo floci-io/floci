@@ -1364,7 +1364,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         }
         Listener modified = requireListener(region, listenerArn);
-        if (port != null || protocol != null) {
+        if (port != null || protocol != null || (certificates != null && "TLS".equalsIgnoreCase(modified.getProtocol()))) {
             serveNodes(region, modified.getLoadBalancerArn(), Set.of());
         }
         return modified;
