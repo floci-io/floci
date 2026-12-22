@@ -16,6 +16,7 @@ final class FakeMigrationRun implements DmsMigrationRun {
 
     private final TaskSettings settings;
     private final Set<TableName> completedBefore;
+    private final TableMappings mappings;
     final List<TableName> queued = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> completed = Collections.synchronizedList(new ArrayList<>());
     final List<Long> completedRows = Collections.synchronizedList(new ArrayList<>());
@@ -24,8 +25,15 @@ final class FakeMigrationRun implements DmsMigrationRun {
     volatile boolean stop;
 
     FakeMigrationRun(TaskSettings settings, Set<TableName> completedBefore) {
+        this(settings, completedBefore, TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\","
+                + "\"rule-id\":\"1\",\"rule-name\":\"all\",\"object-locator\":{\"schema-name\":\"%\","
+                + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}"));
+    }
+
+    FakeMigrationRun(TaskSettings settings, Set<TableName> completedBefore, TableMappings mappings) {
         this.settings = settings;
         this.completedBefore = completedBefore;
+        this.mappings = mappings;
     }
 
     @Override
@@ -74,9 +82,7 @@ final class FakeMigrationRun implements DmsMigrationRun {
 
     @Override
     public TableMappings tableMappings() {
-        return TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
-                + "\"rule-name\":\"all\",\"object-locator\":{\"schema-name\":\"%\",\"table-name\":\"%\"},"
-                + "\"rule-action\":\"include\"}]}");
+        return mappings;
     }
 
     @Override

@@ -853,10 +853,16 @@ public class DmsService implements Resettable {
     private List<ObjectNode> resumableTables(Found found, ObjectNode attributes, List<ObjectNode> tables) {
         Optional<DmsResource> checkpoint = tableStatistics.get(found.key());
         if (checkpoint.isPresent()) {
-            String loadedInto = JsonNodes.asText(checkpoint.get().getAttributes().path("TargetSchema"), null);
-            if (!Objects.equals(loadedInto, targetSchema(attributes))) {
+            ObjectNode saved = checkpoint.get().getAttributes();
+            if (!Objects.equals(JsonNodes.asText(saved.path("TargetSchema"), null), targetSchema(attributes))) {
                 throw invalidState("Replication task " + arnOf(tasks, found.resource())
                         + " has a different TargetSchema than its last run, so it cannot resume processing."
+                        + " Start it with reload-target.");
+            }
+            if (!Objects.equals(JsonNodes.asText(saved.path("TransformationRules"), null),
+                    transformationRules(attributes))) {
+                throw invalidState("Replication task " + arnOf(tasks, found.resource())
+                        + " has different transformation rules than its last run, so it cannot resume processing."
                         + " Start it with reload-target.");
             }
         }
@@ -880,14 +886,33 @@ public class DmsService implements Resettable {
         return kept;
     }
 
-    /** Records the {@code TargetSchema} a run loads into, which a later {@code resume-processing} must match. */
+    /** Records the {@code TargetSchema} and transformation rules a run loads with; a later resume must match them. */
     private void saveCheckpoint(String key, ObjectNode attributes) {
         DmsResource checkpoint = new DmsResource();
         String targetSchema = targetSchema(attributes);
         if (targetSchema != null) {
             checkpoint.getAttributes().put("TargetSchema", targetSchema);
         }
+        String transformationRules = transformationRules(attributes);
+        if (transformationRules != null) {
+            checkpoint.getAttributes().put("TransformationRules", transformationRules);
+        }
         tableStatistics.put(key, checkpoint);
+    }
+
+    /** The task's transformation rules as sent, or {@code null} when it has none or its mappings do not parse. */
+    private static String transformationRules(ObjectNode attributes) {
+        try {
+            List<String> rules = TableMappings.parse(JsonNodes.asText(attributes.path("TableMappings"), null))
+                    .otherRules().stream()
+                    .filter(rule -> "transformation".equals(JsonNodes.asText(rule.path("rule-type"), null)))
+                    .map(JsonNode::toString)
+                    .toList();
+            return rules.isEmpty() ? null : String.join("\n", rules);
+        } catch (IllegalArgumentException ignored) {
+            // Safe to ignore: the run parses the mappings again and reports this as its failure.
+            return null;
+        }
     }
 
     private static String targetSchema(ObjectNode attributes) {

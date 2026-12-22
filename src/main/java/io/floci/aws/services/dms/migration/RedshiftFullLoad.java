@@ -7,13 +7,13 @@ import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.RowStreamer;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
+import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
@@ -69,26 +69,27 @@ final class RedshiftFullLoad {
         }
 
         Set<TableName> completed = run.completedTables();
-        List<SourceTable> remaining = selected.stream()
-                .filter(table -> !completed.contains(table.name()))
+        List<RedshiftTargetPlan> plans = RedshiftTargetPlan.of(selected,
+                TableTransformations.from(run.tableMappings()), run.settings().targetSchema());
+        List<RedshiftTargetPlan> remaining = plans.stream()
+                .filter(plan -> !completed.contains(plan.read().name()))
                 .toList();
-        rejectDuplicateTargets(run, selected);
-        for (SourceTable table : remaining) {
-            run.tableQueued(table.name());
+        for (RedshiftTargetPlan plan : remaining) {
+            run.tableQueued(plan.read().name());
         }
         if (remaining.isEmpty()) {
             return;
         }
         if (run.stopRequested()) {
-            for (SourceTable table : remaining) {
-                run.tableCancelled(table.name());
+            for (RedshiftTargetPlan plan : remaining) {
+                run.tableCancelled(plan.read().name());
             }
             return;
         }
 
         Load load = new Load(run, UUID.randomUUID().toString(), source, database, target, options);
         int concurrency = Math.min(Math.max(1, run.settings().maxFullLoadSubTasks()), remaining.size());
-        Queue<SourceTable> queue = new ConcurrentLinkedQueue<>(remaining);
+        Queue<RedshiftTargetPlan> queue = new ConcurrentLinkedQueue<>(remaining);
         if (concurrency == 1) {
             drainQueue(load, queue);
             cancelRemaining(run, queue);
@@ -129,27 +130,29 @@ final class RedshiftFullLoad {
                         RedshiftTarget target, RedshiftEndpointOptions options) {
     }
 
-    private static void cancelRemaining(DmsMigrationRun run, Queue<SourceTable> queue) {
+    private static void cancelRemaining(DmsMigrationRun run, Queue<RedshiftTargetPlan> queue) {
         if (!run.stopRequested()) {
             return;
         }
-        SourceTable remaining;
+        RedshiftTargetPlan remaining;
         while ((remaining = queue.poll()) != null) {
-            run.tableCancelled(remaining.name());
+            run.tableCancelled(remaining.read().name());
         }
     }
 
-    private void drainQueue(Load load, Queue<SourceTable> queue) {
+    private void drainQueue(Load load, Queue<RedshiftTargetPlan> queue) {
         while (!load.run().stopRequested()) {
-            SourceTable table = queue.poll();
-            if (table == null) {
+            RedshiftTargetPlan plan = queue.poll();
+            if (plan == null) {
                 return;
             }
-            loadTable(load, table);
+            loadTable(load, plan);
         }
     }
 
-    private void loadTable(Load load, SourceTable table) {
+    private void loadTable(Load load, RedshiftTargetPlan plan) {
+        SourceTable table = plan.read();
+        TargetTable targetTable = plan.target();
         DmsMigrationRun run = load.run();
         RedshiftEndpointOptions options = load.options();
         run.tableLoading(table.name());
@@ -157,19 +160,18 @@ final class RedshiftFullLoad {
             run.tableCancelled(table.name());
             return;
         }
-        String targetSchema = targetSchema(run, table);
         StagedTable staged = null;
         boolean committed = false;
         try (BackendConnection sourceConnection = endpointResolver.openSource(load.database());
              Connection targetConnection = tableLoader.openConnection(load.target())) {
-            tableLoader.prepareTable(targetConnection, targetSchema, table, run.settings(), options);
+            tableLoader.prepareTable(targetConnection, targetTable, run.settings(), options);
             staged = stager.stage(run.accountId(), run.region(), run.taskArn(), load.runId(), table, options,
                     load.source().rows(sourceConnection.connection(), table), run::stopRequested);
             if (run.stopRequested()) {
                 run.tableCancelled(table.name());
                 return;
             }
-            tableLoader.copyFiles(targetConnection, run.accountId(), run.taskArn(), targetSchema, table,
+            tableLoader.copyFiles(targetConnection, run.accountId(), run.taskArn(), targetTable,
                     staged.keys(), options, run::stopRequested);
             committed = true;
         } catch (StageCancelledException cancelled) {
@@ -197,21 +199,6 @@ final class RedshiftFullLoad {
         }
         if (committed) {
             run.tableCompleted(table.name(), staged.rows());
-        }
-    }
-
-    private static String targetSchema(DmsMigrationRun run, SourceTable table) {
-        return run.settings().targetSchema() != null ? run.settings().targetSchema() : table.name().schema();
-    }
-
-    private static void rejectDuplicateTargets(DmsMigrationRun run, List<SourceTable> selected) {
-        Set<TableName> targets = new HashSet<>();
-        for (SourceTable table : selected) {
-            TableName target = new TableName(targetSchema(run, table), table.name().table());
-            if (!targets.add(target)) {
-                throw new IllegalArgumentException("Duplicate target table " + target.schema() + "." + target.table()
-                        + " in table mappings.");
-            }
         }
     }
 
