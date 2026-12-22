@@ -28,19 +28,19 @@ final class DynamoDbUpdateExpressionSyntax {
     private static final Map<String, String> ADD_OR_DELETE_OPERAND_TYPE_NAMES = Map.of(
             "S", "STRING", "N", "NUMBER", "B", "Binary", "BOOL", "BOOL", "NULL", "NULL", "L", "LIST", "M", "MAP");
 
-    private sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
+    sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
 
-    private record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
+    record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
 
-    private record ValueOperand(Token placeholder) implements Operand {}
+    record ValueOperand(Token placeholder) implements Operand {}
 
-    private record Call(Token function, List<Operand> arguments) implements Operand {}
+    record Call(Token function, List<Operand> arguments) implements Operand {}
 
-    private record Sum(Operand left, Token sign, Operand right) implements Operand {}
+    record Sum(Operand left, Token sign, Operand right) implements Operand {}
 
-    private record Group(Operand inner) implements Operand {}
+    record Group(Operand inner) implements Operand {}
 
-    private record Action(String section, PathOperand target, Operand value) {}
+    record Action(String section, PathOperand target, Operand value) {}
 
     private final String expression;
     private final List<Token> tokens;
@@ -151,6 +151,20 @@ final class DynamoDbUpdateExpressionSyntax {
             }
         }
         return node;
+    }
+
+    static List<Action> actions(String expression) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, null, null);
+        syntax.readSections();
+        return syntax.actions;
+    }
+
+    static long listIndex(Token index) {
+        BigInteger value = new BigInteger(index.value());
+        if (value.bitLength() >= Integer.SIZE) {
+            throw invalid("List index is not within the allowable range; index: [" + index.value() + "]");
+        }
+        return value.longValue();
     }
 
     static void checkPaths(String expression, JsonNode names) {
@@ -312,13 +326,15 @@ final class DynamoDbUpdateExpressionSyntax {
     }
 
     private void checkPath(PathOperand path) {
-        for (Token name : path.names()) {
-            if (name.type() == TokenType.NAME_REF) {
-                if (names == null || !names.has(name.value())) {
-                    throw ExpressionEvaluator.undefinedName(EXPRESSION_TYPE, name.value());
+        for (Token element : path.elements()) {
+            if (element.type() == TokenType.NUMBER) {
+                listIndex(element);
+            } else if (element.type() == TokenType.NAME_REF) {
+                if (names == null || !names.has(element.value())) {
+                    throw ExpressionEvaluator.undefinedName(EXPRESSION_TYPE, element.value());
                 }
-            } else if (DynamoDbReservedWords.isReserved(name.value())) {
-                throw DynamoDbReservedWords.reservedWord(EXPRESSION_TYPE, name.value());
+            } else if (DynamoDbReservedWords.isReserved(element.value())) {
+                throw DynamoDbReservedWords.reservedWord(EXPRESSION_TYPE, element.value());
             }
         }
     }
