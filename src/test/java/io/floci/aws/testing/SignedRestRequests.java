@@ -5,8 +5,10 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -18,6 +20,20 @@ import static org.hamcrest.Matchers.containsString;
 public final class SignedRestRequests {
 
     private SignedRestRequests() {
+    }
+
+    /**
+     * Sends a Query request for {@code action} of the API {@code version}, with {@code parameters} as its form, signed
+     * by {@code signer} for its service, to {@code endpoint}.
+     */
+    public static Response query(URI endpoint, AwsRequestSigner signer, String action, String version,
+                                 Map<String, String> parameters) throws Exception {
+        String body = "Action=" + action + "&Version=" + version + parameters.entrySet().stream()
+                .map(entry -> "&" + URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8) + "="
+                        + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining());
+        return given().headers(signer.headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
+                .contentType("application/x-www-form-urlencoded; charset=UTF-8").body(body).post(endpoint);
     }
 
     /** Sends {@code body}, none when null, as {@code contentType} to {@code path} under {@code endpoint}. */

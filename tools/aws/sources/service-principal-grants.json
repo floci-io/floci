@@ -6,6 +6,7 @@
       "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
     ],
@@ -103,6 +104,28 @@
       ],
       "resources": [
         "arn:aws:lambda:us-east-2:123456789012:function:my-function"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "service": "aps",
+      "actions": [
+        "sns:Publish",
+        "sns:GetTopicAttributes"
+      ],
+      "resources": [
+        "arn:aws:sns:region:account_id:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "service": "aps",
+      "actions": [
+        "kms:GenerateDataKey*",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
       ]
     },
     {
