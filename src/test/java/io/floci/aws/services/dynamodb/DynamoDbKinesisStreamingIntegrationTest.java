@@ -150,12 +150,14 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation."));
     }
 
     @Test
     @Order(6)
-    void enableWithNonExistentStreamFails() {
+    void enableAnotherStreamWhileOneIsActiveFails() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.EnableKinesisStreamingDestination")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -166,7 +168,9 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation."));
     }
 
     @Test
@@ -457,7 +461,9 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation."));
     }
 
     @Test
@@ -468,6 +474,24 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {"TableName": "StreamingTable", "StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/no-such"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation."));
+    }
+
+    @Test
+    @Order(25)
+    void enableWithNonExistentStreamFails() {
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.EnableKinesisStreamingDestination")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {"TableName": "StreamingTable", "StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/no-such-stream"}
                 """)
         .when()
             .post("/")

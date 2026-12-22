@@ -56,6 +56,13 @@ class NativeDynamoDbTableServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String STREAM_NAME = "orders";
     private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/" + STREAM_NAME;
+    private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
+    private static final String ENABLE_REFUSED = DESTINATION_STATE
+            + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.";
+    private static final String DISABLE_REFUSED = DESTINATION_STATE
+            + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.";
+    private static final String NO_DESTINATION_REFUSED = DESTINATION_STATE
+            + "No streaming destination with streamArn: " + STREAM_ARN + " found for table with tableName: " + TABLE;
     private static final TableSettings NO_SETTINGS =
             new TableSettings(null, null, null, null, null, null, null, null, null);
     private static final String BOGUS_SSE_TYPE_MESSAGE = "1 validation error detected: Value 'BOGUS' at "
@@ -368,7 +375,7 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
-                "Table already has an active Kinesis streaming destination with this stream ARN");
+                ENABLE_REFUSED);
 
         NativeDynamoDbTableService.KinesisDestination afterDisable =
                 tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION);
@@ -384,7 +391,7 @@ class NativeDynamoDbTableServiceTest {
         verify(forwarder).onDestinationDisabled(ACCOUNT, REGION, TABLE, STREAM_ARN);
 
         assertValidationFailure(() -> tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION),
-                "Kinesis streaming destination is already disabled for stream: " + STREAM_ARN);
+                DISABLE_REFUSED);
 
         tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
@@ -413,9 +420,10 @@ class NativeDynamoDbTableServiceTest {
         assertEquals("ACTIVE", persisted.getDestinationStatus());
         assertEquals(KinesisStreamingDestination.PRECISION_MICROSECOND,
                 persisted.getApproximateCreationDateTimePrecision());
-        NativeDynamoDbTableService.KinesisDestination unchanged = tableService.updateKinesisStreamingDestination(
-                TABLE, STREAM_ARN, null, REGION);
-        assertEquals(KinesisStreamingDestination.PRECISION_MICROSECOND, unchanged.approximateCreationDateTimePrecision());
+        assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
+                TABLE, STREAM_ARN, null, REGION),
+                "Streaming destination cannot be updated with given parameters: "
+                        + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values");
         assertEquals(KinesisStreamingDestination.PRECISION_MICROSECOND,
                 reloadFromDisk().findKinesisStreamingDestination(STREAM_ARN).orElseThrow()
                         .getApproximateCreationDateTimePrecision());
@@ -426,9 +434,9 @@ class NativeDynamoDbTableServiceTest {
     void updatingADisabledOrUnknownKinesisDestinationIsRejected() {
         tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
 
-        AwsException unknown = assertThrows(AwsException.class, () -> tableService.updateKinesisStreamingDestination(
-                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION));
-        assertEquals("ResourceNotFoundException", unknown.getErrorCode());
+        assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
+                NO_DESTINATION_REFUSED);
 
         tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
@@ -436,7 +444,9 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
-                "Kinesis streaming destination is not active for stream: " + STREAM_ARN);
+                DESTINATION_STATE
+                        + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                        + TABLE + ", kdsArn: " + STREAM_ARN);
         assertEquals(KinesisStreamingDestination.PRECISION_MILLISECOND,
                 reloadFromDisk().findKinesisStreamingDestination(STREAM_ARN).orElseThrow()
                         .getApproximateCreationDateTimePrecision());
@@ -458,14 +468,63 @@ class NativeDynamoDbTableServiceTest {
     }
 
     @Test
-    void disablingAnUnknownDestinationIsReportedAsNotFound() {
+    void disablingAnUnknownDestinationIsRefusedAsNotActive() {
         tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION));
 
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
-        assertEquals("Kinesis streaming destination not found for stream: " + STREAM_ARN, ex.getMessage());
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(DISABLE_REFUSED, ex.getMessage());
         verifyNoInteractions(forwarder);
+    }
+
+    @Test
+    void enablingAgainIsRefusedBeforeTheStreamIsLookedUp() {
+        tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+        tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
+        when(kinesisService.describeStreamByArn(STREAM_ARN, REGION))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Stream missing not found", 400));
+
+        assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
+                ENABLE_REFUSED);
+    }
+
+    @Test
+    void enablingASecondStreamIsRefusedUntilTheFirstIsDisabled() {
+        tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+        String otherArn = "arn:aws:kinesis:us-east-1:000000000000:stream/other";
+        tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
+
+        assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
+                TABLE, otherArn, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION), ENABLE_REFUSED);
+
+        tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION);
+        assertEquals("ACTIVE", tableService.enableKinesisStreamingDestination(
+                TABLE, otherArn, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION).destinationStatus());
+    }
+
+    @Test
+    void updatingToThePrecisionTheDestinationHasIsRefused() {
+        TableDefinition created = tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+        tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
+
+        assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
+                "Invalid Request: Precision is already set to the desired value of MILLISECOND for tableId: "
+                        + created.getTableId() + ", kdsArn: " + STREAM_ARN);
+    }
+
+    @Test
+    void updatingByArnNamesTheTableInTheRefusal() {
+        TableDefinition created = tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+
+        assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
+                created.getTableArn(), STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
+                NO_DESTINATION_REFUSED);
     }
 }
