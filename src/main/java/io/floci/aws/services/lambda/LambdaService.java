@@ -260,6 +260,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final RoleResourceAccessAuthorizer roleAccess;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
+    private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Object> policyMutationLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> versionCounterLocks = new ConcurrentHashMap<>();
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
@@ -706,10 +707,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         @SuppressWarnings("unchecked")
         Map<String, String> tags = (Map<String, String>) request.get("Tags");
         validateTagKeys(tags);
-        if (functionStore.get(region, functionName).isPresent()) {
-            throw new AwsException("ResourceConflictException",
-                    "Function already exist: " + functionName, 409);
-        }
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
         LambdaFunction fn = new LambdaFunction();
@@ -798,7 +795,32 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
         }
 
-        // Handle code deployment
+        // Claim the canonical ARN before touching its code directory. A competing create must
+        // fail even while the first package is extracting and the store has no entry yet.
+        if (!creatingFunctions.add(fn.getFunctionArn())) {
+            throw functionAlreadyExists(functionName);
+        }
+        try {
+            if (functionStore.get(region, functionName).isPresent()) {
+                throw functionAlreadyExists(functionName);
+            }
+            deployFunctionCode(fn, code, region);
+            saveHoldingSubnets(region, fn, vpcConfig != null);
+        } finally {
+            creatingFunctions.remove(fn.getFunctionArn());
+        }
+        LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
+        if (Boolean.TRUE.equals(request.get("Publish"))) {
+            return publishVersion(region, functionName, null);
+        }
+        return fn;
+    }
+
+    private static AwsException functionAlreadyExists(String functionName) {
+        return new AwsException("ResourceConflictException", "Function already exist: " + functionName, 409);
+    }
+
+    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region) {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
@@ -821,13 +843,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 }
             }
         }
-
-        saveHoldingSubnets(region, fn, vpcConfig != null);
-        LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
-        if (Boolean.TRUE.equals(request.get("Publish"))) {
-            return publishVersion(region, functionName, null);
-        }
-        return fn;
     }
 
     public LambdaFunction getFunction(String region, String functionName) {
