@@ -980,6 +980,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (dbSubnetGroupName != null && !dbSubnetGroupName.isBlank() && !"default".equalsIgnoreCase(dbSubnetGroupName)) {
             getInstanceSubnetGroup(dbSubnetGroupName, effectiveRegion);
         }
+        DbCluster memberCluster = isBlank(dbClusterIdentifier)
+                ? null : getDbCluster(dbClusterIdentifier, effectiveRegion);
+        if (memberCluster != null) {
+            if (!isBlank(engineParam) && !engineParam.equalsIgnoreCase(memberCluster.getEngineIdentifier())) {
+                throw new AwsException("InvalidParameterCombination",
+                        "The engine name requested for your DB instance (" + engineParam
+                                + ") doesn't match the engine name of your DB cluster ("
+                                + memberCluster.getEngineIdentifier() + ").", 400);
+            }
+            if (!isBlank(engineVersion) && !isBlank(memberCluster.getEngineVersion())
+                    && !engineVersion.equals(memberCluster.getEngineVersion())) {
+                throw new AwsException("InvalidParameterCombination",
+                        "The engine version that you requested for your DB instance (" + engineVersion
+                                + ") does not match the engine version of your DB cluster ("
+                                + memberCluster.getEngineVersion() + ").", 400);
+            }
+            if (!isBlank(memberCluster.getEngineVersion())) {
+                engineVersion = memberCluster.getEngineVersion();
+            }
+        }
         validateInstanceParameterGroup(
                 paramGroupName, engineParam, engineVersion, effectiveRegion);
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
@@ -1039,12 +1059,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 ? engineParam.toLowerCase() : null;
         if (dbClusterIdentifier != null && !dbClusterIdentifier.isBlank()) {
             // Cluster member — share the cluster's container (none exists in mock mode)
-            DbCluster cluster = Optional.ofNullable(
-                            findClusterForScope(currentAccountId(), effectiveRegion,
-                                    dbClusterIdentifier))
-                    .orElseThrow(() ->
-                    new AwsException("DBClusterNotFoundFault",
-                            "DB cluster " + dbClusterIdentifier + " not found.", 404));
+            DbCluster cluster = memberCluster;
             if (engineIdentifier == null && cluster.getEngineIdentifier() != null) {
                 engineIdentifier = cluster.getEngineIdentifier().toLowerCase();
             }

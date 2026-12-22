@@ -5805,7 +5805,7 @@ public class S3Controller {
     }
 
     /**
-     * Percent-encodes a response field when the request asked for {@code encoding-type=url}.
+     * Form-encodes a response field (a space is {@code +}, {@code /} stays literal) when the request asked for {@code encoding-type=url}.
      *
      * <p>Applied only to the fields AWS encodes ({@code Key}, {@code Prefix}, {@code Delimiter},
      * {@code StartAfter}, {@code Marker}/{@code NextMarker} and {@code KeyMarker}/{@code NextKeyMarker}).
@@ -5817,7 +5817,7 @@ public class S3Controller {
             return null;
         }
         if ("url".equalsIgnoreCase(encodingType)) {
-            return SigV4Canonicalization.uriEncode(val);
+            return S3Service.formEncodedKey(val);
         }
         return val;
     }
