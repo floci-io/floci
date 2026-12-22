@@ -7,7 +7,6 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
 import io.floci.aws.services.apigateway.StageResponseCache.CachedResponse;
-import io.floci.aws.services.apigateway.StageResponseCache.Scope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -34,7 +33,7 @@ class StageResponseCacheTest {
     @Test
     void aResponseStoredAfterADropDoesNotReachTheNewCache() {
         StageResponseCache cache = new StageResponseCache();
-        Scope stage = new Scope(ACCOUNT, "us-east-1", "api", "test");
+        StageScope stage = new StageScope(ACCOUNT, "us-east-1", "api", "test");
         Map<String, CachedResponse> taken = cache.entries(stage);
 
         cache.drop(stage);
@@ -46,12 +45,12 @@ class StageResponseCacheTest {
     @Test
     void droppingAnApiDropsEachOfItsStagesAndNothingElse() {
         StageResponseCache cache = new StageResponseCache();
-        Scope test = new Scope(ACCOUNT, "us-east-1", "api", "test");
-        Scope prod = new Scope(ACCOUNT, "us-east-1", "api", "prod");
-        Scope otherApi = new Scope(ACCOUNT, "us-east-1", "other", "test");
-        Scope otherRegion = new Scope(ACCOUNT, "eu-west-1", "api", "test");
-        Scope otherAccount = new Scope("111111111111", "us-east-1", "api", "test");
-        for (Scope scope : new Scope[] {test, prod, otherApi, otherRegion, otherAccount}) {
+        StageScope test = new StageScope(ACCOUNT, "us-east-1", "api", "test");
+        StageScope prod = new StageScope(ACCOUNT, "us-east-1", "api", "prod");
+        StageScope otherApi = new StageScope(ACCOUNT, "us-east-1", "other", "test");
+        StageScope otherRegion = new StageScope(ACCOUNT, "eu-west-1", "api", "test");
+        StageScope otherAccount = new StageScope("111111111111", "us-east-1", "api", "test");
+        for (StageScope scope : new StageScope[] {test, prod, otherApi, otherRegion, otherAccount}) {
             cache.entries(scope).put("key", RESPONSE);
         }
 

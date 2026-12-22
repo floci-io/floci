@@ -111,7 +111,7 @@ public class ApiGatewayController {
                                                @PathParam("stageName") String stageName) {
         String region = regionResolver.resolveRegion(headers);
         service.getStage(region, apiId, stageName);
-        restLambdaAuthorizer.flush(new RestLambdaAuthorizer.Scope(regionResolver.getAccountId(), region, apiId, stageName));
+        restLambdaAuthorizer.flush(new StageScope(regionResolver.getAccountId(), region, apiId, stageName));
         return Response.accepted().build();
     }
 

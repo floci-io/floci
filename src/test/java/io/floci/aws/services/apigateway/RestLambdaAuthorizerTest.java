@@ -136,7 +136,7 @@ class RestLambdaAuthorizerTest {
 
     private static RestLambdaAuthorizer.CacheKey key(String account, String region, String api, String stage,
                                                      String deployment, String token, int ttl) {
-        return new RestLambdaAuthorizer.CacheKey(new RestLambdaAuthorizer.Scope(account, region, api, stage),
+        return new RestLambdaAuthorizer.CacheKey(new StageScope(account, region, api, stage),
                 deployment, "authorizer", "uri", "TOKEN", "method.request.header.Authorization", ttl, List.of(token));
     }
 }
