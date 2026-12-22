@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
@@ -35,6 +36,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -102,6 +105,16 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     /** The principal that manages Auto Mode's instances (measured). */
     static final String MANAGED_BY = ServicePrincipals.of("eks");
     /** How long a launched node may take to register before its pool may get another. */
+    /**
+     * The device of a node's data volume, which holds its ephemeral storage (containers, images, logs, emptyDir) apart
+     * from the read-only root, as the Bottlerocket images Auto Mode's nodes run map it.
+     */
+    static final String DATA_DEVICE = "/dev/xvdb";
+    /** A NodeClass's {@code ephemeralStorage} defaults, as Auto Mode's own NodeClass gives them. */
+    static final String DEFAULT_EPHEMERAL_SIZE = "80Gi";
+    static final int DEFAULT_EPHEMERAL_IOPS = 3000;
+    static final int DEFAULT_EPHEMERAL_THROUGHPUT = 125;
+
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
     /**
      * How long an underutilized node's replacement may take to be Ready before the replacement is called off, as
@@ -772,7 +785,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
                 Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)), false, null, null,
-                null, false, null, null);
+                List.of(dataVolume(nodeClass)), false, null, null);
         String instanceId = reservation.getInstances().getFirst().getInstanceId();
         // As on AWS, Auto Mode's node is a managed instance, hidden from list and filter calls by default.
         ec2.setInstanceOperator(region, instanceId, new InstanceOperator(true, MANAGED_BY, true));
@@ -793,6 +806,32 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         makeNodeClaim(cluster, region, launch, instance, claim, imageId, poolItem,
                 EksAutoModeNodeClaims.requests(launch));
         return instanceId;
+    }
+
+    /**
+     * The node's data volume, from its NodeClass's {@code ephemeralStorage}: an encrypted gp3 volume, with the
+     * NodeClass's KMS key when it names one, deleted with the instance, as Auto Mode's are. A size Floci can't read
+     * counts as unset.
+     */
+    static LaunchTemplateData.BlockDeviceMapping dataVolume(JsonNode nodeClass) {
+        JsonNode storage = nodeClass.path("ephemeralStorage");
+        BigDecimal bytes = EksAutoModeNodes.quantity(JsonNodes.asText(storage.path("size"), DEFAULT_EPHEMERAL_SIZE));
+        if (bytes == null) {
+            bytes = EksAutoModeNodes.quantity(DEFAULT_EPHEMERAL_SIZE);
+        }
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeType("gp3");
+        ebs.setVolumeSize(Math.max(1, bytes.divide(BigDecimal.valueOf(1L << 30), 0, RoundingMode.CEILING).intValue()));
+        ebs.setIops(JsonNodes.asInt(storage.path("iops"), DEFAULT_EPHEMERAL_IOPS));
+        ebs.setThroughput(JsonNodes.asInt(storage.path("throughput"), DEFAULT_EPHEMERAL_THROUGHPUT));
+        ebs.setEncrypted(true);
+        String kmsKeyId = JsonNodes.asText(storage.path("kmsKeyID"), "");
+        ebs.setKmsKeyId(kmsKeyId.isEmpty() ? null : kmsKeyId);
+        ebs.setDeleteOnTermination(true);
+        LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
+        mapping.setDeviceName(DATA_DEVICE);
+        mapping.setEbs(ebs);
+        return mapping;
     }
 
     /** The name derived from an instance's pool and ID, another derivation while {@code taken} holds it. */
