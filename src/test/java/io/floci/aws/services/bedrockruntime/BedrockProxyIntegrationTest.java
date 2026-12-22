@@ -320,7 +320,7 @@ class BedrockProxyIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void guardedTextReachesProxyWithoutGuardrailConfig(boolean stream) throws IOException {
+    void guardedTextReachesProxyWithoutGuardrailConfig(boolean stream) {
         sendPrompt(stream, ContentBlock.builder().guardContent(guard -> guard.text(t -> t.text("the tide"))).build());
 
         JsonNode sent = objectMapper.readTree(received.get().body());

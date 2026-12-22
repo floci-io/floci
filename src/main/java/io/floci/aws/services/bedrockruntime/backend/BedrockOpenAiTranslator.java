@@ -29,6 +29,7 @@ import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErro
 final class BedrockOpenAiTranslator {
 
     private static final Logger LOG = Logger.getLogger(BedrockOpenAiTranslator.class);
+    private static final String UNSUPPORTED_CONTENT_BLOCK = "The proxy does not support this content block.";
 
     private BedrockOpenAiTranslator() {
     }
@@ -179,7 +180,7 @@ final class BedrockOpenAiTranslator {
 
     private static void requireSingleMember(JsonNode block) {
         if (!block.isObject() || block.size() != 1) {
-            throw invalid("The proxy does not support this content block.");
+            throw invalid(UNSUPPORTED_CONTENT_BLOCK);
         }
     }
 
@@ -191,7 +192,7 @@ final class BedrockOpenAiTranslator {
         }
         JsonNode text = block.path("text");
         if (!text.isString()) {
-            throw invalid("The proxy does not support this content block.");
+            throw invalid(UNSUPPORTED_CONTENT_BLOCK);
         }
         return text.stringValue();
     }
