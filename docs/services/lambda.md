@@ -173,8 +173,9 @@ part in authorizing calls to the function:
   name's alias gets 403 here and 400 on AWS. A malformed `Qualifier` (`a b`, or longer than 128
   characters) is authorized against the version or alias it would name too, so a caller granted
   only the function gets 403 here, where AWS answers 400 `ValidationException` before authorizing.
-  Every other operation is authorized against the function as its name gives it, as the Service
-  Reference lists the function alone for those actions.
+  Both are deviations: the generated table reads which version or alias the two members name, not
+  whether they agree or are well formed. Every other operation is authorized against the function
+  as its name gives it, as the Service Reference lists the function alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
 - A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
   access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
