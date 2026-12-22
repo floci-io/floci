@@ -2316,7 +2316,7 @@ public class IamPolicyEvaluator {
         }
         return caseSensitive
                 ? globMatchesHelper(pattern, value, escapes)
-                : globMatchesHelper(pattern.toLowerCase(), value.toLowerCase(), escapes);
+                : globMatchesHelper(pattern.toLowerCase(Locale.ROOT), value.toLowerCase(Locale.ROOT), escapes);
     }
 
     public static boolean matchesArnCondition(String pattern, String value) {
