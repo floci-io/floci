@@ -187,13 +187,8 @@ public class EfsService implements Resettable {
             .sorted(Comparator.comparing(FileSystem::getFileSystemId))
             .collect(Collectors.toList());
 
-        if (results.isEmpty()) {
-            if (request.getFileSystemId() != null) {
-                throw EfsException.fileSystemNotFound(request.getFileSystemId());
-            }
-            if (request.getCreationToken() != null) {
-                throw EfsException.fileSystemNotFound(request.getCreationToken());
-            }
+        if (results.isEmpty() && request.getFileSystemId() != null) {
+            throw EfsException.fileSystemNotFound(request.getFileSystemId());
         }
 
         int maxItems = request.getMaxItems() != null ? request.getMaxItems() : 100;
