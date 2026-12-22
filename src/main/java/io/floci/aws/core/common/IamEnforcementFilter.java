@@ -2318,8 +2318,28 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<String> statementRefusal(String operation, String statement, Map<String, String> names,
                                              boolean partitioned) {
+        if (!enforces()) {
+            return Optional.empty();
+        }
+        return serviceRequestRefusal(RequestResources.statementRequests(operation, statement, names, partitioned,
+                requestPartition(), requestRegion(), requestContext.getAccountId()));
+    }
+
+    /**
+     * As {@link #statementRefusal}, for one request the operation's service makes as the caller: Athena writing a
+     * statement's result to the caller's output location.
+     */
+    public Optional<String> serviceRequestRefusal(String action, String resource) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)));
+    }
+
+    private String requestRegion() {
+        return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests) {
         String akid = requestContext.getAccessKeyId();
-        if (!config.services().iam().enforcementEnabled() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
+        if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
         }
         String accountId = requestContext.getAccountId();
@@ -2327,12 +2347,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (caller == null) {
             return Optional.empty();
         }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-        for (RequestResources.StatementRequest request : RequestResources.statementRequests(operation, statement,
-                names, partitioned, requestPartition(), region, accountId)) {
-            Map<String, List<String>> context = new HashMap<>();
-            caller.arns().ifPresent(arns -> arns.putPrincipalKeys(context));
-            IamConditionContextResolver.putForwardedCallValues(context);
+        String region = requestRegion();
+        for (RequestResources.StatementRequest request : requests) {
+            Map<String, List<String>> callContext = new HashMap<>();
+            caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
+            IamConditionContextResolver.putForwardedCallValues(callContext);
+            Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,
+                    request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
                     null, null, requestConnection());
             if (decided.decision() != Decision.DENY) {

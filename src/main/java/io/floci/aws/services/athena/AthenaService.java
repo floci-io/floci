@@ -231,18 +231,19 @@ public class AthenaService {
         AthenaHiveDdl.Vacuum vacuum = hiveDdl instanceof AthenaHiveDdl.Vacuum statement && s3TablesBucket == null
                 ? statement : null;
         boolean hiveDdlStatement = (hiveDdl != null && vacuum == null) || invalidHiveDdl != null;
-        // AWS reports the result CSV object itself as the OutputLocation, not a
-        // directory prefix — the same key is written and returned to the client.
+        boolean ddl = createDatabaseStatement || hiveDdlStatement;
+        boolean producesRows = producesResultRows(query);
+        // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
+        // the same key is written and returned to the client.
+        String configuredLocation = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        String reportedLocation = outputObject(configuredLocation,
+                id + resultFileExtension(producesRows, ddl));
         // Statements that do not return rows must not be wrapped in a result COPY.
-        String outputLocation = producesResultRows(query)
-                ? resolveOutputLocation(queryWorkGroup, resultConfiguration, id)
-                : null;
-        ResultConfiguration resolvedResult = outputLocation != null
-                ? new ResultConfiguration(outputLocation)
-                : null;
+        String outputLocation = producesRows ? reportedLocation : null;
 
-        QueryExecution execution = new QueryExecution(id, query, workGroup, resolvedResult, resolvedContext);
-        if (createDatabaseStatement || hiveDdlStatement) {
+        QueryExecution execution = new QueryExecution(id, query, workGroup, new ResultConfiguration(reportedLocation),
+                resolvedContext);
+        if (ddl) {
             execution.setStatementType("DDL");
         }
         execution.getStatus().setState(QueryExecutionState.RUNNING);
@@ -261,9 +262,12 @@ public class AthenaService {
                 if (s3TablesBucket == null) {
                     requireGluePermissions(hiveDdl, database);
                 }
+                requireResultWrite(configuredLocation, reportedLocation);
                 List<String> rows = hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database);
                 if (outputLocation != null) {
                     writeSingleColumnResult(id, outputLocation, "partition", rows);
+                } else {
+                    writeEmptyResult(reportedLocation);
                 }
                 markSucceeded(id, execution);
             } catch (Exception e) {
@@ -282,6 +286,7 @@ public class AthenaService {
                     requireGluePermissions("CREATE DATABASE",
                             Map.of("database", GlueService.normalizeName(createDatabaseDdl.name())), false);
                 }
+                requireResultWrite(configuredLocation, reportedLocation);
                 if (s3TablesBucket != null) {
                     // In an S3 Tables catalog a database is a namespace of the table bucket.
                     icebergStatements.createNamespace(s3TablesBucket, createDatabaseDdl.name(),
@@ -289,6 +294,7 @@ public class AthenaService {
                 } else {
                     createGlueDatabase(createDatabaseDdl);
                 }
+                writeEmptyResult(reportedLocation);
                 markSucceeded(id, execution);
             } catch (Exception e) {
                 markFailed(id, execution, e);
@@ -774,6 +780,7 @@ public class AthenaService {
 
         // DDL rows (SHOW PARTITIONS) come from the Glue catalog, not the query engine, so mock mode keeps them.
         if (config.services().athena().mock() && !"DDL".equals(execution.getStatementType())
+                || !producesResultRows(execution.getQuery())
                 || execution.getResultConfiguration() == null
                 || execution.getResultConfiguration().getOutputLocation() == null) {
             return new ResultSet(List.of(), new ResultSet.ResultSetMetadata(List.of()));
@@ -962,12 +969,32 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        Optional<String> refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names,
-                partitioned);
-        if (refusal.isPresent()) {
-            throw new AwsException("AccessDeniedException",
-                    "Insufficient permissions to execute the query. " + refusal.get() + " ", 400);
+        String refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names, partitioned)
+                .orElse(null);
+        if (refusal != null) {
+            throw insufficientPermissions(refusal);
         }
+    }
+
+    /**
+     * Fails a DDL statement, before it changes anything, when the caller may not write its result to the location
+     * configured for it. With none configured Floci chose where the result goes, so it needs no permission.
+     */
+    private void requireResultWrite(String configuredLocation, String location) {
+        if (configuredLocation == null) {
+            return;
+        }
+        String refusal = iamEnforcementFilter.serviceRequestRefusal("s3:PutObject",
+                regionResolver.buildGlobalArn("s3", "", extractBucket(location) + "/" + extractKey(location)))
+                .orElse(null);
+        if (refusal != null) {
+            throw insufficientPermissions(refusal);
+        }
+    }
+
+    private static AwsException insufficientPermissions(String refusal) {
+        return new AwsException("AccessDeniedException",
+                "Insufficient permissions to execute the query. " + refusal + " ", 400);
     }
 
     /**
@@ -1023,23 +1050,38 @@ public class AthenaService {
      * Where a query's result is written: the query's own location, else its work group's, and the work group's
      * first when it enforces its configuration.
      *
-     * <p>Athena refuses a query that has a location in neither; Floci writes it to a bucket of its own, so a
-     * query needs no setup.
+     * <p>Athena refuses a query that has a location in neither, for which this is null.
      *
      * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
      * a read between the two would pair one configuration's location with the other's flag.
      */
-    private synchronized String resolveOutputLocation(WorkGroup workGroup, ResultConfiguration rc, String queryId) {
+    private synchronized String configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
         String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
         boolean enforced = configuration != null
                 && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
-        String base = enforced && workGroupLocation != null ? workGroupLocation
-                : queryLocation != null ? queryLocation
-                : workGroupLocation != null ? workGroupLocation
-                : "s3://" + DEFAULT_OUTPUT_BUCKET + "/results/";
-        return base.endsWith("/") ? base + queryId + ".csv" : base + "/" + queryId + ".csv";
+        return queryLocation == null || enforced && workGroupLocation != null ? workGroupLocation : queryLocation;
+    }
+
+    /**
+     * The object of a result under the location configured for its query, or in a bucket of Floci's own when none is,
+     * so a query needs no setup.
+     */
+    private static String outputObject(String configuredLocation, String fileName) {
+        String base = configuredLocation != null ? configuredLocation : "s3://" + DEFAULT_OUTPUT_BUCKET + "/results/";
+        return base.endsWith("/") ? base + fileName : base + "/" + fileName;
+    }
+
+    /**
+     * The extension of the object a query's OutputLocation names: {@code .csv} for rows, {@code .txt} for DDL, and none
+     * for a statement that only writes a table, such as {@code INSERT INTO}.
+     */
+    private static String resultFileExtension(boolean producesRows, boolean ddl) {
+        if (producesRows) {
+            return ".csv";
+        }
+        return ddl ? ".txt" : "";
     }
 
     private static String outputLocation(ResultConfiguration rc) {
@@ -1492,6 +1534,12 @@ public class AthenaService {
         s3Service.putObject(extractBucket(outputLocation), extractKey(outputLocation),
                 csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", null);
         resultColumnTypeStore.put(id, List.of("VARCHAR"));
+    }
+
+    /** Writes the empty text file Athena leaves for DDL that returns nothing, which clients read back. */
+    private void writeEmptyResult(String location) {
+        ensureOutputBucket(location);
+        s3Service.putObject(extractBucket(location), extractKey(location), new byte[0], "text/plain", null);
     }
 
     private void ensureOutputBucket(String s3Path) {

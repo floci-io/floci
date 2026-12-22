@@ -155,6 +155,13 @@ class AthenaIcebergSidecarIntegrationTest {
         assertEquals(QueryExecutionState.SUCCEEDED, insert.getStatus().getState(),
                 insert.getStatus().getStateChangeReason());
         assertEquals(List.of(row("id", "5", "name", "e")), rows("SELECT id, name FROM events ORDER BY id"));
+        // An insert reports the bare query ID and leaves no object there.
+        String location = insert.getResultConfiguration().getOutputLocation();
+        assertTrue(location.endsWith("/" + insert.getQueryExecutionId()), location);
+        String resultBucket = location.substring("s3://".length()).split("/", 2)[0];
+        assertThrows(AwsException.class, () -> RequestScopes.runAs(ACCOUNT, REGION, () ->
+                s3.headObject(resultBucket, location.substring("s3://".length() + resultBucket.length() + 1))));
+        assertEquals(List.of(), athena.results(insert).getRows());
     }
 
     /** Runs a write and checks its commit landed on the Glue table, moving its {@code metadata_location}. */
