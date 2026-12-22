@@ -100,10 +100,10 @@ class S3ServiceTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            <LoggingEnabled/>                                 | MalformedXML
-            <LoggingEnabled><TargetBucket/></LoggingEnabled>  | InvalidTargetBucketForLogging
+            <LoggingEnabled/> | MalformedXML | The XML you provided was not well-formed or did not validate against our published schema
+            <LoggingEnabled><TargetBucket/></LoggingEnabled> | InvalidTargetBucketForLogging | The target bucket for logging does not exist
             """)
-    void enablingLoggingRequiresATargetBucket(String enabled, String expectedCode) {
+    void enablingLoggingRequiresATargetBucket(String enabled, String expectedCode, String expectedMessage) {
         s3Service.createBucket("source", "us-east-1");
         String original = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>source</TargetBucket>"
                 + "<TargetPrefix/></LoggingEnabled></BucketLoggingStatus>";
@@ -112,6 +112,7 @@ class S3ServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> s3Service.putBucketLogging("source",
                 "<BucketLoggingStatus>" + enabled + "</BucketLoggingStatus>"));
         assertEquals(expectedCode, error.getErrorCode());
+        assertEquals(expectedMessage, error.getMessage());
         assertEquals(400, error.getHttpStatus());
         assertEquals(original, s3Service.getBucketLogging("source"));
     }
@@ -128,6 +129,8 @@ class S3ServiceTest {
         AwsException error = assertThrows(AwsException.class,
                 () -> s3Service.putBucketLogging("source", configuration.formatted("other-region")));
         assertEquals("CrossLocationLoggingProhibited", error.getErrorCode());
+        assertEquals("Cross-location logging not allowed. Buckets in one geographic location cannot log information "
+                + "to a bucket in another location.", error.getMessage());
         assertEquals(403, error.getHttpStatus());
         assertEquals(original, s3Service.getBucketLogging("source"));
     }

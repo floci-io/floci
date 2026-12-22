@@ -117,7 +117,7 @@ class CloudFormationS3LoggingIntegrationTest {
         invalid.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
                 .put("DestinationBucketName", stack + "-missing");
         CfnStackWaits.createStack(cfn, stack, invalid.toString(), "ROLLBACK_COMPLETE");
-        assertBucketFailure("CREATE_FAILED", "target bucket for logging");
+        assertBucketFailure("CREATE_FAILED", "The target bucket for logging does not exist");
         assertTrue(s3.listBuckets().buckets().isEmpty(), "Creation rollback must remove the stack's buckets");
     }
 
@@ -131,7 +131,7 @@ class CloudFormationS3LoggingIntegrationTest {
         template.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
                 .put("DestinationBucketName", stack + "-missing");
         CfnStackWaits.updateStack(cfn, stack, template.toString(), "UPDATE_ROLLBACK_COMPLETE");
-        assertBucketFailure("UPDATE_FAILED", "target bucket for logging");
+        assertBucketFailure("UPDATE_FAILED", "The target bucket for logging does not exist");
         assertEquals(original, logging());
     }
 
