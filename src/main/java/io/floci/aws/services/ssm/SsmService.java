@@ -93,10 +93,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
-    // The SSM model sets no length on Value. The limits are in UTF-8 bytes: 4 KB Standard, 8 KB Advanced, see
+    // The SSM model sets no length on Value. The limits count characters, as the AWS error messages say: 4096 Standard, 8192 Advanced, see
     // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
-    private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
-    private static final int ADVANCED_TIER_MAX_VALUE_BYTES = 8192;
+    private static final int STANDARD_TIER_MAX_VALUE_CHARS = 4096;
+    private static final int ADVANCED_TIER_MAX_VALUE_CHARS = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
@@ -452,7 +452,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
-                    || utf8Length(value) > STANDARD_TIER_MAX_VALUE_BYTES;
+                    || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
@@ -972,14 +972,14 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return regionResolver.getAccountId();
     }
 
-    private static int utf8Length(String value) {
-        return value.getBytes(StandardCharsets.UTF_8).length;
+    private static int characterCount(String value) {
+        return value.codePointCount(0, value.length());
     }
 
     private static void rejectValueOverTierLimit(String tier, String value) {
         boolean advanced = "Advanced".equals(tier);
-        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_BYTES : STANDARD_TIER_MAX_VALUE_BYTES;
-        if (utf8Length(value) > limit) {
+        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_CHARS : STANDARD_TIER_MAX_VALUE_CHARS;
+        if (characterCount(value) > limit) {
             throw new AwsException("ValidationException", advanced
                     ? "The specified parameter value is too large. Advanced-tier parameters support a maximum"
                             + " parameter value of " + limit + " characters."

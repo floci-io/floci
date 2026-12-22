@@ -2063,19 +2063,19 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void putParameterIntelligentTieringCutsOverAbove4096Utf8Bytes() {
-        // An e-acute is one char but two UTF-8 bytes, so the multibyte values sit under 4096 chars.
+    void putParameterIntelligentTieringCutsOverAbove4096Characters() {
+        // An e-acute is one character but two UTF-8 bytes: 4096 characters stay Standard whatever they encode to.
         putIntelligentTiering("/attr-it-size/ascii-4096", "a".repeat(4096));
         putIntelligentTiering("/attr-it-size/ascii-4097", "a".repeat(4097));
-        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9".repeat(2048));
-        putIntelligentTiering("/attr-it-size/utf8-4098", "\\u00e9".repeat(2049));
+        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9" + "a".repeat(4095));
+        putIntelligentTiering("/attr-it-size/utf8-4097", "\\u00e9" + "a".repeat(4096));
         describeParameters("""
                 { "ParameterFilters": [{ "Key": "Path", "Values": ["/attr-it-size"] }] }
                 """)
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4096' }.Tier", equalTo("Standard"))
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4097' }.Tier", equalTo("Advanced"))
             .body("Parameters.find { it.Name == '/attr-it-size/utf8-4096' }.Tier", equalTo("Standard"))
-            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4098' }.Tier", equalTo("Advanced"));
+            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4097' }.Tier", equalTo("Advanced"));
     }
 
     @Test
