@@ -4220,11 +4220,12 @@ public class EksClusterManager
 
     /**
      * Whether the node's API serves the ENIConfig kind, which k3s does a few seconds after the manifest was copied.
-     * False while it does not, and when the node cannot be asked, as the kind is not served then either.
+     * False while it does not, and when the node cannot be asked, as the kind is not served then either. A node that
+     * started again, as after its container exited, is not executed in before its API server has answered.
      */
     public boolean vpcCniKindServed(Cluster cluster) {
         String containerId = cluster.getContainerId();
-        if (containerId == null) {
+        if (containerId == null || !guestReachable(containerId)) {
             return false;
         }
         try {

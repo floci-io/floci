@@ -5711,7 +5711,7 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void creatingTheVpcCniAddonInstallsTheKindAndAsksForAWaitWithoutWaiting() {
+        void creatingTheVpcCniAddonInstallsTheKindWithoutAskingTheNode() {
             EksAddonService addons = Mockito.mock(EksAddonService.class);
             manager.setAddonService(addons);
             EksClusterManager spied = Mockito.spy(manager);
@@ -5759,6 +5759,18 @@ class EksClusterManagerTest {
                     .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
 
             assertFalse(spied.vpcCniKindServed(cluster));
+        }
+
+        @Test
+        void aNodeThatStartedAgainIsNotAskedForTheKindBeforeItsApiServerAnswered() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            spied.deferGuestSetup("container-1", false);
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
         }
 
         @Test
