@@ -86,18 +86,19 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
+        boolean restored = false;
         if (snapshot != null) {
             Map<String, String> prior = new HashMap<>();
             snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
-            restoreTopic(CfnRollback.snapshotText(snapshot, "topicArn"),
+            restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added);
             resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
         if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            return snapshot != null && !snapshot.path("removedSubscription").asBoolean(false);
+            return restored && !snapshot.path("removedSubscription").asBoolean(false);
         }
         String prior = resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         if (prior != null) {
@@ -242,7 +243,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
                     if (snapshotTopic) {
-                        restoreTopic(topic.getTopicArn(), ctx.region(), priorAttributes, added);
+                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added);
                     } else {
                         added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
                     }
@@ -264,8 +265,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshotTopic) {
             ObjectNode snapshot = MAPPER.createObjectNode();
             // Restoring attributes cannot recreate an inline subscription the update deleted.
-            if (!replaced && attributesBefore.keySet().stream().anyMatch(name ->
-                    name.startsWith(INLINE_SUBSCRIPTION_PREFIX) && !r.getAttributes().containsKey(name))) {
+            if (!replaced && existing.stream().map(sub -> INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn())
+                    .anyMatch(name -> attributesBefore.containsKey(name) && !r.getAttributes().containsKey(name))) {
                 snapshot.put("removedSubscription", true);
             }
             snapshot.put("topicArn", topic.getTopicArn());
@@ -287,14 +288,17 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore, replaced, created);
     }
 
-    private void restoreTopic(String topicArn, String region, Map<String, String> prior,
-                              Collection<String> addedSubscriptions) {
-        addedSubscriptions.forEach(arn -> CfnDeletes.safeDelete("subscription", arn,
-                () -> snsService.unsubscribe(arn, region), "NotFound"));
+    private boolean restoreTopic(StackResource resource, String topicArn, String region,
+                                 Map<String, String> prior, Collection<String> addedSubscriptions) {
+        for (String arn : addedSubscriptions) {
+            CfnDeletes.safeDelete("subscription", arn, () -> snsService.unsubscribe(arn, region), "NotFound");
+            resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + arn);
+        }
         if (!snsService.topicExists(topicArn, region)) {
-            return;
+            return false;
         }
         applyTopicAttributes(topicArn, region, prior);
+        return true;
     }
 
     private void applyTopicAttributes(String topicArn, String region, Map<String, String> attributes) {
