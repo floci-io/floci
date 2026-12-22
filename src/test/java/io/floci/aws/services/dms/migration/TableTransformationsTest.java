@@ -253,6 +253,26 @@ class TableTransformationsTest {
     }
 
     @Test
+    void definePrimaryKeyWithUniqueIndexOriginLeavesTheSourceKeyAndRecordsNoDefinedKey() {
+        String uniqueIndex = transformation("2", "table", "define-primary-key", locator("Test", "Actor", null),
+                ",\"primary-key-def\":{\"name\":\"idx\",\"origin\":\"unique-index\",\"columns\":[\"last_name\"]}");
+        TargetTable table = actor(transformations(uniqueIndex));
+
+        assertEquals(keyPositions(actor(transformations())), keyPositions(table));
+        assertNull(table.definedKeyName());
+    }
+
+    @Test
+    void definePrimaryKeyWithPrimaryKeyOriginDefinesTheKey() {
+        String explicit = transformation("2", "table", "define-primary-key", locator("Test", "Actor", null),
+                ",\"primary-key-def\":{\"name\":\"pk\",\"origin\":\"primary-key\",\"columns\":[\"last_name\"]}");
+        TargetTable table = actor(transformations(explicit));
+
+        assertEquals(Map.of("last_name", 1), keyPositions(table));
+        assertEquals("pk", table.definedKeyName());
+    }
+
+    @Test
     void definePrimaryKeyOfTheHigherRuleIdWins() {
         TargetTable table = actor(transformations(definePrimaryKey("2", "first_name"),
                 definePrimaryKey("3", "last_name")));
@@ -348,6 +368,9 @@ class TableTransformationsTest {
                 locator("%", "%", null), ",\"primary-key-def\":42"));
         assertRefused("columns array", transformation("2", "table", "define-primary-key",
                 locator("%", "%", null), ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[]}"));
+        assertRefused("neither primary-key nor unique-index", transformation("2", "table", "define-primary-key",
+                locator("%", "%", null),
+                ",\"primary-key-def\":{\"name\":\"pk\",\"origin\":\"index\",\"columns\":[\"a\"]}"));
         assertRefused("needs a before-image-def", transformation("2", "column", "add-before-image-columns",
                 locator("%", "%", null), ""));
         assertRefused("applies only to a column rule-target", transformation("2", "table",
@@ -364,6 +387,6 @@ class TableTransformationsTest {
 
     private static TableTransformations.Rule rule(String action, String value, String oldValue) {
         return new TableTransformations.Rule(1, "\"1\"", "table", action, "%", "%", null, null, value, oldValue,
-                null, null, List.of(), null);
+                null, null, List.of(), null, false);
     }
 }

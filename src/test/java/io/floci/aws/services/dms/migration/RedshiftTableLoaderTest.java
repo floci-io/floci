@@ -14,7 +14,6 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -22,9 +21,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /** Prepares tables on a real database connection, to see what a key does to the rows the load writes after it. */
 class RedshiftTableLoaderTest {
@@ -44,6 +41,7 @@ class RedshiftTableLoaderTest {
         options = RedshiftEndpointOptions.from(new FakeMigrationRun(TaskSettings.defaults(), Set.of())
                 .targetEndpoint());
         connection = DriverManager.getConnection("jdbc:h2:mem:loader_" + UUID.randomUUID() + ";MODE=PostgreSQL");
+        execute("CREATE SCHEMA IF NOT EXISTS \"dw\"");
     }
 
     @AfterEach
@@ -72,54 +70,42 @@ class RedshiftTableLoaderTest {
     }
 
     @Test
-    void definedKeyIsRecordedAgainWhenAnExistingTableIsKept() throws SQLException {
-        TaskSettings keep = TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"DO_NOTHING\"}}");
-        loader.prepareTable(connection, table("orders_pk"), keep, options);
-        execute("INSERT INTO " + QUALIFIED + " VALUES (1, 'first')");
-        loader.prepareTable(connection, table("orders_pk_2"), keep, options);
-
-        assertEquals(1, count());
-        assertTrue(comment().contains("orders_pk_2"), comment());
-    }
-
-    @Test
-    void keptTableOwnedByAnotherUserStillLoadsWhenTheKeyCannotBeRecorded() throws SQLException {
+    void definedKeyIsRecordedOnATableCreatedUnderAnyPrepMode() throws SQLException {
         for (String prepMode : List.of(TaskSettings.TRUNCATE_BEFORE_LOAD, TaskSettings.DO_NOTHING)) {
-            List<String> executed = new ArrayList<>();
-            Connection refusing = mock(Connection.class);
-            Statement statement = mock(Statement.class);
-            when(refusing.createStatement()).thenReturn(statement);
-            when(statement.execute(anyString())).thenAnswer(invocation -> {
-                String sql = invocation.getArgument(0);
-                if (sql.startsWith("COMMENT ON TABLE")) {
-                    throw new SQLException("must be owner of table orders", "42501");
-                }
-                executed.add(sql);
-                return false;
-            });
+            execute("DROP TABLE IF EXISTS " + QUALIFIED);
+            loader.prepareTable(connection, table("orders_pk"), prepMode(prepMode), options);
 
-            loader.prepareTable(refusing, table("orders_pk"),
-                    TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + prepMode + "\"}}"), options);
-
-            assertEquals(TaskSettings.TRUNCATE_BEFORE_LOAD.equals(prepMode),
-                    executed.contains("TRUNCATE TABLE " + QUALIFIED), prepMode);
+            assertTrue(comment().contains("orders_pk"), prepMode + ": " + comment());
         }
     }
 
     @Test
-    void otherFailuresToRecordTheKeyAreNotHidden() throws SQLException {
-        Connection broken = mock(Connection.class);
-        Statement statement = mock(Statement.class);
-        when(broken.createStatement()).thenReturn(statement);
-        when(statement.execute(anyString())).thenAnswer(invocation -> {
-            if (((String) invocation.getArgument(0)).startsWith("COMMENT ON TABLE")) {
-                throw new SQLException("connection reset", "08006");
-            }
-            return false;
-        });
+    void existingTableKeepsItsMetadataWhenItIsKeptOrTruncated() throws SQLException {
+        for (String prepMode : List.of(TaskSettings.TRUNCATE_BEFORE_LOAD, TaskSettings.DO_NOTHING)) {
+            execute("DROP TABLE IF EXISTS " + QUALIFIED);
+            loader.prepareTable(connection, table("orders_pk"), prepMode(TaskSettings.DO_NOTHING), options);
+            execute("INSERT INTO " + QUALIFIED + " VALUES (1, 'first')");
 
-        assertThrows(SQLException.class, () -> loader.prepareTable(broken, table("orders_pk"),
-                TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"DO_NOTHING\"}}"), options));
+            loader.prepareTable(connection, table("orders_pk_2"), prepMode(prepMode), options);
+
+            assertEquals(TaskSettings.TRUNCATE_BEFORE_LOAD.equals(prepMode) ? 0 : 1, count(), prepMode);
+            assertTrue(comment().contains("orders_pk") && !comment().contains("orders_pk_2"), prepMode);
+        }
+    }
+
+    @Test
+    void tableWhoseNameOnlyMatchesAnExistingOneByWildcardIsStillCreated() throws SQLException {
+        execute("CREATE SCHEMA IF NOT EXISTS \"dw\"");
+        execute("CREATE TABLE \"dw\".\"ordersax\" (id INT)");
+        TargetTable lookalike = new TargetTable(SCHEMA, "orders_x", table(null).columns(), "orders_x_pk");
+
+        loader.prepareTable(connection, lookalike, prepMode(TaskSettings.DO_NOTHING), options);
+
+        execute("INSERT INTO \"dw\".\"orders_x\" VALUES (1, 'first')");
+    }
+
+    private static TaskSettings prepMode(String mode) {
+        return TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + mode + "\"}}");
     }
 
     private static TargetTable table(String definedKeyName) {

@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -421,6 +423,12 @@ class PostgresToRedshiftWorkerTest {
             Connection conn = mock(Connection.class);
             Statement stmt = mock(Statement.class);
             when(conn.createStatement()).thenReturn(stmt);
+            DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+            ResultSet noTables = mock(ResultSet.class);
+            when(conn.getMetaData()).thenReturn(metaData);
+            when(metaData.getSearchStringEscape()).thenReturn("\\");
+            when(metaData.getTables(any(), any(), any(), any())).thenReturn(noTables);
+            when(noTables.next()).thenReturn(false);
             when(stmt.execute(anyString())).thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlHook.onExecute(sql);

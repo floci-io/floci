@@ -352,9 +352,10 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   one table the higher `rule-id` wins, and a column the target table does not have fails the
   task. Redshift does not enforce a key and a PostgreSQL-backed table cannot say so, so the key
   is recorded as the table's comment and no constraint is created: rows that repeat a key still
-  load. Only an owner may comment on a table, so a kept table (`TRUNCATE_BEFORE_LOAD` or
-  `DO_NOTHING`) that another user owns keeps its comment and the refusal is logged. A key taken
-  from the source stays a `PRIMARY KEY`. Without such a rule, a table that
+  load. The comment is written only on a table this run creates: `DO_NOTHING` and
+  `TRUNCATE_BEFORE_LOAD` leave an existing table's metadata alone. A `primary-key-def` whose
+  `origin` is `unique-index` defines a unique index, not the key, so it is ignored and the
+  source's key stays. A key taken from the source stays a `PRIMARY KEY`. Without such a rule, a table that
   loses a primary key column to `remove-column` is created without a primary key, since the
   remaining columns need not identify a row.
 - A table the rules leave with no column to read fails the task before anything is written.

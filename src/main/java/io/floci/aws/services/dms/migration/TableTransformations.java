@@ -71,7 +71,7 @@ public final class TableTransformations {
     /** One transformation rule. {@code value} and {@code oldValue} are {@code null} when the rule has none. */
     record Rule(long id, String label, String target, String action, String schemaName, String tableName,
                 String columnName, String dataTypeName, String value, String oldValue, DmsDataType dataType,
-                String expression, List<String> keyColumns, String keyName) {
+                String expression, List<String> keyColumns, String keyName, boolean uniqueIndex) {
 
         boolean matchesSchema(String schema) {
             return locates(schemaName, schema);
@@ -202,7 +202,8 @@ public final class TableTransformations {
             claim(claimants, schema, table, rule.value(), "the column rule " + rule.label() + " adds");
             result.add(new TargetColumn(null, rule.value(), rule.dataType(), true, 0, rule.expression()));
         }
-        Rule defined = first(DEFINE_PRIMARY_KEY, rule -> rule.matchesTable(schema, table)).orElse(null);
+        Rule defined = first(DEFINE_PRIMARY_KEY, rule -> !rule.uniqueIndex() && rule.matchesTable(schema, table))
+                .orElse(null);
         return new TargetTable(targetSchema, targetTable, withPrimaryKey(schema, table, columns, result, defined),
                 defined == null ? null : defined.keyName());
     }
@@ -378,9 +379,17 @@ public final class TableTransformations {
         }
         List<String> keyColumns = List.of();
         String keyName = null;
+        boolean uniqueIndex = false;
         if (DEFINE_PRIMARY_KEY.equals(action)) {
             keyColumns = requirePrimaryKeyDef(node, owner);
-            keyName = JsonMembers.requiredText(node.get("primary-key-def"), "name", owner + " primary-key-def");
+            String definitionOwner = owner + " primary-key-def";
+            keyName = JsonMembers.requiredText(node.get("primary-key-def"), "name", definitionOwner);
+            String origin = JsonMembers.optionalText(node.get("primary-key-def"), "origin", definitionOwner);
+            if (origin != null && !"primary-key".equals(origin) && !"unique-index".equals(origin)) {
+                throw new IllegalArgumentException(definitionOwner + " has origin \"" + origin
+                        + "\", which is neither primary-key nor unique-index.");
+            }
+            uniqueIndex = "unique-index".equals(origin);
         }
         if ("add-before-image-columns".equals(action)
                 && JsonMembers.optionalObject(node, "before-image-def", owner) == null) {
@@ -406,7 +415,7 @@ public final class TableTransformations {
         }
         String expression = JsonMembers.optionalText(node, "expression", owner);
         return new Rule(id, label, target, action, schemaName, tableName, columnName, dataTypeName, value, oldValue,
-                dataType, expression, keyColumns, keyName);
+                dataType, expression, keyColumns, keyName, uniqueIndex);
     }
 
     /** The only rule-target {@code action} applies to, or {@code null} when it applies to several. */
