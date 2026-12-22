@@ -73,7 +73,6 @@ public class SsmStateManagerService implements Resettable {
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+(\\.\\d+){1,3}$");
     private static final List<String> EXECUTION_FILTER_KEYS = List.of("ExecutionId", "Status", "CreatedTime");
     private static final List<String> EXECUTION_FILTER_TYPES = List.of("EQUAL", "LESS_THAN", "GREATER_THAN");
-    private static final int MAX_EXECUTION_FILTER_VALUE_LENGTH = 2048;
     private static final List<String> SEVERITY_RANK = List.of(
             "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL", "UNSPECIFIED");
 
@@ -85,6 +84,7 @@ public class SsmStateManagerService implements Resettable {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
+    private volatile boolean paused;
 
     @Inject
     public SsmStateManagerService(
@@ -144,8 +144,18 @@ public class SsmStateManagerService implements Resettable {
     }
 
     @Override
+    public synchronized void beforeReset() {
+        paused = true;
+    }
+
+    @Override
     public void clear() {
         // Execution and target stores are cleared by StorageFactory; schedules are derived from stored associations.
+    }
+
+    @Override
+    public synchronized void afterReset() {
+        paused = false;
     }
 
     static boolean isSimulatedDocument(SsmAssociation association) {
@@ -227,6 +237,9 @@ public class SsmStateManagerService implements Resettable {
     }
 
     private synchronized boolean executeAssociationIfPresent(String associationId, String region, Instant now) {
+        if (paused) {
+            return false;
+        }
         SsmAssociation association;
         try {
             association = ssmService.describeAssociation(associationId, null, null, region);
@@ -320,8 +333,14 @@ public class SsmStateManagerService implements Resettable {
     }
 
     int runDueScheduledAssociations(Instant now) {
+        if (paused) {
+            return 0;
+        }
         int executed = 0;
         for (SsmService.StoredAssociation stored : ssmService.listAllStoredAssociations()) {
+            if (paused) {
+                break;
+            }
             SsmAssociation candidate = stored.association();
             if (!isSimulatedDocument(candidate)) {
                 continue;
@@ -861,10 +880,9 @@ public class SsmStateManagerService implements Resettable {
             if (filter.value() == null) {
                 throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path + "value"));
             }
-            String valueViolation = SmithyValidationErrors.lengthOutOfRange(
-                    path + "value", filter.value(), 1, MAX_EXECUTION_FILTER_VALUE_LENGTH);
-            if (valueViolation != null) {
-                throw SmithyValidationErrors.validationException(valueViolation);
+            if (filter.value().isEmpty()) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.lengthTooShort(path + "value", filter.value(), 1));
             }
             String type = filter.type() == null ? "EQUAL" : filter.type();
             if (!EXECUTION_FILTER_TYPES.contains(type)) {

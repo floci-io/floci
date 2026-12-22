@@ -395,6 +395,44 @@ class SsmStateManagerServiceTest {
                         null, null, REGION));
         assertEquals("ValidationException", badType.getErrorCode());
         assertTrue(badType.getMessage().contains("Member must satisfy enum value set: [EQUAL, LESS_THAN, GREATER_THAN]"));
+
+        // Values longer than 2048 characters are accepted (model sets min 1 and no maximum).
+        String longValue = "x".repeat(2500);
+        assertTrue(stateManager.describeAssociationExecutions(
+                assoc.getAssociationId(),
+                List.of(new SsmStateManagerService.ExecutionFilter("ExecutionId", longValue, "EQUAL")),
+                null, null, REGION).items().isEmpty());
+    }
+
+    @Test
+    void scheduledRunsPauseInBeforeResetAndResumeInAfterReset() {
+        InstanceInformation instance = managedInstance("i-0reset00000000001", "3.1.50.0");
+        when(commandService.describeInstanceInformation(REGION)).thenReturn(List.of(instance));
+
+        SsmAssociation assoc = ssmService.createAssociation(
+                SsmStateManagerService.UPDATE_SSM_AGENT_DOCUMENT,
+                "reset-paused",
+                null,
+                null,
+                List.of(new SsmAssociation.Target("InstanceIds", List.of("*"))),
+                null,
+                "rate(30 minutes)",
+                null,
+                null,
+                null,
+                false,
+                Map.of(),
+                REGION);
+        assoc.setCreatedDate(START);
+        assoc.setLastExecutionDate(START);
+        ssmService.saveAssociation(assoc, REGION);
+
+        clock.advance(Duration.ofMinutes(30));
+        stateManager.beforeReset();
+        assertEquals(0, stateManager.runDueScheduledAssociations(clock.instant()));
+
+        stateManager.afterReset();
+        assertEquals(1, stateManager.runDueScheduledAssociations(clock.instant()));
     }
 
     private static InstanceInformation managedInstance(String instanceId, String agentVersion) {
