@@ -84,7 +84,9 @@ token returns `ConflictException`.
 response carries, and a list that did not fit answers with a `continuationToken` that
 resumes after the last table of the page. A page carries no token once the list is
 exhausted. A `maxTables` outside 1 to 1000, a `maxTables` that is not a number, and a
-token the operation did not issue all answer `BadRequestException` (400). Tables are
+token the operation did not issue all answer `BadRequestException` (400); a token is bound
+to the region, bucket, namespace and prefix of the listing that produced it, so resuming
+under another filter is refused rather than silently reinterpreted. Tables are
 listed in name order, so a page boundary is a name. `ListTableBuckets` and
 `ListNamespaces` take the same two members on AWS and are not paged here yet; each
 returns everything it holds.

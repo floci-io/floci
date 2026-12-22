@@ -217,6 +217,23 @@ class S3TablesServiceTest {
     }
 
     @Test
+    void aListTablesTokenCarriesThePrefixThePageWasCutFrom() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "other")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> first = service.listTables(arn, "analytics", "tab", 1, null, REGION);
+        assertEquals(List.of("tab1"), tableNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        assertError("BadRequestException",
+                () -> service.listTables(arn, "analytics", null, 1, first.nextToken(), REGION));
+        assertEquals(List.of("tab2"),
+                tableNames(service.listTables(arn, "analytics", "tab", 1, first.nextToken(), REGION).items()));
+    }
+
+    @Test
     void aFailedSaveTakesTheNewTableAndItsWarehouseBackOut() {
         String arn = service.createTableBucket(BUCKET, null, null, Map.of(), REGION).getArn();
         service.createNamespace(arn, List.of("analytics"), REGION);

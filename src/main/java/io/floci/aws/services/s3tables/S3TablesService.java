@@ -452,9 +452,10 @@ public class S3TablesService {
             throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
         }
         List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
+        // The cursor is a table name of one filtered listing, so another prefix cannot resume it.
         return Pagination.paginate(tables, S3Table::getName,
                 maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
-                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix,
                 token -> badRequest("Invalid continuationToken."));
     }
 
