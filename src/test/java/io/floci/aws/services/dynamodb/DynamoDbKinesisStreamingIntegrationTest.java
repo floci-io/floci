@@ -150,7 +150,9 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation."));
     }
 
     @Test
@@ -457,7 +459,9 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation."));
     }
 
     @Test
@@ -473,7 +477,9 @@ class DynamoDbKinesisStreamingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation."));
     }
 
     @Test

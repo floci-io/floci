@@ -104,16 +104,16 @@ class DynamoDbKinesisUpdateIntegrationTest {
     }
 
     @Test
-    void omittedAndEmptyConfigurationRetainTheCurrentPrecision() {
+    void omittedAndEmptyConfigurationAreRefused() {
         update(table, "MICROSECOND");
-        UpdateKinesisStreamingDestinationResponse omitted = dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn));
-        assertEquals("MICROSECOND",
-                omitted.updateKinesisStreamingConfiguration().approximateCreationDateTimePrecisionAsString());
-        UpdateKinesisStreamingDestinationResponse empty = dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn).updateKinesisStreamingConfiguration(c -> { }));
-        assertEquals("MICROSECOND",
-                empty.updateKinesisStreamingConfiguration().approximateCreationDateTimePrecisionAsString());
+        String message = "Streaming destination cannot be updated with given parameters: "
+                + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values";
+        DynamoDbException omitted = assertError("ValidationException", () -> dynamoDb.updateKinesisStreamingDestination(
+                b -> b.tableName(table).streamArn(streamArn)));
+        assertEquals(message, omitted.awsErrorDetails().errorMessage());
+        DynamoDbException empty = assertError("ValidationException", () -> dynamoDb.updateKinesisStreamingDestination(
+                b -> b.tableName(table).streamArn(streamArn).updateKinesisStreamingConfiguration(c -> { })));
+        assertEquals(message, empty.awsErrorDetails().errorMessage());
         assertPrecision("MICROSECOND");
     }
 
@@ -131,12 +131,20 @@ class DynamoDbKinesisUpdateIntegrationTest {
                 enumConstraint.formatted("enableKinesisStreamingConfiguration")));
         assertPrecision("MILLISECOND");
         assertError("ResourceNotFoundException", () -> update(table + "-missing", "MICROSECOND"));
-        assertError("ResourceNotFoundException", () -> dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn + "-missing")
-                        .updateKinesisStreamingConfiguration(c -> c.approximateCreationDateTimePrecision("MICROSECOND"))));
+        DynamoDbException missingStream = assertError("ValidationException",
+                () -> dynamoDb.updateKinesisStreamingDestination(
+                        b -> b.tableName(table).streamArn(streamArn + "-missing")
+                                .updateKinesisStreamingConfiguration(
+                                        c -> c.approximateCreationDateTimePrecision("MICROSECOND"))));
+        assertEquals("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "No streaming destination with streamArn: " + streamArn + "-missing"
+                + " found for table with tableName: " + table, missingStream.awsErrorDetails().errorMessage());
         assertPrecision("MILLISECOND");
         dynamoDb.disableKinesisStreamingDestination(b -> b.tableName(table).streamArn(streamArn));
-        assertError("ValidationException", () -> update(table, "MICROSECOND"));
+        DynamoDbException disabledUpdate = assertError("ValidationException", () -> update(table, "MICROSECOND"));
+        assertEquals("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                + table + ", kdsArn: " + streamArn, disabledUpdate.awsErrorDetails().errorMessage());
         assertEquals("DISABLED", dynamoDb.describeKinesisStreamingDestination(b -> b.tableName(table))
                 .kinesisDataStreamDestinations().getFirst().destinationStatusAsString());
         assertPrecision("MILLISECOND");

@@ -810,7 +810,7 @@ the `EnableKinesisStreamingDestination` and `DisableKinesisStreamingDestination`
 
 On the native backend, `UpdateKinesisStreamingDestination` changes an active destination's precision without stopping
 forwarding. Its response carries `UpdateKinesisStreamingConfiguration`, and subsequent item changes
-use the updated precision. Omitting the configuration or its precision retains the current value.
+use the updated precision. A request without a precision is refused.
 The update accepts a table name or table ARN, persists across restarts, and rejects missing tables,
 missing destinations, inactive destinations, and precision values other than `MILLISECOND` or
 `MICROSECOND`.

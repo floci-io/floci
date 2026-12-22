@@ -43,6 +43,8 @@ public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
     private static final String SSE_TYPE_KMS = "KMS";
+    // AWS says "enable" on Disable and Update too.
+    private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
     static final List<String> SSE_TYPES = List.of("AES256", "KMS");
     private static final String CURRENT_WARM_REASON =
@@ -625,17 +627,18 @@ public class NativeDynamoDbTableService {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         String resolvedTableName = table.getTableName();
 
+        Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
+        if (existing.isPresent() && !"DISABLED".equals(existing.get().getDestinationStatus())
+                && !"ENABLE_FAILED".equals(existing.get().getDestinationStatus())) {
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.", 400);
+        }
+
         try {
             kinesisService.describeStreamByArn(streamArn, region);
         } catch (AwsException e) {
             throw new AwsException("ResourceNotFoundException",
                     "Kinesis stream not found: " + streamArn, 400);
-        }
-
-        Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isPresent() && "ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Table already has an active Kinesis streaming destination with this stream ARN", 400);
         }
 
         KinesisStreamingDestination destination;
@@ -672,14 +675,9 @@ public class NativeDynamoDbTableService {
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
-        }
-
-        if ("DISABLED".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is already disabled for stream: " + streamArn, 400);
+        if (existing.isEmpty() || !"ACTIVE".equals(existing.get().getDestinationStatus())) {
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.", 400);
         }
 
         KinesisStreamingDestination destination = existing.get();
@@ -699,7 +697,7 @@ public class NativeDynamoDbTableService {
      * does. Forwarding never stops: records already captured are still delivered, and the forwarder
      * stamps each later write with the new precision.
      *
-     * @param precision an already validated ApproximateCreationDateTimePrecision, or null to retain it
+     * @param precision an already validated ApproximateCreationDateTimePrecision, or null when the request has none
      * @return a snapshot of what this call left on the destination, with the canonical table name
      */
     public KinesisDestination updateKinesisStreamingDestination(String tableName, String streamArn, String precision,
@@ -715,22 +713,28 @@ public class NativeDynamoDbTableService {
         if (AwsArnUtils.looksLikeArn(tableName) && !tableName.equals(table.getTableArn())) {
             throw DynamoDbService.resourceNotFoundException(table.getTableName());
         }
+        if (precision == null) {
+            throw new AwsException("ValidationException",
+                    "Streaming destination cannot be updated with given parameters: "
+                            + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values", 400);
+        }
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
         if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "No streaming destination with streamArn: " + streamArn
+                    + " found for table with tableName: " + resolvedTableName, 400);
         }
         if (!"ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is not active for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                    + resolvedTableName + ", kdsArn: " + streamArn, 400);
         }
 
         KinesisStreamingDestination destination = existing.get();
-        String effectivePrecision = precision != null ? precision : destination.getApproximateCreationDateTimePrecision();
-        destination.setApproximateCreationDateTimePrecision(effectivePrecision);
-        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", effectivePrecision);
+        destination.setApproximateCreationDateTimePrecision(precision);
+        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", precision);
         dynamoDbService.persistTable(resolvedTableName, table, region);
         return updated;
     }
