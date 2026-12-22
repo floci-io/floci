@@ -739,16 +739,7 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService retryExecutor = manualRetryExecutor(router, lambdaService, retries);
         CountDownLatch routed = countRoutes(router);
 
-        byte[] payload = "{}".getBytes();
-        InvokeResult result = retryExecutor.invoke(fn, payload, InvocationType.Event);
-
-        assertEquals(202, result.getStatusCode());
-        assertTrue(routed.await(5, TimeUnit.SECONDS), "the event was lost");
-        ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
-        verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(1), eq(0), isNull());
-        assertEquals(500, outcome.getValue().getStatusCode());
-        assertTrue(new String(outcome.getValue().getPayload()).contains("Lambda.UnknownError"));
-        assertEquals(List.of(), retries.delays);
+        assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
         verify(warmPool, never()).acquire(any());
     }
 
@@ -762,16 +753,7 @@ class LambdaExecutorServiceTest {
         when(warmPool.acquire(fn)).thenReturn(new ContainerHandle("cid-broken", "test-fn", rtas, ContainerState.WARM));
         CountDownLatch routed = countRoutes(router);
 
-        byte[] payload = "{}".getBytes();
-        InvokeResult result = retryExecutor.invoke(fn, payload, InvocationType.Event);
-
-        assertEquals(202, result.getStatusCode());
-        assertTrue(routed.await(5, TimeUnit.SECONDS), "the event was lost");
-        ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
-        verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(1), eq(0), isNull());
-        assertEquals(500, outcome.getValue().getStatusCode());
-        assertTrue(new String(outcome.getValue().getPayload()).contains("Lambda.UnknownError"));
-        assertEquals(List.of(), retries.delays);
+        assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
     }
 
     @Test
@@ -1086,6 +1068,20 @@ class LambdaExecutorServiceTest {
                 next.run();
             }
         }
+    }
+
+    private void assertInvokeRoutesUnknownError(LambdaExecutorService retryExecutor, AsyncInvokeDestinationRouter router,
+                                                ManualRetries retries, CountDownLatch routed) throws InterruptedException {
+        byte[] payload = "{}".getBytes();
+        InvokeResult result = retryExecutor.invoke(fn, payload, InvocationType.Event);
+
+        assertEquals(202, result.getStatusCode());
+        assertTrue(routed.await(5, TimeUnit.SECONDS), "the event was lost");
+        ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
+        verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(1), eq(0), isNull());
+        assertEquals(500, outcome.getValue().getStatusCode());
+        assertTrue(new String(outcome.getValue().getPayload()).contains("Lambda.UnknownError"));
+        assertEquals(List.of(), retries.delays);
     }
 
     private static CountDownLatch countRoutes(AsyncInvokeDestinationRouter router) {
