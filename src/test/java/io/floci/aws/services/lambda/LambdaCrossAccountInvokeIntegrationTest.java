@@ -222,8 +222,9 @@ class LambdaCrossAccountInvokeIntegrationTest {
     }
 
     /**
-     * A grant on an alias covers an invoke naming that alias by {@code Qualifier}, by the function name, or by both
-     * alike, and not one naming {@code $LATEST}. Measured on AWS in one account (#11687, round 10 for both).
+     * A grant on an alias covers an invoke naming that alias by {@code Qualifier}, or by the function name and
+     * {@code Qualifier} both, and not one naming {@code $LATEST}. Measured on AWS in one account (#11687, round 10 for
+     * both).
      */
     @Test
     void anAliasGrantCoversAnInvokeNamingTheAliasByQualifier() {
