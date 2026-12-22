@@ -327,6 +327,8 @@ class IamDataVerifyTest(unittest.TestCase):
         # The S3 data event generator reads its read-only flags through the action resource generator it imports.
         self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify", "cloudtrail-s3-data-events-verify"],
                          calls)
+        self.assertIn("verification failed", result.stdout)
+        self.assertNotIn("does not match upstream", result.stdout)
         self.assertIn("the service namespace list", result.stdout)
 
     def test_the_service_linked_role_recordings_check_covers_its_fetcher(self):
