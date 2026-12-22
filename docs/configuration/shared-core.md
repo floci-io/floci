@@ -25,6 +25,8 @@ Use these names for new configuration. Defaults below include bundled `applicati
 
 With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an existing `<name>.json` file once when a store opens. Missing files start empty; unreadable or invalid seeds fail store initialization. Memory changes are not written back, and reset preserves the seed for a fresh process or factory to load again. WAL snapshots and journals are not seed inputs.
 
+Partitioned store directories are not memory seed inputs. Rekognition's indexed faces (`rekognition-faces/`), Security Hub findings (`securityhub-findings/`) and DynamoDB items with `item-layout=per-table` (`dynamodb-items/`) start empty when only those directories exist, even if their collections, tables or other metadata load from separate JSON seeds. In memory mode, these stores use the single-file backend and look for `rekognition-faces.json`, `securityhub-findings.json` or `dynamodb-items.json` instead.
+
 ## WAL recovery archives
 
 Core 0.4.0 can retain `<name>.wal.recovery-<id>` diagnostic archives while recovering pending removals after a failed WAL append. These files can contain old or deleted data and are not replay inputs. See [WAL recovery archives](storage.md#wal-recovery-archives) for retention and cleanup guidance.
