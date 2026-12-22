@@ -47,7 +47,7 @@ class CloudTrailSelfDeliveryTest {
 
     @Test
     void trailWithBlanketSelectorCapturesItsOwnLogDeliveryAsDataEvent() throws Exception {
-        List<JsonNode> selfDeliveries = selfDeliveryPutRecords("us-east-1", "arn:aws:s3:::");
+        List<JsonNode> selfDeliveries = selfDeliveryPutRecords("us-east-1", "arn:aws:s3:::", true);
 
         assertFalse(selfDeliveries.isEmpty(),
                 "Expected a PutObject record for the trail's own CloudTrail log delivery "
@@ -61,7 +61,7 @@ class CloudTrailSelfDeliveryTest {
      */
     @Test
     void selfDeliveryRecordNamesTheEventRegionsHostAndPartition() throws Exception {
-        List<JsonNode> selfDeliveries = selfDeliveryPutRecords("cn-north-1", "arn:aws-cn:s3:::");
+        List<JsonNode> selfDeliveries = selfDeliveryPutRecords("cn-north-1", "arn:aws-cn:s3:::", true);
 
         assertFalse(selfDeliveries.isEmpty(), "no self-delivery record in cn-north-1");
         for (JsonNode record : selfDeliveries) {
@@ -77,6 +77,14 @@ class CloudTrailSelfDeliveryTest {
         }
     }
 
+    /** A trail with RecursiveLogging false leaves out the data events of its own log file deliveries. */
+    @Test
+    void trailWithRecursiveLoggingOffLeavesOutItsOwnLogDeliveries() throws Exception {
+        List<JsonNode> selfDeliveries = selfDeliveryPutRecords("us-east-1", "arn:aws:s3:::", false);
+
+        assertTrue(selfDeliveries.isEmpty(), "self-delivery records: " + selfDeliveries);
+    }
+
     /**
      * Creates a trail in {@code region} whose blanket S3 data-event selector matches its own
      * destination bucket (the pathological "before" config, uc-build-loop: s3DataEvents true, no
@@ -84,7 +92,8 @@ class CloudTrailSelfDeliveryTest {
      * log-file writes. Delivery #1 writes a log file into the bucket; under the fix that write is
      * itself a matching PutObject, so delivery #2 carries a record of it.
      */
-    private List<JsonNode> selfDeliveryPutRecords(String region, String selectorArnPrefix) throws Exception {
+    private List<JsonNode> selfDeliveryPutRecords(String region, String selectorArnPrefix, boolean recursiveLogging)
+            throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "loop-logs-" + suffix;
         String trailName = "loop-trail-" + suffix;
@@ -96,8 +105,8 @@ class CloudTrailSelfDeliveryTest {
         cleanup.register(() -> deleteBucketAndObjects(bucket, s3));
 
         invokeCloudTrail(region, "CreateTrail", String.format("""
-                {"Name":"%s","S3BucketName":"%s"}
-                """, trailName, bucket))
+                {"Name":"%s","S3BucketName":"%s","RecursiveLogging":%s}
+                """, trailName, bucket, recursiveLogging))
             .then().statusCode(200);
         // Runs first, so the writer stops delivering into the bucket before it is emptied.
         cleanup.register(() -> invokeCloudTrail(region, "DeleteTrail",

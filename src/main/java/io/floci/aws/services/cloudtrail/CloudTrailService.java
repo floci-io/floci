@@ -263,10 +263,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 existing.recursiveLogging());
     }
 
-    /**
-     * Sets whether CloudTrail records the events its own log delivery generates. Floci's delivery
-     * generates none, so the setting is recorded and reported back only.
-     */
+    /** Sets whether the trail records the S3 data events of CloudTrail's own log file deliveries. */
     public Trail setRecursiveLogging(String region, String trailNameOrArn, boolean recursiveLogging) {
         return rewriteTrail(region, trailNameOrArn, existing -> existing.withRecursiveLogging(recursiveLogging));
     }
@@ -968,8 +965,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
     // --- Helpers ---
 
+    /**
+     * The trails that select an S3 data event. A trail with RecursiveLogging false leaves out CloudTrail's own log file
+     * deliveries: "CloudTrail filters out events where userIdentity.invokedBy is cloudtrail.amazonaws.com and the
+     * eventSource and eventName match ... eventSource is s3.amazonaws.com and eventName is PutObject"
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-trail-recursive-logging.html).
+     */
     private List<MatchedTrail> trailsMatching(String region, S3EventInput in) {
         return trailsMatching(region, entry -> {
+            if (in.cloudTrailDelivery() && !entry.trail().recursiveLogging()) {
+                return false;
+            }
             List<AdvancedEventSelector> advanced = entry.advancedSelectors();
             return advanced != null && !advanced.isEmpty()
                     ? matchesAnyAdvancedSelector(advanced, in)
@@ -1570,7 +1576,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             Map<String, String> queryParameters,
             ObjectNode requestHeaders,
             ObjectNode objectRetentionInfo,
-            ObjectNode responseElements) {
+            ObjectNode responseElements,
+            boolean cloudTrailDelivery) {
 
         public S3EventInput {
             queryParameters = queryParameters == null ? Map.of() : Map.copyOf(queryParameters);
@@ -1595,6 +1602,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private ObjectNode requestHeaders;
             private ObjectNode objectRetentionInfo;
             private ObjectNode responseElements;
+            private boolean cloudTrailDelivery;
 
             public Builder region(String v) { this.region = v; return this; }
             public Builder eventName(String v) { this.eventName = v; return this; }
@@ -1616,12 +1624,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
             /** What S3 answered that the record carries in {@code responseElements}; null for none. */
             public Builder responseElements(ObjectNode v) { this.responseElements = v; return this; }
+            /** Whether CloudTrail itself made the call, delivering a log file, which RecursiveLogging decides on. */
+            public Builder cloudTrailDelivery(boolean v) { this.cloudTrailDelivery = v; return this; }
 
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
                         errorCode, errorMessage, eventTimeMillis, queryParameters, requestHeaders,
-                        objectRetentionInfo, responseElements);
+                        objectRetentionInfo, responseElements, cloudTrailDelivery);
             }
         }
     }

@@ -113,8 +113,8 @@ A request IAM enforcement refuses names the same caller in its `errorMessage`.
 ## Recursive logging
 
 `CreateTrail` and `UpdateTrail` accept `RecursiveLogging`, which defaults to `true`, and `CreateTrail`,
-`UpdateTrail` and `DescribeTrails` report it. Floci's own log delivery generates no events, so the setting changes
-nothing else.
+`UpdateTrail` and `DescribeTrails` report it. A trail with `RecursiveLogging` set to `false` leaves out the S3
+`PutObject` data events of CloudTrail's own log file deliveries, as AWS does; every other event reaches it as before.
 
 ## Encryption and CloudWatch Logs settings
 

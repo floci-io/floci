@@ -214,7 +214,8 @@ public class CloudTrailLogWriter {
             // S3Controller that normally emits data events for API-driven puts.
             // Any trail whose selector matches its own destination bucket must
             // still see its own deliveries: that is the real circular-logging
-            // behavior (issue #1192 / PR #1194) this emulator exists to prove.
+            // behavior (issue #1192 / PR #1194) this emulator exists to prove,
+            // unless the trail turns RecursiveLogging off.
             cloudTrailService.emitS3DataEvent(CloudTrailService.S3EventInput.builder()
                     .region(key.eventRegion())
                     .eventName("PutObject")
@@ -228,6 +229,7 @@ public class CloudTrailLogWriter {
                     .errorCode(null)
                     .errorMessage(null)
                     .eventTimeMillis(System.currentTimeMillis())
+                    .cloudTrailDelivery(true)
                     .build());
         } catch (RuntimeException e) {
             LOG.warnv(e, "CloudTrail self-delivery event emission failed for trail {0} "
