@@ -54,6 +54,7 @@ When `mock` is set to `false` (default), Floci uses the Docker API to start a Re
     - Floci on the host: the broker has the same two listeners. `host` (9093) is published on a host port from the `kafka-host-port` range and advertised as `localhost:<port>` (or the address Docker publishes ports on, when that is one specific address), which `GetBootstrapBrokers` returns. `internal` (9092) advertises `<container-name>:9092` for sibling containers, such as an Amazon Managed Service for Prometheus scraper's managed Kafka exporter. Docker's default bridge resolves no container names, so a container there reaches it through a hosts entry, and the broker resolves its own name, so `rpk` in its container works.
     - Floci in a container: the broker has two listeners. `internal` (9092) advertises `<container-name>:9092` for containers on the same Docker network. `host` (9093) is published on a host port from the `kafka-host-port` range and advertised as `<bootstrap-hostname or localhost>:<port>` for clients on the Docker host. `GetBootstrapBrokers` returns `<container-name>:9092`, the address the internal listener advertises, so a client gets a hostname as it does from AWS rather than a container IP. When `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set, it returns both listeners, `<container-name>:9092,<hostname>:<port>`: a client connects through whichever entry it can reach, and the broker then advertises that listener's address. The two entries are two listeners on the same broker, not two brokers.
 - **Persistence**: Each cluster gets a named Docker volume (`floci-aws-msk-{volumeId}`). In memory mode the volume is removed on cluster delete; in persistent modes it is retained unless `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
+- **Restarts**: with persistent storage, each cluster's broker comes back when Floci starts again, on the volume it kept, so its topics and records are still there. The cluster reports `REBOOTING_BROKER` until the broker answers, then `ACTIVE`. The broker may get another host port, so read the address from `GetBootstrapBrokers` again. A cluster whose broker does not start is `FAILED`, and Floci tries it again at the next start.
 - **Readiness**: The cluster state transitions to `ACTIVE` once the Redpanda `/ready` endpoint is reachable.
 
 ## Cluster metadata
@@ -179,9 +180,9 @@ Exporter". It reports the CPU, memory and disks of the Docker host as its contai
   unchanged. `UpdateMonitoring` is not implemented, so open monitoring is set when the cluster is
   created. `ListNodes` reports no `nodeARN`, whose format AWS does not publish, and no
   `attachedENIId`, as the relays have no EC2 network interface. The brokers' security groups do not
-  filter traffic to these addresses, as with RDS and ELBv2 addresses in a VPC. Floci does not start
-  a cluster's broker again after it restarts, so neither its node exporter nor its relays come back
-  then.
+  filter traffic to these addresses, as with RDS and ELBv2 addresses in a VPC.
+- **Restarts.** With persistent storage, a cluster's node exporter and relays come back with its
+  broker when Floci starts again.
 
 ## Examples
 
