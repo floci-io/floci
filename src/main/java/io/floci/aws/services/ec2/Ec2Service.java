@@ -1878,9 +1878,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             boolean restored;
             try {
                 restored = volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, restoredSize, true);
-            } finally {
-                releaseSnapshotFileHold(volumeId);
+            } catch (RuntimeException e) {
+                endRestoreHold(volumeId, false);
+                throw e;
             }
+            endRestoreHold(volumeId, restored);
             if (!restored && shuttingDown.get()) {
                 // Cut short by the shutdown removing the helper: the volume keeps its snapshot to get after the restart.
                 return null;
@@ -6214,7 +6216,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String volumeId : restorePins.keySet()) {
             withVolumeLock(volumeId, () -> {
                 if (volumes.get(key(region, volumeId)).isEmpty()) {
-                    deleteVolumeFile(volumeId);
+                    deleteGoneVolumeFile(volumeId);
                 }
             });
         }
@@ -13809,6 +13811,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** Ends a restore's hold on its snapshot's file, but for a copy the shutdown cut short: the restart copies again. */
+    private void endRestoreHold(String volumeId, boolean restored) {
+        if (restored || !shuttingDown.get()) {
+            releaseSnapshotFileHold(volumeId);
+        }
+    }
+
     /** Ends {@code holder}'s read of a snapshot's file, if any, deleting the file when it was the last of a deleted one. */
     private void releaseSnapshotFileHold(String holder) {
         String deleted = snapshotFileHolds.release(holder);
@@ -13817,13 +13826,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Deletes volume {@code volumeId}'s backing file, ending its read of the snapshot it was to be made from, if any. */
+    /**
+     * Deletes volume {@code volumeId}'s backing file and, once it is gone, ends the volume's read of the snapshot it was
+     * to be made from, if any. A delete that fails keeps the read, its volume kept by DeleteVolume.
+     */
     private boolean deleteVolumeFile(String volumeId) {
-        try {
-            return volumeBlockDeviceManager.deleteVolume(volumeId);
-        } finally {
+        boolean deleted = volumeBlockDeviceManager.deleteVolume(volumeId);
+        if (deleted) {
             releaseSnapshotFileHold(volumeId);
         }
+        return deleted;
+    }
+
+    /** As above, for a volume whose record is gone whether or not its file could be deleted: its read ends anyway. */
+    private void deleteGoneVolumeFile(String volumeId) {
+        deleteVolumeFile(volumeId);
+        releaseSnapshotFileHold(volumeId);
     }
 
     /** Whether {@code snapshot}'s data is all in: it holds data and is {@code completed}. */
@@ -20321,13 +20339,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         int size = volume.getSize();
         long epoch = ebsDataCopyEpoch.get();
         trackEbsDataCopy(accountId, region, volumeId, runEbsDataCopy(() -> {
-            boolean restored;
-            try {
-                restored = copiedWithoutThrowing("volume " + volumeId,
-                        () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
-            } finally {
-                releaseSnapshotFileHold(volumeId);
-            }
+            boolean restored = copiedWithoutThrowing("volume " + volumeId,
+                    () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
+            endRestoreHold(volumeId, restored);
             if (ebsDataCopyStale(epoch)) {
                 return;
             }
@@ -22809,7 +22823,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Deletes metadata and tags, plus backing storage for data volumes. Called under the volume's lock. */
     private void deleteVolumeRecord(String region, String storeKey, Volume vol, boolean logicalRoot) {
         if (!logicalRoot && volumeBlockDeviceManager != null) {
-            deleteVolumeFile(vol.getVolumeId());
+            deleteGoneVolumeFile(vol.getVolumeId());
         }
         volumes.delete(storeKey);
         removeTags(region, vol.getVolumeId());

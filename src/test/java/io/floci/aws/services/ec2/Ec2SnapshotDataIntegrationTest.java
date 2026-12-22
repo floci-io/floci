@@ -835,6 +835,61 @@ class Ec2SnapshotDataIntegrationTest {
         }
     }
 
+    /** A DeleteVolume whose file cannot be deleted keeps the volume, and with it the volume's hold on the file. */
+    @Test
+    void aVolumeWhoseFileCouldNotBeDeletedKeepsItsHold() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            when(blockDevices.pinForRestore(eq(snapshotId), anyString())).thenReturn(false);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
+                when(blockDevices.deleteVolume(volumeId)).thenReturn(false);
+                Ec2Exception refused = assertThrows(Ec2Exception.class,
+                        () -> ec2.deleteVolume(r -> r.volumeId(volumeId)));
+                assertEquals(500, refused.statusCode());
+                ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
+                verify(blockDevices, never()).deleteSnapshotData(snapshotId);
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            InOrder order = inOrder(blockDevices);
+            order.verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+            order.verify(blockDevices).deleteSnapshotData(snapshotId);
+        }
+    }
+
+    /**
+     * A copy the shutdown cut short keeps its hold: the snapshot deleted meanwhile keeps its file for the copy the
+     * restart starts again.
+     */
+    @Test
+    void aVolumeWhoseCopyTheShutdownCutShortKeepsItsHold() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            when(blockDevices.pinForRestore(eq(snapshotId), anyString())).thenReturn(false);
+            String account = lastAccount();
+            when(blockDevices.restoreVolume(eq(snapshotId), anyString(), anyInt(), eq(false))).thenAnswer(invocation -> {
+                RequestScopes.runAs(account, REGION, () -> ec2Service.deleteSnapshot(REGION, snapshotId, false));
+                ec2Service.beginShutdown();
+                return false;
+            });
+            try {
+                String volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId))
+                        .volumeId();
+                ec2Service.awaitEbsDataCopies();
+
+                verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+                verify(blockDevices, never()).deleteSnapshotData(snapshotId);
+            } finally {
+                ec2Service.endShutdownForTest();
+            }
+        }
+    }
+
     /**
      * As above for a launch volume, whose copy runs when its instance starts; one deleted before then ends its hold, so
      * the snapshot's file goes with the last of them.
