@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
+import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
@@ -144,6 +145,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
             Environment running = mwaaService.getEnvironment(name);
             String airflowContainer = running.getAirflowContainerId();
+            // This Floci would otherwise bring the containers back itself while the test stops them.
+            running.setStatus(EnvironmentStatus.UNAVAILABLE);
             proxyManager.stopProxy(mwaaService.environmentIdentity(running));
             environmentManager.stopContainers(running);
             // What a restart reads back: the records on disk, not the ones in memory.
