@@ -945,13 +945,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         bootstrapInstallsToCheck.remove(environmentIdentity);
     }
 
-    public Map<String, Object> createWebLoginToken(String name) {
+    public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
         Environment environment = getEnvironment(name);
         String token = mintToken(webTokensByEnvironment, environment);
         return Map.of(
                 "WebToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()),
-                "IamIdentity", "assumed-role/floci-local/user",
+                "IamIdentity", iamIdentity,
                 "AirflowIdentity", MwaaEnvironmentManager.AIRFLOW_ADMIN_USER);
     }
 

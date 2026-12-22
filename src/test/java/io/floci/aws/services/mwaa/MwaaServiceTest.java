@@ -623,9 +623,10 @@ class MwaaServiceTest {
     void createWebLoginTokenReturnsTokenAndHostname() {
         mwaaService.createEnvironment("web-token-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
-        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env");
+        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env", "root");
         assertNotNull(response.get("WebToken"));
         assertNotNull(response.get("WebServerHostname"));
+        assertEquals("root", response.get("IamIdentity"));
         assertEquals("admin", response.get("AirflowIdentity"));
     }
 
@@ -633,7 +634,7 @@ class MwaaServiceTest {
     void webLoginTokenIsValidForSixtySecondsAndOnlyForItsEnvironment() {
         mwaaService.createEnvironment("web-login-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("web-login-env"));
-        String token = (String) mwaaService.createWebLoginToken("web-login-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("web-login-env", "root").get("WebToken");
 
         assertTrue(mwaaService.isValidWebToken(identity, token));
         assertFalse(mwaaService.isValidWebToken("other-env", token));
@@ -649,7 +650,7 @@ class MwaaServiceTest {
         mwaaService.createEnvironment("two-tokens-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("two-tokens-env"));
         String cliToken = (String) mwaaService.createCliToken("two-tokens-env").get("CliToken");
-        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env").get("WebToken");
+        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env", "root").get("WebToken");
 
         assertFalse(mwaaService.isValidWebToken(identity, cliToken));
         assertFalse(mwaaService.isValidCliToken(identity, webToken));
@@ -659,7 +660,7 @@ class MwaaServiceTest {
     void deletingAnEnvironmentDropsItsWebLoginTokens() {
         mwaaService.createEnvironment("deleted-web-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("deleted-web-env"));
-        String token = (String) mwaaService.createWebLoginToken("deleted-web-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("deleted-web-env", "root").get("WebToken");
 
         mwaaService.deleteEnvironment("deleted-web-env");
 
@@ -836,7 +837,7 @@ class MwaaServiceTest {
 
             Environment environment = realModeService.createEnvironment("login-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String token = (String) realModeService.createWebLoginToken("login-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("login-env", "root").get("WebToken");
 
             ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokenValidator =
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
@@ -856,10 +857,10 @@ class MwaaServiceTest {
             Environment first = realModeService.createEnvironment("reused-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
             String identity = realModeService.environmentIdentity(first);
-            String firstToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String firstToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
             realModeService.deleteEnvironment("reused-env");
             realModeService.createEnvironment("reused-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String secondToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
 
             verify(proxyManager, Mockito.times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
                     validators.capture(), any());
@@ -1076,7 +1077,7 @@ class MwaaServiceTest {
         void anAvailableEnvironmentWhoseContainerExitedComesBackOnItsOwnProxyPort() {
             Environment stored = storedEnvironment("killed-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
-            String token = (String) realModeService.createWebLoginToken("killed-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("killed-env", "root").get("WebToken");
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
 
             realModeService.checkReadiness(stored);
