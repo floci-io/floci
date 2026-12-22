@@ -53,6 +53,8 @@ class IamRoleCfnProvisionerTest {
 
     private static final String ACCOUNT_ID = "000000000000";
     private static final String EMPTY_TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String MANAGED_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
 
     private final IamService iam = mock(IamService.class);
     private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
@@ -160,7 +162,7 @@ class IamRoleCfnProvisionerTest {
         StackResource r = resource();
         realProvisioner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         String originalId = realIam.getRole("app-role").getRoleId();
-        String policyArn = realIam.createPolicy("disappearing", "/", null, EMPTY_TRUST, Map.of()).getArn();
+        String policyArn = realIam.createPolicy("disappearing", "/", null, MANAGED_POLICY, Map.of()).getArn();
         doAnswer(invocation -> {
             realIam.deletePolicy(policyArn);
             realIam.deleteRole("app-role");
