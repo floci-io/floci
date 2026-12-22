@@ -19642,8 +19642,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public Volume createVolume(String region, String availabilityZone, String volumeType,
                                int size, boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                                String snapshotId, List<Tag> volumeTags) {
-        return createVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId, iops, throughput,
-                snapshotId, volumeTags, null);
+        return createVolume(region, availabilityZone, volumeType, size, encrypted ? Boolean.TRUE : null, kmsKeyId,
+                iops, throughput, snapshotId, volumeTags, null);
     }
 
     /**
@@ -19652,10 +19652,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * creation tags fails with IdempotentParameterMismatch. The EC2 idempotency guide exempts the
      * Availability Zone from that check, so the same token in another zone gets that zone's own volume.
      * Parameters are compared as requested, so a later ModifyVolume or CreateTags does not turn a
-     * retry into a mismatch.
+     * retry into a mismatch. {@code encrypted} is {@code null} when the request leaves Encrypted out.
      */
     public Volume createVolume(String region, String availabilityZone, String volumeType,
-                               int size, boolean encrypted, String kmsKeyId, int iops, Integer throughput,
+                               int size, Boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                                String snapshotId, List<Tag> volumeTags, String clientToken) {
         String token = isSet(clientToken) ? clientToken : null;
         // Held from the replay scan to the save, so two creates with one token see each other.
@@ -19664,8 +19664,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String zone = availabilityZone != null ? availabilityZone : AvailabilityZones.first(region);
             // An omitted Size is recorded as 8, as volumes stored before it took a snapshot's size were, so their
             // retries still match.
+            boolean asksEncrypted = Boolean.TRUE.equals(encrypted);
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size > 0 ? size : 8),
-                    String.valueOf(encrypted), kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
+                    String.valueOf(asksEncrypted), kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
             // The zone's volume with this token, settled as a read would settle it, so the answer is
             // the same whether or not something read the volume since its instance terminated.
@@ -19682,11 +19683,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
             // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
             // makes a volume, so a retry still gets the first one after the snapshot is deleted.
-            Snapshot source = isSet(snapshotId) ? requireVolumeSnapshot(region, snapshotId) : null;
+            Snapshot source = isSet(snapshotId) ? requireVolumeSnapshot(region, snapshotId, encrypted) : null;
             int volumeSize = source == null || source.getVolumeSize() == null ? size
                     : Math.max(size, source.getVolumeSize());
             Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
-                    encrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
+                    asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
             // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
             withKeyArn(vol, region);
             vol.setClientToken(token);
@@ -19711,8 +19712,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * it cannot find before anything else, a dry run included, and with its own message, not DescribeSnapshots' (both
      * measured).
      */
-    public Snapshot requireVolumeSnapshot(String region, String snapshotId) {
-        return requireSnapshot(region, snapshotId, "Snapshot does not exist");
+    public Snapshot requireVolumeSnapshot(String region, String snapshotId, Boolean encrypted) {
+        Snapshot source = requireSnapshot(region, snapshotId, "Snapshot does not exist");
+        if (source.isEncrypted() && Boolean.FALSE.equals(encrypted)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]", 400);
+        }
+        return source;
     }
 
     /** The snapshot {@code snapshotId} names in {@code region}, refused as most calls refuse one it does not hold. */

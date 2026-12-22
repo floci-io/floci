@@ -208,6 +208,23 @@ class Ec2SnapshotIntegrationTest {
         }
     }
 
+    /** An encrypted snapshot's volume can't be asked to be unencrypted: AWS refuses it, a dry run too, and makes none. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUnencryptedVolumeFromAnEncryptedSnapshotIsRefused(boolean dryRun) {
+        try (Ec2Client ec2 = client(REGION)) {
+            String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, true))).snapshotId();
+
+            AwsServiceException error = assertAwsError("InvalidParameterCombination", 400, () -> ec2.createVolume(
+                    request -> request.availabilityZone(REGION + "a").snapshotId(snapshotId).encrypted(false)
+                            .dryRun(dryRun)));
+
+            assertEquals("EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]",
+                    error.awsErrorDetails().errorMessage());
+            assertTrue(ec2.describeVolumes().volumes().stream().noneMatch(volume -> snapshotId.equals(volume.snapshotId())));
+        }
+    }
+
     /** A volume may be larger than its snapshot; a smaller size is raised to the snapshot's, not refused (measured). */
     @Test
     void aVolumeFromASnapshotIsAtLeastItsSize() {
