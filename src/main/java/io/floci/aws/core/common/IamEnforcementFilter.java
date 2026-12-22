@@ -560,7 +560,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         // A policy on the encryption keys would refuse this for keys it cannot have: the handler answers it.
-        if (conditionContextResolver.namesUploadNotHeld(action, ctx)) {
+        if (conditionContextResolver.namesUploadNotHeld(ctx)) {
             return;
         }
 
@@ -833,11 +833,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // request adds, which the tag-on-create table offers its own action and its tagging actions alone, and,
         // deciding the object's overwrite or deletion, the object's existing tags only where the S3 Control tag
         // condition key table says such a check reads them
-        // (S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE).
+        // (S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE). Nor is it offered what the
+        // request takes from its upload for its own action alone (withoutUploadKeys).
         for (String needed : IamAuthorizedActions.headerPreconditionActions(resolvedOperation.operation(),
                 ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().containsKey(name))) {
             if (abortIfDenied(ctx, caller, principal, needed, action, credentialScope, checkedOn,
-                    withoutObjectTags(targetContexts, resolvedOperation.operation()), region, accountId, akid)) {
+                    withoutUploadKeys(withoutObjectTags(targetContexts, resolvedOperation.operation()),
+                            resolvedOperation.operation(), action, needed), region, accountId, akid)) {
                 return;
             }
         }
@@ -1732,6 +1734,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         : accessDeniedForRequest(action, credentialScope, ctx, resource,
                                 policyRefusal(caller, akid, accountId, action, resource, denial.decided())),
                 akid, action, credentialScope, region);
+    }
+
+    /**
+     * {@code contexts} for {@code needed}, a read a precondition of {@code operation} needs beside {@code action},
+     * without the keys the request condition key table gives {@code operation} from what its upload recorded for
+     * {@code action} and not for {@code needed} ({@link IamConditionContextResolver#uploadKeys}): a completion's
+     * encryption, which its request does not send, is offered {@code s3:PutObject} only.
+     */
+    static List<Map<String, List<String>>> withoutUploadKeys(List<Map<String, List<String>>> contexts,
+                                                             String operation, String action, String needed) {
+        List<String> withheld = new ArrayList<>(IamConditionContextResolver.uploadKeys(operation, action));
+        withheld.removeAll(IamConditionContextResolver.uploadKeys(operation, needed));
+        if (withheld.isEmpty()) {
+            return contexts;
+        }
+        List<Map<String, List<String>>> stripped = new ArrayList<>();
+        for (Map<String, List<String>> context : contexts) {
+            if (context == null) {
+                stripped.add(null);
+                continue;
+            }
+            Map<String, List<String>> copy = new HashMap<>(context);
+            copy.keySet().removeAll(withheld);
+            stripped.add(copy.isEmpty() ? null : copy);
+        }
+        return stripped;
     }
 
     /**

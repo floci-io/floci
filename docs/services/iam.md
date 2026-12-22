@@ -5213,14 +5213,19 @@ floci populates:
   page, the reference's list of services and KMS's
   [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html), gives the
   key the resource type `key` of KMS, which the `arnKeyResources` section of
-  `request-condition-keys.json` holds for the three operations. A part or a
+  `request-condition-keys.json` holds for the three operations. An `UploadPart` or a
   `CompleteMultipartUpload` sends neither header and carries what its upload recorded when it was
-  created, a key ID or an alias read the same way in the account of the upload's initiator and the
-  bucket's Region, where S3 reads the key, whoever sends the part. An upload records the encryption
-  its creation asked for, or, for one asking for none, the bucket's default encryption when it was
-  created, so its parts carry that default's keys even after the default changes. A part naming an
-  upload floci does not hold answers `NoSuchUpload`, as on AWS, whatever the policy says, unless it
-  copies from a source.
+  created, as AWS was measured reading it (no page says how a policy on these keys reads a part), held
+  in the `uploadKeys` section of `request-condition-keys.json` with a link to the measurement: a key ID
+  or an alias read the same way in the account of the upload's initiator and the bucket's Region, where
+  S3 reads the key, whoever sends the part. An upload records the encryption its creation asked for, or,
+  for one asking for none, the bucket's default encryption when it was created, so its parts carry that
+  default's keys even after the default changes. An `UploadPart` naming an upload floci does not hold
+  answers `NoSuchUpload`, as measured on AWS, whatever the policy says. An `UploadPartCopy`, and a
+  completion naming an upload floci does not hold, were not measured: they carry neither key, and the
+  policy decides. A part copy's request sends no encryption or Object Lock header botocore models, so
+  such a header sent with it anyway offers no key either. A completion's `If-Match` read, checked as
+  `s3:GetObject`, is offered neither of its upload's keys, which the table gives `s3:PutObject` alone.
 - The other keys the Service Reference names after a header, `s3:x-amz-acl`, the
   `s3:x-amz-grant-*` keys, `s3:x-amz-storage-class`, `s3:x-amz-website-redirect-location`,
   `s3:x-amz-copy-source`, `s3:x-amz-metadata-directive`, `s3:x-amz-object-ownership`,

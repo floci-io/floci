@@ -3775,4 +3775,23 @@ class IamEnforcementFilterTest {
                         new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null))
                 : new DecisionRecord(Outcome.ALLOW, PolicyLayer.IDENTITY, null);
     }
+
+    /**
+     * A completion's If-Match read, checked as s3:GetObject, is offered none of the encryption its upload recorded,
+     * which the request condition key table gives the completion for s3:PutObject only; the completion's own check
+     * keeps it, and a PutObject's encryption, sent in its own headers, is kept for its read as well.
+     */
+    @Test
+    void aPreconditionReadIsOfferedNoneOfWhatTheUploadRecordedForTheActionAlone() {
+        Map<String, List<String>> completion = Map.of(
+                "s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of("arn:aws:kms:us-east-1:000000000000:key/k"),
+                "s3:if-match", List.of("\"etag\""));
+        assertEquals(List.of(Map.of("s3:if-match", List.of("\"etag\""))), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:GetObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:PutObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:PutObject", "s3:PutObject", "s3:GetObject"));
+    }
 }

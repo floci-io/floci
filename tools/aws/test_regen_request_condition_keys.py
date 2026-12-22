@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+import regen_request_condition_keys as r
 from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, member_shapes, named_candidates,
                                           named_carried, named_member, request_members, validate)
 
@@ -2454,3 +2455,80 @@ def test_the_vendored_ses_sends_botocore_and_the_generated_table_agree():
                 assert entry["key"] not in table["memberHeaders"].get(action, {})
     # v2's SendEmail is read for v2 alone, in its own body.
     assert table["memberApis"]["ses:SendEmail"]["TenantName"] == ["rest-json/2019-09-27"]
+
+
+UPLOAD_MODEL = {"operations": {"CreateMultipartUpload": {}, "UploadPart": {}, "CompleteMultipartUpload": {}},
+                "shapes": {"NoSuchUpload": {"type": "structure", "members": {}, "exception": True},
+                           "UploadId": {"type": "string"}}}
+UPLOAD_KEYS = ("s3:x-amz-server-side-encryption", "s3:x-amz-server-side-encryption-aws-kms-key-id")
+UPLOAD_MEMBERS = {"s3:CreateMultipartUpload": {key: ["^" + key[3:]] for key in UPLOAD_KEYS},
+                  "s3:UploadPart": {"s3:x-amz-server-side-encryption-customer-algorithm": ["^x"]}}
+UPLOAD_ACTIONS = {"s3:PutObject": list(UPLOAD_KEYS)}
+
+
+@pytest.fixture
+def upload_model(monkeypatch):
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"s3": UPLOAD_MODEL})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"UploadPart": "s3:PutObject",
+                                                             "CompleteMultipartUpload": "s3:PutObject"}})
+
+
+def test_a_measured_part_takes_the_keys_its_upload_s_creation_reads(upload_model):
+    # A part sends no encryption header; AWS was measured reading the keys as its upload recorded them, and answering
+    # a part naming an upload it does not hold NoSuchUpload before the policy. The completion's answer to an upload not
+    # held was not measured, so it gives none.
+    measured = {("s3", "UploadPart"): ("CreateMultipartUpload", UPLOAD_KEYS, "NoSuchUpload", "https://example/1"),
+                ("s3", "CompleteMultipartUpload"): ("CreateMultipartUpload", UPLOAD_KEYS, None, "https://example/1")}
+    assert r.upload_keys(UPLOAD_MEMBERS, UPLOAD_ACTIONS, None, measured) == {
+        "s3:CompleteMultipartUpload": {"upload": "s3:CreateMultipartUpload", "action": "s3:PutObject",
+                                       "keys": list(UPLOAD_KEYS)},
+        "s3:UploadPart": {"upload": "s3:CreateMultipartUpload", "action": "s3:PutObject", "keys": list(UPLOAD_KEYS),
+                          "notHeld": "NoSuchUpload"}}
+
+
+@pytest.mark.parametrize("entry, refused", [
+    (("CreateMultipartUpload", UPLOAD_KEYS, "NoSuchUpload", "measured, no link"), "no link to its evidence"),
+    (("CreateUpload", UPLOAD_KEYS, "NoSuchUpload", "https://example/1"), "does not give both of"),
+    (("CreateMultipartUpload", UPLOAD_KEYS, "UploadId", "https://example/1"), "an error botocore's s3 model"),
+    (("CreateMultipartUpload", ("s3:x-amz-storage-class",), None, "https://example/1"), "does not give or the Service"),
+    (("CreateMultipartUpload", ("s3:x-amz-server-side-encryption-customer-algorithm",), None, "https://example/1"),
+     "does not give or the Service"),
+])
+def test_a_measured_upload_entry_the_sources_do_not_bear_out_is_refused(upload_model, entry, refused):
+    with pytest.raises(ValueError, match=refused):
+        r.upload_keys(UPLOAD_MEMBERS, UPLOAD_ACTIONS, None, {("s3", "UploadPart"): entry})
+
+
+def test_a_measured_upload_key_the_operation_s_own_request_gives_is_left_to_the_table(upload_model):
+    # Generated data wins: once a part's own request gives a key, the measurement of it is refused.
+    members = {**UPLOAD_MEMBERS, "s3:UploadPart": {UPLOAD_KEYS[0]: ["^x-amz-server-side-encryption"]}}
+    with pytest.raises(ValueError, match="which its own request gives: take it from the table"):
+        r.upload_keys(members, UPLOAD_ACTIONS, None,
+                      {("s3", "UploadPart"): ("CreateMultipartUpload", UPLOAD_KEYS, None, "https://example/1")})
+
+
+def test_the_vendored_table_gives_a_part_and_a_completion_their_upload_s_encryption_and_a_part_copy_none():
+    uploaded = json.loads(OUTPUT.read_text())["uploadKeys"]
+    assert uploaded == {
+        "s3:CompleteMultipartUpload": {"upload": "s3:CreateMultipartUpload", "action": "s3:PutObject",
+                                       "keys": list(UPLOAD_KEYS)},
+        "s3:UploadPart": {"upload": "s3:CreateMultipartUpload", "action": "s3:PutObject", "keys": list(UPLOAD_KEYS),
+                          "notHeld": "NoSuchUpload"}}
+    assert all("https://github.com/floci-io/floci/pull/7050" in evidence
+               for _, _, _, evidence in r.MEASURED_UPLOAD_KEYS.values())
+
+
+def test_the_table_check_refuses_upload_keys_its_creation_does_not_read_its_action_lacks_or_its_request_gives():
+    document = json.loads(OUTPUT.read_text())
+    refused = "uploadKeys is not the keys an operation takes from what its upload's creation reads"
+    assert not [problem for problem in validate(document) if refused in problem]
+    upload, action = "s3:CreateMultipartUpload", "s3:PutObject"
+    for wrong in ({"upload": upload, "action": action, "keys": ["s3:x-amz-copy-source"]},
+                  {"upload": upload, "action": action, "keys": ["s3:x-amz-server-side-encryption-customer-algorithm"]},
+                  {"upload": upload, "action": action, "keys": []},
+                  {"upload": upload, "action": "s3:GetObject", "keys": list(UPLOAD_KEYS)},
+                  {"upload": upload, "keys": list(UPLOAD_KEYS)},
+                  {"action": action, "keys": list(UPLOAD_KEYS)}):
+        changed = json.loads(json.dumps(document))
+        changed["uploadKeys"]["s3:UploadPart"] = wrong
+        assert [problem for problem in validate(changed) if refused in problem], wrong

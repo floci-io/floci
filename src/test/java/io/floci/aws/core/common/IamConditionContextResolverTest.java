@@ -1290,6 +1290,57 @@ class IamConditionContextResolverTest {
                 resolver.resolve("s3", "s3:PutObjectTagging", tagging));
     }
 
+    /**
+     * A part and a completion take the encryption keys their upload recorded for the action the table names, as the
+     * request condition key table gives them from the measurement on AWS, and only a part naming an upload not held is
+     * answered NoSuchUpload first; a part copy, which was not measured, takes none.
+     */
+    @Test
+    void aPartAndACompletionTakeTheirUploadsEncryptionFromTheTableAndAPartCopyNone() {
+        List<String> encryption = List.of("s3:x-amz-server-side-encryption",
+                "s3:x-amz-server-side-encryption-aws-kms-key-id");
+        assertEquals(encryption, IamConditionContextResolver.uploadKeys("s3:UploadPart", "s3:PutObject"));
+        assertEquals(encryption, IamConditionContextResolver.uploadKeys("s3:CompleteMultipartUpload", "s3:PutObject"));
+        // A completion's If-Match precondition is checked as s3:GetObject, which the Service Reference gives neither
+        // key.
+        assertEquals(List.of(), IamConditionContextResolver.uploadKeys("s3:CompleteMultipartUpload", "s3:GetObject"));
+        assertEquals(List.of(), IamConditionContextResolver.uploadKeys("s3:UploadPartCopy", "s3:PutObject"));
+        assertEquals(List.of(), IamConditionContextResolver.uploadKeys(null, "s3:PutObject"));
+        // The keys are read as the request that created the upload, which named them, reads them.
+        assertEquals("s3:CreateMultipartUpload", RequestConditionKeys.upload("s3:UploadPart"));
+        assertEquals("s3:CreateMultipartUpload", RequestConditionKeys.upload("s3:CompleteMultipartUpload"));
+        assertNull(RequestConditionKeys.upload("s3:UploadPartCopy"));
+        assertEquals("NoSuchUpload", IamConditionContextResolver.uploadNotHeld("s3:UploadPart"));
+        assertNull(IamConditionContextResolver.uploadNotHeld("s3:CompleteMultipartUpload"));
+        assertNull(IamConditionContextResolver.uploadNotHeld(null));
+    }
+
+    /**
+     * A part copy is checked as s3:PutObject, but its request sends neither the encryption headers the request
+     * condition key table reads a creation's keys from nor the Object Lock headers the conditionally required table
+     * gives a creation, and the copy applies none of them to its part: sent anyway, they offer no key, where the same
+     * headers on a PutObject offer theirs.
+     */
+    @Test
+    void aPartCopyOffersNoKeyFromTheCreationHeadersItsRequestDoesNotSend() {
+        ContainerRequestContext copy = s3Request("/bucket/object", "");
+        copy.getUriInfo().getQueryParameters().putSingle("uploadId", "u1");
+        copy.getUriInfo().getQueryParameters().putSingle("partNumber", "1");
+        when(copy.getHeaderString("x-amz-copy-source")).thenReturn("/source/object");
+        when(copy.getHeaderString("x-amz-server-side-encryption")).thenReturn("aws:kms");
+        when(copy.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
+        Map<String, List<String>> copied = resolver.resolve("s3", "s3:PutObject", "s3:UploadPartCopy", copy);
+        assertFalse(copied != null && copied.containsKey("s3:x-amz-server-side-encryption"));
+        assertFalse(copied != null && copied.containsKey("s3:object-lock-mode"));
+
+        ContainerRequestContext put = s3Request("/bucket/object", "");
+        when(put.getHeaderString("x-amz-server-side-encryption")).thenReturn("aws:kms");
+        when(put.getHeaderString("x-amz-object-lock-mode")).thenReturn("GOVERNANCE");
+        Map<String, List<String>> created = resolver.resolve("s3", "s3:PutObject", "s3:PutObject", put);
+        assertEquals(List.of("aws:kms"), created.get("s3:x-amz-server-side-encryption"));
+        assertEquals(List.of("GOVERNANCE"), created.get("s3:object-lock-mode"));
+    }
+
     @Test
     void emptyObjectTagRequestsDoNotExposeRequestedKeys() {
         assertEquals(Map.of("s3:ObjectCreationOperation", List.of("true")),
