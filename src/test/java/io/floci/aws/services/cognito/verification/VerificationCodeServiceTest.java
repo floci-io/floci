@@ -70,6 +70,15 @@ class VerificationCodeServiceTest {
     }
 
     @Test
+    void consume_returnsTheBoundDestination() {
+        String code = service.issue("pool", "alice", VerificationCode.Purpose.EMAIL_OTP, Duration.ofMinutes(5));
+        service.bindDestination("pool", "alice", VerificationCode.Purpose.EMAIL_OTP, "alice@example.com");
+
+        assertEquals("alice@example.com",
+            service.consume("pool", "alice", VerificationCode.Purpose.EMAIL_OTP, code));
+    }
+
+    @Test
     void consume_validCode_succeeds() {
         String code = service.issue("pool", "alice",
             VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));

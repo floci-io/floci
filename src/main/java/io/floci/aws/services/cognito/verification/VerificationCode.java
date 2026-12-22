@@ -40,6 +40,7 @@ public final class VerificationCode {
     private final Instant expiresAt;
     private int attemptsRemaining;
     private boolean consumed;
+    private String destination;
 
     @JsonCreator
     public VerificationCode(
@@ -78,6 +79,10 @@ public final class VerificationCode {
     public Instant getExpiresAt() { return expiresAt; }
     public int getAttemptsRemaining() { return attemptsRemaining; }
     public boolean isConsumed() { return consumed; }
+
+    /** The email address or phone number a sign-in code was sent to, or null for a code bound to none. */
+    public String getDestination() { return destination; }
+    public void setDestination(String destination) { this.destination = destination; }
 
     public void decrementAttempts() { this.attemptsRemaining--; }
     public void markConsumed() { this.consumed = true; }

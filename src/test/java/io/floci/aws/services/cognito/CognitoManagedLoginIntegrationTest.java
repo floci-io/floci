@@ -1151,14 +1151,14 @@ class CognitoManagedLoginIntegrationTest {
 
     /**
      * With EMAIL_OTP alone, every username goes straight to the same code step, whose session does not name
-     * the user. Only a user who can sign in and has a verified email is sent a code; anyone else is sent
+     * the user. Only a user who can sign in and has an email address is sent a code; anyone else is sent
      * nothing, and every code is wrong for them in the same words as for a user with an account who typed a
      * wrong one.
      */
     @Test
     void everyUsernameGetsTheCodeStepButOnlyAUserWhoCanSignInIsSentACode() throws Exception {
         PasswordlessPool pool = newPasswordlessPool(List.of("EMAIL_OTP"), false);
-        List<String> usernames = List.of(pool.email(), addEmailUser(pool.poolId(), false, false),
+        List<String> usernames = List.of(pool.email(),
                 disabledUser(pool.poolId()), resetRequiredUser(pool.poolId()),
                 "nobody-" + System.nanoTime() + "@example.com");
         Map<String, Integer> emailsBefore = emailCounts(usernames);
@@ -1196,6 +1196,30 @@ class CognitoManagedLoginIntegrationTest {
             assertEquals(expectedRefusal, withoutPerRequestValues(refusedHtml), username);
         }
         assertEquals(1, sessionLengths.size(), "every session is as long as any other: " + sessionLengths);
+    }
+
+    @Test
+    void emailCodeGoesToAnUnverifiedAddressAndVerifiesIt() throws Exception {
+        PasswordlessPool pool = newPasswordlessPool(List.of("EMAIL_OTP"), false);
+        String email = addEmailUser(pool.poolId(), false, false);
+
+        Response codeStep = post(null, loginPage(null, "/cognito-idp/oauth2/authorize",
+                authorizeRequest(pool.clientId())), Map.of("username", email));
+        post(null, codeStep, Map.of("code", latestEmailCode(email))).then().statusCode(302);
+
+        assertEquals("true", userAttribute(pool.poolId(), email, "email_verified"));
+    }
+
+    private static String userAttribute(String poolId, String username, String name) throws Exception {
+        JsonNode user = cognitoJson("AdminGetUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username));
+        for (JsonNode attribute : user.path("UserAttributes")) {
+            if (name.equals(attribute.path("Name").asString())) {
+                return attribute.path("Value").asString();
+            }
+        }
+        return null;
     }
 
     /**

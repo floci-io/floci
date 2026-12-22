@@ -614,7 +614,9 @@ check is `NotAuthorizedException`.
 configured (`PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`, `SMS_OTP`, `WEB_AUTHN`); with one, it goes straight to that
 challenge. The list keeps only the first factors the pool's
 `Policies.SignInPolicy.AllowedFirstAuthFactors` allows: its `PASSWORD` covers both `PASSWORD` and
-`PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`, and a user with no
+`PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`. `EMAIL_OTP` and
+`SMS_OTP` need an `email` or a `phone_number`, verified or not, and a correct code marks that
+attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A user with no
 password is never offered a password challenge. A pool created without a `SignInPolicy` gets
 `{"AllowedFirstAuthFactors": ["PASSWORD"]}`, on any tier, as `DescribeUserPool` reports on AWS, so it
 offers password challenges alone. `UpdateUserPool` keeps the policy when the request omits `Policies`,
@@ -935,7 +937,8 @@ they have, or whether they can sign in:
    `Invalid verification code provided, please try again.` and the same session, so the user can
    try again until the session (the client's `AuthSessionValidity`) or the code runs out.
 
-Only a user who can sign in and has a verified email is sent a code. Anyone else, an unknown user
+Only a user who can sign in and has an email address is sent a code, and a correct code marks the
+address as verified. Anyone else, an unknown user
 included, gets the same code field, but no message is sent and every code is wrong. Asking again
 within 30 seconds, before Floci sends another code, shows the code field for the code already
 sent. Why a user cannot sign in (disabled, unconfirmed, a password reset or a new password
