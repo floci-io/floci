@@ -10,6 +10,7 @@ import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.rds.integration.PgOutputMessages;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Commit;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Message;
+import io.floci.aws.services.rds.integration.PgOutputMessages.Relation;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Value;
 
 import java.sql.SQLException;
@@ -102,13 +103,14 @@ final class PostgresChangeFeed implements ChangeFeed {
             changes.add(resolve(table));
         }
         Map<ChangeTable, Long> dropped = changes.isEmpty() ? Map.of() : applier.apply(run, target, options, changes);
+        // Recorded before the slot moves: a batch the target committed is then never applied a second time.
+        run.checkpoint(last.endLsn());
         source.advance(last.endLsn());
         for (Table table : changed) {
             // A row whose unchanged values the target no longer holds was deleted later; its update is not written.
             long updates = table.updates - dropped.getOrDefault(table.table, 0L);
             run.tableChanges(table.table.name(), table.inserts, Math.max(0, updates), table.deleted);
         }
-        run.checkpoint(last.endLsn());
         return ChangeStep.APPLIED;
     }
 
@@ -155,12 +157,22 @@ final class PostgresChangeFeed implements ChangeFeed {
                     stopReached = true;
                     break;
                 }
+                if (applied(commit)) {
+                    // The target committed this transaction before a restart; its relations still describe later ones.
+                    transaction.removeIf(earlier -> !(earlier instanceof Relation));
+                }
                 messages.addAll(transaction);
                 transaction.clear();
                 last = commit;
             }
         }
         return last;
+    }
+
+    /** The transaction ends at or before the checkpoint an earlier run recorded once the target had committed it. */
+    private boolean applied(Commit commit) {
+        String checkpoint = run.recoveryCheckpoint();
+        return checkpoint != null && !PostgresChangeSource.isBefore(checkpoint, commit.endLsn());
     }
 
     /**

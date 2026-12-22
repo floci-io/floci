@@ -23,9 +23,13 @@ class NetChangesTest {
     private final NetChanges net = new NetChanges(Map.of(ORDERS, ordersTable()));
 
     static ChangeTable ordersTable() {
+        return ordersTable("note");
+    }
+
+    static ChangeTable ordersTable(String textColumn) {
         List<SourceColumn> columns = List.of(
                 new SourceColumn("id", "int4", DmsDataType.of(DmsDataType.Name.INT4), false, 1),
-                new SourceColumn("note", "text", DmsDataType.of(DmsDataType.Name.NCLOB), true, 0));
+                new SourceColumn(textColumn, "text", DmsDataType.of(DmsDataType.Name.NCLOB), true, 0));
         SourceTable source = new SourceTable(ORDERS, false, 0, columns);
         RedshiftTargetPlan plan = RedshiftTargetPlan.of(List.of(source),
                 TableTransformations.from(TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\","

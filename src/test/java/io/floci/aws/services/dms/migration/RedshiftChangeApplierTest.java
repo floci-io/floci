@@ -174,6 +174,27 @@ class RedshiftChangeApplierTest {
     }
 
     @Test
+    void theWorkTableColumnsDoNotClashWithTheTableColumns() throws Exception {
+        execute("DROP TABLE " + ORDERS);
+        execute("CREATE TABLE " + ORDERS + " (\"id\" INT PRIMARY KEY, \"dms_nulls\" VARCHAR(100))");
+        execute("INSERT INTO " + ORDERS + " VALUES (1, 'one')");
+        table = NetChangesTest.ordersTable("dms_nulls");
+
+        apply(new TableChange(table, false, List.of(
+                new ChangedRow(Arrays.asList("1", null), Set.of(), List.of("1")),
+                new ChangedRow(List.of("2", "two"), Set.of(), List.of("2"))), List.of()));
+
+        List<String> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT \"id\", \"dms_nulls\" FROM " + ORDERS + " ORDER BY 1")) {
+            while (result.next()) {
+                rows.add(result.getInt(1) + "=" + result.getString(2));
+            }
+        }
+        assertEquals(List.of("1=null", "2=two"), rows);
+    }
+
+    @Test
     void aNullValueLoadsAsNullAndAnEmptyOneAsEmpty() throws Exception {
         apply(change(false, List.of(Arrays.asList("1", null), List.of("2", "")), List.of()));
 

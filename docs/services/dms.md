@@ -341,7 +341,8 @@ target replicates the changes made to the source, after the full load for `full-
   source, so a stopped task holds no change committed after its stop position.
 - A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
 - The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
-  slot; with one, a missing slot fails the task.
+  slot; with one, a missing slot fails the task. A transaction that ends at or before the checkpoint is not applied
+  again after a restart.
 
 ### MySQL and MariaDB to Redshift full load
 

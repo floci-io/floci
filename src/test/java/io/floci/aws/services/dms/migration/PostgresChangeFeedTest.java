@@ -41,6 +41,7 @@ class PostgresChangeFeedTest {
         final List<List<byte[]>> batches = new ArrayList<>();
         final List<String> advanced = new ArrayList<>();
         final List<String> idleAdvances = new ArrayList<>();
+        boolean failAdvance;
         final List<Integer> limits = new ArrayList<>();
         final List<String> events = new ArrayList<>();
         int opened;
@@ -66,7 +67,10 @@ class PostgresChangeFeedTest {
         }
 
         @Override
-        public void advance(String lsn) {
+        public void advance(String lsn) throws SQLException {
+            if (failAdvance) {
+                throw new SQLException("the source is gone");
+            }
             events.add("advance");
             advanced.add(lsn);
         }
@@ -324,6 +328,31 @@ class PostgresChangeFeedTest {
         feed(null).applyNext();
 
         assertEquals(List.of("public.orders +0 ~0 -0"), run.changes);
+    }
+
+    @Test
+    void aTransactionTheTargetCommittedBeforeARestartIsNotAppliedAgain() throws Exception {
+        run.recoveryCheckpoint = "0/1000";
+        List<byte[]> batch = new ArrayList<>(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "done")));
+        batch.add(PgOutputFixtures.begin());
+        batch.add(PgOutputFixtures.insert(ORDERS_ID, "2", "new"));
+        batch.add(PgOutputFixtures.commit(0x2000, NOON));
+        source.batches.add(batch);
+
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        assertEquals(List.of(List.of("2", "new")), rows(applied().getFirst()));
+        assertEquals(List.of("0/2000"), source.advanced);
+    }
+
+    @Test
+    void theCheckpointIsRecordedBeforeTheSlotMoves() throws Exception {
+        source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "a")));
+        source.failAdvance = true;
+
+        assertThrows(SQLException.class, () -> feed(null).applyNext());
+
+        assertEquals(List.of("0/1000"), run.checkpoints);
     }
 
     @Test

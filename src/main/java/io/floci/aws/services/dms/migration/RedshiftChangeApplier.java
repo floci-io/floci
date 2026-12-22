@@ -18,8 +18,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -71,7 +73,11 @@ public class RedshiftChangeApplier {
      * One table's work table, which is dropped with the objects staged for it whether or not staging succeeds. The keys
      * of the staged objects are added once they exist.
      */
-    private record Staged(TableChange change, TargetTable work, List<String> keys) {
+    private record Staged(TableChange change, TargetTable work, List<String> keys, Helpers helpers) {
+    }
+
+    /** The names of the work table's own columns, none of which is a name of the table's columns. */
+    private record Helpers(List<String> priorKey, String unchanged, String nulls) {
     }
 
     /**
@@ -133,23 +139,30 @@ public class RedshiftChangeApplier {
                 columns.add(new TargetColumn(column.sourceName(), column.name(), column.type(), true, 0, null));
             }
         }
+        Set<String> taken = new HashSet<>();
+        for (TargetColumn column : target.columns()) {
+            taken.add(column.name().toLowerCase(Locale.ROOT));
+        }
+        List<String> priorKey = new ArrayList<>();
         for (int i = 0; i < table.targetKey().size(); i++) {
             String keyColumn = table.targetKey().get(i);
             TargetColumn key = target.columns().stream().filter(column -> column.name().equals(keyColumn))
                     .findFirst().orElseThrow();
-            columns.add(new TargetColumn(PRIOR_KEY_COLUMN + (i + 1), PRIOR_KEY_COLUMN + (i + 1), key.type(), true, 0,
-                    null));
+            String name = unusedName(PRIOR_KEY_COLUMN + (i + 1), taken);
+            priorKey.add(name);
+            columns.add(new TargetColumn(name, name, key.type(), true, 0, null));
         }
+        Helpers helpers = new Helpers(priorKey, unusedName(UNCHANGED_COLUMN, taken), unusedName(NULLS_COLUMN, taken));
         DmsDataType places = DmsDataType.string(Math.max(64, 8 * table.readColumns().size()));
-        columns.add(new TargetColumn(UNCHANGED_COLUMN, UNCHANGED_COLUMN, places, true, 0, null));
-        columns.add(new TargetColumn(NULLS_COLUMN, NULLS_COLUMN, places, true, 0, null));
+        columns.add(new TargetColumn(helpers.unchanged(), helpers.unchanged(), places, true, 0, null));
+        columns.add(new TargetColumn(helpers.nulls(), helpers.nulls(), places, true, 0, null));
         TargetTable work = new TargetTable(target.schema(), "dms_cdc_" + runId.replace("-", "") + "_"
                 + Integer.toHexString(target.table().hashCode()), columns, null);
         try (Statement statement = connection.createStatement()) {
             statement.execute(RedshiftTableLoader.createTableSql(qualified(work), false, work, run.settings(),
                     options));
         }
-        Staged entry = new Staged(change, work, new ArrayList<>());
+        Staged entry = new Staged(change, work, new ArrayList<>(), helpers);
         staged.add(entry);
         StagedTable csv = stager.stage(run.accountId(), run.region(), run.taskArn(), runId, table.plan().read(),
                 options, out -> writeRows(out, change.rows()), run::stopRequested);
@@ -171,7 +184,7 @@ public class RedshiftChangeApplier {
             return;
         }
         String work = qualified(staged.work());
-        String marker = PostgresWire.quoteIdentifier(NULLS_COLUMN);
+        String marker = PostgresWire.quoteIdentifier(staged.helpers().nulls());
         List<String> columns = staged.change().table().targetColumns();
         StringBuilder sql = new StringBuilder("UPDATE ").append(work).append(" SET ");
         for (int place : places) {
@@ -217,7 +230,7 @@ public class RedshiftChangeApplier {
         }
         ChangeTable table = change.table();
         String work = qualified(staged.work());
-        String marker = PostgresWire.quoteIdentifier(UNCHANGED_COLUMN);
+        String marker = PostgresWire.quoteIdentifier(staged.helpers().unchanged());
         List<String> columns = table.targetColumns();
         StringBuilder sql = new StringBuilder("UPDATE ").append(work).append(" SET ");
         for (int place : places) {
@@ -230,7 +243,7 @@ public class RedshiftChangeApplier {
                 .append(" t WHERE ").append(work).append('.').append(marker).append(" <> '").append(NO_PLACES).append('\'');
         for (int i = 0; i < table.targetKey().size(); i++) {
             sql.append(" AND t.").append(PostgresWire.quoteIdentifier(table.targetKey().get(i))).append(" = ")
-                    .append(work).append('.').append(PostgresWire.quoteIdentifier(PRIOR_KEY_COLUMN + (i + 1)));
+                    .append(work).append('.').append(PostgresWire.quoteIdentifier(staged.helpers().priorKey().get(i)));
         }
         execute(connection, sql.toString());
         try (Statement statement = connection.createStatement()) {
@@ -321,6 +334,16 @@ public class RedshiftChangeApplier {
             out.write(line.append('\n').toString().getBytes(StandardCharsets.UTF_8));
         }
         return rows.size();
+    }
+
+    /** {@code base}, or {@code base} with a number after it when a column already has that name. */
+    private static String unusedName(String base, Set<String> taken) {
+        String name = base;
+        for (int n = 2; taken.contains(name.toLowerCase(Locale.ROOT)); n++) {
+            name = base + "_" + n;
+        }
+        taken.add(name.toLowerCase(Locale.ROOT));
+        return name;
     }
 
     private static String qualified(TargetTable table) {
