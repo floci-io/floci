@@ -185,7 +185,6 @@ AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
-AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
