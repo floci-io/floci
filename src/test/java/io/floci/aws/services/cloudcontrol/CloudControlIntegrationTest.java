@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
+import software.amazon.awssdk.services.iam.model.Role;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,6 +33,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -356,6 +359,35 @@ class CloudControlIntegrationTest {
 
         deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiArn, "SUCCESS");
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId).then().statusCode(404);
+    }
+
+    @Test
+    void deleteServiceLinkedRoleNeedsTheIdentityRecordedByCloudControl() {
+        String type = "AWS::IAM::ServiceLinkedRole";
+        String ct = "application/x-amz-json-1.0";
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String desired = """
+                {"AWSServiceName":"autoscaling.amazonaws.com","CustomSuffix":"%s"}
+                """.formatted(suffix);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            String token = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+            String name = awaitIdentifier(token, ct, ACCOUNT_A_AUTH);
+            try {
+                assertEquals(name, iam.getRole(r -> r.roleName(name)).role().roleName());
+            } finally {
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
+            }
+            assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
+
+            Role external = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
+                    .customSuffix(suffix)).role();
+            try {
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "FAILED");
+                assertEquals(external.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+            } finally {
+                iam.deleteServiceLinkedRole(r -> r.roleName(external.roleName()));
+            }
+        }
     }
 
     @Test

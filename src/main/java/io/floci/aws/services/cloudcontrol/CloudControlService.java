@@ -73,13 +73,9 @@ public class CloudControlService {
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
 
-    /**
-     * Types whose delete needs state captured at create time — a custom resource's ServiceToken and
-     * properties, a nodegroup's cluster name, an inline policy's principals. Deleting one of these
-     * from type and identifier alone is a no-op, so Cloud Control must not report SUCCESS for it.
-     */
+    /** These deletes need create-time attributes. The identifier alone would silently do nothing. */
     private static final Set<String> ATTRIBUTE_BACKED_DELETES =
-            Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy");
+            Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy", "AWS::IAM::ServiceLinkedRole");
 
     /** RequestToken → ProgressEvent. Cloud Control is async; clients poll by token. */
     private final Map<String, ProgressEvent> requests = new ConcurrentHashMap<>();

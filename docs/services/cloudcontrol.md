@@ -58,11 +58,11 @@ Cloud Control.
   parts with `|`, as Cloud Control does: an `AWS::ApiGatewayV2::ApiMapping` is
   `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
   `<PolicyId>|<PolicyStoreId>`.
-- **Delete needs create-time state**: types whose delete depends on attributes
-  captured at create time (currently `AWS::EKS::Nodegroup` and `AWS::IAM::Policy`, plus
-  any `Custom::*` / `AWS::CloudFormation::CustomResource`) fail `DeleteResource` with a
-  clear error if that state isn't held, rather than reporting `SUCCESS` over a resource
-  that's still there.
+- **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
+  `AWS::IAM::ServiceLinkedRole`, `Custom::*` and `AWS::CloudFormation::CustomResource`.
+  If Cloud Control lacks the saved attributes, `DeleteResource` returns a `FAILED`
+  progress event. For service-linked roles, the saved IAM role ID protects a new
+  role that has the same name.
 - **No account context**: Cloud Control requests don't carry an account id; Floci uses
   its default test account (`000000000000`) for all resources.
 - **IAM enforcement**: with enforcement on, a request is checked as the `cloudformation:`
