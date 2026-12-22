@@ -2508,6 +2508,32 @@ class ResourceArnBuilderTest {
         }
     }
 
+    /**
+     * The Lambda Developer Guide's table of actions a version or alias restricts ("Supported IAM actions and function
+     * behaviors") lists these beside the invokes: each is checked on the version or alias its {@code Qualifier} names,
+     * and on the function when it gives none. Paths as botocore's Lambda model gives them.
+     */
+    @Test
+    void theOtherOperationsTheGuideRestrictsAreCheckedOnTheVersionOrAliasTheirQualifierNames() {
+        Map<String, String[]> operations = Map.of(
+                "AddPermission", new String[] {"POST", "/2015-03-31/functions/my-function/policy"},
+                "RemovePermission", new String[] {"DELETE", "/2015-03-31/functions/my-function/policy/s1"},
+                "CreateFunctionUrlConfig", new String[] {"POST", "/2021-10-31/functions/my-function/url"},
+                "GetFunctionUrlConfig", new String[] {"GET", "/2021-10-31/functions/my-function/url"},
+                "UpdateFunctionUrlConfig", new String[] {"PUT", "/2021-10-31/functions/my-function/url"},
+                "DeleteFunctionUrlConfig", new String[] {"DELETE", "/2021-10-31/functions/my-function/url"},
+                "ListDurableExecutionsByFunction",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
+                "StopDurableExecutionsByFunction",
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+        operations.forEach((operation, route) -> {
+            queryParams.remove("Qualifier");
+            assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");
+            queryParams.putSingle("Qualifier", "1");
+            assertEquals(List.of(FUNCTION + ":1"), lambda(route[0], route[1], operation), operation + " Qualifier=1");
+        });
+    }
+
     /** Provisioned concurrency acts on the alias or version its Qualifier names, of the function it names. */
     @Test
     void provisionedConcurrencyActsOnTheVersionOrAliasItsQualifierNames() {
