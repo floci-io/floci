@@ -7809,3 +7809,28 @@ def test_a_version_or_alias_the_guide_names_by_one_member_or_another_is_checked_
     monkeypatch.setattr(r, "load_permission_source",
                         lambda namespace: {key: value for key, value in source.items() if key != "qualifiedBy"})
     assert r.unqualified_types(formats, operations, {}, tmp_path) == {}
+
+
+def test_a_guide_row_listing_a_type_that_is_no_version_or_alias_is_refused(tmp_path, monkeypatch):
+    # A bare "Function" row would make the function itself unqualified, cutting every qualified ARN a request gives.
+    formats = {"lambda": {kind: arn.replace(":svc:", ":lambda:") for kind, arn in QUALIFIED_FORMATS.items()}}
+    operations = {"lambda:Invoke": {"types": ["function", "function alias", "function version"], "resources": []}}
+    source = r.load_permission_source("lambda")
+    rows = source["qualifiedResources"] + [{"row": "Invoke Function N/A", "operations": [], "resources": ["Function"]}]
+    monkeypatch.setattr(r, "load_permission_source", lambda namespace: {**source, "qualifiedResources": rows})
+    with pytest.raises(ValueError, match=re.escape("lists ['function'] as a version or alias")):
+        r.unqualified_types(formats, operations, {}, tmp_path)
+
+
+def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_checked_on_it():
+    # A botocore rewording that stops `with_qualifier` reading a Qualifier would drop an operation's rows silently.
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    qualified = sorted(operation for operation, entry in document["operations"].items()
+                       if operation.startswith("lambda:") and any(resource.get("unless") == {"Qualifier": [None]}
+                                                                  for resource in entry["resources"])
+                       and not operation.split(":", 1)[1].startswith(("GetProvisioned", "PutProvisioned",
+                                                                      "DeleteProvisioned")))
+    assert qualified == ["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
+                         "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
+                         "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
+                         "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]

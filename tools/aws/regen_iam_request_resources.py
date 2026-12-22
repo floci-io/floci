@@ -9157,8 +9157,15 @@ def unqualified_types(formats: dict[str, dict[str, str]], operations: dict[str, 
     for namespace in sorted(set(PERMISSION_SOURCES) & set(formats)):
         source = load_permission_source(namespace) or {}
         if "qualifiedBy" in source:
-            found.setdefault(namespace, set()).update(said.lower() for row in source.get("qualifiedResources", [])
-                                                      for said in row["resources"])
+            listed = {said.lower() for row in source.get("qualifiedResources", []) for said in row["resources"]}
+            # Only a version or alias: a type the table lists whose format is no other's and one more `:${...}` would
+            # cut every ARN of it that a request gives with a qualifier.
+            qualified = {kind.lower() for kinds in qualified_kinds(formats[namespace]).values()
+                         for kind in kinds.values()}
+            if not listed <= qualified:
+                raise ValueError(f"the vendored {namespace} guide lists {sorted(listed - qualified)} as a version or "
+                                 f"alias, which the reference gives as no type's qualified type")
+            found.setdefault(namespace, set()).update(listed)
     return {namespace: sorted(kinds) for namespace, kinds in sorted(found.items())}
 
 
