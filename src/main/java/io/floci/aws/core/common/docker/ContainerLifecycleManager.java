@@ -2131,6 +2131,8 @@ public class ContainerLifecycleManager {
         // Memory limit
         if (spec.hasMemoryLimit()) {
             hostConfig.withMemory(spec.memoryBytes());
+        } else {
+            ContainerStorageHelper.applyServiceMemory(config, spec.labels(), hostConfig);
         }
         if (linux.memorySwapBytes() != null) {
             hostConfig.withMemorySwap(linux.memorySwapBytes());

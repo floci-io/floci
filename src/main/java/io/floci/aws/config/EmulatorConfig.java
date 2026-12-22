@@ -5394,6 +5394,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Map<String, Integer> serviceMaxContainers();
 
         /**
+         * The memory limit of each container a service runs, in MiB, keyed by its {@code io.floci.service} label
+         * ({@code rds}, {@code msk}, {@code mwaa}, {@code emr}, ...), so one container that grows is killed alone rather
+         * than by the Docker host running out of memory. A container whose request sets its own limit, such as a Lambda
+         * function's or an ECS task's, keeps it. A service not listed is not limited; none is by default.
+         */
+        Map<String, Integer> serviceMemoryMb();
+
+        /**
          * Milliseconds between the reads of a long-lived service container's log (a database, a broker, a
          * registry), which Floci reads on a timer instead of holding a follow stream open for the
          * container's life. A line reaches the console and CloudWatch Logs up to this long after the

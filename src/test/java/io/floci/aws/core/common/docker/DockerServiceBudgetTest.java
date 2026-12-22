@@ -3,10 +3,13 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -106,5 +109,55 @@ class DockerServiceBudgetTest {
 
         DockerContainerServices.forget("budget-container-0");
         assertEquals("budget-container-1", manager.create(spec), "a removed container frees its place");
+    }
+
+    // Catches: a service's limit not applied, or replacing the limit a request gave its own container.
+    @Test
+    void aServicesMemoryLimitAppliesToItsContainersThatSetNone() {
+        DockerClient docker = mock(DockerClient.class);
+        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(docker.createContainerCmd(any())).thenReturn(create);
+        CreateContainerResponse response = mock(CreateContainerResponse.class);
+        when(response.getId()).thenReturn("budget-container-0");
+        when(create.exec()).thenReturn(response);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+        when(dockerConfig.resourceNamespace()).thenReturn(Optional.empty());
+        when(dockerConfig.serviceMemoryMb()).thenReturn(Map.of(SERVICE, 512));
+        ImageCacheService images = mock(ImageCacheService.class);
+        when(images.ensureImageExists(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, docker, images, null, config);
+
+        manager.create(memorySpec(null, SERVICE));
+        manager.create(memorySpec(64L * 1024 * 1024, SERVICE));
+        manager.create(memorySpec(null, "budget-test-other"));
+
+        ArgumentCaptor<HostConfig> hostConfigs = ArgumentCaptor.forClass(HostConfig.class);
+        verify(create, times(3)).withHostConfig(hostConfigs.capture());
+        assertEquals(Arrays.asList(512L * 1024 * 1024, 64L * 1024 * 1024, null),
+                hostConfigs.getAllValues().stream().map(HostConfig::getMemory).toList());
+    }
+
+    @Test
+    void aMemoryLimitThatIsNotPositiveIsRefusedNamingItsSetting() {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.serviceMemoryMb()).thenReturn(Map.of(SERVICE, 0));
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> ContainerStorageHelper.applyServiceMemory(config,
+                        Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE), HostConfig.newHostConfig()));
+
+        assertTrue(refused.getMessage().contains("floci.docker.service-memory-mb." + SERVICE), refused.getMessage());
+    }
+
+    private static ContainerSpec memorySpec(Long memoryBytes, String service) {
+        return new ContainerSpec(
+                "busybox:stable", null, List.of(), null, null, memoryBytes, Map.of(), List.of(), List.of(), null,
+                List.of(), List.of(), List.of(), Map.of(ContainerStorageHelper.SERVICE_LABEL, service), null, false,
+                null, List.of(), null, null, List.of());
     }
 }
