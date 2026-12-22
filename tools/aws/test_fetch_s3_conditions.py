@@ -35,8 +35,10 @@ def guide(policy_format: str = FORMAT, used: str = USED) -> str:
             f'not validate if the string exists. </p><div><p>Note {used}</p></div>')
 
 
+CREATION = "s3:ObjectCreationOperation"
+CREATION_ROW = "Filters access by whether or not the operation creates an object"
 KEYS = (row(KEY, ROW) + row("s3:x-amz-server-side-encryption", "Filters access by server-side encryption")
-        + row("s3:versionid", "Filters access by a specific object version"))
+        + row("s3:versionid", "Filters access by a specific object version") + row(CREATION, CREATION_ROW))
 TYPES = (row("alias", "arn:${Partition}:kms:${Region}:${Account}:alias/${Alias}") + row("key", KEY_ARN))
 INDEX = ('<a href="./list_amazons3.html">Amazon S3 (s3)</a>'
          '<a href="./list_kms.html">AWS Key Management Service (kms)</a>')
@@ -55,21 +57,99 @@ def named(same: str = SAME, example: str = EXAMPLE) -> str:
     return f"<p>{same}\n            {BEHAVIOUR} {marked}</p>"
 
 
+EXEMPT = ('For multipart uploads you must specify the <code class="code">s3:ObjectCreationOperation</code> condition\n'
+          '    key to exempt the <code class="code">CreateMultipartUpload</code>, <code class="code">UploadPart</code>,'
+          ' and <code class="code">UploadPartCopy</code> operations, as these APIs don\'t accept conditional headers.')
+ALLOWS = ('This policy also sets the <code class="code">s3:ObjectCreationOperation</code> condition key which allows '
+          'for multipart uploads using the <code class="code">CreateMultipartUpload</code>, '
+          '<code class="code">UploadPart</code>, and <code class="code">UploadPartCopy</code> APIs.')
+REFUSED = ('<code class="code">CopyObject</code> requests without an If-None-Match or If-Match HTTP header fail with a '
+           '403 Access Denied error.')
+BOUND = ('All <code class="code">PutObject</code> and <code class="code">CompleteMultipartUpload</code>\n    requests '
+         'to the specified bucket must include the <code class="code">if-match</code> header to\n    succeed.')
+
+
+def policy(*statements: str) -> str:
+    # The page's markup: each brace in a span, a replaceable part in code.
+    body = ", ".join(statements).replace("{", "<span>{</span>")
+    return (f'<pre class="programlisting"><div class="code-btn-container"></div><code class="json ">'
+            f'<span>{{</span>"Version": "2012-10-17", "Statement": [{body}]}}</code></pre>')
+
+
+def statement(effect: str, condition: str = "") -> str:
+    return ('{"Effect": "%s", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::<code class="replaceable">'
+            'amzn-s3-demo-bucket1</code>/*"%s}' % (effect, f', "Condition": {condition}' if condition else ""))
+
+
+EXEMPTING = statement("Allow", '{"Bool": {"s3:ObjectCreationOperation": "false"}}')
+DENYING = statement("Deny", '{"Null": {"s3:if-match": "true"}, "Bool": {"s3:ObjectCreationOperation": "true"}}')
+CONDITIONAL = statement("Allow", '{"Null": {"s3:if-none-match": "false"}}')
+
+
+def enforce(exempt: str = EXEMPT, refused: str = REFUSED, bound: str = BOUND, denying: str = DENYING) -> str:
+    return (f"<p>{exempt}</p><p>{refused}</p><p>{bound}</p><p>{ALLOWS}</p>"
+            f"{policy(statement('Allow'), denying)}<p>{ALLOWS}</p>"
+            f"{policy(CONDITIONAL, EXEMPTING)}")
+
+
 def pages(s3: str | None = None, user_guide: str | None = None, index: str = INDEX, kms: str | None = None,
-          same_name: str | None = None):
+          same_name: str | None = None, enforced: str | None = None):
     return {f.PAGE: page("s3", KEYS) if s3 is None else s3, f.GUIDE: guide() if user_guide is None else user_guide,
             f.INDEX: index, f.SERVICE_PAGES[0]: page("kms", types=TYPES) if kms is None else kms,
-            f.NAMED_PAGE: named() if same_name is None else same_name}.__getitem__
+            f.NAMED_PAGE: named() if same_name is None else same_name,
+            f.ENFORCE_PAGE: enforce() if enforced is None else enforced}.__getitem__
 
 
 def test_a_key_the_guide_gives_the_format_of_another_services_arn_is_read_as_that_services_type():
     # The format is the ARN of KMS's key, not its alias, with the guide's placeholders for the key's variables.
-    assert f.build(pages())["keys"] == [
+    assert f.build(pages())["keys"][1:] == [
         {"key": KEY, "service": "AWS Key Management Service", "namespace": "kms", "type": "key", "arn": KEY_ARN,
          "row": ROW, "policyFormat": "arn:aws:kms:region:acct-id:key/key-id",
          "formatSentence": "To specify the KMS key, you must use a key Amazon Resource Name (ARN) that is in the "
                            "arn:aws:kms:region:acct-id:key/key-id format.",
          "usedSentence": USED}]
+
+
+def test_the_conditional_writes_page_gives_each_operation_the_value_its_policies_condition_on():
+    # The exempted operations take the value of the Allow statements that, as the notes say, let them run; the
+    # creations that must carry a conditional header, or fail without one, the value of the Deny refusing them.
+    assert f.build(pages())["keys"][0] == {
+        "key": CREATION, "row": CREATION_ROW,
+        "operationValues": {"CompleteMultipartUpload": "true", "CopyObject": "true", "CreateMultipartUpload": "false",
+                            "PutObject": "true", "UploadPart": "false", "UploadPartCopy": "false"},
+        "exemptSentence": "For multipart uploads you must specify the s3:ObjectCreationOperation condition key to "
+                          "exempt the CreateMultipartUpload, UploadPart, and UploadPartCopy operations, as these APIs "
+                          "don't accept conditional headers.",
+        "allowsSentence": "This policy also sets the s3:ObjectCreationOperation condition key which allows for "
+                          "multipart uploads using the CreateMultipartUpload, UploadPart, and UploadPartCopy APIs.",
+        "boundSentences": ["All PutObject and CompleteMultipartUpload requests to the specified bucket must include "
+                           "the if-match header to succeed.",
+                           "CopyObject requests without an If-None-Match or If-Match HTTP header fail with a 403 "
+                           "Access Denied error."]}
+
+
+def test_a_conditional_writes_page_saying_something_else_is_refused():
+    with pytest.raises(ValueError, match="does not say which operations a key exempts"):
+        f.build(pages(enforced=enforce(exempt=EXEMPT.replace("to exempt", "to allow"))))
+    with pytest.raises(ValueError, match="gives no row"):
+        f.build(pages(s3=page("s3", KEYS.replace(CREATION, "s3:ObjectCreation"))))
+    with pytest.raises(ValueError, match="allow other operations"):
+        f.build(pages(enforced=enforce().replace("APIs.", "APIs.", 1).replace(
+            '<code class="code">UploadPartCopy</code> APIs', '<code class="code">CopyObject</code> APIs', 1)))
+    with pytest.raises(ValueError, match="not one of each"):
+        f.build(pages(enforced=enforce(denying=DENYING.replace('"true"}}', '"false"}}'))))
+    with pytest.raises(ValueError, match="other than for a request carrying no header it names"):
+        f.build(pages(enforced=enforce(denying=DENYING.replace("s3:if-match", "s3:x-amz-acl"))))
+    # A Deny on the header's presence, not its absence, refuses the requests that carry one.
+    with pytest.raises(ValueError, match="other than for a request carrying no header it names"):
+        f.build(pages(enforced=enforce(denying=DENYING.replace('"s3:if-match": "true"', '"s3:if-match": "false"'))))
+    with pytest.raises(ValueError, match="other than for a request carrying no header it names"):
+        f.build(pages(enforced=enforce(denying=DENYING.replace('"Deny"', '"Allowed"'))))
+    with pytest.raises(ValueError, match="which a Bool condition does not take"):
+        f.build(pages(enforced=enforce(denying=DENYING.replace('"s3:ObjectCreationOperation": "true"',
+                                                               '"s3:ObjectCreationOperation": "yes"'))))
+    with pytest.raises(ValueError, match="gives UploadPart two values"):
+        f.build(pages(enforced=enforce(refused=REFUSED.replace("CopyObject", "UploadPart"))))
 
 
 def test_the_page_on_s3_and_iam_gives_every_key_the_request_member_of_its_name():
@@ -128,8 +208,12 @@ def test_a_format_that_is_the_arn_of_no_one_type_of_one_variable_is_refused():
 def test_the_file_is_stale_when_the_pages_say_something_else():
     vendored = f.build(pages())
     kms = page("kms", types=TYPES)
-    assert not f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named())
-    assert f.stale(vendored, page("s3", KEYS.replace("customer managed", "managed")), guide(), INDEX, kms, named())
+    assert not f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(), enforce())
+    assert f.stale(vendored, page("s3", KEYS.replace("customer managed", "managed")), guide(), INDEX, kms, named(),
+                   enforce())
     assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, page("kms", types=TYPES.replace("KeyId", "Id")),
-                   named())
-    assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(example=EXAMPLE.replace("GET", "HEAD")))
+                   named(), enforce())
+    assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(example=EXAMPLE.replace("GET", "HEAD")),
+                   enforce())
+    assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(),
+                   enforce(refused=REFUSED.replace("CopyObject", "RenameObject")))

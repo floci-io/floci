@@ -439,10 +439,13 @@ def vendored_service(namespace: str) -> dict:
     `dataRetention.mode`), read there alone (`paths`): InvokeInlineAgent's `agentName`, the agent's name, and not
     the `agentName` of each collaborator it names. A key the page gives as the qualifier of a resource's ARN
     (`qualifiers`, with the example ARN and the qualifier it names, and the operations writing a name of the qualified
-    resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`)."""
+    resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`). A key
+    the page gives a value on each of some operations (`operation_values`) is read from no member: it holds that
+    value on each, S3's `s3:ObjectCreationOperation` `false` on the multipart operations the page on enforcing
+    conditional writes exempts and `true` on the creations it says must carry a conditional header."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
-    qualifiers = {}
+    qualifiers, operation_values = {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for key in {entry["key"] for entry in document["keys"]}:
@@ -452,17 +455,19 @@ def vendored_service(namespace: str) -> dict:
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
                            "since": since, "values": values, "resources": resources, "paths": paths,
-                           "qualifiers": qualifiers})
+                           "qualifiers": qualifiers, "operationValues": operation_values})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
-            "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers}
+            "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
+            "operationValues": operation_values}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
-    `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths` and `qualifiers`."""
+    `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths`, `qualifiers` and
+    `operationValues`."""
     for entry in document["keys"]:
         if "qualifier" in entry:
             readings["qualifiers"][entry["key"]] = {
@@ -478,6 +483,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                                                "rounding": entry["rounding"],
                                                "operations": frozenset(entry["operations"]),
                                                "tracked": entry["tracked"]}
+            continue
+        if "operationValues" in entry:
+            readings["operationValues"][entry["key"]] = dict(entry["operationValues"])
             continue
         if entry.get("same"):
             readings["same"][entry["key"]] = frozenset(entry["operations"])
@@ -533,7 +541,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
-              "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {}}
+              "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
+              "operationValues": {}}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -553,6 +562,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
+    if key in service.get("operationValues", {}):
+        return operation in service["operationValues"][key]
     if key not in service["request"] and key not in service["stored"]:
         return False
     named = service.get("operations", {}).get(key)
@@ -641,7 +652,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     ARN, where the action lists it and the page names its operation, one a page gives whether an operation's
     resources are the same one where the action lists
     it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
-    resource's record where the action lists it and the page names its operation."""
+    resource's record where the action lists it and the page names its operation, as is one a page gives a value on
+    each of some operations (`operationValues`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -666,6 +678,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key, given in service["since"].items() if key in own and action["Name"] in given["operations"]}
+        keys |= {key for key, valued in service["operationValues"].items() if key in own and action["Name"] in valued}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
@@ -1788,6 +1801,11 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                 continue
             keys = []
             for key in sorted(set(actions[action]) | (candidates or {}).get(action, set())):
+                valued = service.get("operationValues", {})
+                if key in valued:
+                    if operation in valued[key]:
+                        keys.append(key)
+                    continue
                 if key in service["request"] or key in service["stored"]:
                     if operation in service.get("operations", {}).get(key, ()):
                         keys.append(key)
@@ -2349,6 +2367,10 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             if key in service["names"]:
                 model = _model(data, service["models"][key])
                 members.setdefault(action, {})[key] = [names_member(action, model, service["names"][key]) + ".*()"]
+            if key in service["operationValues"]:
+                # A key the page gives a value on the operation holds it there, read from no member.
+                defaults.setdefault(action, {})[key] = service["operationValues"][key][operation]
+                continue
             given = service["defaults"].get(key)
             if given is None:
                 continue
@@ -2358,6 +2380,13 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 # The value the request gives no value for: one whose request carries no member of the key, which the
                 # page names, takes none.
                 defaults.setdefault(action, {})[key] = given["value"]
+    for namespace, service in sorted(SERVICES.items()):
+        for key, valued in sorted(service["operationValues"].items()):
+            unread = sorted(operation for operation in valued
+                            if key not in defaults.get(f"{namespace}:{operation}", {}))
+            if unread:
+                raise ValueError(f"a vendored page gives {key} a value on {unread}, whose requests no entry of the "
+                                 f"table is read for: the Service Reference lists the key on none of their actions")
     # An operation a vendored source gives the parameters of is read in no protocol botocore names.
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},

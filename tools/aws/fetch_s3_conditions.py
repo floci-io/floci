@@ -45,6 +45,26 @@ key a query parameter gives:
 
     https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html
 
+The guide's page on enforcing conditional writes says which operations a key exempts from a policy that requires the
+conditional headers, which requests such a policy refuses without them, and gives the policies, whose statements
+condition on the key's value:
+
+    For multipart uploads you must specify the s3:ObjectCreationOperation condition key to exempt the
+    CreateMultipartUpload, UploadPart, and UploadPartCopy operations, as these APIs don't accept conditional headers.
+
+    CopyObject requests without an If-None-Match or If-Match HTTP header fail with a 403 Access Denied error.
+
+    All PutObject and CompleteMultipartUpload requests to the specified bucket must include the if-match header to
+    succeed.
+
+    This policy also sets the s3:ObjectCreationOperation condition key which allows for multipart uploads using the
+    CreateMultipartUpload, UploadPart, and UploadPartCopy APIs.
+
+    "Effect": "Allow", ... "Condition": {"Bool": {"s3:ObjectCreationOperation": "false"}}
+    "Effect": "Deny", ... "Condition": {"Null": {"s3:if-match": "true"}, "Bool": {"s3:ObjectCreationOperation": "true"}}
+
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html
+
 This script copies, for each S3 key the guide gives such a format, the key's row, the format and the two sentences,
 the service's name and prefix, and the one resource type whose ARN the format is, each its own variable standing for
 a part the guide marks as a placeholder, with that ARN. A key the reference's table does not give, a format of a
@@ -52,7 +72,13 @@ service whose page this script does not read, or a format that is the ARN of no 
 than one variable of its own, fails the run, as does a page saying the sentences in other words. It copies the three
 sentences of the page on S3 and IAM too, with the service the first names, the location it names, and the key, the
 action, the query parameter and the request the example names, the key as the reference's table spells it; a service
-other than the one of the reference's page, or an example key the table does not give, fails the run. Nothing in the
+other than the one of the reference's page, or an example key the table does not give, fails the run. It copies the
+sentences of the page on enforcing conditional writes as well, with the value each operation gives the key they name:
+the exempted operations the value its policies' Allow statements condition on, which the notes say allow them, and
+the operations whose requests it says must carry a conditional header, or fail without one, the value of the Deny
+statement refusing a request that carries none. A key the reference's table does not give, a sentence or a note
+naming another key or other operations, an operation given two values, or statements giving the key other than one
+value each way fails the run. Nothing in the
 output is written by hand; regen_request_condition_keys.py reads it to give the key the ARN of the resource that
 service finds by what the request gives, and to read every S3 key from a header, or a query parameter, of its name.
 
@@ -62,6 +88,7 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -78,7 +105,8 @@ INDEX = REFERENCE + "reference_policies_actions-resources-contextkeys.html"
 SERVICE_PAGES = (REFERENCE + "list_kms.html",)
 # The guide's page on S3 and IAM, saying what in a request gives every S3 key.
 NAMED_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html"
-PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES, NAMED_PAGE)
+ENFORCE_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html"
+PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES, NAMED_PAGE, ENFORCE_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-condition-keys.json"
 # What --verify compares, the file's date aside.
@@ -106,6 +134,18 @@ EXAMPLE_RE = re.compile(r"For example, the condition key (?P<key>[a-z0-9-]+:[A-Z
                         r"behavior of the (?P<parameter>[A-Za-z0-9-]+) query parameter that you set in a "
                         r"(?P<request>[A-Z]+ [A-Za-z ]+?) request\.")
 # Each service the reference lists, by its page, its name and its prefix.
+# The page on enforcing conditional writes: the operations a key exempts, the note saying its policies allow them, the
+# requests a policy refuses without a conditional header, and the policies themselves.
+OPERATIONS = r"[A-Z][A-Za-z]+(?:, [A-Z][A-Za-z]+)*,? and [A-Z][A-Za-z]+"
+EXEMPT_RE = re.compile(r"For multipart uploads you must specify the (?P<key>s3:[A-Za-z]+) condition key to exempt the "
+                       rf"(?P<operations>{OPERATIONS}) operations, as these APIs don't accept conditional headers\.")
+ALLOWS_RE = re.compile(r"This policy also sets the (?P<key>s3:[A-Za-z]+) condition key which allows for multipart "
+                       rf"uploads using the (?P<operations>{OPERATIONS}) APIs\.")
+BOUND_RE = re.compile(rf"All (?P<operations>{OPERATIONS}|[A-Z][A-Za-z]+) requests to the specified bucket must include "
+                      r"the (?P<header>if-(?:none-)?match) header to succeed\.")
+REFUSED_RE = re.compile(r"(?P<operations>[A-Z][A-Za-z]+) requests without an If-None-Match or If-Match HTTP header fail "
+                        r"with a 403 Access Denied error\.")
+POLICY_RE = re.compile(r'<pre class="programlisting"[^>]*>.*?<code[^>]*>(?P<policy>.*?)</code>\s*</pre>', re.S)
 SERVICE_RE = re.compile(r'<a href="\./(?P<page>list_[a-z0-9-]+\.html)">(?P<name>[^<(]+?) \((?P<prefix>[a-z0-9-]+)\)</a>')
 # The prefix a service's page gives itself.
 PREFIX_RE = re.compile(r'service prefix: <code class="code">(?P<prefix>[a-z0-9-]+)</code>')
@@ -154,6 +194,62 @@ def same_name(page: str, reference: str, rows: dict[str, str], services: dict[st
                         "request": example.group("request"), "sentence": example.group(0)}}
 
 
+def named_operations(listed: str) -> list[str]:
+    """The operations a sentence lists, "A, B, and C" or "A and B"."""
+    return [name for name in re.split(r",? and |, ", listed) if name]
+
+
+def operation_values(page: str, rows: dict[str, str]) -> dict:
+    """What the page on enforcing conditional writes says of the key it names: the value each operation gives it, the
+    operations it exempts the value its policies' Allow statements condition on, and the operations whose requests
+    must carry a conditional header, or fail without one, the value of the Deny statement refusing one carrying none,
+    with the sentences saying so."""
+    said = re.sub(r" ([,.])", r"\1", text(page))
+    exempt, allows = EXEMPT_RE.search(said), list(ALLOWS_RE.finditer(said))
+    bound, refused = list(BOUND_RE.finditer(said)), list(REFUSED_RE.finditer(said))
+    if exempt is None or not allows or not bound or not refused:
+        raise ValueError(f"{ENFORCE_PAGE} does not say which operations a key exempts, that its policies allow them, "
+                         f"or which requests must carry a conditional header: its layout changed")
+    key = exempt.group("key")
+    if key not in rows:
+        raise ValueError(f"{ENFORCE_PAGE} names {key}, which {PAGE} gives no row: their layout changed")
+    exempted = named_operations(exempt.group("operations"))
+    if any(note.group("key") != key or named_operations(note.group("operations")) != exempted for note in allows):
+        raise ValueError(f"{ENFORCE_PAGE}'s notes allow other operations than the {exempted} it exempts with {key}")
+    headers = {f"s3:{found.group('header')}" for found in bound}
+    allowed, denied = set(), set()
+    for found in POLICY_RE.finditer(page):
+        for statement in json.loads(text(found.group("policy")))["Statement"]:
+            condition = statement.get("Condition", {})
+            value = condition.get("Bool", {}).get(key)
+            if value is None:
+                continue
+            absent = condition.get("Null", {})
+            if value not in ("true", "false"):
+                raise ValueError(f"{ENFORCE_PAGE} gives {key} the value {value!r}, which a Bool condition does not "
+                                 f"take: its layout changed")
+            if statement["Effect"] == "Allow":
+                allowed.add(value)
+            elif statement["Effect"] == "Deny" and absent and set(absent) <= headers \
+                    and all(null == "true" for null in absent.values()):
+                # A Null condition of "true" holds when the request carries no such header.
+                denied.add(value)
+            else:
+                raise ValueError(f"{ENFORCE_PAGE} denies on {key} other than for a request carrying no header it "
+                                 f"names: its layout changed")
+    if len(allowed) != 1 or len(denied) != 1 or allowed == denied:
+        raise ValueError(f"{ENFORCE_PAGE}'s policies give {key} the values {sorted(allowed)} to allow and "
+                         f"{sorted(denied)} to deny, not one of each: its layout changed")
+    values = {operation: next(iter(allowed)) for operation in exempted}
+    for operation in [named for found in bound + refused for named in named_operations(found.group("operations"))]:
+        if values.get(operation, next(iter(denied))) != next(iter(denied)):
+            raise ValueError(f"{ENFORCE_PAGE} gives {operation} two values of {key}")
+        values[operation] = next(iter(denied))
+    return {"key": key, "row": rows[key], "operationValues": dict(sorted(values.items())),
+            "exemptSentence": exempt.group(0), "allowsSentence": allows[0].group(0),
+            "boundSentences": sorted({found.group(0) for found in bound + refused})}
+
+
 def build(fetch) -> dict:
     services = {found.group("prefix"): (found.group("name"), REFERENCE + found.group("page"))
                 for found in SERVICE_RE.finditer(fetch(INDEX))}
@@ -194,6 +290,7 @@ def build(fetch) -> dict:
                      "usedSentence": used.group(0)})
     if not keys:
         raise ValueError(f"{GUIDE} gives no key the format of an ARN: its layout changed")
+    keys.append(operation_values(fetch(ENFORCE_PAGE), rows))
     return {
         "_source": {
             "pages": list(PAGES),
@@ -206,7 +303,10 @@ def build(fetch) -> dict:
                     "the format is, its page's table of resource types naming it with its ARN, each copied as it "
                     "stands; and the S3 and IAM page's sentences saying each key of the service is what the request "
                     "member of its name at a location gives, with that service, its prefix and the location, and "
-                    "their example's key, action, query parameter and request.",
+                    "their example's key, action, query parameter and request; and the conditional writes page's "
+                    "sentences naming the operations its key exempts, which its policies' Allow statements on the key "
+                    "allow, and the requests that must carry a conditional header, which its Deny statement on the "
+                    "key refuses without one, with the value those statements give the key for each operation.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "sameName": same_name(fetch(NAMED_PAGE), reference, rows, services),

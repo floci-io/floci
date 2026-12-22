@@ -5222,6 +5222,15 @@ floci populates:
   access by canned ACL in the request's x-amz-acl header"). A `CopyObject` or `UploadPartCopy`,
   which AWS authorizes as `s3:PutObject`, carries its `x-amz-copy-source` and copy directives,
   which a `PutObject` never sends.
+- `s3:ObjectCreationOperation`, which no request member holds: whether the operation creates an
+  object, the value the S3 user guide's
+  [page](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html) on
+  enforcing conditional writes gives each operation checked as `s3:PutObject`. It is `false` on
+  `CreateMultipartUpload`, `UploadPart` and `UploadPartCopy`, which the page exempts "as these APIs
+  don't accept conditional headers" and whose policies allow with the key `false`, and `true` on
+  `PutObject`, `CompleteMultipartUpload` and `CopyObject`, which the page says must carry, or fail
+  without, a conditional header, and which its policy denies with the key `true`. A browser POST,
+  which the page names neither way, carries none.
 - `s3:authType`, `s3:signatureversion`, `s3:signatureAge`, `s3:x-amz-content-sha256` and
   `s3:TlsVersion`, which no request member holds: how the request was signed and sent, as AWS's
   pages say, for each S3 action the Service Reference gives the key. The S3 developer guide's table

@@ -1189,13 +1189,15 @@ class IamConditionContextResolverTest {
 
     /**
      * The tags an object creation or a PutObjectTagging sets are the tag-on-create table's (TagOnCreate), which the
-     * filter adds to these keys, so the resolver gives none of them.
+     * filter adds to these keys, so the resolver gives none of them: a PutObject's keys are its creation operation's
+     * alone.
      */
     @Test
     void requestObjectTagKeysAreLeftToTheTagOnCreateTable() {
         ContainerRequestContext request = s3Request("/bucket/object", "");
         when(request.getHeaderString("x-amz-tagging")).thenReturn("Team=one");
-        assertNull(resolver.resolve("s3", "s3:PutObject", request));
+        assertEquals(Map.of("s3:ObjectCreationOperation", List.of("true")),
+                resolver.resolve("s3", "s3:PutObject", request));
         ContainerRequestContext tagging = s3Request("/bucket/object",
                 "<Tagging><TagSet><Tag><Key>Team</Key><Value>payments</Value></Tag></TagSet></Tagging>");
         when(tagging.getUriInfo().getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
@@ -1206,7 +1208,8 @@ class IamConditionContextResolverTest {
 
     @Test
     void emptyObjectTagRequestsDoNotExposeRequestedKeys() {
-        assertNull(resolver.resolve("s3", "s3:PutObject", s3Request("/bucket/object", "")));
+        assertEquals(Map.of("s3:ObjectCreationOperation", List.of("true")),
+                resolver.resolve("s3", "s3:PutObject", s3Request("/bucket/object", "")));
         ContainerRequestContext empty = s3Request("/bucket/object", "<Tagging><TagSet/></Tagging>");
         when(empty.getUriInfo().getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(s3Service.getObjectTagging("bucket", "object", null)).thenReturn(Map.of("Previous", "old"));
