@@ -5670,9 +5670,10 @@ public class S3Controller {
 
     /**
      * Checks the requests S3 makes to KMS as the caller for {@code operation}, which the generated table gives it from
-     * the S3 user guide ({@link IamAuthorizedActions#forwarded}): each action on the customer managed key what the
-     * operation writes or reads is encrypted with ({@code target}), or, for one needed on a copy's source, the key the
-     * source is encrypted with ({@code source}); a PutObject encrypting with one needs {@code kms:GenerateDataKey}
+     * the S3 user guide ({@link IamAuthorizedActions#forwarded}): each action on the KMS key what the operation writes
+     * or reads is encrypted with ({@code target}), a customer managed key or the AWS managed key one naming none uses
+     * ({@link S3Service#creationKmsKey}), or, for one needed on a copy's source, the key the source is encrypted with
+     * ({@code source}); a PutObject encrypting with one needs {@code kms:GenerateDataKey}
      * on it, and a GetObject reading an object encrypted with one {@code kms:Decrypt}. IAM decides each under
      * enforcement for a request naming a credential, the header's or a presigned URL's
      * ({@link IamEnforcementFilter#authorizeForwarded}); a key is looked up only then, and a null one, or a null
@@ -5738,14 +5739,18 @@ public class S3Controller {
      * encrypted with, by the encryption its headers name, read through {@code header} (a POST's form fields, the
      * headers' names in lower case), else the bucket's default ({@link S3Service#creationKmsKey}), with the S3 Bucket
      * Key and the encryption context pairs its headers give it, a copy keeping the Bucket Key of its {@code source}
-     * ({@link S3Service#copiedBucketKey(Boolean, String, String, String)}; null for no copy).
+     * ({@link S3Service#copiedBucketKey(Boolean, String, String, String)}; null for no copy). A write is under a
+     * customer-provided key, not the bucket's default, as the write reads its SSE-C headers
+     * ({@link S3Service#namesCustomerKey}): a blank one asks for none.
      */
     private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, Function<String, String> header,
                                                  CopySourceRef source) {
         Boolean requested = bucketKeyChoice(header.apply(BUCKET_KEY_HEADER));
         return s3Service.creationKmsKey(bucket, key, header.apply("x-amz-server-side-encryption"),
                 header.apply("x-amz-server-side-encryption-aws-kms-key-id"),
-                header.apply("x-amz-server-side-encryption-customer-algorithm") != null,
+                S3Service.namesCustomerKey(header.apply("x-amz-server-side-encryption-customer-algorithm"),
+                        header.apply("x-amz-server-side-encryption-customer-key"),
+                        header.apply("x-amz-server-side-encryption-customer-key-md5")),
                 source == null ? requested
                         : s3Service.copiedBucketKey(requested, source.bucket(), source.objectKey(), source.versionId()),
                 S3Service.providedEncryptionContext(header.apply(S3Service.ENCRYPTION_CONTEXT_HEADER)));

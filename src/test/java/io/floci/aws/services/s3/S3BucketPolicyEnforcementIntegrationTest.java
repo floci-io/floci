@@ -1392,6 +1392,82 @@ class S3BucketPolicyEnforcementIntegrationTest {
     }
 
     /**
+     * A write naming no KMS key, nor under a bucket default naming one, is encrypted with the AWS managed key of the
+     * uploading account, which S3 asks KMS for as the caller: that key's policy lets the account's principals have
+     * S3 use it, so a user with no KMS permission writes so, and one whose policy denies {@code kms:GenerateDataKey}
+     * is refused, as on a customer managed key, but still writes with SSE-S3.
+     */
+    @Test
+    void aWriteNamingNoKeyIsCheckedOnTheUploadingAccountsAwsManagedKey() {
+        String suffix = suffix();
+        EncryptionFixture allowed = encryptionBucket("managed-key-" + suffix,
+                encryptionUser("managed-key-user-" + suffix, """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}"""),
+                suffix, false);
+        assertEncryptedPut(allowed, "named-none.txt", "aws:kms", null, 200);
+        assertEncryptedPut(allowed, "dual-layer.txt", "aws:kms:dsse", null, 200);
+
+        String denied = suffix();
+        EncryptionFixture refused = encryptionBucket("managed-key-deny-" + denied,
+                encryptionUser("managed-key-deny-user-" + denied, """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"s3:*","Resource":"*"},
+                          {"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}]}"""), denied, false);
+        assertEncryptedPut(refused, "named-none.txt", "aws:kms", null, 403);
+        assertEncryptedPut(refused, "sse-s3.txt", "AES256", null, 200);
+        given().filter(refused.owner()).contentType("application/xml").body("""
+                <ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule>
+                  <ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm>
+                  </ApplyServerSideEncryptionByDefault>
+                </Rule></ServerSideEncryptionConfiguration>""")
+                .put("/" + refused.bucket() + "?encryption").then().statusCode(200);
+        assertEncryptedPut(refused, "bucket-default.txt", null, null, 403);
+        // A blank SSE-C header asks for no customer-provided key, as the write reads it, so the default still applies.
+        given().filter(refused.user().signer()).contentType("text/plain").body("blank")
+                .header("x-amz-server-side-encryption-customer-algorithm", "")
+                .put("/" + refused.bucket() + "/blank-customer-key.txt").then().statusCode(403);
+    }
+
+    /**
+     * The AWS managed key a write naming none is encrypted with is the uploading account's, "used for encryption and
+     * required for decryption": an object another account wrote so is refused to the bucket owner's account, whose
+     * user that key's policy does not admit, though it reads the same writer's SSE-S3 object, and the writer reads it.
+     */
+    @Test
+    void anObjectUnderTheUploadersAwsManagedKeyIsRefusedToTheBucketOwnersAccount() {
+        String suffix = suffix();
+        String bucket = "managed-key-reader-" + suffix;
+        String ownerName = "managed-key-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createUser(ownerName, ACCOUNT_A);
+        putUserPolicy(ownerName, "S3AndKms", ALLOW_S3_AND_KMS, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        String writerName = "managed-key-writer-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), writerName));
+        Credentials writer = createUser(writerName, ACCOUNT_B);
+        putUserPolicy(writerName, "WriteAndRead", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject"],"Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(bucket), ACCOUNT_B);
+        putBucketPolicyAs(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["s3:PutObject","s3:GetObject"],
+                   "Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(writer.userArn(), bucket), owner.signer());
+
+        given().filter(writer.signer()).header(SSE, "aws:kms").body("managed")
+                .put("/" + bucket + "/managed.txt").then().statusCode(200);
+        given().filter(writer.signer()).header(SSE, "AES256").body("sse-s3")
+                .put("/" + bucket + "/sse-s3.txt").then().statusCode(200);
+
+        given().filter(owner.signer()).get("/" + bucket + "/sse-s3.txt").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "/managed.txt").then().statusCode(403);
+        given().filter(writer.signer()).get("/" + bucket + "/managed.txt").then().statusCode(200)
+                .body(equalTo("managed"));
+    }
+
+    /**
      * A multipart upload under the same two statements. A part sends neither header, so it is judged
      * by what its upload recorded, the bucket's default included for an upload that asked for none.
      * AWS does not document this; it was measured on S3 on 2026-10-30, each case here as S3 answered it.

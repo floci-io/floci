@@ -3961,6 +3961,9 @@
       "SelectObjectContent"
     ]
   },
+  "defaultKmsKey": {
+    "s3": "alias/aws/s3"
+  },
   "settingHeaders": {
     "s3": {
       "CopyObject": [

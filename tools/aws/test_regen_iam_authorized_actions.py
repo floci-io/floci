@@ -2687,6 +2687,31 @@ def test_the_operations_refusing_every_anonymous_request_come_from_botocores_pag
     with pytest.raises(ValueError, match="which the Service Reference does not list"):
         r.anonymous_refused([service("s3", {"GetObject": ["s3:GetObject"]})], model)
 
+KMS_ALIAS_MODEL = {"operations": {"CreateAlias": {"input": {"shape": "CreateAliasRequest"}}},
+                   "shapes": {"CreateAliasRequest": {"members": {"AliasName": {"documentation": (
+                       "<p>Specifies the alias name. This value must begin with <code>alias/</code> followed by a "
+                       "name, such as <code>alias/ExampleAlias</code>.</p>")}}}}}
+DEFAULT_KEY_CONTEXT = {"defaultKey": {"alias": "aws/s3", "account": "uploading", "sentence": "If an AWS KMS key ..."}}
+
+
+def test_the_key_a_write_naming_none_is_encrypted_under_is_the_guides_aws_managed_key_as_an_alias():
+    assert r.default_kms_key(DEFAULT_KEY_CONTEXT, KMS_ALIAS_MODEL) == {"s3": "alias/aws/s3"}
+    with pytest.raises(ValueError, match="gives no AWS managed key a write naming none"):
+        r.default_kms_key({"values": []}, KMS_ALIAS_MODEL)
+    document = anchored()
+    document["defaultKmsKey"] = r.default_kms_key(DEFAULT_KEY_CONTEXT, KMS_ALIAS_MODEL)
+    assert r.validate(document, []) == []
+    document["defaultKmsKey"] = {"s3": "aws/s3"}
+    assert any("defaultKmsKey s3" in problem for problem in r.validate(document, []))
+
+
+def test_a_default_key_in_another_account_or_an_alias_rule_gone_is_refused():
+    with pytest.raises(ValueError, match="not the uploading one"):
+        r.default_kms_key({"defaultKey": {**DEFAULT_KEY_CONTEXT["defaultKey"], "account": "bucket owner's"}},
+                          KMS_ALIAS_MODEL)
+    with pytest.raises(ValueError, match="what an alias name begins with"):
+        r.default_kms_key(DEFAULT_KEY_CONTEXT, {"operations": {}, "shapes": {}})
+
 VERSIONED = {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"},
                     "GetObjectAttributes": {"parameter": "versionId", "without": "s3:GetObject",
                                             "with": "s3:GetObjectVersion"}}}

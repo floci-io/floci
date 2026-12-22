@@ -594,6 +594,22 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The key the S3 user guide says a write naming none is encrypted with, as its alias in the uploading account. A
+     * namespace the file gives none, or a blank one, is a defect of the file rather than a write left unchecked.
+     */
+    @Test
+    void theFileGivesTheKeyAWriteNamingNoneIsEncryptedWith() {
+        assertEquals("alias/aws/s3", IamAuthorizedActions.defaultKmsKey("s3"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.defaultKmsKey("dynamodb"));
+        IllegalStateException blank = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json("""
+                        {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                         "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "defaultKmsKey": {"s3": " "}}
+                        """)));
+        assertTrue(blank.getMessage().contains("defaultKmsKey.s3"), blank.getMessage());
+    }
+
+    /**
      * The headers setting what each action the user guide marks conditionally required for an object creation
      * governs: PutObjectAcl's page sets an ACL "explicitly with the x-amz-grant-read, ... headers" as well as with
      * {@code x-amz-acl}, and PutObjectRetention's and PutObjectLegalHold's bodies carry what the creation's Object Lock

@@ -2068,9 +2068,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * account and Region an ARN names, else in {@code account}, the caller's where it is null, and {@code region},
      * checked as the caller against the resource's own policy with {@code aws:ViaAWSService} true and the action's
      * {@code ViaService} key naming the service's endpoint there. An S3 PutObject encrypting with a customer managed
-     * key has S3 ask KMS for {@code kms:GenerateDataKey} so. Nothing is checked for a resource whose policy lets every
-     * principal of its account have a service act on it (an AWS managed key), nor for a name the action's service holds
-     * nothing under, which the handler takes as it does with IAM enforcement off; one it holds but no longer acts on
+     * key has S3 ask KMS for {@code kms:GenerateDataKey} so, and an AWS managed key is decided by the key policy it
+     * holds. Nothing is checked for a name the action's service holds nothing under, which the handler takes as it
+     * does with IAM enforcement off; one it holds but no longer acts on
      * (a disabled key) is refused, as that service refuses it. The request also carries the keys its JSON body
      * {@code request} gives, where it has one ({@link IamConditionContextResolver#jsonRequestConditions}): the
      * encryption context S3 sends KMS gives {@code kms:EncryptionContext:aws:s3:arn}. The resource's own keys, its
