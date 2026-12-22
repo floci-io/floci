@@ -330,7 +330,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                dataType, lastModifiedUser, region);
+                dataType, lastModifiedUser, region, true);
     }
 
     /**
@@ -341,13 +341,13 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, String tier, List<JsonNode> policies, String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, null, region);
+                null, null, region, false);
     }
 
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -392,7 +392,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, dataType, lastModifiedUser, region);
+                    tier, policies, dataType, lastModifiedUser, region, enforceValueLimit);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -402,7 +402,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -437,13 +437,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
-                    || value.getBytes(StandardCharsets.UTF_8).length > STANDARD_TIER_MAX_VALUE_BYTES;
+                    || utf8Length(value) > STANDARD_TIER_MAX_VALUE_BYTES;
             tier = advanced ? "Advanced" : "Standard";
         }
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
         // or asks for Intelligent-Tiering.
         parameter.setTier(tier != null ? tier : existing != null ? tierOf(existing) : "Standard");
-        rejectValueOverTierLimit(parameter.getTier(), value);
+        if (enforceValueLimit) {
+            rejectValueOverTierLimit(parameter.getTier(), value);
+        }
         parameter.setArn(parameterArn(name, region));
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
@@ -955,10 +957,14 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return regionResolver.getAccountId();
     }
 
+    private static int utf8Length(String value) {
+        return value.getBytes(StandardCharsets.UTF_8).length;
+    }
+
     private static void rejectValueOverTierLimit(String tier, String value) {
         boolean advanced = "Advanced".equals(tier);
         int limit = advanced ? ADVANCED_TIER_MAX_VALUE_BYTES : STANDARD_TIER_MAX_VALUE_BYTES;
-        if (value.getBytes(StandardCharsets.UTF_8).length > limit) {
+        if (utf8Length(value) > limit) {
             throw new AwsException("ValidationException", (advanced ? "Advanced" : "Standard")
                     + " tier parameters have a value limit of " + limit / 1024 + " KB.", 400);
         }

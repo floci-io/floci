@@ -395,6 +395,17 @@ class SsmServiceTest {
     }
 
     @Test
+    void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
+        String oversized = "a".repeat(4097);
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, "us-east-1");
+        long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
+                "us-east-1");
+
+        assertEquals(2L, version);
+        assertEquals(oversized, ssmService.getParameter("/legacy/big", "us-east-1").getValue());
+    }
+
+    @Test
     void putParameter_invalidTagKeyIsRejectedAndTheParameterIsNotCreated() {
         String region = "eu-west-1";
         AwsException ex = assertThrows(AwsException.class, () ->
