@@ -430,13 +430,87 @@ class MwaaServiceTest {
     }
 
     @Test
-    void aMicroEnvironmentHasOneSchedulerByDefaultAndAnyOtherTwo() {
+    void aMicroEnvironmentDefaultsToOneSchedulerAndWebServerAndAnyOtherToTwo() {
         CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
         micro.setEnvironmentClass("mw1.micro");
 
-        assertEquals(1, mwaaService.createEnvironment("micro-env", micro).getSchedulers());
-        assertEquals(2, mwaaService.createEnvironment("small-env",
-                createRequest("arn:aws:s3:::my-bucket", "dags")).getSchedulers());
+        Environment one = mwaaService.createEnvironment("micro-env", micro);
+        Environment two = mwaaService.createEnvironment("small-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+        assertEquals(List.of(1, 1, 1), serverCounts(one));
+        assertEquals(List.of(2, 2, 2), serverCounts(two));
+    }
+
+    private static List<Integer> serverCounts(Environment environment) {
+        return List.of(environment.getSchedulers(), environment.getMinWebservers(), environment.getMaxWebservers());
+    }
+
+    @Test
+    void aChangeToOrFromMicroGivesTheCountsTheRequestOmitsTheNewClassDefaults() {
+        CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
+        micro.setEnvironmentClass("mw1.micro");
+        mwaaService.createEnvironment("resized-env", micro);
+
+        UpdateEnvironmentRequest toSmall = new UpdateEnvironmentRequest();
+        toSmall.setEnvironmentClass("mw1.small");
+        toSmall.setMaxWebservers(4);
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toSmall)));
+
+        UpdateEnvironmentRequest toMedium = new UpdateEnvironmentRequest();
+        toMedium.setEnvironmentClass("mw1.medium");
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toMedium)));
+
+        UpdateEnvironmentRequest toMicro = new UpdateEnvironmentRequest();
+        toMicro.setEnvironmentClass("mw1.micro");
+        assertEquals(List.of(1, 1, 1), serverCounts(mwaaService.updateEnvironment("resized-env", toMicro)));
+    }
+
+    @Test
+    void aMinimumOfWebServersAboveTheMaximumIsRefused() {
+        CreateEnvironmentRequest crossed = createRequest("arn:aws:s3:::my-bucket", "dags");
+        crossed.setMinWebservers(5);
+        crossed.setMaxWebservers(2);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("crossed-env", crossed));
+        mwaaService.createEnvironment("uncrossed-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest aboveStored = new UpdateEnvironmentRequest();
+        aboveStored.setMinWebservers(3);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("uncrossed-env", aboveStored));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertEquals("ValidationException", update.getErrorCode());
+        assertEquals(List.of(2, 2, 2), serverCounts(mwaaService.getEnvironment("uncrossed-env")));
+    }
+
+    @Test
+    void anEnvironmentStoredWithoutWebServerCountsHasTheDefaults() {
+        Environment stored = mwaaService.createEnvironment("older-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags"));
+        stored.setSchedulers(4);
+        stored.setMinWebservers(null);
+        stored.setMaxWebservers(null);
+
+        assertEquals(List.of(4, 2, 2), serverCounts(mwaaService.getEnvironment("older-env")));
+    }
+
+    @Test
+    void aServerCountOutsideTwoToFiveIsRefusedAndChangesNothing() {
+        CreateEnvironmentRequest tooMany = createRequest("arn:aws:s3:::my-bucket", "dags");
+        tooMany.setMaxWebservers(6);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("too-many-env", tooMany));
+        mwaaService.createEnvironment("counts-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest tooFew = new UpdateEnvironmentRequest();
+        tooFew.setMaxWorkers(7);
+        tooFew.setMinWebservers(1);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("counts-env", tooFew));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertTrue(create.getMessage().startsWith("MaxWebservers "), create.getMessage());
+        assertTrue(update.getMessage().startsWith("MinWebservers "), update.getMessage());
+        assertEquals(10, mwaaService.getEnvironment("counts-env").getMaxWorkers());
     }
 
     @Test
