@@ -510,6 +510,10 @@ floci:
     # and every interface otherwise. An address outside loopback needs
     # floci.security.allow-unsafe-network-exposure.
     # published-port-bind-address: 0.0.0.0
+    # FLOCI_DOCKER_SERVICE_MEMORY_MB_<SERVICE>: the memory limit of each container a service runs, in MiB, by its
+    # io.floci.service label. A container whose request sets its own limit keeps it. No service is limited by default.
+    # service-memory-mb:
+    #   rds: 1024
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
