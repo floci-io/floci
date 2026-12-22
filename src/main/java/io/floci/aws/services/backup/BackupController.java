@@ -810,12 +810,12 @@ public class BackupController {
         checkUntag(req);
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
         if (BackupAuditService.isAuditArn(resourceArn)) {
-            // 200 with an empty body, as AWS answers. A vault or plan untag answers 204 here, where AWS answers 200.
             audit.untagResource(resourceArn, tagKeys);
-            return Response.ok().build();
+        } else {
+            service.untagResource(resourceArn, tagKeys);
         }
-        service.untagResource(resourceArn, tagKeys);
-        return Response.noContent().build();
+        // 200 with an empty body on every Backup resource, as AWS answers (probed).
+        return Response.ok().build();
     }
 
     /** An untag of any Backup resource, checked as AWS checked it on each of them (probed). */
