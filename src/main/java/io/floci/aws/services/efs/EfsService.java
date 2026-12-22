@@ -293,8 +293,8 @@ public class EfsService implements Resettable {
                                 .anyMatch(d -> region.equals(d.getRegion()) && fileSystemId.equals(d.getFileSystemId())))
                         .isPresent();
                 if (destination) {
-                    throw EfsException.badRequest("The replication overwrite protection of file system " + fileSystemId
-                            + " cannot be changed while it is a replication destination.");
+                    throw EfsException.replicationAlreadyExists("The replication overwrite protection of file system "
+                            + fileSystemId + " cannot be changed while it is a replication destination.");
                 }
                 setProtection(region, fileSystemId, request.getReplicationOverwriteProtection());
                 return getFileSystem(region, fileSystemId).getFileSystemProtection();
@@ -492,7 +492,8 @@ public class EfsService implements Resettable {
     // --- Replication ---
 
     public ReplicationConfigurationDescription createReplicationConfiguration(
-            String region, String sourceFileSystemId, CreateReplicationConfigurationRequest request) {
+            String region, String sourceFileSystemIdOrArn, CreateReplicationConfigurationRequest request) {
+        String sourceFileSystemId = localFileSystemId(region, sourceFileSystemIdOrArn);
         List<DestinationToCreate> destinations = request == null ? null : request.getDestinations();
         if (destinations == null || destinations.size() != 1 || destinations.getFirst() == null) {
             throw EfsException.badRequest("Destinations must hold exactly one destination: a replication configuration has one.");
@@ -581,7 +582,7 @@ public class EfsService implements Resettable {
         List<ReplicationConfigurationDescription> found;
         synchronized (replicationLock) {
             if (request.getFileSystemId() != null) {
-                String fileSystemId = fileSystemIdOf(request.getFileSystemId());
+                String fileSystemId = localFileSystemId(region, request.getFileSystemId());
                 getFileSystem(region, fileSystemId);
                 found = findReplication(region, fileSystemId).map(List::of).orElseThrow(
                         () -> EfsException.replicationNotFound(fileSystemId));
@@ -604,7 +605,7 @@ public class EfsService implements Resettable {
     }
 
     public void deleteReplicationConfiguration(String region, String sourceFileSystemId) {
-        String fileSystemId = fileSystemIdOf(sourceFileSystemId);
+        String fileSystemId = localFileSystemId(region, sourceFileSystemId);
         synchronized (replicationLock) {
             getFileSystem(region, fileSystemId);
             ReplicationConfigurationDescription config = findReplication(region, fileSystemId)
@@ -640,7 +641,22 @@ public class EfsService implements Resettable {
         }
     }
 
-    /** A file system id given as an id or as an ARN. */
+    /**
+     * The id of a file system given as an id or as an ARN of this account and the request's Region. An ARN of
+     * another account or Region names no file system here, whatever its id.
+     */
+    private String localFileSystemId(String region, String idOrArn) {
+        if (!AwsArnUtils.isArnFor(idOrArn, EFS_ARN_SERVICE, "file-system")) {
+            return idOrArn;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(idOrArn);
+        if (!regionResolver.getAccountId().equals(arn.accountId()) || !region.equals(arn.region())) {
+            throw EfsException.fileSystemNotFound(idOrArn);
+        }
+        return arn.resourceId();
+    }
+
+    /** A file system id given as an id or as an ARN, as it is: the caller checks where it is. */
     private static String fileSystemIdOf(String idOrArn) {
         return AwsArnUtils.isArnFor(idOrArn, EFS_ARN_SERVICE, "file-system")
                 ? AwsArnUtils.parse(idOrArn).resourceId() : idOrArn;

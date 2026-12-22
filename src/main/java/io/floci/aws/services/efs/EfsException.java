@@ -55,6 +55,10 @@ public class EfsException extends AwsException {
         return new EfsException(Status.NOT_FOUND, "PolicyNotFound", "Policy for file system " + fileSystemId + " does not exist.");
     }
     
+    public static EfsException replicationAlreadyExists(String message) {
+        return new EfsException(Status.CONFLICT, "ReplicationAlreadyExists", message);
+    }
+
     public static EfsException replicationNotFound(String fileSystemId) {
         return new EfsException(Status.NOT_FOUND, "ReplicationNotFound",
                 "File system " + fileSystemId + " does not have a replication configuration.");

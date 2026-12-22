@@ -540,6 +540,51 @@ class EfsIntegrationTest {
             .statusCode(400);
     }
 
+    @Test
+    @Order(44)
+    void aFileSystemArnNamesTheSourceOfAReplicationConfigurationAndAnArnFromElsewhereIsNotFound() {
+        String source = newFileSystem("replication-arn-source-" + UUID.randomUUID());
+        String target = newFileSystem("replication-arn-target-" + UUID.randomUUID());
+        given().contentType("application/json").body("{\"ReplicationOverwriteProtection\": \"DISABLED\"}")
+        .when().put("/2015-02-01/file-systems/" + target + "/protection")
+        .then().statusCode(200);
+        String sourceArn = given().queryParam("FileSystemId", source)
+                .when().get("/2015-02-01/file-systems")
+                .then().statusCode(200).extract().path("FileSystems[0].FileSystemArn");
+        String foreignArn = sourceArn.replaceFirst(":\\d{12}:", ":999999999999:");
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+            .pathParam("source", foreignArn)
+        .when()
+            .post("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then()
+            .statusCode(404)
+            .body(containsString("FileSystemNotFound"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+            .pathParam("source", sourceArn)
+        .when()
+            .post("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then()
+            .statusCode(200)
+            .body("SourceFileSystemId", equalTo(source));
+
+        given().queryParam("FileSystemId", foreignArn)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(404).body(containsString("FileSystemNotFound"));
+        given().queryParam("FileSystemId", sourceArn)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(200).body("Replications[0].SourceFileSystemId", equalTo(source));
+
+        given().pathParam("source", sourceArn)
+        .when().delete("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then().statusCode(204);
+    }
+
     private static String newFileSystem(String token) {
         return given()
             .contentType("application/json")

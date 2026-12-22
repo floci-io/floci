@@ -15,6 +15,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -290,7 +291,7 @@ class EfsReplicationServiceTest {
     void aNullDestinationIsABadRequestNotAServerError() {
         String source = fileSystem(REGION);
         CreateReplicationConfigurationRequest request = new CreateReplicationConfigurationRequest();
-        request.setDestinations(java.util.Collections.singletonList(null));
+        request.setDestinations(Collections.singletonList(null));
 
         assertEquals("BadRequest", assertThrows(AwsException.class,
                 () -> service.createReplicationConfiguration(REGION, source, request)).getErrorCode());
@@ -303,9 +304,53 @@ class EfsReplicationServiceTest {
         protect(REGION, target, ReplicationOverwriteProtection.DISABLED);
         service.createReplicationConfiguration(REGION, source, toExisting(REGION, target));
 
-        assertEquals("BadRequest", assertThrows(AwsException.class,
-                () -> protect(REGION, target, ReplicationOverwriteProtection.ENABLED)).getErrorCode());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> protect(REGION, target, ReplicationOverwriteProtection.ENABLED));
+        assertEquals("ReplicationAlreadyExists", refused.getErrorCode());
+        assertEquals(409, refused.getHttpStatus());
         assertEquals(ReplicationOverwriteProtection.REPLICATING, protectionOf(REGION, target));
+    }
+
+    private static String arn(String account, String region, String fileSystemId) {
+        return "arn:aws:elasticfilesystem:" + region + ":" + account + ":file-system/" + fileSystemId;
+    }
+
+    @Test
+    void aFileSystemArnOfThisAccountAndRegionNamesTheFileSystemInCreateDescribeAndDelete() {
+        String source = fileSystem(REGION);
+        String target = fileSystem(REGION);
+        protect(REGION, target, ReplicationOverwriteProtection.DISABLED);
+        String sourceArn = arn(ACCOUNT, REGION, source);
+
+        service.createReplicationConfiguration(REGION, sourceArn, toExisting(REGION, target));
+
+        assertEquals(source, service.describeReplicationConfigurations(REGION, describing(sourceArn))
+                .getReplications().getFirst().getSourceFileSystemId());
+        service.deleteReplicationConfiguration(REGION, sourceArn);
+        assertTrue(service.describeReplicationConfigurations(REGION, new DescribeReplicationConfigurationsRequest())
+                .getReplications().isEmpty());
+    }
+
+    @Test
+    void aFileSystemArnOfAnotherAccountOrRegionIsNotFoundWhateverItsId() {
+        String source = fileSystem(REGION);
+        String target = fileSystem(REGION);
+        protect(REGION, target, ReplicationOverwriteProtection.DISABLED);
+        service.createReplicationConfiguration(REGION, source, toExisting(REGION, target));
+        String foreignAccount = arn("999999999999", REGION, source);
+        String foreignRegion = arn(ACCOUNT, "eu-west-1", source);
+
+        for (String foreign : List.of(foreignAccount, foreignRegion)) {
+            assertEquals("FileSystemNotFound", assertThrows(AwsException.class,
+                    () -> service.describeReplicationConfigurations(REGION, describing(foreign))).getErrorCode());
+            assertEquals("FileSystemNotFound", assertThrows(AwsException.class,
+                    () -> service.deleteReplicationConfiguration(REGION, foreign)).getErrorCode());
+            assertEquals("FileSystemNotFound", assertThrows(AwsException.class,
+                    () -> service.createReplicationConfiguration(REGION, foreign, toExisting(REGION, target)))
+                    .getErrorCode());
+        }
+        assertEquals(1, service.describeReplicationConfigurations(REGION, new DescribeReplicationConfigurationsRequest())
+                .getReplications().size());
     }
 
     @Test
