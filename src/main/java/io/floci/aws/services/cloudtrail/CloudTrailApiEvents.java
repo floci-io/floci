@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -47,16 +46,14 @@ public class CloudTrailApiEvents {
 
     private final CloudTrailService cloudTrail;
     private final AccountResolver accounts;
-    private final RegionResolver regionResolver;
     private final CurrentVertxRequest currentRequest;
     private final ObjectMapper mapper;
 
     @Inject
-    public CloudTrailApiEvents(CloudTrailService cloudTrail, AccountResolver accounts, RegionResolver regionResolver,
+    public CloudTrailApiEvents(CloudTrailService cloudTrail, AccountResolver accounts,
                                CurrentVertxRequest currentRequest, ObjectMapper mapper) {
         this.cloudTrail = cloudTrail;
         this.accounts = accounts;
-        this.regionResolver = regionResolver;
         this.currentRequest = currentRequest;
         this.mapper = mapper;
     }
@@ -104,9 +101,7 @@ public class CloudTrailApiEvents {
         if (!TRAIL_RESOURCE_CALLS.contains(action) || name == null) {
             return null;
         }
-        String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.isArn(name) ? name
-                : AwsArnUtils.Arn.of("cloudtrail", region, accountId, "trail/" + name).toString();
+        String arn = cloudTrail.trailArn(region, name);
         ArrayNode resources = mapper.createArrayNode();
         resources.addObject().put("ARN", arn).put("accountId", AwsArnUtils.parse(arn).accountId())
                 .put("type", "AWS::CloudTrail::Trail");

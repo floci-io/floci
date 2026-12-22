@@ -1521,10 +1521,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-examples.html).
      */
     private AwsException trailNotFound(String region, String nameOrArn) {
-        String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.isArn(nameOrArn) ? nameOrArn
-                : AwsArnUtils.Arn.of("cloudtrail", region, accountId, "trail/" + nameOrArn).toString();
-        return new AwsException("TrailNotFoundException", "Unknown trail: " + arn + " for the user: " + accountId, 400);
+        return new AwsException("TrailNotFoundException", "Unknown trail: " + trailArn(region, nameOrArn)
+                + " for the user: " + regionResolver.getAccountId(), 400);
+    }
+
+    /** The ARN of the trail {@code nameOrArn} names: itself when it is one, else the caller's trail of that name. */
+    String trailArn(String region, String nameOrArn) {
+        return AwsArnUtils.isArn(nameOrArn) ? nameOrArn
+                : AwsArnUtils.Arn.of("cloudtrail", region, regionResolver.getAccountId(), TRAIL_RESOURCE + nameOrArn)
+                        .toString();
     }
 
     private Trail findTrailOrThrow(String region, String nameOrArn) {
