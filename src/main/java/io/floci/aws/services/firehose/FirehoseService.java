@@ -12,6 +12,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.BufferingHints;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Executor;
@@ -80,7 +82,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private static final int SOURCE_POLL_LIMIT = 500;
 
     private final AccountAwareStorageBackend<DeliveryStreamDescription> streamStore;
-    private final Map<String, List<byte[]>> buffers = new ConcurrentHashMap<>();
+    private final Map<String, StreamBuffer> buffers = new ConcurrentHashMap<>();
     private final Map<String, Instant> bufferSince = new ConcurrentHashMap<>();
     // One delivery at a time per stream, from taking the buffer to committing or
     // restoring its checkpoint. The buffer monitor alone only makes the snapshot atomic:
@@ -142,6 +144,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private final long tickIntervalSeconds;
     private final int flushRecordCount;
     private final boolean flusherEnabled;
+    private final FirehoseHttpDelivery httpDelivery;
     private final boolean appendRecordNewline;
     private final ScheduledExecutorService flushExecutor;
 
@@ -221,23 +224,13 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         sourceIteratorStore.deleteForAccount(accountFromScopedKey(key), logicalKeyFromScopedKey(key));
     }
 
-    /** Kept so callers that never deliver to Redshift need no delivery collaborator; null means unavailable. */
+    /** For S3 callers that need neither the Redshift nor the HTTP delivery client. */
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
                            RegionResolver regionResolver, Clock clock, EmulatorConfig config,
                            FirehoseParquetConverter parquetConverter,
                            FirehoseLambdaTransformer lambdaTransformer) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, null);
-    }
-
-    @Inject
-    public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
-                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
-                           FirehoseParquetConverter parquetConverter,
-                           FirehoseLambdaTransformer lambdaTransformer,
-                           FirehoseRedshiftDelivery redshiftDelivery) {
-        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, null);
+                lambdaTransformer, null, null, null);
     }
 
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
@@ -246,6 +239,28 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                            FirehoseLambdaTransformer lambdaTransformer,
                            FirehoseRedshiftDelivery redshiftDelivery,
                            Executor redshiftDeliveryExecutor) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, null);
+    }
+
+    @Inject
+    public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                           FirehoseParquetConverter parquetConverter,
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseRedshiftDelivery redshiftDelivery,
+                           FirehoseHttpDelivery httpDelivery) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, null, httpDelivery);
+    }
+
+    private FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                           FirehoseParquetConverter parquetConverter,
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseRedshiftDelivery redshiftDelivery,
+                           Executor redshiftDeliveryExecutor, FirehoseHttpDelivery httpDelivery) {
+        this.httpDelivery = httpDelivery;
         this.redshiftDelivery = redshiftDelivery;
         this.redshiftDeliveryExecutor = redshiftDeliveryExecutor != null
                 ? redshiftDeliveryExecutor
@@ -332,8 +347,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     }
 
     void flushDueBuffers(Instant now) {
-        for (Map.Entry<String, List<byte[]>> entry : buffers.entrySet()) {
-            if (entry.getValue().isEmpty()) {
+        for (Map.Entry<String, StreamBuffer> entry : buffers.entrySet()) {
+            if (entry.getValue().records.isEmpty()) {
                 continue;
             }
             String streamName = entry.getKey();
@@ -344,7 +359,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                     since = now;
                 }
                 if (!now.isBefore(since.plusSeconds(bufferingIntervalSeconds(stream)))) {
-                    flush(streamName, stream);
+                    triggerFlush(streamName, stream, entry.getValue());
                 }
             } catch (Exception e) {
                 LOG.warnv("Firehose buffer flush failed for stream {0}: {1}", streamName, e.getMessage());
@@ -352,14 +367,24 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static int bufferingIntervalSeconds(DeliveryStreamDescription stream) {
-        S3Destination s3 = stream.s3Destination();
-        // describeDeliveryStream already applied defaults, so hints only miss
-        // when the stream has no S3 destination at all (default-bucket delivery).
-        if (s3 == null || s3.getBufferingHints() == null || s3.getBufferingHints().getIntervalInSeconds() == null) {
-            return DEFAULT_BUFFERING_INTERVAL_SECONDS;
+    private static HttpEndpointDestination httpDestination(DeliveryStreamDescription stream) {
+        return stream.getDestinations() == null || stream.getDestinations().isEmpty() ? null
+                : stream.getDestinations().getFirst().getHttpEndpointDestinationDescription();
+    }
+
+    private static BufferingHints bufferingHints(DeliveryStreamDescription stream) {
+        HttpEndpointDestination http = httpDestination(stream);
+        if (http != null) {
+            return http.getBufferingHints();
         }
-        return s3.getBufferingHints().getIntervalInSeconds();
+        S3Destination s3 = stream.s3Destination();
+        return s3 == null ? null : s3.getBufferingHints();
+    }
+
+    private static int bufferingIntervalSeconds(DeliveryStreamDescription stream) {
+        BufferingHints hints = bufferingHints(stream);
+        return hints == null || hints.getIntervalInSeconds() == null
+                ? DEFAULT_BUFFERING_INTERVAL_SECONDS : hints.getIntervalInSeconds();
     }
 
     public String createDeliveryStream(String name, S3Destination s3Config) {
@@ -476,7 +501,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             description.setDeliveryStreamType(deliveryStreamType);
         }
         streamPut(streamKey, description);
-        buffers.put(streamKey, Collections.synchronizedList(new ArrayList<>()));
+        buffers.put(streamKey, new StreamBuffer());
         LOG.infov("Created Firehose delivery stream: {0}", name);
         return arn;
     }
@@ -1122,11 +1147,11 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
             describeDeliveryStream(streamKey, name);
             streamDelete(streamKey);
+            buffers.remove(streamKey);
         }
         // Pending records are discarded, not flushed: verified against real AWS
         // (2026-07-13, eu-west-1) — 3 records buffered under a 300s/5MB hint never
         // reached the bucket after DeleteDeliveryStream completed.
-        buffers.remove(streamKey);
         bufferSince.remove(streamKey);
         redshiftPending.remove(streamKey);
         activeRedshiftDrains.remove(streamKey);
@@ -1295,13 +1320,16 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
      */
     private void putRecordBatch(String streamKey, String streamName, List<Record> records, Runnable checkpointAdvance) {
         DeliveryStreamDescription stream = describeDeliveryStreamByKey(streamKey);
-        List<byte[]> buffer = buffers.computeIfAbsent(
-                streamKey, k -> Collections.synchronizedList(new ArrayList<>()));
+        StreamBuffer state = buffers.computeIfAbsent(streamKey, k -> new StreamBuffer());
+        List<byte[]> buffer = state.records;
         long bufferedBytes = 0;
         int bufferedCount;
         // Records, their buffering-start timestamp and any source checkpoint advance move
         // together under the buffer lock so the flusher never sees one without the other.
         synchronized (buffer) {
+            if (!records.isEmpty()) {
+                state.requestId = null;
+            }
             for (Record r : records) {
                 buffer.add(r.getData());
             }
@@ -1316,15 +1344,14 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
         if ((flushRecordCount > 0 && bufferedCount >= flushRecordCount)
                 || bufferedBytes >= bufferingSizeLimitBytes(stream)) {
-            flush(streamKey, stream);
+            triggerFlush(streamKey, stream, state);
         }
     }
 
     private static long bufferingSizeLimitBytes(DeliveryStreamDescription stream) {
-        S3Destination s3 = stream.s3Destination();
-        int sizeInMBs = (s3 == null || s3.getBufferingHints() == null || s3.getBufferingHints().getSizeInMBs() == null)
-                ? DEFAULT_BUFFERING_SIZE_MBS
-                : s3.getBufferingHints().getSizeInMBs();
+        BufferingHints hints = bufferingHints(stream);
+        int sizeInMBs = hints == null || hints.getSizeInMBs() == null
+                ? DEFAULT_BUFFERING_SIZE_MBS : hints.getSizeInMBs();
         return sizeInMBs * 1024L * 1024L;
     }
 
@@ -1336,36 +1363,66 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         flushByKey(scopedKey(accountId, region, streamName));
     }
 
-    private void flushByKey(String streamKey) {
-        streamGet(streamKey).ifPresent(stream -> flush(streamKey, stream));
+    private static final class StreamBuffer {
+        private final List<byte[]> records = Collections.synchronizedList(new ArrayList<>());
+        private boolean queued;
+        private String requestId;
     }
 
-    private void flush(String streamName, DeliveryStreamDescription stream) {
-        List<byte[]> buffer = buffers.get(streamName);
-        if (buffer == null || buffer.isEmpty()) {
+    private void triggerFlush(String key, DeliveryStreamDescription stream, StreamBuffer state) {
+        if (httpDestination(stream) == null) {
+            flush(key, stream, state);
             return;
         }
+        // Keep at most one waiting flush behind the active request. Neither the poller nor
+        // PutRecord should have to wait for the receiver.
+        synchronized (state.records) {
+            if (state.queued) {
+                return;
+            }
+            state.queued = true;
+        }
+        Thread.ofVirtual().name("firehose-http-delivery").start(() -> {
+            synchronized (flushLocks.computeIfAbsent(key, k -> new Object())) {
+                synchronized (state.records) {
+                    state.queued = false;
+                }
+                streamGet(key).ifPresent(current -> flush(key, current, state));
+            }
+        });
+    }
 
+    private void flushByKey(String streamKey) {
+        StreamBuffer state = buffers.get(streamKey);
+        if (state != null) {
+            streamGet(streamKey).ifPresent(stream -> flush(streamKey, stream, state));
+        }
+    }
+
+    private void flush(String streamName, DeliveryStreamDescription stream, StreamBuffer state) {
         synchronized (flushLocks.computeIfAbsent(streamName, k -> new Object())) {
+            List<byte[]> buffer = state.records;
+            String requestId;
             List<byte[]> toFlush;
             // Taken with the records, under the same lock: this is the position the records
             // about to be written cover, and committing it is this flush's job.
             Map<String, String> checkpoint;
             Instant since;
             synchronized (buffer) {
+                if (buffers.get(streamName) != state || buffer.isEmpty()) {
+                    return;
+                }
+                if (httpDestination(stream) != null && state.requestId == null) {
+                    state.requestId = UUID.randomUUID().toString();
+                }
+                requestId = state.requestId;
                 toFlush = new ArrayList<>(buffer);
                 buffer.clear();
                 since = bufferSince.remove(streamName);
-                checkpoint = pendingSourceIterators.remove(streamName);
+                // The poller still needs this position while an HTTP request is in flight.
+                checkpoint = requestId == null ? pendingSourceIterators.remove(streamName)
+                        : pendingSourceIterators.get(streamName);
             }
-            if (toFlush.isEmpty()) {
-                // Lost the race for the stream lock; nothing left to deliver. Any
-                // checkpoint taken here covers no undelivered records -- it can only have
-                // come from a poll that read an empty page -- so it commits as it stands.
-                commitSourceIterators(streamName, checkpoint);
-                return;
-            }
-
             // Every store this delivery touches, Glue and S3 included, reads the account and
             // the Region from the request context, and a scheduled flush has none. Without this
             // the work would run as the default account and Region rather than the stream's: the
@@ -1373,13 +1430,24 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             // partition. The sidecar follows the same context, so both sides stay together.
             RequestScopes.runAs(stream.getAccountId(),
                     regionResolver.regionOf(stream.getDeliveryStreamARN()),
-                    () -> deliverBuffer(streamName, stream, toFlush, since, checkpoint));
+                    () -> deliverBuffer(streamName, stream, state, requestId, toFlush, since, checkpoint));
         }
     }
 
-    private void deliverBuffer(String streamName, DeliveryStreamDescription stream,
-                               List<byte[]> toFlush, Instant since, Map<String, String> checkpoint) {
+    private void deliverBuffer(String streamName, DeliveryStreamDescription stream, StreamBuffer state,
+                               String requestId, List<byte[]> toFlush, Instant since, Map<String, String> checkpoint) {
         try {
+            HttpEndpointDestination http = httpDestination(stream);
+            if (http != null) {
+                httpDelivery.deliver(http, stream.getDeliveryStreamARN(), toFlush, clock.instant(), requestId);
+                synchronized (redshiftUpdateLocks.computeIfAbsent(streamName, k -> new Object())) {
+                    if (buffers.get(streamName) == state && checkpoint != null) {
+                        commitSourceIterators(streamName, checkpoint);
+                        pendingSourceIterators.remove(streamName, checkpoint);
+                    }
+                }
+                return;
+            }
             String bucket = resolveBucket(stream);
             S3Destination s3 = stream.s3Destination();
             List<byte[]> records = toFlush;
@@ -1444,9 +1512,13 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             // Only now: the records these iterators were read past are durable.
             commitSourceIterators(streamName, checkpoint);
         } catch (Exception e) {
-            LOG.errorv("Failed to flush Firehose stream {0}; keeping {1} records buffered for retry: {2}",
-                    streamName, toFlush.size(), e.getMessage());
-            restoreFailedFlush(streamName, toFlush, since, checkpoint);
+            synchronized (redshiftUpdateLocks.computeIfAbsent(streamName, k -> new Object())) {
+                if (buffers.get(streamName) == state) {
+                    LOG.errorv("Failed to flush Firehose stream {0}; keeping {1} records buffered for retry: {2}",
+                            streamName, toFlush.size(), e.getMessage());
+                    restoreFailedFlush(streamName, state.records, toFlush, since, checkpoint);
+                }
+            }
         }
     }
 
@@ -1706,27 +1778,24 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 && stream.getDestinations().get(0).getRedshiftDestinationDescription() != null;
     }
 
-    private void restoreFailedFlush(String streamName, List<byte[]> toFlush, Instant since,
+    private void restoreFailedFlush(String streamName, List<byte[]> buffer, List<byte[]> toFlush, Instant since,
                                     Map<String, String> checkpoint) {
-        List<byte[]> buffer = buffers.get(streamName);
-        if (buffer != null) {
-            synchronized (buffer) {
-                List<byte[]> restored = new ArrayList<>(toFlush);
-                restored.addAll(buffer);
-                buffer.clear();
-                buffer.addAll(restored);
-                // The restored batch is the oldest data in the buffer again, so the buffering
-                // window starts where it did before the failed flush, not at a record that
-                // arrived while the write was in flight.
-                bufferSince.put(streamName, since != null ? since : clock.instant());
-                if (checkpoint != null) {
-                    Map<String, String> pending = new LinkedHashMap<>(checkpoint);
-                    Map<String, String> concurrent = pendingSourceIterators.get(streamName);
-                    if (concurrent != null) {
-                        pending.putAll(concurrent);
-                    }
-                    pendingSourceIterators.put(streamName, Collections.unmodifiableMap(pending));
+        synchronized (buffer) {
+            List<byte[]> restored = new ArrayList<>(toFlush);
+            restored.addAll(buffer);
+            buffer.clear();
+            buffer.addAll(restored);
+            // The restored batch is the oldest data in the buffer again, so the buffering
+            // window starts where it did before the failed flush, not at a record that
+            // arrived while the write was in flight.
+            bufferSince.put(streamName, since != null ? since : clock.instant());
+            if (checkpoint != null) {
+                Map<String, String> pending = new LinkedHashMap<>(checkpoint);
+                Map<String, String> concurrent = pendingSourceIterators.get(streamName);
+                if (concurrent != null) {
+                    pending.putAll(concurrent);
                 }
+                pendingSourceIterators.put(streamName, Collections.unmodifiableMap(pending));
             }
         }
     }
