@@ -28,6 +28,8 @@ public final class QueryTimestamps {
      * leaves that bound open. A value neither form reads answers {@code errorCode} with a 400
      * naming {@code member}, as each operation's own copy did, and a numeric value too large to be
      * an instant says so rather than failing as a 500 the way {@code Instant.ofEpochSecond} did.
+     * Digits finer than a millisecond are dropped, as each EMR copy dropped them; a listing bound
+     * does not distinguish them, and refusing them would reject a value those operations accepted.
      */
     public static Instant parse(String errorCode, String member, String value) {
         if (value == null || value.isBlank()) {
@@ -37,7 +39,7 @@ public final class QueryTimestamps {
             return OffsetDateTime.parse(value).toInstant();
         } catch (DateTimeException notIso) {
             try {
-                return Instant.ofEpochMilli(new BigDecimal(value).movePointRight(3).longValueExact());
+                return Instant.ofEpochMilli(new BigDecimal(value).movePointRight(3).toBigInteger().longValueExact());
             } catch (NumberFormatException notEpoch) {
                 throw new AwsException(errorCode, member + " must be a timestamp.", 400);
             } catch (ArithmeticException outOfRange) {

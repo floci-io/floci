@@ -28,6 +28,14 @@ class QueryTimestampsTest {
     }
 
     @Test
+    void anEpochFinerThanAMillisecondIsReadAtMillisecondResolution() {
+        assertEquals(Instant.parse("2026-10-21T11:59:59.500Z"),
+                QueryTimestamps.parse("ValidationException", "createdAtAfter", "1792583999.5005"));
+        assertEquals(Instant.parse("2026-10-21T11:59:59.999Z"),
+                QueryTimestamps.parse("ValidationException", "createdBefore", "1792583999.999999999999"));
+    }
+
+    @Test
     void theCallingOperationNamesTheErrorAndTheMemberItRejected() {
         AwsException invalid = assertThrows(AwsException.class,
                 () -> QueryTimestamps.parse("InvalidParameterValueException", "completeAfter", "yesterday"));
