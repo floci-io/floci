@@ -442,6 +442,8 @@ public class EksClusterManager
         }
     }
     private final StripedLocks vpcCniLocks = new StripedLocks(256);
+    /** By cluster: the vpc-cni add-on is stored but copying its manifest into the node failed, so it is tried again. */
+    private final Set<String> vpcCniCopyFailed = ConcurrentHashMap.newKeySet();
     private final StripedLocks joinLocks = new StripedLocks(256);
     /**
      * By cluster: its control plane taint is decided and written under one lock, so two node group changes can't
@@ -4206,16 +4208,30 @@ public class EksClusterManager
     /**
      * CreateAddon stored, or DeleteAddon without {@code preserve} removed, the {@code vpc-cni} add-on of
      * {@code cluster}: the ENIConfig kind its custom networking reads is installed while the add-on is stored. A
-     * cluster without a node, as when EKS is mocked, is left alone.
+     * cluster without a node, as when EKS is mocked, is left alone. True while the add-on is stored in a cluster with
+     * a node: the kind is then on its way, so the add-on is not ready yet, also when the copy failed or the node is
+     * still starting, which gets the manifest as it starts (its launch and adoption read the store).
      */
     public boolean vpcCniChanged(Cluster cluster) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
             return false;
         }
-        // The manifest is only copied, which needs no answer from the node's API; serving the kind does, so a node
-        // still being set up is not waited for. Terraform sends this add-on seconds after CreateCluster.
-        return applyVpcCni(containerId, cluster) && guestReachable(containerId);
+        // The manifest is only copied, which needs no answer from the node's API; serving the kind does, and
+        // DescribeAddon asks for it once the API has answered. Terraform sends this add-on seconds after CreateCluster.
+        applyVpcCni(containerId, cluster);
+        return vpcCniStored(cluster);
+    }
+
+    private boolean vpcCniStored(Cluster cluster) {
+        EksAddonService addons = addonService();
+        try {
+            return addons != null && addons.isInstalled(cluster, VPC_CNI_ADDON);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the {0} add-on of EKS cluster {1}: {2}", VPC_CNI_ADDON, cluster.getName(),
+                    e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -4227,6 +4243,10 @@ public class EksClusterManager
         String containerId = cluster.getContainerId();
         if (containerId == null || !guestReachable(containerId)) {
             return false;
+        }
+        if (vpcCniCopyFailed.contains(clusterResourceName(cluster))) {
+            // The copy of the manifest failed, and a node that keeps running is not started again to copy it
+            applyVpcCni(containerId, cluster);
         }
         try {
             return execInContainerForResult(containerId, new String[]{"kubectl", "wait",
@@ -4259,9 +4279,15 @@ public class EksClusterManager
                         VPC_CNI_ADDON, cluster.getName(), e.getMessage());
                 return false;
             }
-            return applyClusterManifest(containerId, cluster, installed, "addons", VPC_CNI_MANIFEST_FILE,
+            boolean copied = applyClusterManifest(containerId, cluster, installed, "addons", VPC_CNI_MANIFEST_FILE,
                     VPC_CNI_MANIFEST_TAR_ENTRY, this::vpcCniManifest, VPC_CNI_MANIFEST_REMOVED,
                     "ENIConfig kind of the vpc-cni add-on");
+            if (installed && !copied) {
+                vpcCniCopyFailed.add(clusterResourceName(cluster));
+            } else {
+                vpcCniCopyFailed.remove(clusterResourceName(cluster));
+            }
+            return copied;
         }
     }
 

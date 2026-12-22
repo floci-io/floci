@@ -5802,6 +5802,83 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void theVpcCniAddonIsNotReadyWhenTheCopyFailed() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(false).when(spied).applyVpcCni("container-1", cluster);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+        }
+
+        @Test
+        void aFailedCopyOfTheKindIsTriedAgainWhenTheNodeIsAskedForIt() throws Exception {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+            doThrow(new RuntimeException("Docker copy failed")).when(copyCmd).exec();
+            assertFalse(spied.applyVpcCni("container-1", cluster));
+            Mockito.doNothing().when(copyCmd).exec();
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            // the first call above copied again, and the copy that worked is not repeated by the second
+            verify(spied, Mockito.times(2)).applyVpcCni("container-1", cluster);
+        }
+
+        @Test
+        void aCopyThatWorkedIsNotRepeatedWhenTheNodeIsAskedForTheKind() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+            assertTrue(spied.applyVpcCni("container-1", cluster));
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, Mockito.times(1)).applyVpcCni("container-1", cluster);
+        }
+
+        @Test
+        void theVpcCniAddonIsNotReadyWhileTheNodeIsStillStarting() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            spied.deferGuestSetup("container-1", false);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void aVpcCniAddonStoreThatCannotBeReadIsNotReported() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenThrow(new IllegalStateException("store"));
+
+            assertFalse(manager.vpcCniChanged(cluster));
+        }
+
+        @Test
         void aVpcCniChangeOnAClusterWithoutANodeTouchesNothing() {
             EksAddonService addons = Mockito.mock(EksAddonService.class);
             manager.setAddonService(addons);
