@@ -4636,6 +4636,336 @@
           "type": "statemachine"
         }
       }
+    },
+    "sync": {
+      "athena:StartQueryExecution": {
+        "poll": [
+          "athena:BatchGetQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:GetWorkGroup"
+        ],
+        "cancel": [
+          "athena:StopQueryExecution"
+        ],
+        "events": []
+      },
+      "batch:SubmitJob": {
+        "poll": [
+          "batch:DescribeJobs"
+        ],
+        "cancel": [
+          "batch:TerminateJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "bedrock:CreateModelCustomizationJob": {
+        "poll": [
+          "bedrock:GetModelCustomizationJob"
+        ],
+        "cancel": [
+          "bedrock:StopModelCustomizationJob"
+        ],
+        "events": []
+      },
+      "codebuild:RetryBuildBatch": {
+        "poll": [
+          "codebuild:BatchGetBuildBatches"
+        ],
+        "cancel": [
+          "codebuild:StopBuildBatch"
+        ],
+        "events": []
+      },
+      "codebuild:StartBuild": {
+        "poll": [
+          "codebuild:BatchGetBuilds"
+        ],
+        "cancel": [
+          "codebuild:StopBuild"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "codebuild:StartBuildBatch": {
+        "poll": [
+          "codebuild:BatchGetBuildBatches"
+        ],
+        "cancel": [
+          "codebuild:StopBuildBatch"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "databrew:StartJobRun": {
+        "poll": [],
+        "cancel": [
+          "databrew:StopJobRun"
+        ],
+        "events": []
+      },
+      "ecs:RunTask": {
+        "poll": [
+          "ecs:DescribeTasks"
+        ],
+        "cancel": [
+          "ecs:StopTask"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "eks:CreateCluster": {
+        "poll": [
+          "eks:DescribeCluster"
+        ],
+        "cancel": [
+          "eks:DeleteCluster"
+        ],
+        "events": []
+      },
+      "eks:CreateNodegroup": {
+        "poll": [
+          "eks:DescribeNodegroup"
+        ],
+        "cancel": [
+          "eks:DeleteNodegroup"
+        ],
+        "events": []
+      },
+      "eks:DeleteCluster": {
+        "poll": [
+          "eks:DescribeCluster"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "eks:DeleteNodegroup": {
+        "poll": [
+          "eks:DescribeNodegroup"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "elasticmapreduce:AddJobFlowSteps": {
+        "poll": [
+          "elasticmapreduce:DescribeStep"
+        ],
+        "cancel": [
+          "elasticmapreduce:CancelSteps"
+        ],
+        "events": []
+      },
+      "elasticmapreduce:RunJobFlow": {
+        "poll": [
+          "elasticmapreduce:DescribeCluster"
+        ],
+        "cancel": [
+          "elasticmapreduce:TerminateJobFlows"
+        ],
+        "events": []
+      },
+      "elasticmapreduce:TerminateJobFlows": {
+        "poll": [
+          "elasticmapreduce:DescribeCluster"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "emr-serverless:CancelJobRun": {
+        "poll": [
+          "emr-serverless:GetJobRun"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:CreateApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [
+          "emr-serverless:DeleteApplication"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:DeleteApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StartApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [
+          "emr-serverless:StopApplication"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StartJobRun": {
+        "poll": [
+          "emr-serverless:GetJobRun"
+        ],
+        "cancel": [
+          "emr-serverless:CancelJobRun"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StopApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "glue:StartJobRun": {
+        "poll": [
+          "glue:GetJobRun",
+          "glue:GetJobRuns"
+        ],
+        "cancel": [
+          "glue:BatchStopJobRun"
+        ],
+        "events": []
+      },
+      "mediaconvert:CreateJob": {
+        "poll": [
+          "mediaconvert:GetJob"
+        ],
+        "cancel": [
+          "mediaconvert:CancelJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "sagemaker:CreateTrainingJob": {
+        "poll": [
+          "sagemaker:DescribeTrainingJob"
+        ],
+        "cancel": [
+          "sagemaker:StopTrainingJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "sagemaker:CreateTransformJob": {
+        "poll": [
+          "sagemaker:DescribeTransformJob"
+        ],
+        "cancel": [
+          "sagemaker:StopTransformJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "states:StartExecution": {
+        "poll": [
+          "states:DescribeExecution"
+        ],
+        "cancel": [
+          "states:StopExecution"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      }
+    },
+    "distributedMap": {
+      "redriving": [
+        {
+          "action": "states:RedriveExecution",
+          "type": "execution"
+        }
+      ],
+      "running": [
+        {
+          "action": "states:StartExecution",
+          "type": "statemachine"
+        },
+        {
+          "action": "states:DescribeExecution",
+          "type": "execution"
+        }
+      ],
+      "writing": [
+        {
+          "action": "s3:PutObject",
+          "type": "object"
+        },
+        {
+          "action": "s3:GetObject",
+          "type": "object"
+        },
+        {
+          "action": "s3:ListMultipartUploadParts",
+          "type": "object"
+        },
+        {
+          "action": "s3:AbortMultipartUpload",
+          "type": "object"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key"
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key"
+        }
+      ]
     }
   },
   "webIdentityClaims": {

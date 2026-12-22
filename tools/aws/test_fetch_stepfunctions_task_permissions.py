@@ -98,8 +98,126 @@ TRUST = """The `sts:ExternalId` field further controls who can assume the role.
 }
 ```
 """
+OPTIMIZED = f"""# Integrating optimized services
+
+**AWS SDK integrations in Step Functions**
+
+| Integrated service | Request Response | Run a Job - *.sync* | Wait for Callback - *.waitForTaskToken* | 
+| --- | --- | --- | --- | 
+| [Over 400 services](supported-services-awssdk.md#list) | Standard & Express | Not supported | Standard | 
+
+{f.OPTIMIZED_MARK}
+
+
+{f.OPTIMIZED_HEAD} 
+| --- | --- | --- | --- | 
+| [Amazon ECS/Fargate](connect-ecs.md) | Standard & Express | Standard | Standard | 
+| [AWS Lambda](connect-lambda.md) | Standard & Express | Not supported | Standard | 
+| [Amazon EMR](connect-emr.md) | Standard & Express | Standard | Not supported | 
+| [Amazon EMR on EKS](connect-emr-eks.md) | Standard & Express | Standard | Not supported | 
+
+Next.
+"""
+SYNC_GUIDE = """# How Step Functions generates IAM policies
+
+## Additional permissions for tasks using .sync
+
+Polling requires permission for `Describe` or `Get` API actions. For example, for Amazon ECS the state machine must \
+have allow permission for `ecs:DescribeTasks`.
+
+Alternatively, you might use events sent from AWS services to Amazon EventBridge. Events are routed to Step Functions \
+by EventBridge with a managed rule, so the role requires permissions for `events:PutTargets`, `events:PutRule`, and \
+`events:DescribeRule`. If these permissions are missing from the role, there may be a delay.
+
+## Permissions for cancelling workflows
+
+Cancelling a task requires permission to `Cancel`, `Stop`, `Terminate`, or `Delete` API actions, such as \
+`batch:TerminateJob` or `eks:DeleteCluster`.
+"""
+
+
+def policy(*actions: str, resource: str = "*") -> str:
+    return ("```json\n" + json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": list(actions), "Resource": resource}]}) + "\n```\n")
+
+
+ECS_SYNC = f"""# Run Amazon ECS tasks
+
+"Resource": "arn:aws:states:::ecs:runTask.sync",
+
+## IAM policies for calling Amazon ECS/AWS Fargate
+
+*Static resources*
+
+#### [ Run a Job (.sync) ]
+
+{policy("ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks")}
+#### [ Request Response and Callback (.waitForTaskToken) ]
+
+{policy("ecs:RunTask")}
+## Next
+"""
+EMR_SYNC = f"""# Amazon EMR
+
+"Resource": "arn:aws:states:::elasticmapreduce:addStep.sync",
+
+## IAM policies for calling Amazon EMR
+
+### `addStep`
+
+*Static resources*
+
+{policy("elasticmapreduce:AddJobFlowSteps", "elasticmapreduce:DescribeStep", "elasticmapreduce:CancelSteps")}
+```json
+
+
+```
+
+### `cancelStep`
+
+{policy("elasticmapreduce:CancelSteps")}"""
+POINTER = ("To learn about configuring IAM permissions when using Step Functions with other AWS services, see "
+           "[How Step Functions generates IAM policies for integrated services](service-integration-iam-templates.md).")
+EMR_EKS_SYNC = f"""# Create and manage Amazon EMR clusters on EKS
+
+"Resource": "arn:aws:states:::emr-containers:startJobRun.sync",
+
+{POINTER}
+"""
+MAP = """# IAM policies for using Distributed Map states
+
+## Example of IAM policy for running a Distributed Map state
+
+```json
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": ["states:StartExecution"],
+   "Resource": ["arn:aws:states:{{us-east-1}}:{{123456789012}}:stateMachine:{{myStateMachineName}}"]}]}
+```
+
+## Examples of IAM policies for reading data from Amazon S3 datasets
+
+```
+"Action": [ "s3:GetObject" ],
+```
+
+## Example of IAM policy for writing data to an Amazon S3 bucket
+
+```json
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::bucket/csvJobs/*"]}]}
+```
+
+### IAM permissions for AWS KMS key encrypted Amazon S3 bucket
+
+```json
+{"Version": "2012-10-17", "Statement": {"Effect": "Allow", "Action": ["kms:Decrypt"],
+ "Resource": ["arn:aws:kms:us-east-1:123456789012:key/111aa2bb"]}}
+```
+"""
 PAGES = {f.INTEGRATION_PAGES[0]: EMR, f.INTEGRATION_PAGES[1]: SERVERLESS, f.HTTP_PAGE: HTTP,
-         f.ROLE_PAGES[0]: TRUST, f.ROLE_PAGES[1]: "Set the role up.\n\n" + TRUST}
+         f.ROLE_PAGES[0]: TRUST, f.ROLE_PAGES[1]: "Set the role up.\n\n" + TRUST, f.OPTIMIZED_PAGE: OPTIMIZED,
+         f.SYNC_PAGE: SYNC_GUIDE, f.GUIDE + "connect-ecs.md": ECS_SYNC, f.GUIDE + "connect-emr.md": EMR_SYNC,
+         f.GUIDE + "connect-emr-eks.md": EMR_EKS_SYNC, f.MAP_PAGE: MAP}
 
 
 def with_page(url: str, page: str) -> dict:
@@ -143,6 +261,67 @@ def test_each_trust_policy_is_copied_with_its_sentence():
     assert roles[0]["sentence"] == f.ROLE_SENTENCE
 
 
+def test_each_sync_integration_is_copied_with_every_policy_by_its_heading_and_tab():
+    tasks = f.build(PAGES.__getitem__)["syncTasks"]
+    assert [(each["page"], each["service"], each["sync"]) for each in tasks["integrations"]] == [
+        (f.GUIDE + "connect-ecs.md", "ecs", ["runTask"]),
+        (f.GUIDE + "connect-emr.md", "elasticmapreduce", ["addStep"]),
+        (f.GUIDE + "connect-emr-eks.md", "emr-containers", ["startJobRun"])]
+    ecs, emr, emr_eks = tasks["integrations"]
+    assert [(each["heading"], each.get("tab"), each.get("pattern"), each["statements"][0]["actions"])
+            for each in ecs["policies"]] == [
+        (None, "Run a Job (.sync)", "sync", ["ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks"]),
+        (None, "Request Response and Callback (.waitForTaskToken)", "other", ["ecs:RunTask"])]
+    # A heading in code names its API; an empty block is no policy.
+    assert [(each["heading"], each.get("api"), "pattern" in each) for each in emr["policies"]] == [
+        ("`addStep`", "addStep", False), ("`cancelStep`", "cancelStep", False)]
+    # A page with no IAM section gives no policy, and where it says its permissions are instead.
+    assert (emr_eks["policies"], emr_eks["permissionsAt"]) == ([], POINTER)
+
+
+def test_the_guides_sentences_on_a_sync_tasks_permissions_are_copied_with_what_they_name():
+    tasks = f.build(PAGES.__getitem__)["syncTasks"]
+    assert tasks["polling"]["named"] == ["Describe", "Get"]
+    assert tasks["events"]["named"] == ["events:PutTargets", "events:PutRule", "events:DescribeRule"]
+    assert tasks["cancelling"]["named"] == ["Cancel", "Stop", "Terminate", "Delete"]
+    assert tasks["polling"]["sentence"] == "Polling requires permission for `Describe` or `Get` API actions."
+
+
+@pytest.mark.parametrize("heading,api", [
+    ("`StartQueryExecution`", "StartQueryExecution"), ("IAM policy example for StartJobRun", "StartJobRun"),
+    ("Full access IAM policy example to use CreateModelCustomizationJob.sync", "CreateModelCustomizationJob"),
+    ("IAM policy example to access a custom model using CreateModelCustomizationJob.sync",
+     "CreateModelCustomizationJob"),
+    ("Full access IAM policy example to use InvokeModel", None), ("IAM policy examples for Amazon Bedrock", None)])
+def test_a_heading_names_the_api_its_policies_are_for(heading, api):
+    assert f.heading_api(heading) == api
+
+
+def test_each_distributed_map_policy_is_copied_with_its_headings():
+    policies = f.build(PAGES.__getitem__)["distributedMap"]
+    assert [(each["section"], each.get("heading"), each["statements"]) for each in policies] == [
+        ("Example of IAM policy for running a Distributed Map state", None,
+         [{"actions": ["states:StartExecution"],
+           "resources": ["arn:aws:states:us-east-1:123456789012:stateMachine:myStateMachineName"]}]),
+        ("Example of IAM policy for writing data to an Amazon S3 bucket", None,
+         [{"actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::bucket/csvJobs/*"]}]),
+        # A Statement of one statement, not a list of them.
+        ("Example of IAM policy for writing data to an Amazon S3 bucket",
+         "IAM permissions for AWS KMS key encrypted Amazon S3 bucket",
+         [{"actions": ["kms:Decrypt"], "resources": ["arn:aws:kms:us-east-1:123456789012:key/111aa2bb"]}])]
+
+
+def test_every_page_the_table_names_is_read():
+    read = []
+
+    def fetch(url):
+        read.append(url)
+        return PAGES[url]
+
+    assert set(f.fetch_all(fetch)) == set(PAGES)
+    assert read.count(f.OPTIMIZED_PAGE) == 1
+
+
 @pytest.mark.parametrize("url,changed", [
     # An integration page naming no service, or two; its table gone, given twice or headed otherwise.
     (f.INTEGRATION_PAGES[0], EMR.replace("arn:aws:states:::elasticmapreduce:", "")),
@@ -167,6 +346,26 @@ def test_each_trust_policy_is_copied_with_its_sentence():
     (f.ROLE_PAGES[0], TRUST.replace("further controls", "controls")),
     (f.ROLE_PAGES[0], TRUST + TRUST),
     (f.ROLE_PAGES[0], TRUST.replace('"Principal": {"AWS": "arn:aws:iam::111122223333:role/ExecutionRole"},', "")),
+    # The table of optimized integrations gone, headed otherwise, or with a row in another form.
+    (f.OPTIMIZED_PAGE, OPTIMIZED.replace(f.OPTIMIZED_MARK, "**Optimized integrations**")),
+    (f.OPTIMIZED_PAGE, OPTIMIZED.replace("Run a Job - *.sync*", "Run a Job")),
+    (f.OPTIMIZED_PAGE, OPTIMIZED.replace("| Standard | Standard |", "| Standard only | Standard |")),
+    (f.OPTIMIZED_PAGE, OPTIMIZED.replace("[Amazon EMR](connect-emr.md)", "Amazon EMR")),
+    # A sentence on a .sync task's permissions reworded or said twice.
+    (f.SYNC_PAGE, SYNC_GUIDE.replace("Polling requires permission for", "Polling needs")),
+    (f.SYNC_PAGE, SYNC_GUIDE.replace("so the role requires permissions for", "so the role needs")),
+    (f.SYNC_PAGE, SYNC_GUIDE + "\n" + SYNC_GUIDE.split("## Permissions for cancelling workflows")[1]),
+    # A tab of a pattern the script does not read, a policy not ended or not JSON, or no task state resource.
+    (f.GUIDE + "connect-ecs.md", ECS_SYNC.replace("[ Run a Job (.sync) ]", "[ Run a Job ]")),
+    (f.GUIDE + "connect-emr.md", EMR_SYNC + "```json\n{"),
+    (f.GUIDE + "connect-ecs.md", ECS_SYNC.replace('"Effect": "Allow"', '"Effect": "Deny"', 1)),
+    (f.GUIDE + "connect-ecs.md", ECS_SYNC.replace('"Resource": "arn:aws:states:::ecs:runTask.sync",', "")),
+    # An IAM section giving no policy the script reads, or a page with none not saying where its permissions are.
+    (f.GUIDE + "connect-ecs.md", ECS_SYNC.replace("```json", "```text")),
+    (f.GUIDE + "connect-emr-eks.md", EMR_EKS_SYNC.replace("](service-integration-iam-templates.md)", "](other.md)")),
+    (f.GUIDE + "connect-emr-eks.md", EMR_EKS_SYNC + POINTER + "\n"),
+    # A Distributed Map page giving no policy.
+    (f.MAP_PAGE, MAP.replace("```json", "```")),
 ])
 def test_a_page_in_another_form_fails_rather_than_dropping_a_check(url, changed):
     assert changed != PAGES[url]

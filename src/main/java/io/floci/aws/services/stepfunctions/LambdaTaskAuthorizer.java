@@ -117,8 +117,9 @@ public class LambdaTaskAuthorizer {
     }
 
     /**
-     * Decides the S3 calls a Distributed Map makes as its execution role, which has no error prefix of its own: a
-     * refused permission fails the state with the error its reader or writer fails with on any other S3 failure.
+     * Decides the calls a Distributed Map makes as its execution role, which have no error prefix of their own: a
+     * refused permission fails the state with the error given, the one its reader or writer fails with on any other S3
+     * failure, or the one a run its role may not start fails with.
      * The execution role has to exist and to trust Step Functions, as for a task, and is refused with
      * {@code States.Permissions}. A Map has no {@code Credentials} to assume.
      *
@@ -126,7 +127,7 @@ public class LambdaTaskAuthorizer {
      * @throws AslExecutor.FailStateException {@code States.Permissions} for the execution role, and
      *         {@code refusedError} for a refused permission
      */
-    void authorizeMapS3(StateMachine machine, String refusedError, List<Permission> permissions) {
+    void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
         decide(machine, null, refusedError, permissions, true);
     }
 
@@ -143,20 +144,55 @@ public class LambdaTaskAuthorizer {
                         "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
             }
         }
+        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions);
+        if (refusal.isPresent()) {
+            throw refusal.get().assumption() ? NestedTaskCredentials.assumptionDenied(machine, credentialsRoleArn)
+                    : new AslExecutor.FailStateException(refusedError, refusal.get().reason());
+        }
+    }
+
+    /**
+     * Why the role a task's calls run as, its {@code Credentials} role or else the execution role, may not make a call
+     * needing {@code permissions}, as the call cancelling a {@code .sync} task's job, decided as a task's own call is
+     * ({@link #taskRoleRefusal}). Empty when it may.
+     */
+    Optional<String> cancelRefusal(StateMachine machine, String credentialsRoleArn, List<Permission> permissions) {
+        return taskRoleRefusal(machine, credentialsRoleArn, permissions).map(TaskRoleRefusal::reason);
+    }
+
+    /**
+     * Why the role a task's calls run as may not make calls needing {@code permissions}: the execution role refused the
+     * assumption of the {@code Credentials} role, when there is one, or else the role the calls run as, that one or the
+     * execution role, refused the first permission. Empty when it may.
+     */
+    private Optional<TaskRoleRefusal> taskRoleRefusal(StateMachine machine, String credentialsRoleArn,
+                                                      List<Permission> permissions) {
         String effectiveRoleArn = machine.getRoleArn();
         if (credentialsRoleArn != null) {
-            if (assumeRefusal(machine.getRoleArn(), credentialsRoleArn, machine.getStateMachineArn()).isPresent()) {
-                throw NestedTaskCredentials.assumptionDenied(machine, credentialsRoleArn);
+            Optional<String> assumption = assumeRefusal(machine.getRoleArn(), credentialsRoleArn,
+                    machine.getStateMachineArn());
+            if (assumption.isPresent()) {
+                return Optional.of(new TaskRoleRefusal(true, assumption.get()));
             }
             effectiveRoleArn = credentialsRoleArn;
         }
+        return firstRefusal(effectiveRoleArn, AwsArnUtils.parse(machine.getStateMachineArn()).region(), permissions)
+                .map(reason -> new TaskRoleRefusal(false, reason));
+    }
+
+    /** A refusal of the role a task's calls run as, and whether it is the assumption of its Credentials role. */
+    private record TaskRoleRefusal(boolean assumption, String reason) {
+    }
+
+    private Optional<String> firstRefusal(String roleArn, String region, List<Permission> permissions) {
         for (Permission permission : permissions) {
-            Optional<String> refusal = refusal(effectiveRoleArn, permission.action(), evaluatedOn(permission.resourceArn()),
-                    owner.region(), permission.conditionKeys());
+            Optional<String> refusal = refusal(roleArn, permission.action(), evaluatedOn(permission.resourceArn()),
+                    region, permission.conditionKeys());
             if (refusal.isPresent()) {
-                throw new AslExecutor.FailStateException(refusedError, refusal.get());
+                return refusal;
             }
         }
+        return Optional.empty();
     }
 
     /**

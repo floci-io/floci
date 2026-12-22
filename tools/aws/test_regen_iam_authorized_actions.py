@@ -4519,15 +4519,28 @@ def test_api_gateway_s_controls_need_their_sources():
 # --------------------------------------------------------------------------- #
 
 STATE_MACHINE_FORMAT = "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"
-STATES_TASKS = {"Name": "states", "Operations": [], "Actions": [{"Name": "InvokeHTTPEndpoint"}],
+EXECUTION_FORMAT = "arn:${Partition}:states:${Region}:${Account}:execution:${StateMachineName}:${ExecutionId}"
+STATES_TASKS = {"Name": "states", "Operations": [], "Actions": [
+    {"Name": "InvokeHTTPEndpoint"}, {"Name": "StartExecution", "Resources": [{"Name": "statemachine"}]},
+    {"Name": "DescribeExecution", "Resources": [{"Name": "execution"}, {"Name": "express"}]},
+    {"Name": "RedriveExecution", "Resources": [{"Name": "execution"}]}],
                 "Resources": [{"Name": "activity", "ARNFormats": ["arn:${Partition}:states:${Region}:${Account}:"
                                                                   "activity:${ActivityName}"]},
+                              {"Name": "execution", "ARNFormats": [EXECUTION_FORMAT]},
+                              {"Name": "labelled execution", "ARNFormats": [
+                                  "arn:${Partition}:states:${Region}:${Account}:execution:${StateMachineName}/"
+                                  "${MapRunLabel}:${ExecutionId}"]},
                               {"Name": "statemachine", "ARNFormats": [STATE_MACHINE_FORMAT]}],
                 "ConditionKeys": [{"Name": "states:HTTPEndpoint"}, {"Name": "states:HTTPMethod"}]}
 EMR_TASKS = {"Name": "elasticmapreduce", "Operations": [], "Actions": [
-    {"Name": "RunJobFlow"}, {"Name": "ListInstanceFleets"}, {"Name": "ModifyInstanceFleet"}]}
+    {"Name": "RunJobFlow"}, {"Name": "ListInstanceFleets"}, {"Name": "ModifyInstanceFleet"},
+    {"Name": "AddJobFlowSteps"}, {"Name": "DescribeStep"}, {"Name": "CancelSteps"}]}
+ECS_TASKS = {"Name": "ecs", "Operations": [], "Actions": [
+    {"Name": "RunTask"}, {"Name": "StopTask"}, {"Name": "DescribeTasks"}, {"Name": "DescribeTaskDefinition"},
+    {"Name": "TagResource"}]}
 EVENTS_TASKS = {"Name": "events", "Operations": [],
-                "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]}],
+                "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]},
+                            {"Name": "PutTargets"}, {"Name": "PutRule"}, {"Name": "DescribeRule"}],
                 "Resources": [{"Name": "connection", "ARNFormats": [
                     "arn:${Partition}:events:${Region}:${Account}:connection/${ConnectionName}"]}]}
 SECRETS_TASKS = {**SECRETS_OPERATIONS, "Operations": []}
@@ -4536,7 +4549,7 @@ STS_TASKS = {"Name": "sts", "Operations": [], "Actions": [
      "Resources": [{"Name": "role"}]}]}
 IAM_TASKS = {"Name": "iam", "Operations": [], "Actions": [], "Resources": [
     {"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]}
-TASK_DOCUMENTS = [STATES_TASKS, EMR_TASKS, EVENTS_TASKS, SECRETS_TASKS, STS_TASKS, IAM_TASKS]
+TASK_DOCUMENTS = [STATES_TASKS, EMR_TASKS, ECS_TASKS, EVENTS_TASKS, SECRETS_TASKS, STS_TASKS, IAM_TASKS]
 FLEET_FIRST = {"operation": "ListInstanceFleets", "member": "InstanceFleetId",
                "sentence": "At runtime the InstanceFleetId is determined automatically by the service integration by "
                            "calling ListInstanceFleets and parsing the result."}
@@ -4551,7 +4564,9 @@ def task_source() -> dict:
         "integrations": [{"page": "connect-emr", "service": "elasticmapreduce", "apis": [
             {"api": "createCluster", "operations": ["RunJobFlow"]},
             {"api": "createCluster.sync", "operations": ["RunJobFlow"]},
-            {"api": "modifyInstanceFleetByName", "operations": ["ModifyInstanceFleet"], "calledFirst": FLEET_FIRST}]}],
+            {"api": "modifyInstanceFleetByName", "operations": ["ModifyInstanceFleet"], "calledFirst": FLEET_FIRST},
+            {"api": "addStep", "operations": ["AddJobFlowSteps"]},
+            {"api": "cancelStep", "operations": ["CancelSteps"]}]}],
         "httpTask": {
             "resource": "http:invoke",
             "permissions": ["states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
@@ -4567,12 +4582,45 @@ def task_source() -> dict:
                  "resources": ["arn:aws:secretsmanager:*:*:secret:events!connection/*"]}],
             "scopes": [{"action": "states:InvokeHTTPEndpoint", "resource": "state machine", "sentence": "You can..."}],
             "fields": {"ApiEndpoint": ["https://api.stripe.com/v1/customers"], "Method": ["GET"]}},
-        "assumedRoles": [copy.deepcopy(TRUST), {**copy.deepcopy(TRUST), "page": "tutorial"}]}
+        "assumedRoles": [copy.deepcopy(TRUST), {**copy.deepcopy(TRUST), "page": "tutorial"}],
+        "syncTasks": {
+            "polling": {"sentence": "Polling ...", "named": ["Describe", "Get"]},
+            "events": {"sentence": "... so the role requires ...",
+                       "named": ["events:PutTargets", "events:PutRule", "events:DescribeRule"]},
+            "cancelling": {"sentence": "Cancelling ...", "named": ["Cancel", "Stop", "Terminate", "Delete"]},
+            "integrations": [
+                {"page": "connect-ecs", "service": "ecs", "sync": ["runTask"], "policies": [
+                    {"heading": None, "tab": "Run a Job (.sync)", "pattern": "sync", "statements": [
+                        {"actions": ["ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks", "ecs:TagResource",
+                                     "ecs:DescribeTaskDefinition", "iam:PassRole"], "resources": ["*"]},
+                        {"actions": ["events:PutTargets", "events:PutRule", "events:DescribeRule"],
+                         "resources": ["arn:aws:events:us-east-1:1:rule/StepFunctionsGetEventsForECSTaskRule"]}]},
+                    {"heading": None, "tab": "Request Response and Callback (.waitForTaskToken)", "pattern": "other",
+                     "statements": [{"actions": ["ecs:RunTask", "ecs:TagResource", "ecs:DescribeTaskDefinition"],
+                                     "resources": ["*"]}]}]},
+                {"page": "connect-emr", "service": "elasticmapreduce", "sync": ["addStep"], "policies": [
+                    {"heading": "`addStep`", "api": "addStep", "statements": [{"actions": [
+                        "elasticmapreduce:AddJobFlowSteps", "elasticmapreduce:describeStep",
+                        "elasticmapreduce:CancelSteps"]}]},
+                    {"heading": "`cancelStep`", "api": "cancelStep",
+                     "statements": [{"actions": ["elasticmapreduce:CancelSteps"]}]}]},
+                # A page with no policy, saying where its permissions are instead, gives nothing.
+                {"page": "connect-emr-eks", "service": "emr-containers", "sync": ["startJobRun"], "policies": [],
+                 "permissionsAt": "To learn about configuring IAM permissions ..., see [How Step Functions ...]"}]},
+        "distributedMap": [
+            {"section": "Example of IAM policy for running a Distributed Map state", "statements": [
+                {"actions": ["states:StartExecution"], "resources": ["arn:aws:states:us-east-1:1:stateMachine:m"]},
+                {"actions": ["states:DescribeExecution"], "resources": ["arn:aws:states:us-east-1:1:execution:m:*"]}]},
+            {"section": "Example of IAM policy for redriving a Distributed Map", "statements": [
+                {"actions": ["states:RedriveExecution"],
+                 "resources": ["arn:aws:states:us-east-2:1:execution:m/label:*"]}]}]}
 
 
 def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
     assert r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()) == {
-        "calls": {"elasticmapreduce:createCluster": ["elasticmapreduce:RunJobFlow"],
+        "calls": {"elasticmapreduce:addStep": ["elasticmapreduce:AddJobFlowSteps"],
+                  "elasticmapreduce:cancelStep": ["elasticmapreduce:CancelSteps"],
+                  "elasticmapreduce:createCluster": ["elasticmapreduce:RunJobFlow"],
                   "elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
                                                                  "elasticmapreduce:ModifyInstanceFleet"]},
         "http": {"resource": "http:invoke", "checks": [
@@ -4582,7 +4630,17 @@ def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
             {"action": "secretsmanager:GetSecretValue", "type": "Secret"},
             {"action": "secretsmanager:DescribeSecret", "type": "Secret"}]},
         "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": {"namespace": "states",
-                                                                                "type": "statemachine"}}}}
+                                                                                "type": "statemachine"}}},
+        # What a .sync task needs besides its own call and its other patterns' grants (DescribeTaskDefinition), by
+        # the guide's verbs, each spelled as the reference spells it; an API needing nothing more is left out.
+        "sync": {"ecs:RunTask": {"poll": ["ecs:DescribeTasks"], "cancel": ["ecs:StopTask"],
+                                 "events": ["events:DescribeRule", "events:PutRule", "events:PutTargets"]},
+                 "elasticmapreduce:AddJobFlowSteps": {"poll": ["elasticmapreduce:DescribeStep"],
+                                                      "cancel": ["elasticmapreduce:CancelSteps"], "events": []}},
+        # A Map Run's needs by purpose, each on the one type of the action its resource fits.
+        "distributedMap": {"redriving": [{"action": "states:RedriveExecution", "type": "execution"}],
+                           "running": [{"action": "states:StartExecution", "type": "statemachine"},
+                                       {"action": "states:DescribeExecution", "type": "execution"}]}}
 
 
 def test_a_reference_without_step_functions_gives_no_task_needs():
@@ -4620,6 +4678,23 @@ def _changed_source(change) -> dict:
     lambda source: source["assumedRoles"][1]["statement"].update(conditions={}),
     lambda source: source["assumedRoles"][0]["statement"].update(principal={"Service": "states.amazonaws.com"}),
     lambda source: source.update(assumedRoles=[]),
+    # An events action, or one of the API's own namespace, the reference does not list.
+    lambda source: source["syncTasks"]["events"]["named"].append("events:PutEvents"),
+    lambda source: source["syncTasks"]["integrations"][0]["policies"][0]["statements"][0]["actions"].append(
+        "ecs:DescribeTask"),
+    # A policy whose own call is neither named as its API nor given by the guide's table.
+    lambda source: source["syncTasks"]["integrations"][0].update(sync=["runTasks"]),
+    # A page with no policy not saying where its permissions are.
+    lambda source: source["syncTasks"]["integrations"][2].pop("permissionsAt"),
+    # No policy for running a Distributed Map, whose run Floci checks.
+    lambda source: source["distributedMap"].pop(0),
+    # A Distributed Map policy saying no purpose, or granted on a resource no type of its action fits.
+    lambda source: source["distributedMap"][0].update(section="Distributed Map permissions"),
+    lambda source: source["distributedMap"][0]["statements"][1].update(
+        resources=["arn:aws:states:us-east-1:1:stateMachine:m"]),
+    # A statement granted on a resource that fits its action's type, and on one that fits none.
+    lambda source: source["distributedMap"][0]["statements"][0].update(
+        resources=["arn:aws:states:us-east-1:1:stateMachine:m", "arn:aws:states:us-east-1:1:activity:a"]),
 ])
 def test_a_guide_the_reference_does_not_bear_out_fails_the_generation(change):
     with pytest.raises(ValueError):
@@ -4627,12 +4702,23 @@ def test_a_guide_the_reference_does_not_bear_out_fails_the_generation(change):
 
 
 @pytest.mark.parametrize("broken", [
-    {"calls": {}, "http": {}, "assumedRole": {}},
+    {"calls": {}, "http": {}, "assumedRole": {}, "sync": {}, "distributedMap": {}},
     {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()), "calls": {"elasticmapreduce:addStep": ["emr:AddSteps"]}},
     {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
      "http": {"resource": "http:invoke", "checks": [{"action": "states:InvokeHTTPEndpoint"}]}},
     {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
      "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": "statemachine"}}},
+    # A poll of another namespace than the call's, a .sync task needing nothing, unsorted needs, no Map needs.
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": ["events:DescribeRule"], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": [], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": ["ecs:Get", "ecs:Describe"], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()), "distributedMap": {}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "distributedMap": {"redriving": [{"action": "states:RedriveExecution", "type": "execution"}]}},
+    {key: value for key, value in r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()).items() if key != "sync"},
 ])
 def test_a_malformed_step_functions_task_section_is_refused(broken):
     document = r.build(ANCHOR_SERVICES, "a test", [])

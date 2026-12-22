@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.EmrServerlessAppUis;
@@ -14,6 +15,9 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -21,6 +25,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -75,9 +82,14 @@ class AslExecutorEmrServerlessSyncTest {
         sfnService = mock(StepFunctionsService.class);
         when(sfnService.describeExecution(any())).thenAnswer(invocation ->
                 AslExecutorFixture.execution(invocation.getArgument(0), "RUNNING"));
+        executor = builder().build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private AslExecutorFixture.Builder builder() {
         Instance<StepFunctionsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(sfnService);
-        executor = AslExecutorFixture.builder()
+        return AslExecutorFixture.builder()
                 .objectMapper(objectMapper)
                 .sfnService(instance)
                 .customResourceLiveness(null)
@@ -85,8 +97,7 @@ class AslExecutorEmrServerlessSyncTest {
                         new EmrServerlessController(applications, jobRuns, sessions, mock(EmrServerlessAppUis.class)),
                         objectMapper))
                 .nanoTime(testNanos::get)
-                .sleeper(testNanos::addAndGet)
-                .build();
+                .sleeper(testNanos::addAndGet);
     }
 
     @Test
@@ -140,6 +151,27 @@ class AslExecutorEmrServerlessSyncTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.Timeout", execution.getError());
         verify(jobRuns).cancelJobRun(APPLICATION_ID, JOB_RUN_ID, null);
+    }
+
+    /**
+     * Under enforcement the call cancelling the run is checked as the task's role, as a CancelJobRun made directly is;
+     * refused, it is not made and the run goes on, as the guide says of a role lacking "permission to make the
+     * corresponding API call".
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void underEnforcementTheRunIsCancelledOnlyWhenTheRoleMayCancelIt(boolean allowed) {
+        when(jobRuns.getJobRun(APPLICATION_ID, JOB_RUN_ID, null)).thenReturn(jobRun("RUNNING"));
+        when(jobRuns.cancelJobRun(APPLICATION_ID, JOB_RUN_ID, null)).thenReturn(jobRun("CANCELLED"));
+        LambdaTaskAuthorizer authorizer = authorizer(allowed);
+        executor = builder().config(enforcing()).lambdaTaskAuthorizer(authorizer).build();
+
+        Execution execution = run(timingOut("startJobRun.sync"), START_JOB_RUN);
+
+        assertEquals("States.Timeout", execution.getError());
+        assertEquals(List.of(new LambdaTaskAuthorizer.Permission("emr-serverless:CancelJobRun", JOB_RUN_ARN)),
+                cancelChecked(authorizer));
+        verify(jobRuns, times(allowed ? 1 : 0)).cancelJobRun(APPLICATION_ID, JOB_RUN_ID, null);
     }
 
     @Test
@@ -306,6 +338,28 @@ class AslExecutorEmrServerlessSyncTest {
         application.setName("sync");
         application.setState(state);
         return application;
+    }
+
+    private static EmulatorConfig enforcing() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        return config;
+    }
+
+    private static LambdaTaskAuthorizer authorizer(boolean allowed) {
+        LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
+        when(authorizer.cancelRefusal(any(), any(), any()))
+                .thenReturn(allowed ? Optional.empty() : Optional.of("not authorized"));
+        // As the real one, at least one set of condition keys: the check's own where the request carries none.
+        when(authorizer.checkContexts(any(), any(), any(), any(), any())).thenReturn(List.of(Map.of()));
+        return authorizer;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<LambdaTaskAuthorizer.Permission> cancelChecked(LambdaTaskAuthorizer authorizer) {
+        ArgumentCaptor<List<LambdaTaskAuthorizer.Permission>> checked = ArgumentCaptor.forClass(List.class);
+        verify(authorizer).cancelRefusal(any(), isNull(), checked.capture());
+        return checked.getValue();
     }
 
     private Execution run(String definition, String input) {
