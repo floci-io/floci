@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** A purged account's access keys are deleted, but Floci still knows whose they were, also after a crash. */
-class IamAccountPurgeTest {
+class IamAccountPurgeServiceTest {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String CLOSED = "111111111111";

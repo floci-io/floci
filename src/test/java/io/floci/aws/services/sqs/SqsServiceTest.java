@@ -2477,6 +2477,14 @@ class SqsServiceTest {
                 new RegionResolver("us-east-1", "000000000000"), false, null, clock);
     }
 
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String redrivePolicy(String dlqArn) {
         return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
     }
@@ -3222,13 +3230,50 @@ class SqsServiceTest {
         sqsService.purgeAccount("111111111111");
         assertEquals("RUNNING", moveTaskStatus(dlqArn, taskHandle));
         sqsService.purgeAccount("000000000000");
+        assertEquals(List.of(), sqsService.listMessageMoveTasks(dlqArn, region));
+    }
 
-        // A task still at work moves a message every second.
-        sqsService.sendMessage(dlqUrl, "after", 0, null, null, region);
-        await().during(Duration.ofMillis(1500)).atMost(Duration.ofSeconds(5)).until(() ->
-                sqsService.listMessageMoveTasks(dlqArn, region).isEmpty()
-                        && bodies(sqsService.peekMessages(dlqUrl, region)).equals(List.of("after"))
-                        && sqsService.peekMessages(replayUrl, region).isEmpty());
+    @Test
+    void purgingAnAccountWaitsForTheMessageBeingMoved() throws Exception {
+        String region = "us-east-1";
+        CountDownLatch delivering = new CountDownLatch(1);
+        CountDownLatch resumeDelivery = new CountDownLatch(1);
+        InMemoryStorage<String, List<Message>> messageStore = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, List<Message> value) {
+                // StartMessageMoveTask moves the first message itself, the background worker the second.
+                if (key.endsWith("/waited-replay") && value.size() == 2) {
+                    delivering.countDown();
+                    awaitLatch(resumeDelivery);
+                }
+                super.put(key, value);
+            }
+        };
+        SqsService service = new SqsService(new InMemoryStorage<>(), messageStore, null, 30, 1048576, BASE_URL,
+                new RegionResolver(region, "000000000000"), false, null, clock);
+        String dlqUrl = service.createQueue("waited-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("waited-dlq");
+        service.createQueue("waited-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = service.createQueue("waited-replay", null, region).getQueueUrl();
+        for (String body : List.of("moved", "moving", "waiting")) {
+            service.sendMessage(dlqUrl, body, 0, null, null, region);
+        }
+        service.startMessageMoveTask(dlqArn, queueArn("waited-replay"), 20, region);
+        assertTrue(delivering.await(5, TimeUnit.SECONDS));
+
+        Thread purge = Thread.ofPlatform().start(() -> service.purgeAccount("000000000000"));
+        try {
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    purge.getState() == Thread.State.BLOCKED || purge.getState() == Thread.State.TERMINATED);
+            assertEquals(Thread.State.BLOCKED, purge.getState(), "the purge must not finish during a move");
+        } finally {
+            resumeDelivery.countDown();
+        }
+        assertTrue(purge.join(Duration.ofSeconds(5)));
+
+        // A task still at work would deliver the last message 50 milliseconds later.
+        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5)).until(() ->
+                service.peekMessages(replayUrl, region).isEmpty());
     }
 
     @Test

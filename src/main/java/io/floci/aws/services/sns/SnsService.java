@@ -218,6 +218,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
     // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
     private final AtomicLong deliveryEpoch = new AtomicLong();
+    // Accounts purged since the last reset, whose deliveries still in flight are dropped the same way.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -445,15 +447,20 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         pushCapture.clear();
         fifoDeduplicationCache.clear();
         cancelPendingRetries();
+        purgedAccounts.clear();
     }
 
-    /** Drops the account's captured pushes, the deduplication ids of its topics and its HTTP and HTTPS retries. */
+    /**
+     * Drops the account's captured pushes, the deduplication ids of its topics and its HTTP and HTTPS retries, those
+     * its deliveries still in flight would schedule included.
+     */
     @Override
     public void purgeAccount(String accountId) {
         pushCapture.removeIf(push -> accountId.equals(AwsArnUtils.accountOrDefault(push.endpointArn(), null)));
         // A key is a topic ARN with the deduplication id after it, so it parses as an ARN of the topic's account.
         fifoDeduplicationCache.keySet()
                 .removeIf(key -> accountId.equals(AwsArnUtils.accountOrDefault(key, null)));
+        purgedAccounts.add(accountId);
         for (PendingRetry retry : pendingRetries) {
             if (accountId.equals(retry.delivery.accountId())) {
                 retry.cancel();
@@ -3653,7 +3660,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private boolean current(HttpDelivery delivery) {
-        return delivery.epoch() == deliveryEpoch.get();
+        return delivery.epoch() == deliveryEpoch.get() && !purgedAccounts.contains(delivery.accountId());
     }
 
     // A retry stops once its subscription is deleted, with the subscription or with its topic.

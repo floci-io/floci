@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** Two accounts each have a bucket of the same name; purging one removes its bytes and uploads only. */
-class S3AccountPurgeTest {
+class S3AccountPurgeServiceTest {
 
     private static final String CLOSED = "111111111111";
     private static final String OPEN = "222222222222";
