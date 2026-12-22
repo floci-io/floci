@@ -6520,8 +6520,10 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     action the Service Reference gives them is (`with_qualifier`: Lambda's `Qualifier`, "Specify a version or alias to
     invoke a published version of the function"): the rules' function, named only when the request leaves that member
     out, then each type the row lists, named only when the request gives it. The resources as they are for any other
-    operation, and for a request no member of which botocore documents as naming them (ListDurableExecutionJobs'
-    `Qualifier`, "Return only the jobs that you started for this function version", filters). The members must be
+    operation, and for a request no member of which botocore documents as naming them the way `with_qualifier` reads
+    it, its first sentence opening with the version or alias (ListDurableExecutionJobs' `Qualifier`, "Return only the
+    jobs that you started for this function version", against ListDurableExecutionsByFunction's "The function version
+    to filter executions by"). The members must be
     the two the guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a
     malformed `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid
     one, where Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
