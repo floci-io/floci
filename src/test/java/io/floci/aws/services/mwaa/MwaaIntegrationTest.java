@@ -140,10 +140,12 @@ class MwaaIntegrationTest {
 
     @Test
     @Order(4)
-    void webServerCountsAndTheMaintenanceWindowAreKeptAndUpdated() {
+    void webServerCountsTheMaintenanceWindowAndFileVersionsAreKeptAndUpdated() {
         String name = "mwaa-it-counts";
         given().contentType(JSON).body(createBody(
-                        "\"MinWebservers\":3,\"MaxWebservers\":4,\"WeeklyMaintenanceWindowStart\":\"TUE:03:30\""))
+                        "\"MinWebservers\":3,\"MaxWebservers\":4,\"WeeklyMaintenanceWindowStart\":\"TUE:03:30\","
+                                + "\"PluginsS3Path\":\"plugins.zip\",\"PluginsS3ObjectVersion\":\"p1\","
+                                + "\"RequirementsS3ObjectVersion\":\"r1\",\"StartupScriptS3ObjectVersion\":\"s1\""))
                 .when().put("/environments/" + name)
                 .then().statusCode(200);
         given().when().get("/environments/" + name)
@@ -152,7 +154,7 @@ class MwaaIntegrationTest {
                 .body("Environment.MaxWebservers", equalTo(4))
                 .body("Environment.WeeklyMaintenanceWindowStart", equalTo("TUE:03:30"));
 
-        given().contentType(JSON).body("{\"MaxWebservers\":5,\"WeeklyMaintenanceWindowStart\":\"SUN:22:00\"}")
+        given().contentType(JSON).body("{\"PluginsS3ObjectVersion\":\"p2\",\"MaxWebservers\":5,\"WeeklyMaintenanceWindowStart\":\"SUN:22:00\"}")
                 .when().patch("/environments/" + name)
                 .then().statusCode(200);
         given().contentType(JSON).body("{\"WeeklyMaintenanceWindowStart\":\"SUN:22:15\"}")
@@ -163,7 +165,10 @@ class MwaaIntegrationTest {
                 .then().statusCode(200)
                 .body("Environment.MinWebservers", equalTo(3))
                 .body("Environment.MaxWebservers", equalTo(5))
-                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("SUN:22:00"));
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("SUN:22:00"))
+                .body("Environment.PluginsS3ObjectVersion", equalTo("p2"))
+                .body("Environment.RequirementsS3ObjectVersion", equalTo("r1"))
+                .body("Environment.StartupScriptS3ObjectVersion", equalTo("s1"));
 
         given().when().delete("/environments/" + name).then().statusCode(200);
     }

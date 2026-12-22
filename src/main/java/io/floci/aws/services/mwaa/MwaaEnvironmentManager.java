@@ -117,6 +117,9 @@ public class MwaaEnvironmentManager {
      *  the Airflow web-UI admin login username configured via {@code _AIRFLOW_WWW_USER_USERNAME}. */
     private static final String CONTAINER_OS_USER = "airflow";
     private static final String REQUIREMENTS_DIR = "/tmp";
+    private static final String PLUGINS_FILE = "mwaa-plugins.zip";
+    private static final String PLUGINS_PATH = REQUIREMENTS_DIR + "/" + PLUGINS_FILE;
+    private static final String PLUGINS_FOLDER = IMAGE_AIRFLOW_HOME + "/plugins";
     private static final String REQUIREMENTS_FILE = "mwaa-requirements.txt";
     private static final String REQUIREMENTS_PATH = REQUIREMENTS_DIR + "/" + REQUIREMENTS_FILE;
     private static final String INSTALL_SCRIPT_FILE = "mwaa-install-requirements.sh";
@@ -212,9 +215,10 @@ public class MwaaEnvironmentManager {
      *                              startup script and before Airflow starts, or {@code null}/empty
      */
     public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
-                                 byte[] requirementsContent) {
+                                 byte[] requirementsContent, byte[] pluginsContent) {
         prepareNewEnvironment(environment);
-        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent,
+                pluginsContent);
     }
 
     /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
@@ -268,7 +272,7 @@ public class MwaaEnvironmentManager {
      * containers or volumes are left fails the start, with nothing removed.
      */
     public void restartEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
-                                   byte[] requirementsContent) {
+                                   byte[] requirementsContent, byte[] pluginsContent) {
         if (!hasSecrets(environment)) {
             throw new IllegalStateException("MWAA environment " + environment.getName()
                     + " has no saved secrets to start its metadata database with");
@@ -277,7 +281,8 @@ public class MwaaEnvironmentManager {
         removeSurvivingContainers(environment);
         // One removed from outside Floci is not found by its name, and still holds its VPC address.
         releaseVpcLeaseIfGone(environment.getAirflowContainerId());
-        launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+        launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent,
+                pluginsContent);
     }
 
     /** Whether the environment carries the secrets its metadata database was set up with. */
@@ -287,7 +292,7 @@ public class MwaaEnvironmentManager {
     }
 
     private void launch(Environment environment, Volumes volumes, String airflowVersion, byte[] startupScriptContent,
-                        byte[] requirementsContent) {
+                        byte[] requirementsContent, byte[] pluginsContent) {
         String name = environment.getName();
         String dbPassword = environment.getDbPassword();
         String dbContainerName = dbContainerName(environment);
@@ -319,7 +324,7 @@ public class MwaaEnvironmentManager {
                 dbContainerId, name, dbIp, String.valueOf(POSTGRES_PORT));
 
         startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent,
-                requirementsContent, volumes);
+                requirementsContent, pluginsContent, volumes);
         stopIfOvertaken(environment);
     }
 
@@ -485,13 +490,14 @@ public class MwaaEnvironmentManager {
     // construction directly with a mocked ContainerLifecycleManager, without needing to also mock
     // the exec-based Postgres readiness wait that startEnvironment() performs first.
     void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
-                               byte[] startupScriptContent, byte[] requirementsContent) {
+                               byte[] startupScriptContent, byte[] requirementsContent, byte[] pluginsContent) {
         startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent, requirementsContent,
-                currentVolumes(environment));
+                pluginsContent, currentVolumes(environment));
     }
 
     private void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
-                                       byte[] startupScriptContent, byte[] requirementsContent, Volumes volumes) {
+                                       byte[] startupScriptContent, byte[] requirementsContent,
+                                       byte[] pluginsContent, Volumes volumes) {
         String name = environment.getName();
         String airflowContainerName = airflowContainerName(environment);
         String dagsVolume = volumes.dags();
@@ -580,17 +586,16 @@ public class MwaaEnvironmentManager {
                 // skip it and the environment would reach AVAILABLE without ever having applied the
                 // requested setup. Hard-fail instead, matching real MWAA gating environment creation on
                 // startup-script failure.
-                if (!copyFileIntoContainer(containerId, "/", "startup.sh", startupScriptContent)) {
-                    throw new IllegalStateException(
-                            "Could not inject the configured startup script into MWAA container "
-                                    + containerId + " for environment " + environment.getName());
-                }
+                requireInjected(copyFileIntoContainer(containerId, "/", "startup.sh", startupScriptContent),
+                        "startup script", containerId, environment);
             }
-            if (requirementsContent != null && requirementsContent.length > 0
-                    && !copyRequirementsIntoContainer(containerId, airflowVersion, requirementsContent)) {
-                throw new IllegalStateException(
-                        "Could not inject the configured requirements.txt into MWAA container "
-                                + containerId + " for environment " + environment.getName());
+            if (requirementsContent != null && requirementsContent.length > 0) {
+                requireInjected(copyRequirementsIntoContainer(containerId, airflowVersion, requirementsContent),
+                        "requirements.txt", containerId, environment);
+            }
+            if (pluginsContent != null) {
+                requireInjected(copyFileIntoContainer(containerId, REQUIREMENTS_DIR, PLUGINS_FILE, pluginsContent),
+                        "plugins.zip", containerId, environment);
             }
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
@@ -1261,12 +1266,15 @@ public class MwaaEnvironmentManager {
                 .map(v -> "export " + v + "=\"$_FLOCI_ORIG_" + v + "\"")
                 .collect(Collectors.joining("\n", "", "\n"));
 
-        // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
+        // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The plugins are
+        // there before both, since either may use them, such as requirements.txt installing their wheels. The
         // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
         // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
         // would bring them back.
-        return snapshot
+        return "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
+                + " || exit 1; fi\n"
+                + snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
                 + "(umask 077; export -p > " + STARTUP_ENV_PATH + ")\n"
@@ -1285,6 +1293,29 @@ public class MwaaEnvironmentManager {
     private static String restartedInBackground(String component) {
         return "(while true; do airflow " + component + "; echo 'airflow " + component
                 + " exited; restarting it' >&2; sleep 5; done) & ";
+    }
+
+    /**
+     * Unpacks plugins.zip with Python, since the image has no {@code unzip}, and gives each file the permissions the
+     * archive holds for it, which Python leaves out: a plugin may bring programs to run. A file already there, from
+     * the container's start before, is replaced, as it may be read-only.
+     */
+    static String unpackPluginsCommand(String zip, String folder) {
+        return """
+                python3 -c '
+                import os, sys, zipfile
+                with zipfile.ZipFile(sys.argv[1]) as plugins:
+                    for entry in plugins.infolist():
+                        # The path extract() writes to.
+                        parts = [part for part in entry.filename.split("/") if part not in ("", ".", "..")]
+                        path = os.path.join(sys.argv[2], *parts)
+                        if os.path.isfile(path):
+                            os.remove(path)
+                        plugins.extract(entry, sys.argv[2])
+                        mode = entry.external_attr >> 16 & 0o777
+                        if mode and not entry.is_dir():
+                            os.chmod(path, mode)
+                ' %s %s""".formatted(zip, folder);
     }
 
     /**
@@ -1386,6 +1417,13 @@ public class MwaaEnvironmentManager {
             }
         }
         return inspect.getNetworkSettings().getIpAddress();
+    }
+
+    private static void requireInjected(boolean copied, String file, String containerId, Environment environment) {
+        if (!copied) {
+            throw new IllegalStateException("Could not inject the configured " + file + " into MWAA container "
+                    + containerId + " for environment " + environment.getName());
+        }
     }
 
     /**

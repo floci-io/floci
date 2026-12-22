@@ -13,6 +13,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
@@ -21,6 +23,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -82,6 +86,9 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     private static final String DAG_FILE = """
             import datetime
             import os
+            import subprocess
+
+            from floci_check_plugin import GREETING
             try:
                 from airflow.sdk import Variable, dag, task
             except ImportError:
@@ -96,6 +103,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                     assert Variable.get("%s") == "kept"
                     assert os.environ["AIRFLOW_HOME"] == "/usr/local/airflow"
                     assert __file__.startswith("/usr/local/airflow/dags/"), __file__
+                    program = "/usr/local/airflow/plugins/bin/greet"
+                    assert subprocess.check_output([program], text=True).strip() == GREETING
 
                 read()
 
@@ -133,6 +142,13 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     void anEnvironmentKeepsItsMetadataAcrossARestart(String airflowVersion) throws Exception {
         String name = "restart-" + UUID.randomUUID().toString().substring(0, 8);
         given().when().put("/" + name).then().statusCode(200);
+        given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + name + "?versioning").then().statusCode(200);
+        String pluginsVersion = given().contentType("application/zip").body(pluginsZip())
+                .when().put("/" + name + "/plugins.zip")
+                .then().statusCode(200).extract().header("x-amz-version-id");
+        // The latest version is no archive, so Airflow only starts with the one the environment names.
+        given().body("broken").when().put("/" + name + "/plugins.zip").then().statusCode(200);
         // Installed already, so pip only has to find that the default constraints allow it.
         given().body("apache-airflow-providers-amazon\n").when().put("/" + name + "/requirements.txt")
                 .then().statusCode(200);
@@ -146,8 +162,9 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                          "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
                          "RequirementsS3Path": "requirements.txt",
+                         "PluginsS3Path": "plugins.zip", "PluginsS3ObjectVersion": "%s",
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
-                        """.formatted(name, airflowVersion, refreshOption))
+                        """.formatted(name, pluginsVersion, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
                 .then().statusCode(200);
         try {
@@ -181,6 +198,24 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         } finally {
             given().when().delete("/environments/" + name);
         }
+    }
+
+    /** A module DAGs import, and a program they run. */
+    private static byte[] pluginsZip() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(bytes)) {
+            putFile(zip, "floci_check_plugin.py", 0644, "GREETING = 'from the plugins'\n");
+            putFile(zip, "bin/greet", 0755, "#!/bin/sh\necho from the plugins\n");
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void putFile(ZipArchiveOutputStream zip, String name, int mode, String content) throws IOException {
+        ZipArchiveEntry entry = new ZipArchiveEntry(name);
+        entry.setUnixMode(mode);
+        zip.putArchiveEntry(entry);
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeArchiveEntry();
     }
 
     /** pip installs this version when nothing constrains it, so only the default constraints can refuse it. */

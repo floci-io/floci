@@ -79,7 +79,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private static final Pattern AIRFLOW_VERSION_PATTERN = Pattern.compile("\\d+\\.\\d+(\\.\\d+)?");
 
     /** S3 errors that mean the requirements object is not there (yet), rather than a fault. */
-    private static final Set<String> MISSING_OBJECT_ERRORS = Set.of("NoSuchKey", "NoSuchBucket");
+    private static final Set<String> MISSING_OBJECT_ERRORS = Set.of("NoSuchKey", "NoSuchVersion", "NoSuchBucket");
     private static final int REQUIREMENTS_INSTALL_THREADS = 2;
 
     /** Amazon MWAA's web login and CLI tokens are "valid for 60 seconds" (user guide). */
@@ -509,8 +509,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             requirementsEtagByEnvironment.remove(environmentIdentity(environment));
         }
         byte[] requirementsContent = requirements != null ? requirements.getData() : null;
+        byte[] pluginsContent = restoring.creating() ? fetchPlugins(environment) : fetchPluginsIfPresent(environment);
         environmentManager.restartEnvironment(environment, environment.getAirflowVersion(), startupScriptContent,
-                requirementsContent);
+                requirementsContent, pluginsContent);
     }
 
     /** Keeps the secrets the restore found or gave the environment, while its record is still the one it restores. */
@@ -675,8 +676,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setSourceBucketArn(request.getSourceBucketArn());
         environment.setDagS3Path(request.getDagS3Path());
         environment.setPluginsS3Path(request.getPluginsS3Path());
+        environment.setPluginsS3ObjectVersion(request.getPluginsS3ObjectVersion());
         environment.setRequirementsS3Path(request.getRequirementsS3Path());
+        environment.setRequirementsS3ObjectVersion(request.getRequirementsS3ObjectVersion());
         environment.setStartupScriptS3Path(request.getStartupScriptS3Path());
+        environment.setStartupScriptS3ObjectVersion(request.getStartupScriptS3ObjectVersion());
         environment.setNetworkConfiguration(request.getNetworkConfiguration());
         environment.setLoggingConfiguration(request.getLoggingConfiguration());
         environment.setAirflowConfigurationOptions(request.getAirflowConfigurationOptions() != null
@@ -714,7 +718,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                     bootstrapInstallsToCheck.add(environmentIdentity(environment));
                 }
                 environmentManager.startEnvironment(environment, version, startupScriptContent,
-                        requirements != null ? requirements.getData() : null);
+                        requirements != null ? requirements.getData() : null, fetchPlugins(environment));
                 proxyPort = portAllocator.allocateForInProcessListener(
                         config.services().mwaa().proxyBasePort(), config.services().mwaa().proxyMaxPort());
                 environment.setProxyPort(proxyPort);
@@ -883,13 +887,32 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             environment.setExecutionRoleArn(request.getExecutionRoleArn());
         }
         if (request.getSourceBucketArn() != null) {
+            if (!request.getSourceBucketArn().equals(environment.getSourceBucketArn())) {
+                // The stored versions are of the files in the bucket before.
+                environment.setPluginsS3ObjectVersion(null);
+                environment.setRequirementsS3ObjectVersion(null);
+                environment.setStartupScriptS3ObjectVersion(null);
+            }
             environment.setSourceBucketArn(request.getSourceBucketArn());
         }
         if (request.getDagS3Path() != null) {
             environment.setDagS3Path(request.getDagS3Path());
         }
         if (request.getPluginsS3Path() != null) {
+            if (!request.getPluginsS3Path().equals(environment.getPluginsS3Path())) {
+                // The stored version is one of the file at the path before.
+                environment.setPluginsS3ObjectVersion(null);
+            }
             environment.setPluginsS3Path(request.getPluginsS3Path());
+        }
+        if (request.getPluginsS3ObjectVersion() != null) {
+            environment.setPluginsS3ObjectVersion(request.getPluginsS3ObjectVersion());
+        }
+        if (request.getRequirementsS3ObjectVersion() != null) {
+            environment.setRequirementsS3ObjectVersion(request.getRequirementsS3ObjectVersion());
+        }
+        if (request.getStartupScriptS3ObjectVersion() != null) {
+            environment.setStartupScriptS3ObjectVersion(request.getStartupScriptS3ObjectVersion());
         }
         if (request.getNetworkConfiguration() != null) {
             // UpdateEnvironment's NetworkConfiguration holds only SecurityGroupIds: an environment's subnets, and so
@@ -1449,7 +1472,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         previous.clear();
         previous.putAll(currentByKey);
 
-        syncRequirementsIfNeeded(environment, bucket);
+        syncRequirementsIfNeeded(environment);
     }
 
     /**
@@ -1473,7 +1496,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     // matching how DAG file changes are already picked up. The install itself runs on
     // requirementsInstaller, one at a time per environment, so a slow pip never holds up the DAG
     // sync of every other environment.
-    private void syncRequirementsIfNeeded(Environment environment, String bucket) {
+    private void syncRequirementsIfNeeded(Environment environment) {
         if (!config.services().mwaa().installRequirements() || environment.getRequirementsS3Path() == null) {
             return;
         }
@@ -1482,7 +1505,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             checkBootstrapInstall(environment, environmentIdentity);
         }
         try {
-            S3Object requirements = s3Service.getObject(bucket, environment.getRequirementsS3Path());
+            S3Object requirements = fileFromS3(environment, environment.getRequirementsS3Path(),
+                    environment.getRequirementsS3ObjectVersion());
             if (requirements.getETag().equals(requirementsEtagByEnvironment.get(environmentIdentity))
                     || !requirementsInstallsInFlight.add(environmentIdentity)) {
                 return;
@@ -1531,8 +1555,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             return null;
         }
         try {
-            return s3Service.getObject(bucketNameFromArn(environment.getSourceBucketArn()),
-                    environment.getRequirementsS3Path());
+            return fileFromS3(environment, environment.getRequirementsS3Path(),
+                    environment.getRequirementsS3ObjectVersion());
         } catch (AwsException e) {
             if (!MISSING_OBJECT_ERRORS.contains(e.getErrorCode())) {
                 throw e;
@@ -1556,8 +1580,37 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             throw new AwsException("ValidationException",
                     "StartupScriptS3Path requires SourceBucketArn to be set", 400);
         }
+        return fileFromS3(environment, environment.getStartupScriptS3Path(),
+                environment.getStartupScriptS3ObjectVersion()).getData();
+    }
+
+    /** plugins.zip, or null when the environment has none. One that S3 does not have fails the caller. */
+    private byte[] fetchPlugins(Environment environment) {
+        if (environment.getPluginsS3Path() == null || environment.getSourceBucketArn() == null) {
+            return null;
+        }
+        return fileFromS3(environment, environment.getPluginsS3Path(), environment.getPluginsS3ObjectVersion())
+                .getData();
+    }
+
+    /** As {@link #fetchPlugins}, for an environment that exists already: it comes back without a file that is gone. */
+    private byte[] fetchPluginsIfPresent(Environment environment) {
+        try {
+            return fetchPlugins(environment);
+        } catch (AwsException e) {
+            if (!MISSING_OBJECT_ERRORS.contains(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.warnv("MWAA environment {0} starts without its plugins: {1} is not in S3 ({2})",
+                    environment.getName(), environment.getPluginsS3Path(), e.getErrorCode());
+            return null;
+        }
+    }
+
+    /** The file at the version the environment names, or its latest when it names none. */
+    private S3Object fileFromS3(Environment environment, String path, String version) {
         String bucket = bucketNameFromArn(environment.getSourceBucketArn());
-        return s3Service.getObject(bucket, environment.getStartupScriptS3Path()).getData();
+        return version == null ? s3Service.getObject(bucket, path) : s3Service.getObject(bucket, path, version);
     }
 
     private static String bucketNameFromArn(String sourceBucketArn) {
