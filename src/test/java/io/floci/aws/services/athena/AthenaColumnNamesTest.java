@@ -70,6 +70,13 @@ class AthenaColumnNamesTest {
     }
 
     @Test
+    void aTableColumnWhoseNameStartsLikeAPlaceholderKeepsIt() {
+        assertEquals("SELECT #1 AS \"floci_unnamed_status\", #2 AS \"_col1\", #3 AS \"_col2\" FROM (q\n)",
+                AthenaColumnNames.renamed("q", List.of("floci_unnamed_status", "floci_unnamed_0", "floci_unnamed_0_1"),
+                        "floci_unnamed_"));
+    }
+
+    @Test
     void anUnnamedColumnOfASubqueryIsMarkedForTheStarThatPassesItOn() {
         assertEquals("SELECT * FROM a CROSS JOIN (SELECT count(*) AS \"floci_unnamed_0\" FROM b)",
                 AthenaColumnNames.name("SELECT * FROM a CROSS JOIN (SELECT count(*) FROM b)").sql());

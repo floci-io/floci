@@ -1563,7 +1563,7 @@ public class AthenaService {
         List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
                 .map(column -> String.valueOf(column.get("column_name")))
                 .toList();
-        return AthenaColumnNames.renamed(TrinoSqlCompatibility.translate(query), columns, named.placeholder());
+        return AthenaColumnNames.renamed(duckQuery, columns, named.placeholder());
     }
 
     /**

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.IntFunction;
+import java.util.regex.Pattern;
 
 /**
  * Names the result columns a query leaves without one as Athena does: {@code _col} and the column's position among all
@@ -17,7 +18,8 @@ import java.util.function.IntFunction;
  * is known, an unnamed one gets its name as an alias. The position of an item after a {@code *} depends on what the
  * {@code *} stands for, a {@code *} can pass on an unnamed column of a subquery, more than once, and a query can use
  * the name itself for a table's column, which an alias would hide from its {@code ORDER BY}. The unnamed columns of such
- * a query get a placeholder, only for the engine to describe, and {@link #renamed} names the columns from outside it.
+ * a query get a placeholder, for the engine to describe the query with, and {@link #renamed} names the columns
+ * from outside it.
  */
 final class AthenaColumnNames {
 
@@ -43,7 +45,7 @@ final class AthenaColumnNames {
 
     /**
      * A query with its unnamed columns named, when {@code placeholder} is null, or else to describe: its unnamed
-     * columns are those whose name starts with {@code placeholder}.
+     * columns are those named {@code placeholder} and a number.
      */
     record Named(String sql, String placeholder) {
     }
@@ -98,9 +100,11 @@ final class AthenaColumnNames {
      * and each unnamed one by its position. DuckDB keeps the order of a subquery's rows.
      */
     static String renamed(String query, List<String> columns, String placeholder) {
+        // DuckDB numbers the repeats of a name: floci_unnamed_0, floci_unnamed_0_1.
+        Pattern unnamed = Pattern.compile(Pattern.quote(placeholder) + "\\d+([_:]\\d+)*");
         StringBuilder out = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
-            String column = columns.get(i).startsWith(placeholder) ? PREFIX + i : columns.get(i);
+            String column = unnamed.matcher(columns.get(i)).matches() ? PREFIX + i : columns.get(i);
             out.append(i == 0 ? "" : ", ").append('#').append(i + 1).append(" AS ")
                     .append(GlueViewDdlBuilder.quote(column));
         }

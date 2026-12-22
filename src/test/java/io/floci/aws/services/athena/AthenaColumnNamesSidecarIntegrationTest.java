@@ -68,6 +68,8 @@ class AthenaColumnNamesSidecarIntegrationTest {
         assertResult(List.of("_col0", "name", "_col2"), List.of("3", "c", "C"),
                 "SELECT *, upper(name) FROM " + table + " ORDER BY t._col0 DESC -- newest first");
         assertResult(List.of("_col0"), List.of("_col0"), "SELECT '_col0'");
+        assertResult(List.of("id", "_col1", "_col2"), List.of("1", "5", "6"),
+                "SELECT * FROM (SELECT 1 AS id, 5) a NATURAL JOIN (SELECT 1 AS id, 6) b");
     }
 
     private void assertResult(List<String> names, List<String> firstRow, String sql) {
