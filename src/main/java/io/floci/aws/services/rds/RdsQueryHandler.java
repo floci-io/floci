@@ -398,7 +398,7 @@ public class RdsQueryHandler {
         if (dbInstanceClass == null) {
             dbInstanceClass = "db.t3.micro";
         }
-        if (engineVersion == null) {
+        if (engineVersion == null && (dbClusterIdentifier == null || dbClusterIdentifier.isBlank())) {
             engineVersion = defaultEngineVersion(engine);
         }
 
