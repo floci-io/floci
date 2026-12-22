@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -286,6 +287,12 @@ public class RedpandaManager {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Whether the cluster's broker was started and is gone or stopped; false when Docker does not answer. */
+    public boolean hasBrokerExited(MskCluster cluster) {
+        return cluster.getContainerId() != null
+                && lifecycleManager.probeContainer(cluster.getContainerId()) == ContainerLiveness.NOT_RUNNING;
     }
 
     /**
