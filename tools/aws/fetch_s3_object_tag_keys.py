@@ -10,7 +10,8 @@ policies does, one bullet for each key:
     s3:ExistingObjectTag/<tag-key> - Use this condition key to verify that an existing object tag has the specific tag
     key and value.
     Note: When granting permissions for the PUT Object and DELETE Object operations, this condition key is not
-    supported.
+    supported. That is, you cannot create a policy to grant or deny a user permissions to delete or overwrite an
+    object based on its existing tags.
     s3:RequestObjectTagKeys - Use this condition key to restrict the tag keys that you want to allow on objects. This
     is useful when adding tags to objects using the PutObjectTagging and PutObject, and POST object requests.
     s3:RequestObjectTag/<tag-key> - Use this condition key to restrict the tag keys and values that you want to allow
@@ -21,8 +22,9 @@ policies does, one bullet for each key:
 
 This script copies each bullet's sentences, with what the key holds as the bullet says it (`existingTags`, the tags of
 the existing object, a key for each; `requestTagKeys`, the keys of the tags a request adds; `requestTags`, those tags,
-a key for each), the requests the bullet names, and the key as the Service Authorization Reference's table of S3's keys
-spells it, its placeholder for the tag's key aside:
+a key for each), the requests the bullet names, the operations its note says the key is not supported for with the
+note's sentence saying no policy decides an object's deletion or overwrite by it, and the key as the Service
+Authorization Reference's table of S3's keys spells it, its placeholder for the tag's key aside:
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html
 
@@ -64,7 +66,9 @@ BULLETS = {
     "existingTags": re.compile(rf"(?P<key>{GUIDE_KEY}) [\u2013-] (?P<sentence>Use this condition key to verify that an "
                                rf"existing object tag has the specific tag key and value\.) Note "
                                rf"(?P<note>When granting permissions for the (?P<operations>[A-Za-z ]+?) operations, "
-                               rf"this condition key is not supported\.)"),
+                               rf"this condition key is not supported\.) (?P<overwrite>That is, you cannot create a "
+                               rf"policy to grant or deny a user permissions to delete or overwrite an object based on "
+                               rf"its existing tags\.)"),
     "requestTagKeys": re.compile(rf"(?P<key>{GUIDE_KEY}) [\u2013-] (?P<sentence>Use this condition key to restrict "
                                  rf"the tag keys that you want to allow on objects\. This is useful when adding tags "
                                  rf"to objects using the {REQUESTS}\.)"),
@@ -107,7 +111,8 @@ def build(fetch) -> dict:
         if "requests" in pattern.groupindex:
             entry["requests"] = names(bullet.group("requests"))
         if "note" in pattern.groupindex:
-            entry["notSupported"] = {"operations": names(bullet.group("operations")), "sentence": bullet.group("note")}
+            entry["notSupported"] = {"operations": names(bullet.group("operations")), "sentence": bullet.group("note"),
+                                     "overwriteOrDeleteSentence": bullet.group("overwrite")}
         keys.append(entry)
     if len({entry["key"] for entry in keys}) != len(keys):
         raise ValueError(f"{GUIDE} says one key holds two things: its layout changed")

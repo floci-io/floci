@@ -69,7 +69,8 @@ public final class S3ControlTagConditionKeys {
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("equatedKeys").isObject() || !document.path("signingKeys").isObject()
                         || !document.path("existingObjectTag").path("key").isString()
-                        || !document.path("existingObjectTag").path("prefix").isString()) {
+                        || !document.path("existingObjectTag").path("prefix").isString()
+                        || !document.path("existingObjectTag").path("onOverwriteOrDelete").isBoolean()) {
                     throw new IllegalStateException("Malformed S3 Control tag condition key table");
                 }
                 return document;
@@ -83,6 +84,13 @@ public final class S3ControlTagConditionKeys {
     /** The start of the key of each tag of the existing object, {@link #EXISTING_OBJECT_TAG} up to its placeholder. */
     public static final String EXISTING_OBJECT_TAG_PREFIX =
             JsonNodes.asText(TABLE.path("existingObjectTag").path("prefix"));
+    /**
+     * Whether a check deciding an object's deletion or overwrite reads {@link #EXISTING_OBJECT_TAG}: false, as the S3
+     * user guide's note on the key says "you cannot create a policy to grant or deny a user permissions to delete or
+     * overwrite an object based on its existing tags".
+     */
+    public static final boolean EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE =
+            TABLE.path("existingObjectTag").path("onOverwriteOrDelete").booleanValue();
 
     private static final Map<String, String> EQUATED_KEYS = readEquatedKeys();
     private static final Map<String, SigningKey> SIGNING_KEYS = readSigningKeys();

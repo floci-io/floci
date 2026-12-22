@@ -52,7 +52,8 @@
   },
   "existingObjectTag": {
     "key": "s3:ExistingObjectTag/<key>",
-    "prefix": "s3:ExistingObjectTag/"
+    "prefix": "s3:ExistingObjectTag/",
+    "onOverwriteOrDelete": false
   },
   "actions": {
     "s3:AbortMultipartUpload": [

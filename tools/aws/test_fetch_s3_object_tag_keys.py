@@ -10,6 +10,8 @@ import fetch_s3_object_tag_keys as f
 EXISTING = "Use this condition key to verify that an existing object tag has the specific tag key and value."
 NOTE = ("When granting permissions for the PUT Object and DELETE Object operations, this condition key is not "
         "supported.")
+OVERWRITE = ("That is, you cannot create a policy to grant or deny a user permissions to delete or overwrite an object "
+             "based on its existing tags.")
 TAG_KEYS = ("Use this condition key to restrict the tag keys that you want to allow on objects. This is useful when "
             "adding tags to objects using the PutObjectTagging and PutObject, and POST object requests.")
 TAGS = ("Use this condition key to restrict the tag keys and values that you want to allow on objects. This is useful "
@@ -25,8 +27,9 @@ def bullet(key: str, sentence: str, note: str = "") -> str:
     return f"<li><p>{shown} \u2013 {sentence}</p>{boxed}</li>"
 
 
-def guide(existing: str = EXISTING, tag_keys: str = TAG_KEYS, tags: str = TAGS, extra: str = "") -> str:
-    return ("<ul>" + bullet("s3:ExistingObjectTag/tag-key", existing, NOTE)
+def guide(existing: str = EXISTING, tag_keys: str = TAG_KEYS, tags: str = TAGS, extra: str = "",
+          overwrite: str = OVERWRITE) -> str:
+    return ("<ul>" + bullet("s3:ExistingObjectTag/tag-key", existing, f"{NOTE} {overwrite}")
             + bullet("s3:RequestObjectTagKeys", tag_keys) + bullet("s3:RequestObjectTag/tag-key", tags) + extra
             + "</ul>")
 
@@ -52,7 +55,8 @@ def pages(user_guide: str | None = None, rows: str = ROWS):
 def test_each_bullet_gives_its_key_what_it_holds_as_the_reference_spells_it():
     assert f.build(pages())["keys"] == [
         {"key": "s3:ExistingObjectTag/<key>", "holds": "existingTags", "guideKey": "s3:ExistingObjectTag/<tag-key>",
-         "sentence": EXISTING, "notSupported": {"operations": ["PUT Object", "DELETE Object"], "sentence": NOTE}},
+         "sentence": EXISTING, "notSupported": {"operations": ["PUT Object", "DELETE Object"], "sentence": NOTE,
+                                                "overwriteOrDeleteSentence": OVERWRITE}},
         {"key": "s3:RequestObjectTagKeys", "holds": "requestTagKeys", "guideKey": "s3:RequestObjectTagKeys",
          "sentence": TAG_KEYS, "requests": ["PutObjectTagging", "PutObject", "POST object"]},
         {"key": "s3:RequestObjectTag/<key>", "holds": "requestTags", "guideKey": "s3:RequestObjectTag/<tag-key>",
@@ -62,6 +66,9 @@ def test_each_bullet_gives_its_key_what_it_holds_as_the_reference_spells_it():
 def test_a_page_saying_something_else_is_refused():
     with pytest.raises(ValueError, match="0 bullets saying a key holds existingTags"):
         f.build(pages(guide(existing=EXISTING.replace("verify", "check"))))
+    # A note no longer saying no policy decides an object's deletion or overwrite by the key.
+    with pytest.raises(ValueError, match="0 bullets saying a key holds existingTags"):
+        f.build(pages(guide(overwrite=OVERWRITE.replace("delete or overwrite", "read"))))
     with pytest.raises(ValueError, match="0 bullets saying a key holds requestTagKeys"):
         f.build(pages(guide(tag_keys=TAG_KEYS.replace("restrict", "limit"))))
     with pytest.raises(ValueError, match="2 bullets saying a key holds requestTags"):

@@ -5266,8 +5266,14 @@ floci populates:
   `s3:PutObject` and the extra actions its settings need.
 - `iam:PassedToService`: the service principal a request passes a role to, for the
   `iam:PassRole` check described above.
-- A `PutObject` carrying `If-Match` is authorized as `s3:GetObject` as well, and that second
-  check is made without the object's tags in the context, as measured on AWS. `CopyObject` and
+- A `PutObject` carrying `If-Match` is authorized as `s3:GetObject` as well. That second check
+  decides the object's overwrite, so it is made without the tags the request adds and without the
+  object's existing tags: the S3 user guide's note on `s3:ExistingObjectTag/<tag-key>` says "you
+  cannot create a policy to grant or deny a user permissions to delete or overwrite an object based
+  on its existing tags". That note decides it through the generated table
+  `src/main/resources/aws/s3control-tag-condition-keys.json`, whose `existingObjectTag` entry's
+  `onOverwriteOrDelete` is `false` where the note says so; `tools/aws/fetch_s3_object_tag_keys.py`
+  vendors the note and `make s3control-tag-condition-keys-sync` regenerates the table. `CopyObject` and
   `CompleteMultipartUpload`, the other operations the S3 user guide lists for `If-Match`, get the
   same check; `CreateMultipartUpload` and `UploadPart` ignore the header. `If-None-Match` needs no
   such permission.

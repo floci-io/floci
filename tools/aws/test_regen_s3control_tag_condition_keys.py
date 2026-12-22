@@ -10,7 +10,7 @@ from regen_s3control_tag_condition_keys import (OUTPUT, action_keys, equated_key
                                                 validate)
 
 SIGNING = {"s3:authType": {"valueFrom": "authenticationMethod", "values": {"queryString": "REST-QUERY-STRING"}}}
-EXISTING = {"key": "s3:ExistingObjectTag/<key>", "prefix": "s3:ExistingObjectTag/"}
+EXISTING = {"key": "s3:ExistingObjectTag/<key>", "prefix": "s3:ExistingObjectTag/", "onOverwriteOrDelete": False}
 
 
 def test_only_the_resource_account_key_is_kept_from_the_action_and_its_resources():
@@ -78,7 +78,9 @@ def test_a_table_with_another_key_is_refused():
 
 
 @pytest.mark.parametrize("existing", [None, "s3:ExistingObjectTag/<key>", {"key": "s3:ExistingObjectTag/<key>"},
-                                      {"key": "s3:ExistingObjectTag/<key>", "prefix": "s3:ExistingObjectTag"}])
+                                      {"key": "s3:ExistingObjectTag/<key>", "prefix": "s3:ExistingObjectTag"},
+                                      {"key": "s3:ExistingObjectTag/<key>", "prefix": "s3:ExistingObjectTag/"},
+                                      {**EXISTING, "onOverwriteOrDelete": "false"}])
 def test_a_table_without_the_existing_object_tag_key_and_its_prefix_is_refused(existing):
     document = {"equatedKeys": {"s3:ResourceAccount": "aws:ResourceAccount"}, "signingKeys": SIGNING,
                 "actions": {"s3:GetObject": ["s3:ResourceAccount"]}}
@@ -88,9 +90,15 @@ def test_a_table_without_the_existing_object_tag_key_and_its_prefix_is_refused(e
 
 
 def test_the_existing_object_tag_key_is_the_one_the_guide_says_holds_the_existing_tags():
+    note = {"sentence": "this condition key is not supported.",
+            "overwriteOrDeleteSentence": "you cannot create a policy to grant or deny a user permissions to delete or "
+                                         "overwrite an object based on its existing tags."}
     source = {"keys": [{"key": "s3:RequestObjectTag/<key>", "holds": "requestTags"},
-                       {"key": "s3:ExistingObjectTag/<key>", "holds": "existingTags"}]}
+                       {"key": "s3:ExistingObjectTag/<key>", "holds": "existingTags", "notSupported": note}]}
     assert existing_object_tag(source) == EXISTING
+    # A key whose note does not say no policy decides an object's deletion or overwrite by it is read by those checks.
+    source["keys"][1]["notSupported"] = {"sentence": note["sentence"]}
+    assert existing_object_tag(source) == {**EXISTING, "onOverwriteOrDelete": True}
     with pytest.raises(ValueError, match="not one key for each tag"):
         existing_object_tag({"keys": [{"key": "s3:ExistingObjectTagKeys", "holds": "existingTags"}]})
     with pytest.raises(ValueError, match="not one key for each tag"):

@@ -19,7 +19,8 @@
           "PUT Object",
           "DELETE Object"
         ],
-        "sentence": "When granting permissions for the PUT Object and DELETE Object operations, this condition key is not supported."
+        "sentence": "When granting permissions for the PUT Object and DELETE Object operations, this condition key is not supported.",
+        "overwriteOrDeleteSentence": "That is, you cannot create a policy to grant or deny a user permissions to delete or overwrite an object based on its existing tags."
       }
     },
     {
