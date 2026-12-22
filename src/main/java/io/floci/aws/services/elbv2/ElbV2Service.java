@@ -1277,6 +1277,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 break;
             }
         }
+        boolean firstTlsCertificate;
         while (true) {
             Listener listener = requireListener(region, listenerArn);
             LoadBalancer lb = requireLoadBalancer(region, listener.getLoadBalancerArn());
@@ -1356,6 +1357,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         return dataPlane.updateListener(expected.port(), publication);
                     });
             if (applied) {
+                firstTlsCertificate = "TLS".equalsIgnoreCase(prospective.getProtocol())
+                        && expected.defaultCertificate() == null && prospective.getDefaultCertificate() != null;
                 break;
             }
         }
@@ -1363,7 +1366,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         }
         Listener modified = requireListener(region, listenerArn);
-        if (port != null || protocol != null) {
+        if (port != null || protocol != null || firstTlsCertificate) {
             serveNodes(region, modified.getLoadBalancerArn(), Set.of());
         }
         return modified;

@@ -485,6 +485,9 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
 - An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
   selects a certificate from its own list using SNI and forwards the decrypted stream to a TCP
   target without parsing HTTP. A TCP listener still passes encrypted traffic through unchanged.
+  Floci stores `AlpnPolicy` but does not negotiate ALPN. A TLS listener created without a default
+  certificate serves no traffic. Use `ModifyListener` to set the default certificate.
+  `AddListenerCertificates` only adds certificates to the list.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load

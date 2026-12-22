@@ -165,15 +165,23 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                         .certificates(c -> c.certificateArn(arn))
                         .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)));
 
+                String pending = elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
+                        .port(8443).defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)))
+                        .listeners().getFirst().listenerArn();
+                elb.modifyListener(r -> r.listenerArn(pending).certificates(c -> c.certificateArn(arn)));
+
                 String network = vpcNetworkManager.networkNameFor(ACCOUNT, REGION, subnet.vpcId()).orElseThrow();
                 String client = start(containers, network, "tail", "-f", "/dev/null");
                 String address = addresses(lb.dnsName()).getFirst();
-                ContainerExec.Result result = ContainerExec.run(dockerClient, client, new String[]{"sh", "-c",
-                        "printf %s \"$1\" >/tmp/ca.pem && printf ping | socat -T 5 -,ignoreeof \"$2\"", "probe",
-                        pair.certificatePem(), "OPENSSL:" + address + ":443,verify=1,cafile=/tmp/ca.pem,commonname="
-                                + host + ",connect-timeout=3"}, 15);
-                assertEquals(0, result.exitCode(), result.summary());
-                assertEquals("ping", result.stdout());
+                for (int port : List.of(443, 8443)) {
+                    String destination = "OPENSSL:" + address + ":" + port
+                            + ",verify=1,cafile=/tmp/ca.pem,commonname=" + host + ",connect-timeout=3";
+                    ContainerExec.Result result = ContainerExec.run(dockerClient, client, new String[]{"sh", "-c",
+                            "printf %s \"$1\" >/tmp/ca.pem && printf ping | socat -T 5 -,ignoreeof \"$2\"", "probe",
+                            pair.certificatePem(), destination}, 15);
+                    assertEquals(0, result.exitCode(), result.summary());
+                    assertEquals("ping", result.stdout());
+                }
             } finally {
                 cleanup.addFirst(() -> target.close().toCompletionStage().toCompletableFuture()
                         .get(10, TimeUnit.SECONDS));

@@ -532,7 +532,7 @@ public class ElbV2DataPlane implements Resettable {
         warnOnSharedPort(prepared, peers);
         addHostBindings(arn, prepared);
         promoteParkedListeners(prepared.port());
-        if (expected != null && expected.port() == prepared.port()
+        if (expected != null && !expected.dedicatedOnly() && expected.port() == prepared.port()
                 && (expected.secure() != prepared.secure() || expected.tcp() != prepared.tcp())) {
             restartPortServer(prepared.port());
         } else {
@@ -1047,8 +1047,13 @@ public class ElbV2DataPlane implements Resettable {
         String tgArn = action == null ? null : resolveTgArn(action);
         TargetGroup tg = tgArn == null ? null
                 : asOwner(listener.arn(), () -> elbV2Service.getTargetGroup(listener.region(), tgArn));
-        if (tg == null || "lambda".equals(tg.getTargetType())
-                || (socket.isSsl() && !supportsTlsTermination(tg))) {
+        if (tg == null || "lambda".equals(tg.getTargetType())) {
+            socket.close();
+            return;
+        }
+        if (socket.isSsl() && !supportsTlsTermination(tg)) {
+            LOG.debugv("ELBv2 TLS listener {0} cannot forward to target group {1} with protocol {2} and type {3}",
+                    listener.arn(), tgArn, tg.getProtocol(), tg.getTargetType());
             socket.close();
             return;
         }
