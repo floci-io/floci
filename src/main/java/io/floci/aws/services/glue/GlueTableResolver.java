@@ -437,7 +437,7 @@ public final class GlueTableResolver {
      * {@code struct<name:T,...>} nested as far as they go, {@code binary} as a BLOB; a scalar type as
      * {@link #scalarType} gives it, and VARCHAR for one this does not know.
      */
-    static String columnType(String glueType) {
+    public static String columnType(String glueType) {
         String type = glueType == null ? "" : glueType.trim();
         String lower = type.toLowerCase(Locale.ROOT);
         if (lower.endsWith(">")) {

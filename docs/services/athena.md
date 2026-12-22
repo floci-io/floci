@@ -222,6 +222,19 @@ Hive DDL runs against the Glue Data Catalog rather than the query engine, as it 
 
 Without `IF [NOT] EXISTS`, a table or partition that already exists, or does not, fails the query. Other `ALTER TABLE` statements are not supported.
 
+## CREATE TABLE AS
+
+`CREATE TABLE [IF NOT EXISTS] [db.]table [WITH (...)] AS query [WITH [NO] DATA]` writes the query's rows to S3 and creates a Glue table over them, as on Athena:
+
+- `format` is `PARQUET` (the default), `JSON` or `TEXTFILE`. `write_compression` (or `parquet_compression`) is `GZIP` (the default), `ZSTD`, with a `compression_level`, or `NONE`, and for Parquet also `SNAPPY` or `LZ4`. `field_delimiter` sets a text file's one-character delimiter, `\001` by default.
+- `external_location` places the table. The location must hold no objects, and a workgroup that enforces its result location refuses the property. Without it the table goes to `tables/<query id>/` under the query's result location.
+- `partitioned_by = ARRAY['key', ...]` names the last columns of the query, in order. Each partition is written to its `key=value` folder and registered, up to 100 in one statement.
+- Every column needs a name and a type a Hive table holds, so a `timestamp with time zone` or `json` column has to be cast.
+
+A failed statement creates no table, and what it already wrote stays in S3.
+
+Not supported yet, and refused: the formats `ORC`, `AVRO` and `ION`, `bucketed_by`, `table_type = 'ICEBERG'`, an array, map or row column in a `TEXTFILE` table, and a `varbinary` column outside Parquet.
+
 ### Query executions and named queries under IAM enforcement
 
 With IAM enforcement on, a request naming a query execution by its `QueryExecutionId` (`GetQueryExecution`,
@@ -241,7 +254,7 @@ A missing permission does not refuse `StartQueryExecution`. The query starts and
 
 A DDL statement also needs `s3:PutObject` on its result object when the query or its workgroup names an output location. It is checked before the statement runs, with the bucket's policy, and a denial fails the query the same way.
 
-The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `SELECT` or other DML, so those are not checked against Glue, and neither are statements in an [S3 Tables catalog](#s3-tables-catalogs). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
+The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue, and neither are statements in an [S3 Tables catalog](#s3-tables-catalogs). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
 
 ## Iceberg tables
 

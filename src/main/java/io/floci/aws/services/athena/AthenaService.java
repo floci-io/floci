@@ -139,6 +139,7 @@ public class AthenaService {
     private final GlueViewDdlBuilder ddlBuilder;
     private final RegionResolver regionResolver;
     private final AthenaHiveDdlExecutor hiveDdlExecutor;
+    private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
 
@@ -173,6 +174,8 @@ public class AthenaService {
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
+        this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
+                hiveDdlExecutor);
     }
 
     public String startQueryExecution(String submitted,
@@ -236,6 +239,7 @@ public class AthenaService {
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
         String configuredLocation = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        boolean locationEnforced = enforcesOutputLocation(queryWorkGroup);
         String reportedLocation = outputObject(configuredLocation,
                 id + resultFileExtension(producesRows, ddl));
         // Statements that do not return rows must not be wrapped in a result COPY.
@@ -350,6 +354,14 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
+                        AthenaCreateTableAs createTableAs = AthenaCreateTableAs.parse(statement,
+                                resolvedContext.getCatalog());
+                        if (createTableAs != null) {
+                            ensureOutputBucket(reportedLocation);
+                            createTableAsExecutor.execute(createTableAs, new AthenaCreateTableAsExecutor.Target(id,
+                                    database, reportedLocation, locationEnforced), setupDdl, accountId);
+                            return null;
+                        }
                         String duckQuery = outputLocation != null
                                 ? withColumnNames(statement, setupDdl, accountId)
                                 : TrinoSqlCompatibility.translate(
@@ -1061,9 +1073,14 @@ public class AthenaService {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
         String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
-        boolean enforced = configuration != null
-                && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
-        return queryLocation == null || enforced && workGroupLocation != null ? workGroupLocation : queryLocation;
+        return queryLocation == null || enforcesOutputLocation(workGroup) ? workGroupLocation : queryLocation;
+    }
+
+    /** Whether the work group has a result location and enforces it. Synchronized as the location's read is. */
+    private synchronized boolean enforcesOutputLocation(WorkGroup workGroup) {
+        WorkGroupConfiguration configuration = workGroup.getConfiguration();
+        return configuration != null && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration())
+                && outputLocation(configuration.getResultConfiguration()) != null;
     }
 
     /**
