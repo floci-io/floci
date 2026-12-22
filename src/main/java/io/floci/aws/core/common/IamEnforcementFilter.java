@@ -1593,12 +1593,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
                     .toList();
-            List<String> effectiveResourcePolicies = policyDocs.isEmpty() ? null : policyDocs;
 
             ResourceAccountRelationship accountRelationship = resourceOwnerAccountId == null
                     || accountId.equals(resourceOwnerAccountId)
                     ? ResourceAccountRelationship.SAME_ACCOUNT
                     : ResourceAccountRelationship.CROSS_ACCOUNT;
+            // The owner's root calls these past the resource's policy, which only the endpoint's policy and the
+            // Organizations policies, both still checked below, can refuse it.
+            boolean pastPolicy = accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
+                    && IamAuthorizedActions.rootPastPolicy(principal.arn(), action);
+            List<String> effectiveResourcePolicies = policyDocs.isEmpty() || pastPolicy ? null : policyDocs;
 
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;

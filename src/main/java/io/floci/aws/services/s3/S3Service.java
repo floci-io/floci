@@ -1618,6 +1618,12 @@ public class S3Service implements Resettable, ResourceProvider {
      */
     public void authorizeObjectDataRead(String operation, String bucketName, String key, String versionId,
                                         RequestAuthorization authorization) {
+        if (checksAccess(authorization) && isUnsignedRequest(authorization)
+                && IamAuthorizedActions.anonymousRefused("s3", operation)) {
+            // The operation's botocore page refuses every anonymous request, whatever the bucket policy grants
+            // ("Amazon S3 Select does not support anonymous access.").
+            throw accessDeniedException(bucketName, key);
+        }
         String action = S3ObjectActions.forOperation(operation);
         if (checksAccess(authorization) && versionId == null && !isUnsignedRequest(authorization)) {
             // The read first, which refuses an unknown key before the bucket's existence is told.
@@ -1816,6 +1822,7 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     void authorizeBucketWrite(String bucketName, String action, RequestAuthorization authorization) {
+        refuseOutsideOwnerAccountAfterIam(bucketName, action, authorization);
         if (!checksAccess(authorization)) {
             return;
         }
@@ -1834,12 +1841,6 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElseThrow(() -> noSuchBucket());
         Bucket bucket = ownedBucket.value();
 
-        // AWS lets only an identity in the bucket owner's account manage the bucket policy; the
-        // policy itself can never grant PutBucketPolicy or DeleteBucketPolicy to an anonymous caller.
-        if (isBucketPolicyAction(action)) {
-            throw accessDeniedException(bucketName, null);
-        }
-
         String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
         S3PublicAccessEvaluator.PublicAccessDecision policyDecision =
                 anonymousPolicyDecision(ownedBucket, action, bucketArn, null, requestAuthorization);
@@ -1851,6 +1852,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 LOG.debugv("RestrictPublicBuckets withheld anonymous {0} on bucket {1}", action, bucketName);
                 throw accessDeniedException(bucketName, null);
             }
+            // An anonymous caller is in no account, so not in the owner's.
+            refuseOutsideOwnerAccount(action);
             return;
         }
 
@@ -2031,6 +2034,7 @@ public class S3Service implements Resettable, ResourceProvider {
 
     private void authorizeS3Read(String bucketName, String key, String versionId, String action, String resourceArn,
                                  RequestAuthorization authorization, Map<String, List<String>> requestConditions) {
+        refuseOutsideOwnerAccountAfterIam(bucketName, action, authorization);
         if (!checksAccess(authorization)) {
             return;
         }
@@ -2061,6 +2065,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 LOG.debugv("RestrictPublicBuckets withheld anonymous {0} on bucket {1}", action, bucketName);
                 throw accessDeniedException(bucketName, key);
             }
+            // An anonymous caller is in no account, so not in the owner's.
+            refuseOutsideOwnerAccount(action);
             return;
         }
         if (!blockPublicAccess.ignorePublicAcls()) {
@@ -2138,10 +2144,6 @@ public class S3Service implements Resettable, ResourceProvider {
         String principalArn = caller == null ? null : caller.callerArn();
         boolean sameAccountAsOwner = isSameAccountAsBucketOwner(authorization.accessKeyId(), principalArn, bucketOwner);
 
-        if (isBucketPolicyAction(action) && !sameAccountAsOwner) {
-            throw accessDeniedException(bucketName, key);
-        }
-
         // RestrictPublicBuckets blocks cross-account access derived from a public bucket policy,
         // including the non-public delegation a statement naming a specific account would grant.
         // AWS exempts AWS service principals; this path is only ever reached by an IAM principal,
@@ -2156,6 +2158,11 @@ public class S3Service implements Resettable, ResourceProvider {
                 withRequestKeys(authorization, action, requestConditions), connection), resourceArn, bucket);
         if (refusedByEndpoint(connection, RequestPrincipal.caller(caller), action, resourceArn, context)) {
             throw accessDeniedException(bucketName, key);
+        }
+        // The owner's root calls the operations botocore names past the bucket policy, which only a VPC endpoint's
+        // policy, checked above, and Organizations policies, which IamEnforcementFilter checks, can refuse it.
+        if (sameAccountAsOwner && caller != null && IamAuthorizedActions.rootPastPolicy(caller.callerArn(), action)) {
+            return;
         }
 
         String policy = bucket.getPolicy();
@@ -2178,12 +2185,48 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
                 || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
+            if (!sameAccountAsOwner) {
+                refuseOutsideOwnerAccount(action);
+            }
             return;
         }
         if (sameAccountAsOwner) {
             return;
         }
         throw accessDeniedException(bucketName, key);
+    }
+
+    /**
+     * Refuses a caller that holds {@code action}'s permission but is outside the bucket owner's account, for an
+     * operation botocore's S3 model says only that account may call ({@link IamAuthorizedActions#ownerAccountOnly}):
+     * "If you have the correct permissions, but you're not using an identity that belongs to the bucket owner's
+     * account, Amazon S3 returns a 405 Method Not Allowed error". Nothing for any other action.
+     */
+    private static void refuseOutsideOwnerAccount(String action) {
+        IamAuthorizedActions.ownerAccountOnly(action).ifPresent(rule -> {
+            throw new AwsException(rule.outsideCode(), "The specified method is not allowed against this resource.",
+                    rule.outsideStatus());
+        });
+    }
+
+    /**
+     * Under IAM enforcement alone, which decides a signed request in {@code IamEnforcementFilter} before S3 sees it, a
+     * caller outside the bucket owner's account that IAM allowed holds the permission, so it is refused an operation
+     * only that account may call ({@link #refuseOutsideOwnerAccount}). Under {@code enforce-auth} S3's own check of
+     * the bucket policy refuses it ({@link #authorizeSignedBucketPolicy}).
+     */
+    private void refuseOutsideOwnerAccountAfterIam(String bucketName, String action,
+                                                   RequestAuthorization authorization) {
+        if (enforceAuth || !enforceIam || authorization == null || !authorization.signed() || authorization.internal()
+                || IamAuthorizedActions.ownerAccountOnly(action).isEmpty()) {
+            return;
+        }
+        String owner = resolveBucketEntry(bucketName).orElseThrow(() -> noSuchBucket()).account();
+        CallerArns caller = resolveCaller(authorization.accessKeyId()).orElse(null);
+        if (!isSameAccountAsBucketOwner(authorization.accessKeyId(), caller == null ? null : caller.callerArn(),
+                owner)) {
+            refuseOutsideOwnerAccount(action);
+        }
     }
 
     /**
@@ -2383,10 +2426,6 @@ public class S3Service implements Resettable, ResourceProvider {
      */
     private static boolean isObjectCreationAction(String action) {
         return "s3:PutObject".equals(action);
-    }
-
-    private static boolean isBucketPolicyAction(String action) {
-        return "s3:PutBucketPolicy".equals(action) || "s3:DeleteBucketPolicy".equals(action);
     }
 
     /**

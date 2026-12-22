@@ -93,6 +93,82 @@ class S3BucketPolicyEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * botocore's S3 model on the bucket policy operations: "the calling identity must both have the GetBucketPolicy
+     * permissions on the specified bucket and belong to the bucket owner's account", so a caller from another account
+     * is refused with 403 until the owner's policy grants it, and then with 405 Method Not Allowed ("If you have the
+     * correct permissions, but you're not using an identity that belongs to the bucket owner's account").
+     */
+    @Test
+    void aCallerFromAnotherAccountHoldingThePermissionIsToldMethodNotAllowed() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "policy-owner-" + suffix;
+        String callerName = "policy-caller-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), callerName));
+        Credentials caller = createAccountAdmin(callerName, ACCOUNT_B);
+        String bucket = "policy-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        String grant = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},
+                  "Action":["s3:GetBucketPolicy","s3:PutBucketPolicy","s3:DeleteBucketPolicy","s3:ListBucket"],
+                  "Resource":"arn:aws:s3:::%s"}]}
+                """.formatted(caller.userArn(), bucket);
+        given().filter(caller.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        putBucketPolicyAs(bucket, grant, owner.signer());
+        given().filter(caller.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).contentType("application/json").body(grant).put("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).delete("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).get("/" + bucket + "?list-type=2").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(200).body(containsString("s3:DeleteBucketPolicy"));
+        given().filter(owner.signer()).delete("/" + bucket + "?policy").then().statusCode(204);
+    }
+
+    /**
+     * The owner's root manages the bucket policy past a statement in it denying everyone, as botocore's S3 model says
+     * ("the root principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy,
+     * PutBucketPolicy, and DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root
+     * principal's access"), while an administrator of the account is refused by it.
+     */
+    @Test
+    void theOwnersRootManagesTheBucketPolicyPastADenyInIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String adminName = "policy-lockout-admin-" + suffix;
+        String bucket = "policy-lockout-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                adminName));
+        Credentials admin = createAccountAdmin(adminName, "000000000000");
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        String lockout = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Principal":"*",
+                  "Action":["s3:GetBucketPolicy","s3:PutBucketPolicy","s3:DeleteBucketPolicy"],
+                  "Resource":"arn:aws:s3:::%s"}]}
+                """.formatted(bucket);
+        putBucketPolicy(bucket, lockout);
+
+        given().filter(admin.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(admin.signer()).delete("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(ROOT_SIGNER).get("/" + bucket + "?policy")
+                .then().statusCode(200).body(containsString("s3:DeleteBucketPolicy"));
+        putBucketPolicy(bucket, lockout);
+        given().filter(ROOT_SIGNER).delete("/" + bucket + "?policy").then().statusCode(204);
+        given().filter(admin.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(404).body(containsString("NoSuchBucketPolicy"));
+    }
+
     /** S3 offers {@code aws:ResourceAccount}, the bucket owner's account, to the bucket policy it evaluates. */
     @Test
     void aCrossAccountGrantConditionedOnTheResourceAccountMatches() {
