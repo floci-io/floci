@@ -1420,9 +1420,13 @@ reports, and the stack rolls back:
 `{"setup":"done"}`, and works in an output. `Ref` returns the stack's ARN followed by the handle's
 logical id, `arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>/<Handle>`, as on AWS.
 
-Floci creates a stack's resources one at a time. A wait condition starts only once no other resource
-is ready to create, so a resource that sends the signal is created first even without a `DependsOn`
-between them, as when AWS creates them side by side. Of two wait conditions ready at once, one whose
+During stack creation, a Lambda function starts as soon as the resources it references exist, up to
+four creates at a time per stack. Every other resource still starts after all those ordered before it.
+Use `DependsOn` when a function names a resource by a plain string. Stack updates run sequentially.
+
+A wait condition starts only once no other resource is running or ready to create. A resource that
+sends the signal is created first even without a `DependsOn` between them, as when AWS creates them
+side by side. Of two wait conditions ready at once, one whose
 handle is named by a resource still to be created, a signaller waiting on the other wait condition,
 waits second. A waiting stack does not hold back other stacks' operations. `DeleteStack` during the
 wait, of the stack or of a stack it is nested in, ends it with `Resource creation cancelled` and then
