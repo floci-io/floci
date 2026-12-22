@@ -187,6 +187,17 @@ class PostgresToRedshiftChangesTest {
     }
 
     @Test
+    void aResumedCdcTaskWithoutACheckpointCreatesItsFirstSlot() throws Exception {
+        run.resumed = true;
+        run.fullLoadDone = true;
+        run.migrationType = "cdc";
+
+        open();
+
+        assertTrue(ran("pg_create_logical_replication_slot"));
+    }
+
+    @Test
     void aSourceThatDoesNotDecodeLogicallyFails() {
         walLevel = "replica";
 

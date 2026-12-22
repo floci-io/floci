@@ -173,6 +173,11 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         }
     }
 
+    /** A cdc task has no full load to show its slot was ever created, so only its checkpoint does. */
+    private static boolean capturedBeforeTheFullLoad(DmsMigrationRun run) {
+        return run.fullLoadDone() && !"cdc".equals(run.migrationType());
+    }
+
     private void prepareSlot(DmsMigrationRun run, Connection connection, String slot) throws SQLException {
         Optional<SlotState> existing = PostgresChangeSource.slot(connection, slot);
         String start = run.cdcStartPosition();
@@ -189,7 +194,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             if (PostgresChangeSource.isBefore(state.confirmedLsn(), start)) {
                 PostgresChangeSource.advanceSlot(connection, slot, start);
             }
-        } else if (run.resumed() && (existing.isPresent() || run.recoveryCheckpoint() != null || run.fullLoadDone())) {
+        } else if (run.resumed() && (existing.isPresent() || run.recoveryCheckpoint() != null || capturedBeforeTheFullLoad(run))) {
             SlotState state = existing.orElseThrow(() -> new IllegalStateException("The replication slot " + slot
                     + " is gone from the source, so the task cannot resume from its checkpoint. Start it with"
                     + " reload-target."));
