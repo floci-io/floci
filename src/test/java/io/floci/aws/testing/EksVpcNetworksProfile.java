@@ -11,8 +11,8 @@ import java.util.Map;
  * EKS clusters run for real, each a k3s node on its VPC's Docker-backed network, under a resource namespace of their
  * own. Every setting is one its classes rely on: {@code EksPrivateEndpointDockerNightlyIntegrationTest} reaches a
  * private cluster's endpoint from a peered or attached VPC, and {@code ApsScraperDockerNightlyIntegrationTest} scrapes
- * a cluster from a collector in the cluster's VPC. Security group enforcement is off, as neither sets up rules for the
- * traffic it sends.
+ * a cluster from a collector in the cluster's VPC, and an MSK cluster's real Redpanda broker through a managed Kafka
+ * exporter. Security group enforcement is off, as neither sets up rules for the traffic it sends.
  *
  * <p>The HTTP port, {@code floci.port} and {@code floci.base-url} are one free port, chosen once when the class loads,
  * as {@link SidecarContainersProfile} sets them: a k3s API server calls its token webhook on {@code floci.port}, and a
@@ -31,6 +31,7 @@ public final class EksVpcNetworksProfile implements QuarkusTestProfile {
                 "floci.services.ec2.vpc-networks.enabled", "true",
                 "floci.network.security-group-enforcement.enabled", "false",
                 "floci.services.eks.mock", "false",
+                "floci.services.msk.mock", "false",
                 "floci.docker.resource-namespace", "eks-private-it",
                 "quarkus.http.test-port", String.valueOf(TEST_PORT),
                 "quarkus.http.port", String.valueOf(TEST_PORT),

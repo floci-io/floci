@@ -14,6 +14,8 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.ScraperLoggingConfiguration;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -42,16 +44,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 
 /**
- * AMP's scrapers: collectors that scrape an EKS cluster from inside its VPC and write what they collect to a workspace,
- * each run by {@link ScraperCollectors} as a Prometheus agent. A scraper is answered CREATING, UPDATING or DELETING at
- * once, as AMP answers 202, and settles in the background: ACTIVE once its collector runs, CREATION_FAILED or
- * UPDATE_FAILED with the reason it cannot, and gone once its collector is. A scraper whose source cluster runs no API
- * server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. Floci runs a scraper of an EKS cluster
- * writing to a workspace or a CloudWatch dataset; one of a VPC source or with exporters fails with a reason.
+ * AMP's scrapers: collectors that scrape an EKS cluster or a VPC source from inside its VPC and write what they
+ * collect to a workspace or a CloudWatch dataset, each run by {@link ScraperCollectors}. A scraper is answered
+ * CREATING, UPDATING or DELETING at once, as AMP answers 202, and settles in the background: ACTIVE once its collector
+ * runs, CREATION_FAILED or UPDATE_FAILED with the reason it cannot, and gone once its collector is. A scraper whose
+ * source cluster runs no API server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. A managed Kafka
+ * exporter is checked when the scraper is created or updated; a managed OpenSearch exporter fails the scraper with a
+ * reason.
  *
  * <p>Every change of a collector runs on one thread, in the order asked, so a delete always follows the start it
  * overtakes. Every write of a scraper holds {@link ApsScraperStore}'s lock. A tick every minute renews the running
@@ -91,26 +95,31 @@ public class ApsScraperService {
     private final IamService iam;
     private final ScraperCollectors collectors;
     private final BiPredicate<String, String> logGroups;
+    /** An account's MSK cluster by its ARN. */
+    private final BiFunction<String, String, Optional<MskCluster>> mskClusters;
     private final Executor lifecycle;
     private final ScheduledExecutorService ticker;
     private final boolean enabled;
 
     @Inject
     public ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam,
-                             ScraperCollectorManager collectors, CloudWatchLogsService logsService,
+                             ScraperCollectorManager collectors, CloudWatchLogsService logsService, MskService msk,
                              EmulatorConfig config) {
-        this(store, regionResolver, iam, collectors, logsService::logGroupExists, newLifecycleThread(),
-                config.services().aps().enabled());
+        this(store, regionResolver, iam, collectors, logsService::logGroupExists, msk::getClusterForAccount,
+                newLifecycleThread(), config.services().aps().enabled());
     }
 
     /** With {@code lifecycle} running the collectors' changes; the tests' runs each at once. */
     ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam, ScraperCollectors collectors,
-                      BiPredicate<String, String> logGroups, Executor lifecycle, boolean enabled) {
+                      BiPredicate<String, String> logGroups,
+                      BiFunction<String, String, Optional<MskCluster>> mskClusters, Executor lifecycle,
+                      boolean enabled) {
         this.store = store;
         this.regionResolver = regionResolver;
         this.iam = iam;
         this.collectors = collectors;
         this.logGroups = logGroups;
+        this.mskClusters = mskClusters;
         this.lifecycle = lifecycle;
         this.enabled = enabled;
         this.ticker = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -168,6 +177,7 @@ public class ApsScraperService {
                     return answered(region, receipt.get(), tagsOf(request));
                 }
             }
+            requireRunnableExporter(region, jsonOrNull(request.get("exporters")), configuration);
             String scraperId = SCRAPER_PREFIX + UUID.randomUUID();
             Instant now = Instant.now();
             Scraper scraper = new Scraper();
@@ -251,6 +261,9 @@ public class ApsScraperService {
                 }
             }
             requireSettled(scraper);
+            requireRunnableExporter(region, request.has("exporters")
+                            ? jsonOrNull(request.get("exporters")) : scraper.getExporters(),
+                    configuration != null ? configuration : scraper.getConfigurationBlob());
             if (request.has("alias")) {
                 scraper.setAlias(text(request, "alias"));
             }
@@ -575,17 +588,47 @@ public class ApsScraperService {
 
     // ── Helpers ──
 
-    /** Why Floci cannot run the scraper: only a scraper of an EKS cluster, without exporters, runs. */
+    /** Why Floci cannot run the scraper: it has a managed OpenSearch exporter, which Floci does not run yet. */
     private static Optional<String> unsupported(Scraper scraper) {
-        JsonNode source = JSON.readTree(scraper.getSource());
-        if (!source.has("eksConfiguration")) {
-            return Optional.of("Floci runs scrapers of an Amazon EKS cluster only; a vpcConfiguration source is not "
-                    + "supported.");
-        }
-        if (scraper.getExporters() != null && !JSON.readTree(scraper.getExporters()).isEmpty()) {
-            return Optional.of("Floci runs scrapers without exporters only.");
+        if (scraper.getExporters() != null) {
+            for (JsonNode exporter : JSON.readTree(scraper.getExporters())) {
+                if (exporter.has("openSearchConfiguration")) {
+                    return Optional.of("Floci does not run a managed OpenSearch exporter yet.");
+                }
+            }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Rejects a managed Kafka exporter that cannot run as asked, as AWS validates the cluster when a scraper is created
+     * or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"): a filter
+     * the model does not allow, a cluster that misses one of its prerequisites, or a scrape configuration without the
+     * {@value KafkaExporter#JOB} job, which "is rejected". {@code exporters} and {@code configurationBlob} are the
+     * scraper's once the request applies: an update without exporters keeps the ones it has.
+     */
+    private void requireRunnableExporter(String region, String exporters, String configurationBlob) {
+        JsonNode kafka = KafkaExporter.configuration(exporters);
+        if (kafka == null) {
+            return;
+        }
+        for (String filter : List.of("topicFilter", "consumerGroupFilter")) {
+            Optional<String> invalid = KafkaExporter.invalidFilter("kafkaConfiguration." + filter, text(kafka, filter));
+            if (invalid.isPresent()) {
+                throw ApsRequestShapes.validation(invalid.get(), "FIELD_VALIDATION_FAILED");
+            }
+        }
+        String accountId = regionResolver.getAccountId();
+        String clusterArn = text(kafka, "clusterArn");
+        Optional<String> unmet = KafkaExporter.unmetPrerequisite(clusterArn,
+                mskClusters.apply(accountId, clusterArn).orElse(null), accountId, region);
+        if (unmet.isPresent()) {
+            throw ApsRequestShapes.validation(unmet.get(), "FIELD_VALIDATION_FAILED");
+        }
+        if (!KafkaExporter.hasJob(configurationBlob)) {
+            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
+                    + KafkaExporter.JOB + " for the managed Kafka exporter.", "FIELD_VALIDATION_FAILED");
+        }
     }
 
     /** The configuration blob, base64 as the request gives it, once it decodes. */

@@ -1110,6 +1110,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String cloudwatchCollectorImage();
 
         /**
+         * The kafka_exporter image a scraper's managed Kafka exporter runs, started with the collector of a scraper that
+         * has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+         */
+        @WithDefault("danielqsj/kafka-exporter:v1.12.0")
+        String kafkaExporterImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
