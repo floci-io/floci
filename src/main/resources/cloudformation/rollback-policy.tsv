@@ -155,6 +155,7 @@ AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not che
 AWS::IAM::ManagedPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Role	own
+AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property

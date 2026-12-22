@@ -73,11 +73,7 @@ public class CloudControlService {
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
 
-    /**
-     * Types whose delete needs state captured at create time — a custom resource's ServiceToken and
-     * properties, a nodegroup's cluster name, an inline policy's principals. Deleting one of these
-     * from type and identifier alone is a no-op, so Cloud Control must not report SUCCESS for it.
-     */
+    /** These deletes need create-time attributes. The identifier alone would silently do nothing. */
     private static final Set<String> ATTRIBUTE_BACKED_DELETES =
             Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy");
 
@@ -527,6 +523,10 @@ public class CloudControlService {
         }
         ObjectNode model = desiredState != null && desiredState.isObject()
                 ? ((ObjectNode) desiredState).deepCopy() : mapper.createObjectNode();
+        if ("AWS::IAM::ServiceLinkedRole".equals(typeName)) {
+            // The registry marks both creation inputs as write-only.
+            model.remove(List.of("AWSServiceName", "CustomSuffix"));
+        }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
         model.put(primaryIdentifierField(typeName),
@@ -564,6 +564,7 @@ public class CloudControlService {
             case "AWS::EC2::InternetGateway" -> "InternetGatewayId";
             case "AWS::EC2::RouteTable" -> "RouteTableId";
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
+            case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";

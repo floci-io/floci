@@ -94,6 +94,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnPr
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
@@ -481,6 +482,7 @@ final class CfnProvisionerFixture {
             }
             if (iamService != null) {
                 discovered.add(new IamRoleCfnProvisioner(iamService));
+                discovered.add(new IamServiceLinkedRoleCfnProvisioner(iamService));
                 discovered.add(new IamUserCfnProvisioner(iamService));
                 discovered.add(new IamAccessKeyCfnProvisioner(iamService));
                 discovered.add(new IamInstanceProfileCfnProvisioner(iamService));
