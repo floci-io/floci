@@ -54,7 +54,8 @@ final class AthenaCreateTableAsExecutor {
      * @param resultLocation   the object the query's result is reported at, beside which a table without a location
      *                         of its own is placed
      * @param locationEnforced whether the work group decides where results go, which refuses a location
-     * @param requireWrite     fails when the caller may not write the object of a bucket and key it is given
+     * @param requireWrite     fails when the caller may not write the object of a bucket and key it is given;
+     *                         null when the caller needs no permission
      */
     record Target(String queryId, String contextDatabase, String resultLocation, boolean locationEnforced,
                   BiConsumer<String, String> requireWrite) {
@@ -251,17 +252,22 @@ final class AthenaCreateTableAsExecutor {
         String queryId = target.queryId();
         String file = queryId + "." + extension(properties);
         TableLocation at = TableLocation.of(location);
-        if (properties.partitionedBy().isEmpty()) {
-            target.requireWrite().accept(at.bucket(), at.prefix() + file);
-        } else {
-            for (String folder : partitionFolders(rows, properties.partitionedBy(), setupDdl, accountId)) {
-                target.requireWrite().accept(at.bucket(), at.prefix() + folder + "/" + queryId + "_0."
-                        + extension(properties));
+        String written = rows;
+        List<String> files = List.of(file);
+        if (!properties.partitionedBy().isEmpty()) {
+            List<String> folders = partitionFolders(rows, properties.partitionedBy(), setupDdl, accountId);
+            files = folders.stream().map(folder -> folder + "/" + queryId + "_0." + extension(properties)).toList();
+            if (target.requireWrite() != null) {
+                written = onlyIn(folders, rows, properties.partitionedBy());
             }
         }
-        long written = Long.parseLong(String.valueOf(duckClient.query(copy(rows, properties, columns, location, queryId,
-                file), setupDdl, accountId, FlociDuckClient.COPY_STATEMENT).getFirst().get("Count")));
-        if (written == 0 && properties.partitionedBy().isEmpty()) {
+        if (target.requireWrite() != null) {
+            files.forEach(name -> target.requireWrite().accept(at.bucket(), at.prefix() + name));
+        }
+        String copy = copy(written, properties, columns, location, queryId, file);
+        long count = Long.parseLong(String.valueOf(duckClient.query(copy, setupDdl, accountId,
+                FlociDuckClient.COPY_STATEMENT).getFirst().get("Count")));
+        if (count == 0 && properties.partitionedBy().isEmpty()) {
             // Without its file the table reads as empty; an empty JSON file has no columns to read.
             s3Service.deleteObject(at.bucket(), at.prefix() + file);
         }
@@ -270,18 +276,33 @@ final class AthenaCreateTableAsExecutor {
     /** The {@code key=value/...} folders the engine writes the rows to, no more than Athena writes in a statement. */
     private List<String> partitionFolders(String rows, List<String> partitionedBy, String setupDdl,
                                           String accountId) {
-        String folder = partitionedBy.stream()
-                .map(key -> FlociDuckClient.literal(key + "=") + " || coalesce(url_encode(CAST("
-                        + GlueViewDdlBuilder.quote(key) + " AS VARCHAR)), '__HIVE_DEFAULT_PARTITION__')")
-                .collect(Collectors.joining(" || '/' || "));
-        List<String> folders = duckClient.query("SELECT DISTINCT " + folder + " AS folder FROM (" + rows + ") LIMIT "
-                        + (MAX_PARTITIONS + 1), setupDdl, accountId).stream()
+        List<String> folders = duckClient.query("SELECT DISTINCT " + folder(partitionedBy) + " AS folder FROM ("
+                        + rows + ") LIMIT " + (MAX_PARTITIONS + 1), setupDdl, accountId).stream()
                 .map(row -> String.valueOf(row.get("folder"))).toList();
         if (folders.size() > MAX_PARTITIONS) {
             throw AthenaCreateTableAs.invalid("HIVE_TOO_MANY_OPEN_PARTITIONS: Exceeded limit of " + MAX_PARTITIONS
                     + " open writers for partitions/buckets");
         }
         return folders;
+    }
+
+    /** The folder of a row's partition, as the engine names it. */
+    private static String folder(List<String> partitionedBy) {
+        return partitionedBy.stream()
+                .map(key -> FlociDuckClient.literal(key + "=") + " || coalesce(url_encode(CAST("
+                        + GlueViewDdlBuilder.quote(key) + " AS VARCHAR)), '__HIVE_DEFAULT_PARTITION__')")
+                .collect(Collectors.joining(" || '/' || "));
+    }
+
+    /**
+     * {@code rows}, failing at one outside {@code folders}, those the caller may write: a query need not give the same
+     * partitions each time it runs ({@code rand()}).
+     */
+    private static String onlyIn(List<String> folders, String rows, List<String> partitionedBy) {
+        String allowed = folders.isEmpty() ? "NULL"
+                : folders.stream().map(FlociDuckClient::literal).collect(Collectors.joining(", "));
+        return "SELECT * FROM (" + rows + ") WHERE CASE WHEN " + folder(partitionedBy) + " IN (" + allowed
+                + ") THEN true ELSE error('The query gave a partition whose write permission was not checked') END";
     }
 
     /** The query's rows, each column under the table's name and as the type the table reads it with. */

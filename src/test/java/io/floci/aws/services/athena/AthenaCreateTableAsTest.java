@@ -97,7 +97,7 @@ class AthenaCreateTableAsTest {
     void aTableWhosePartitionsCannotBeRegisteredIsRemoved() {
         partitionedQuery();
 
-        assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target((bucket, key) -> { }), "",
+        assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target(null), "",
                 "000000000000"));
 
         ArgumentCaptor<Table> created = ArgumentCaptor.forClass(Table.class);
@@ -174,8 +174,7 @@ class AthenaCreateTableAsTest {
 
         String message = assertThrows(AwsException.class, () -> executor.execute(
                 parse("CREATE TABLE t WITH (external_location = 's3://b/t/') AS SELECT 1 AS a"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true,
-                        (bucket, key) -> { }), "", "000000000000"))
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, null), "", "000000000000"))
                 .getMessage();
 
         assertTrue(message.contains("enforces a centralized output location"), message);

@@ -5,6 +5,7 @@ import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultSet;
+import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
@@ -21,11 +22,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code CREATE TABLE AS} writes the query's rows to S3 and registers a table later queries read them through. */
@@ -42,6 +45,8 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
     GlueService glue;
     @Inject
     S3Service s3;
+    @Inject
+    FlociDuckClient duck;
 
     private String bucket;
 
@@ -166,6 +171,34 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
                 + "SELECT 1 AS a, p FROM UNNEST(range(101)) AS t (p)");
         assertEquals(1, asCaller(() -> glue.getTables(DATABASE)).size());
         run("CREATE TABLE numbered AS SELECT 1 AS a, 2 AS a_1 -- its own name");
+    }
+
+    @Test
+    void onlyThePartitionsTheCallerWasCheckedForAreWritten() {
+        AthenaCreateTableAsExecutor executor = new AthenaCreateTableAsExecutor(glue, s3, duck,
+                new AthenaHiveDdlExecutor(glue, s3, null));
+        List<String> checked = new ArrayList<>();
+        AthenaCreateTableAsExecutor.Target target = new AthenaCreateTableAsExecutor.Target("q", DATABASE,
+                "s3://" + bucket + "/checked/q", false, (name, key) -> checked.add(key));
+        String create = "CREATE TABLE checked WITH (format = 'JSON', partitioned_by = ARRAY['p']) AS SELECT * FROM ";
+
+        asCaller(() -> {
+            executor.execute(AthenaCreateTableAs.parse(create + "(VALUES (1, 'a/b c'), (2, NULL)) AS s (id, p)",
+                    AthenaService.DEFAULT_CATALOG), target, "", AthenaSidecarQueryRunner.ACCOUNT);
+            glue.deleteTable(DATABASE, "checked");
+            return null;
+        });
+        assertEquals(checked.stream().sorted().toList(), objects("checked/").stream().sorted().toList());
+
+        // Fifty random keys are not the same fifty when the query runs again.
+        RuntimeException failed = assertThrows(RuntimeException.class, () -> asCaller(() -> {
+            executor.execute(AthenaCreateTableAs.parse(create + "(SELECT i AS id, "
+                    + "CAST(random() * 1000000000 AS integer) AS p FROM range(50) AS r (i))",
+                    AthenaService.DEFAULT_CATALOG), new AthenaCreateTableAsExecutor.Target("r", DATABASE,
+                    "s3://" + bucket + "/random/r", false, (name, key) -> { }), "", AthenaSidecarQueryRunner.ACCOUNT);
+            return null;
+        }));
+        assertTrue(failed.getMessage().contains("write permission was not checked"), failed.getMessage());
     }
 
     private QueryExecution run(String sql) {

@@ -1028,12 +1028,12 @@ public class AthenaService {
 
     /**
      * Fails a {@code CREATE TABLE AS} when the caller of this request may not write a file of the table, asked while
-     * the query runs. As for a result, a location Floci chose needs no permission.
+     * the query runs; null when it needs no permission, as for a location Floci chose.
      */
     private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation) {
         if (!iamEnforcementFilter.enforces()
                 || create.properties().location() == null && configuredLocation == null) {
-            return (bucket, key) -> { };
+            return null;
         }
         BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
         return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
