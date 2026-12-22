@@ -8721,9 +8721,11 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
     authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
     ("The OpenAI-Project header is accepted only as default"). An endpoint whose page names the header a request
     names its project in is read as `project_routed` reads each route of an action (`routed_routes`), each where it
-    locates its members (`routed_located`). Only an action of a namespace the file reads (`read`) is. An action the
-    Service Reference gives other types than that one (`acted`), a type whose format has no or several variables of
-    its own, or an action of several routes on an endpoint naming no project fails the generation."""
+    locates its members (`routed_located`); one naming neither a project header nor a type its routes are authorized
+    on, as `labelled_routed` reads the routes of each action. Only an action of a namespace the file reads (`read`)
+    is. An action the Service Reference gives other types than that one (`acted`), a type whose format has no or
+    several variables of its own, or an action of several routes on an endpoint naming a type and no project fails
+    the generation."""
     found = {}
     for name, source in sorted((routed_sources() if sources is None else sources).items()):
         authorized = source["authorized"]
@@ -8731,11 +8733,15 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
             namespace = namespace_of(action)
             if namespace not in read:
                 continue
-            if "header" in source["project"]:
+            if "header" in source.get("project", {}):
                 found[action] = {"action": action, "types": acted.get(action), "resources": [
                     resource for route, located in zip(routes, routed_located(source, routes))
                     for resource in project_routed(name, source, action, route, located, len(routes) > 1,
                                                    formats.get(namespace, {}), acted.get(action))]}
+                continue
+            if "on" not in authorized:
+                found[action] = labelled_routed(name, action, routes, routed_located(source, routes),
+                                                formats.get(namespace, {}), acted.get(action))
                 continue
             if len(routes) != 1:
                 raise ValueError(f"{name}: its page authorizes {len(routes)} routes as {action}, on an endpoint "
@@ -8752,6 +8758,38 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
             found[action] = {"action": action, "types": [kind],
                              "resources": [{"type": kind, "fill": {}, "fixed": {own[0]: source[kind]["id"]}}]}
     return found
+
+
+def labelled_routed(name: str, action: str, routes: list[dict], located: list[dict[str, str]],
+                    formats: dict[str, str], types: list[str] | None) -> dict:
+    """The resources of an action of an endpoint whose page names no type its routes are authorized on: the
+    Prometheus-compatible APIs of Amazon Managed Service for Prometheus, each of whose actions the Service Reference
+    gives the workspace alone. Each route is on the one type the Service Reference gives the action (`types`), whose
+    own variable names the collection a label of the route's path follows, which that label fills from the member the
+    route locates it as (`located`): `/workspaces/{workspaceId}/api/v1/query` is on the workspace whose `WorkspaceId`
+    is `workspaceId`, as `project_routed` reads a route's first label. An action given no or several types, a type
+    whose format has not one variable of its own, or a route naming no one label after that collection fails the
+    generation."""
+    kind = types[0] if types and len(types) == 1 else None
+    arn = formats.get(kind) if kind else None
+    own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", arn or "") if variable not in KNOWN_VARIABLES]
+    if arn is None or len(own) != 1:
+        raise ValueError(f"{name}: its routes are authorized as {action}, which the Service Reference gives the types "
+                         f"{types}, not one whose format has one variable of its own")
+    resources = []
+    named = named_words(own[0])
+    for route, members in zip(routes, located):
+        segments = route["path"].split("/")
+        fills = [member for at, segment in enumerate(segments)
+                 if at and ROUTED_LABEL_RE.fullmatch(segment) and named == single(segments[at - 1]).split("_")
+                 for member, where in members.items() if where == segment]
+        if len(fills) != 1:
+            raise ValueError(f"{name}: {route['method']} {route['path']} is authorized as {action} on the {kind}, and "
+                             f"names no one label after the collection its {own[0]} names")
+        resource = {"type": kind, "fill": {own[0]: fills[0]}}
+        if resource not in resources:
+            resources.append(resource)
+    return {"action": action, "types": [kind], "resources": resources}
 
 
 def project_variable(arn: str, project: str) -> str | None:

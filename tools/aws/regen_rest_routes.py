@@ -55,6 +55,16 @@ tag routes, `POST /agents/{id}/tags` and the memory stores' and sessions'), are 
 operation's and the others its alternatives, each locating its labels by the segment before each and the label's name
 (`agents_id`), so that what reads a request's resources tells the routes apart.
 
+An endpoint whose APIs the pages documenting them give one to a page, each authorized as the action the Service
+Authorization Reference links to its page, is read the same way, from the file its fetcher vendors (`ROUTED`): an API's
+routes are one operation named after its action, its first route the operation's and the others its alternatives, each
+locating its labels by their names, as all of an API's routes are on the same resource. The Prometheus-compatible APIs
+of Amazon Managed Service for Prometheus are served on a workspace's endpoint, aps-workspaces, which no botocore model
+serves; they are read under the credential scope of the one model signing for the name the page's examples sign their
+requests with, aps, the amp model's. An API whose page the reference links to no action is authorized as what AWS
+documents of it where the reference's link lands on no page (`MEASURED_ROUTED`), and one nothing authorizes fails the
+generation, so no route of the endpoint is left unchecked.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
@@ -76,6 +86,7 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+import fetch_aps_prometheus_routes
 import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_responses_routes
 import fetch_glue_catalog_arns
@@ -193,10 +204,50 @@ DOCUMENTED: dict[str, dict] = {
 # "bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively, each on the project"; and the Claude
 # Managed Agents API it serves on its bedrock endpoint, whose operations table its fetcher pairs with the actions the
 # Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
-# the user guide's security page gives their routes.
+# the user guide's security page gives their routes; and the Prometheus-compatible APIs Amazon Managed Service for
+# Prometheus serves on a workspace's aps-workspaces endpoint, each of whose user guide pages the reference links to its
+# action.
 ROUTED: dict[str, Path] = {
+    "aps-prometheus": fetch_aps_prometheus_routes.OUTPUT,
     "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
     "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS documents of an API of an endpoint `ROUTED` reads whose page the Service Authorization Reference links to no
+# action, the reference linking the action it names to a page the guide does not have: by the endpoint and the API's
+# page, the action and the evidence, quoted with its links. An entry is refused without a link, for a page the vendored
+# file does not leave unlinked (the reference's link has landed on it, or the API is gone), or for an action the file
+# does not give a link landing on no API's page.
+# ---------------------------------------------------------------------------------------------------------------------
+_AMP_GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
+_AMP_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html"
+MEASURED_ROUTED: dict[tuple[str, str], tuple[str, str]] = {
+    ("aps-prometheus", _AMP_GUIDE + "AMP-APIReference-DeleteSilence.html"): (
+        "aps:DeleteAlertManagerSilence",
+        f"the Amazon Managed Service for Prometheus User Guide lists DeleteAlertManagerSilence among its "
+        f"Prometheus-compatible APIs ({_AMP_GUIDE}AMP-APIReference-Prometheus-Compatible-Apis.html) and documents it "
+        f"on {_AMP_GUIDE}AMP-APIReference-DeleteSilence.html, headed DeleteAlertManagerSilence: 'The DeleteSilence "
+        f"deletes one alert silence', 'Valid HTTP verbs: DELETE', 'Valid URIs: "
+        f"/workspaces/workspaceId/alertmanager/api/v2/silence/silenceID'; the Service Authorization Reference's "
+        f"actions table ({_AMP_ACTIONS_TABLE}) gives aps:DeleteAlertManagerSilence 'Grants permission to delete a "
+        f"silence' on workspace* and links it to {_AMP_GUIDE}AMP-APIReference-DeleteAlertManagerSilence.html, a page "
+        f"the guide does not have, which AWS answers with the guide's first page; and the guide's Grafana alerting "
+        f"page ({_AMP_GUIDE}integrating-grafana.html) lists aps:DeleteAlertManagerSilence, beside "
+        f"aps:ListAlertManagerSilences and aps:PutAlertManagerSilences, among the permissions 'Amazon Managed "
+        f"Grafana must have ... for your Prometheus resources'"),
+    ("aps-prometheus", _AMP_GUIDE + "anomaly-detection-api.html"): (
+        "aps:PreviewAnomalyDetector",
+        f"the Amazon Managed Service for Prometheus User Guide documents PreviewAnomalyDetector on "
+        f"{_AMP_GUIDE}anomaly-detection-api.html, headed 'PreviewAnomalyDetector API': 'Use the "
+        f"PreviewAnomalyDetector operation to create an endpoint that demonstrates how your metric data will be "
+        f"analyzed by the anomaly detection algorithm', 'Valid HTTP verbs GET, POST', its sample request 'POST "
+        f"/workspaces/workspace-id/anomalydetectors/preview', and its anomaly detection page "
+        f"({_AMP_GUIDE}prometheus-anomaly-detection.html) says 'see PreviewAnomalyDetector API'; the Service "
+        f"Authorization Reference's actions table ({_AMP_ACTIONS_TABLE}) gives aps:PreviewAnomalyDetector 'Grants "
+        f"permission to preview anomaly detection on AMP workspace metrics' on workspace* and links it to "
+        f"{_AMP_GUIDE}AMP-APIReference-PreviewAnomalyDetector.html, a page the guide does not have, which AWS answers "
+        f"with the guide's first page"),
 }
 # A label of a documented route's path, by its name.
 ROUTED_LABEL_RE = re.compile(r"\{(?P<name>[A-Za-z][A-Za-z0-9_]*)\}")
@@ -1034,34 +1085,43 @@ def body_members(route: tuple[str, str], lines: list[str], bodied: dict[tuple[st
 
 def routed_routes(source: dict) -> list[tuple[str, list[dict]]]:
     """Each action the routes of an endpoint `ROUTED` reads are authorized as, from the file its fetcher vendors
-    (`source`), with its routes: an authorized route's own, and the routes of a tag row together."""
-    return ([(route["action"], [route]) for route in source["authorized"]["routes"]]
-            + [(row["action"], row["routes"]) for row in source.get("tags", {}).get("rows", [])])
+    (`source`), with its routes: an authorized route's own, the routes of a tag row together, and those of an API."""
+    authorized = source["authorized"]
+    return ([(route["action"], [route]) for route in authorized.get("routes", [])]
+            + [(row["action"], row["routes"]) for row in source.get("tags", {}).get("rows", [])]
+            + [(api["action"], api["routes"]) for api in authorized.get("apis", [])])
+
+
+def routed_apart(source: dict, routes: list[dict]) -> bool:
+    """Whether the routes of an action are told apart by what they locate: those of a tag row, each on a type of its
+    own, are; an API's, all on the same resource, are not."""
+    return len(routes) > 1 and any(row["routes"] == routes for row in source.get("tags", {}).get("rows", []))
 
 
 def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
     """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
-    name, or, of an action of several routes, by the segment before it and its name (`agents_id` for
+    name, or, of a tag row's several routes (`routed_apart`), by the segment before it and its name (`agents_id` for
     `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
-    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of several routes
-    no literal segment goes before, or one two of them locate alike, fails the generation."""
+    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of a tag row's
+    routes no literal segment goes before, or one two of them locate alike, fails the generation."""
     header = source.get("project", {}).get("header")
+    apart = routed_apart(source, routes)
     found = []
     for route in routes:
         located = {}
         segments = route["path"].split("/")
         for at, segment in enumerate(segments):
             for label in ROUTED_LABEL_RE.findall(segment):
-                if len(routes) > 1 and (segment != "{" + label + "}" or not at or not segments[at - 1]
-                                        or ROUTED_LABEL_RE.search(segments[at - 1])):
+                if apart and (segment != "{" + label + "}" or not at or not segments[at - 1]
+                              or ROUTED_LABEL_RE.search(segments[at - 1])):
                     raise SystemExit(f"error: the label {{{label}}} of {route['method']} {route['path']}, one of "
                                      f"{len(routes)} routes of one action, follows no literal segment")
-                located[label if len(routes) == 1 else f"{segments[at - 1]}_{label}"] = "{" + label + "}"
+                located[f"{segments[at - 1]}_{label}" if apart else label] = "{" + label + "}"
         if header:
             located[header.replace("-", "_")] = "^" + header
         found.append(dict(sorted(located.items())))
     labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
-    if len(routes) > 1 and len(labelled) != len(set(labelled)):
+    if apart and len(labelled) != len(set(labelled)):
         raise SystemExit(f"error: two of the routes {[route['path'] for route in routes]} of one action locate a "
                          f"label alike")
     return found
@@ -1069,17 +1129,23 @@ def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
 
 def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     """The routes of an endpoint `ROUTED` reads, from the file its fetcher vendors (`source`): one operation named after
-    the action each authorized route, or the routes of each tag row, are authorized as (`routed_routes`), its first
-    route the operation's and the others its alternatives, under the credential scope of the one botocore model whose
-    endpoint prefix the page's base URL gives, each locating its members as `routed_located` does. An action of
-    another namespace than that scope, an action of two rows, or a route outside the base URL's path fail the
-    generation."""
+    the action each authorized route, or the routes of each tag row or API, are authorized as (`routed_routes`), its
+    first route the operation's and the others its alternatives, under the credential scope of the one botocore model
+    whose endpoint prefix the page's base URL gives, or, where no model serves that prefix, of the one signing for the
+    name the page signs the endpoint's requests with (`signingName`), each locating its members as `routed_located`
+    does. An action of another namespace than that scope, an action of two rows, or a route outside the base URL's
+    path fail the generation."""
     endpoint = source["endpoint"]
     prefix = endpoint["endpointPrefix"]
     serving = sorted(name for name, model in models.items()
                      if name == client_of(name) and model["metadata"].get("endpointPrefix") == prefix)
+    signing = endpoint.get("signingName")
+    if not serving and signing:
+        serving = sorted(name for name, model in models.items()
+                         if name == client_of(name) and credential_scope(model) == signing)
     if len(serving) != 1:
-        raise SystemExit(f"error: {where} gives the endpoint prefix {prefix!r}, which botocore "
+        signed = f" signed for {signing!r}" if signing else ""
+        raise SystemExit(f"error: {where} gives the endpoint prefix {prefix!r}{signed}, which botocore "
                          f"models {serving} serve, not one")
     scope = credential_scope(models[serving[0]])
     operations: dict[str, dict] = {}
@@ -1105,8 +1171,39 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
 
 
 def routed_sources() -> dict[str, dict]:
-    """The file each endpoint `ROUTED` reads vendors, by the endpoint."""
-    return {name: json.loads(path.read_text(encoding="utf-8")) for name, path in ROUTED.items()}
+    """The file each endpoint `ROUTED` reads vendors, by the endpoint, with the APIs `MEASURED_ROUTED` authorizes
+    (`measured_routed`)."""
+    return {name: measured_routed(name, json.loads(path.read_text(encoding="utf-8"))) for name, path in ROUTED.items()}
+
+
+def measured_routed(name: str, source: dict) -> dict:
+    """The file an endpoint `ROUTED` reads vendors (`source`), each API it leaves unlinked (`unlinked`) authorized as
+    the action `MEASURED_ROUTED` gives its page. An entry without a link to its evidence, for a page the file does not
+    leave unlinked, or of an action the file gives no link landing on no API's page, fails the generation, as does an
+    API left unlinked that no entry authorizes, whose routes nothing would check."""
+    measured = {page: entry for (endpoint, page), entry in MEASURED_ROUTED.items() if endpoint == name}
+    unlinked = source.get("unlinked", {"apis": [], "actions": {}})
+    apis = {api["page"]: api for api in unlinked["apis"]}
+    for page, (action, evidence) in measured.items():
+        if "https://" not in evidence:
+            raise SystemExit(f"error: MEASURED_ROUTED gives {action} for {page} with no link to its evidence")
+        if page not in apis:
+            raise SystemExit(f"error: MEASURED_ROUTED gives {action} for {page}, which {name}'s file does not leave "
+                             f"unlinked: take it out")
+        if action not in unlinked["actions"]:
+            raise SystemExit(f"error: MEASURED_ROUTED gives {action} for {page}, which {name}'s file gives no link "
+                             f"landing on no API's page: take it out")
+    left = [api["page"] for page, api in apis.items() if page not in measured]
+    if left:
+        raise SystemExit(f"error: {name}'s file leaves {left} unlinked, which no action authorizes: find what AWS "
+                         f"documents of each and measure it in MEASURED_ROUTED")
+    if not measured:
+        return source
+    authorized = dict(source["authorized"])
+    authorized["apis"] = authorized.get("apis", []) + [
+        {"name": api["name"], "page": page, "action": measured[page][0], "routes": api["routes"]}
+        for page, api in apis.items()]
+    return dict(source, authorized=authorized)
 
 
 def carried_documented(current: str) -> dict[str, dict]:

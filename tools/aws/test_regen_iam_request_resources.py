@@ -765,6 +765,54 @@ def test_a_routed_tag_row_on_an_endpoint_naming_no_project_is_refused():
                             {"bedrock-runtime-openai": source})
 
 
+WORKSPACE = "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"
+# The file the AMP Prometheus-compatible APIs' fetcher vendors, as far as the reader reads it: no type its routes are
+# authorized on and no project, each API with its action and routes.
+PROMETHEUS = {"_source": {"page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html"},
+              "endpoint": {"endpointPrefix": "aps-workspaces", "signingName": "aps", "path": ""},
+              "authorized": {"apis": [
+                  {"name": "QueryMetrics", "action": "aps:QueryMetrics", "routes": [
+                      {"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
+                      {"method": "POST", "path": "/workspaces/{workspaceId}/api/v1/query_range"}]},
+                  {"name": "DeleteAlertManagerSilence", "action": "aps:DeleteAlertManagerSilence", "routes": [
+                      {"method": "DELETE",
+                       "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]}]}}
+ON_WORKSPACE = {"aps:QueryMetrics": ["workspace"], "aps:DeleteAlertManagerSilence": ["workspace"]}
+
+
+def test_a_routed_apis_routes_are_checked_on_the_one_type_its_action_takes_filled_from_the_label_naming_it():
+    found = r.routed_operations({"aps": {"workspace": WORKSPACE}}, ON_WORKSPACE, {"aps"},
+                                {"aps-prometheus": PROMETHEUS})
+
+    # Each route's workspace is the label after /workspaces; the silence's ID names no resource of the action's.
+    assert found == {action: {"action": action, "types": ["workspace"],
+                              "resources": [{"type": "workspace", "fill": {"WorkspaceId": "workspaceId"}}]}
+                     for action in ON_WORKSPACE}
+
+
+@pytest.mark.parametrize(("formats", "acted", "path", "message"), [
+    # The reference gives the action no type or two, or the type's format has no variable of its own.
+    ({"workspace": WORKSPACE}, {**ON_WORKSPACE, "aps:QueryMetrics": ["workspace", "rulegroupsnamespace"]}, None,
+     "which the Service Reference gives the types"),
+    ({"workspace": WORKSPACE}, {"aps:DeleteAlertManagerSilence": ["workspace"]}, None,
+     "which the Service Reference gives the types None"),
+    ({"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace"}, ON_WORKSPACE, None,
+     "not one whose format has one variable of its own"),
+    # A route naming its workspace after no collection named workspaces, or in no label of its own.
+    ({"workspace": WORKSPACE}, ON_WORKSPACE, "/ws/{workspaceId}/api/v1/query", "names no one label after the"),
+    ({"workspace": WORKSPACE}, ON_WORKSPACE, "/workspaces/ws-{workspaceId}/api/v1/query",
+     "names no one label after the"),
+])
+def test_a_routed_api_the_reference_does_not_bear_out_or_whose_route_names_no_resource_is_refused(formats, acted,
+                                                                                                 path, message):
+    source = PROMETHEUS
+    if path is not None:
+        query = {**PROMETHEUS["authorized"]["apis"][0], "routes": [{"method": "GET", "path": path}]}
+        source = {**PROMETHEUS, "authorized": {"apis": [query]}}
+    with pytest.raises(ValueError, match=message):
+        r.routed_operations({"aps": formats}, acted, {"aps"}, {"aps-prometheus": source})
+
+
 def test_a_routed_actions_resources_follow_botocore_s_own_where_botocore_has_the_operation():
     own = {"action": "bedrock:TagResource", "types": ["agent", "anthropic-agent"],
            "resources": [{"types": ["agent"], "arn": "resourceArn", "endpoint": "bedrock-agent",

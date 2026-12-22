@@ -1,11 +1,12 @@
 {
   "_source": {
-    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html",
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
     "generator": "tools/aws/regen_aps_prometheus_apis.py",
-    "retrieved": "2026-12-19",
-    "note": "Each Prometheus-compatible API the index page lists, in its order, with the page it is documented on and its routes: each URI the page gives, its placeholders as {name}, with each method the page serves it on, copied as the pages give them."
+    "retrieved": "2026-12-22",
+    "note": "Each API the user guide's table of contents lists a page for, a page giving its HTTP verbs, in its order, with the page and its routes: each URI the page gives, its placeholders as {name}, or, giving none, its sample request's path, with each method the page serves it on, copied as the pages give them."
   },
   "apis": [
+    {"name": "PreviewAnomalyDetector", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/anomaly-detection-api.html", "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/anomalydetectors/preview"}, {"method": "POST", "path": "/workspaces/{workspaceId}/anomalydetectors/preview"}]},
     {"name": "CreateAlertManagerAlerts", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-CreateAlertManagerAlerts.html", "routes": [{"method": "POST", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts"}]},
     {"name": "DeleteAlertManagerSilence", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-DeleteSilence.html", "routes": [{"method": "DELETE", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]},
     {"name": "GetAlertManagerStatus", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetAlertManagerStatus.html", "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/status"}]},
