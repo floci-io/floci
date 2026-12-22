@@ -290,6 +290,10 @@ public class CortexSidecarManager implements ContainerTeardown {
                 .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 .withLogRotation();
+        if (!containerDetector.isRunningInContainer()) {
+            // Without embedded DNS, Alertmanager publishes to SNS through the Docker host.
+            builder.withHostDockerInternalOnLinux();
+        }
         if (keepsData()) {
             mountData(builder);
         }
