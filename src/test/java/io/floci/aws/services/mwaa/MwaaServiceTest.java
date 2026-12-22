@@ -11,8 +11,10 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
@@ -27,7 +29,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -48,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -733,6 +739,68 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, queuedInstalls::add, Clock.systemUTC());
+        }
+
+        private Environment availableEnvironment(String name) {
+            Environment environment = realModeService.createEnvironment(name,
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+            environment.setStatus(EnvironmentStatus.AVAILABLE);
+            realModeService.putEnvironment(environment);
+            return environment;
+        }
+
+        private static JsonNode json(String text) {
+            return new ObjectMapper().readTree(text);
+        }
+
+        @Test
+        void invokeRestApiReturnsAirflowsAnswer() throws Exception {
+            Environment environment = availableEnvironment("rest-env");
+            InvokeRestApiRequest request = new InvokeRestApiRequest("/dags", "GET", null, null);
+            when(proxyManager.callRestApi(realModeService.environmentIdentity(environment), request))
+                    .thenReturn(new AirflowRestResponse(200, json("{\"dags\":[]}")), new AirflowRestResponse(204, null));
+
+            assertEquals(Map.of("RestApiStatusCode", 200, "RestApiResponse", json("{\"dags\":[]}")),
+                    realModeService.invokeRestApi("rest-env", request));
+            assertEquals(Map.of("RestApiStatusCode", 204), realModeService.invokeRestApi("rest-env", request));
+        }
+
+        @Test
+        void invokeRestApiReportsAirflowsErrorsAsItsOwnWithTheAnswer() throws Exception {
+            availableEnvironment("rest-env");
+            InvokeRestApiRequest request = new InvokeRestApiRequest("/dags/x", "GET", null, null);
+            when(proxyManager.callRestApi(any(), any()))
+                    .thenReturn(new AirflowRestResponse(404, json("{\"detail\":\"none\"}")),
+                            new AirflowRestResponse(503, json("{}")))
+                    .thenThrow(new IOException("did not answer"));
+
+            AwsException client = assertThrows(AwsException.class,
+                    () -> realModeService.invokeRestApi("rest-env", request));
+            AwsException server = assertThrows(AwsException.class,
+                    () -> realModeService.invokeRestApi("rest-env", request));
+            AwsException unanswered = assertThrows(AwsException.class,
+                    () -> realModeService.invokeRestApi("rest-env", request));
+
+            assertEquals("RestApiClientException", client.getErrorCode());
+            assertEquals(400, client.getHttpStatus());
+            assertEquals(Map.of("RestApiStatusCode", 404, "RestApiResponse", json("{\"detail\":\"none\"}")),
+                    client.getExtendedData());
+            assertEquals("RestApiServerException", server.getErrorCode());
+            assertEquals(400, server.getHttpStatus());
+            assertEquals("RestApiServerException", unanswered.getErrorCode());
+            assertNull(unanswered.getExtendedData());
+        }
+
+        @Test
+        void invokeRestApiNeedsAnAvailableEnvironment() throws Exception {
+            realModeService.createEnvironment("starting-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            AwsException error = assertThrows(AwsException.class, () -> realModeService.invokeRestApi("starting-env",
+                    new InvokeRestApiRequest("/dags", "GET", null, null)));
+
+            assertEquals("ResourceNotFoundException", error.getErrorCode());
+            assertTrue(error.getMessage().contains("CREATING"), error.getMessage());
+            verify(proxyManager, Mockito.never()).callRestApi(any(), any());
         }
 
         @Test

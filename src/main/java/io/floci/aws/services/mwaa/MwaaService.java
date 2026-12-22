@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -16,8 +17,10 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
@@ -29,7 +32,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -77,6 +82,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /** Amazon MWAA's web login token "expires after 60 seconds" (Apache Airflow REST API guide). */
     static final Duration WEB_LOGIN_TOKEN_LIFETIME = Duration.ofSeconds(60);
+
+    /** {@code RestApiPath}'s length and {@code RestApiMethod}'s values in the service model. */
+    private static final int MAX_REST_API_PATH_LENGTH = 64;
+    private static final List<String> REST_API_METHODS = List.of("GET", "PUT", "POST", "PATCH", "DELETE");
 
     /** The states of an environment whose containers the startup restore brings back. */
     private static final Set<EnvironmentStatus> RESTORED_STATUSES = Set.of(EnvironmentStatus.CREATING,
@@ -909,6 +918,65 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     boolean isValidCliToken(String environmentIdentity, String token) {
         Set<String> tokens = cliTokensByEnvironment.get(environmentIdentity);
         return tokens != null && tokens.contains(token);
+    }
+
+    /**
+     * Calls the environment's Airflow REST API and returns its answer, which Amazon MWAA reports as an error of its
+     * own when Airflow answers with one. The path is relative to the API's root, {@code /api/v1} or on Airflow 3
+     * {@code /api/v2}.
+     */
+    public Map<String, Object> invokeRestApi(String name, InvokeRestApiRequest request) {
+        validateRestApiRequest(request);
+        Environment environment = getEnvironment(name);
+        if (config.services().mwaa().mock()) {
+            throw new AwsException("ResourceNotFoundException", "Environment " + name
+                    + " has no Airflow webserver: MWAA runs in mock mode", 404);
+        }
+        if (environment.getStatus() != EnvironmentStatus.AVAILABLE) {
+            throw new AwsException("ResourceNotFoundException", "Environment " + name
+                    + " is not available: its status is " + environment.getStatus(), 404);
+        }
+        AirflowRestResponse response;
+        try {
+            response = proxyManager.callRestApi(environmentIdentity(environment), request);
+        } catch (IOException e) {
+            LOG.warnv(e, "InvokeRestApi failed for MWAA environment {0}: {1}", name, e.getMessage());
+            throw new AwsException("RestApiServerException", e.getMessage(), 400);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("RestApiStatusCode", response.statusCode());
+        if (response.body() != null) {
+            result.put("RestApiResponse", response.body());
+        }
+        if (response.statusCode() >= 400) {
+            throw new AwsException(
+                    response.statusCode() >= 500 ? "RestApiServerException" : "RestApiClientException",
+                    "The Apache Airflow REST API answered HTTP " + response.statusCode(), 400, result);
+        }
+        return result;
+    }
+
+    private static void validateRestApiRequest(InvokeRestApiRequest request) {
+        String path = request != null ? request.path() : null;
+        String method = request != null ? request.method() : null;
+        List<String> violations = new ArrayList<>();
+        if (path == null) {
+            violations.add(SmithyValidationErrors.notNull("path"));
+        } else if (path.isEmpty() || path.length() > MAX_REST_API_PATH_LENGTH) {
+            violations.add(SmithyValidationErrors.lengthOutOfRange("path", path, 1, MAX_REST_API_PATH_LENGTH));
+        }
+        if (method == null) {
+            violations.add(SmithyValidationErrors.notNull("method"));
+        } else if (!REST_API_METHODS.contains(method)) {
+            violations.add(SmithyValidationErrors.notInEnum(method, "method", REST_API_METHODS));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+        JsonNode queryParameters = request.queryParameters();
+        if (queryParameters != null && !queryParameters.isNull() && !queryParameters.isObject()) {
+            throw new AwsException("ValidationException", "QueryParameters must be a JSON object", 400);
+        }
     }
 
     private String resolveAirflowVersion(String requested) {

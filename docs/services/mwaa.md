@@ -16,6 +16,7 @@ MWAA signs requests as `airflow` (its SigV4 signing name) but registers under th
 | `DeleteEnvironment` | Delete an environment |
 | `CreateWebLoginToken` | Get a token + URL for the Airflow UI |
 | `CreateCliToken` | Get a token for the `/aws_mwaa/cli` bridge |
+| `InvokeRestApi` | Call the environment's Apache Airflow REST API |
 | `TagResource` | Add tags to an environment (via the shared tags controller) |
 | `UntagResource` | Remove tags from an environment (via the shared tags controller) |
 | `ListTagsForResource` | List tags on an environment (via the shared tags controller) |
@@ -51,6 +52,12 @@ The token from `CreateWebLoginToken` works the way Amazon MWAA's [Apache Airflow
 On Airflow 3, as in that guide, the path is `/pluginsv2/aws_mwaa/login` and the answer is `200` with an Airflow API token in the `_token` cookie. Send it as `Authorization: Bearer <token>` to the REST API, which is `/api/v2` there. The token lasts 12 hours, unless the `api_auth.jwt_expiration_time` configuration option says otherwise.
 
 With `floci.tls.enabled`, `WebserverUrl` and `WebServerHostname` name an `https` endpoint, and the proxy serves TLS with Floci's own server certificate, so a client that builds `https://{WebServerHostname}` (as AWS's sample code does) reaches it.
+
+### REST API (`InvokeRestApi`)
+
+`InvokeRestApi` calls the environment's own Airflow and returns its status and JSON answer as `RestApiStatusCode` and `RestApiResponse`, with no web login needed. `Path` is relative to the root of the API, which is `/api/v1` on Airflow 2 and `/api/v2` on Airflow 3, so it is `/dags` on both. An Airflow `4xx` answer comes back as `RestApiClientException` and a `5xx` one as `RestApiServerException`, both carrying the same two members. As on AWS, a call that takes over 10 seconds or a response over 6 MB fails; the guide does not name the error, and Floci answers `RestApiServerException` without the two members.
+
+The call runs as the environment's Airflow `admin` user. An environment that is not `AVAILABLE`, or any environment in mock mode, has no Airflow to call and gets `ResourceNotFoundException`.
 
 ### Startup scripts (`StartupScriptS3Path`)
 
@@ -153,6 +160,11 @@ curl -s -X POST "http://localhost:<proxyPort>/aws_mwaa/cli" \
   -H "Authorization: Bearer <CliToken>" \
   -H "Content-Type: text/plain" \
   --data-raw "dags list"
+
+# Call the Airflow REST API
+aws mwaa invoke-rest-api --name my-environment --path /dags --method GET
+aws mwaa invoke-rest-api --name my-environment --path /variables --method POST \
+  --body '{"key": "my-key", "value": "my-value"}'
 
 # Tag the environment
 aws mwaa tag-resource \
