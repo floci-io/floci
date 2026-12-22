@@ -140,9 +140,10 @@ namespaces read its Service Reference resource-tag condition keys (`aws:Resource
 and those of the format a vendored page gives a key for a resource's own tag (`TAG_KEY_FORMAT_SOURCES`: DMS's
 `dms:rep-tag/` on a replication instance, the format given as `tagKeyFormats`, which the reader checks such a key
 against), which the condition resolver fills with the tags the type's service holds on the resource an ARN names;
-`containerTagKeys` gives a type each such key the reference names after another type whose resource path its own
-continues, with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
-`s3:BucketTag/` holds its bucket's tags, AWS saying the key "Filters access by the tags associated with the bucket");
+`containerTagKeys` gives a type each key a vendored page on tagging says grants permissions to the data in a resource
+by its tags (`TYPED_TAG_KEY_SOURCES`) that the reference lists on another type whose resource path its own continues,
+with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
+`s3:BucketTag/` holds its bucket's tags, the guide saying the key grants "permissions to specific data in buckets");
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
@@ -454,6 +455,7 @@ import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_tag_inheritance
+import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
 import fetch_smithy_required_actions
 import fetch_sqs_owner_accounts
@@ -786,9 +788,9 @@ CATALOG_FETCHERS = {
 # inherit the tags that are set on parent resources", naming RestApi, DomainName and UsagePlan as the parents, and that
 # a resource's own tag "takes precedence"; tools/aws/fetch_apigateway_tag_inheritance.py vendors those sentences. The
 # S3 User Guide says "you can control access to S3 resources based on the bucket's tags", its example conditioning
-# s3:GetObject on an object on aws:ResourceTag; tools/aws/fetch_s3_tag_inheritance.py vendors it. `tag_parents` gives
-# each type whose resource path continues a named parent's that parent (`tagParents`). Nothing about a parent is
-# stated here.
+# s3:GetObject on an object on aws:ResourceTag; tools/aws/fetch_s3_tag_inheritance.py vendors it, naming no type, the
+# parent being the type the example's object lies in (`example_parents`). `tag_parents` gives each type whose resource
+# path continues a parent's that parent (`tagParents`). Nothing about a parent is stated here.
 TAG_INHERITANCE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-tag-inheritance.json",
     "s3": REPO_ROOT / "tools/aws/sources/s3-tag-inheritance.json",
@@ -796,6 +798,20 @@ TAG_INHERITANCE_SOURCES: dict[str, Path] = {
 TAG_INHERITANCE_FETCHERS = {
     "apigateway": fetch_apigateway_tag_inheritance,
     "s3": fetch_s3_tag_inheritance,
+}
+
+# TYPED_TAG_KEY_SOURCES: the vendored pages saying a key grants permissions to the data in, or via, a resource by that
+# resource's tags. Each page of the S3 user guide on tagging a kind of resource gives such a key a bullet opening "Use
+# this condition key to grant permissions to specific data in buckets using tags" (`s3:BucketTag/`), "in table
+# buckets" (`s3tables:TableBucketTag/`, which "acts on the tags applied to the table bucket that contains that table"),
+# "in vector buckets" or "via access points"; tools/aws/fetch_s3_typed_tag_keys.py vendors every such bullet the guide's
+# pages on tagging give. `held_tag_keys` gives each key the tags of the type the reference lists it on that the others
+# lie in. Nothing about a key is stated here.
+TYPED_TAG_KEY_SOURCES: dict[str, Path] = {
+    "s3": fetch_s3_typed_tag_keys.OUTPUT,
+}
+TYPED_TAG_KEY_FETCHERS = {
+    "s3": fetch_s3_typed_tag_keys,
 }
 
 # TAG_KEY_FORMAT_SOURCES: the namespaces that name a key for a resource's own tag after neither the tag key alone nor
@@ -1036,10 +1052,9 @@ API_RE = re.compile(r"[a-z0-9-]+/\d{4}-\d{2}-\d{2}")
 # key for each tag key-value pair"): Secrets Manager's `secretsmanager:ResourceTag/tag-key`. SSM spells the word
 # `resourceTag`; condition key names are not case-sensitive.
 RESOURCE_TAG_KEY_RE = re.compile(r"(?P<prefix>[a-z0-9-]+:(?i:ResourceTag)/)(?:\$\{TagKey}|tag-key)")
-# A resource-tag condition key a namespace names after one of its types, `<namespace>:<Type>Tag/`, the tags of that
-# type's resource: S3's `s3:BucketTag/${TagKey}`, which "Filters access by the tags associated with the bucket".
-TYPED_TAG_KEY_RE = re.compile(r"(?P<prefix>(?P<namespace>[a-z0-9-]+):(?P<type>[A-Za-z][A-Za-z0-9]*)Tag/)"
-                              r"(?:\$\{TagKey}|tag-key)")
+# A tag condition key, its placeholder for the tag's key written as the variable `${TagKey}` or as `tag-key`, by the
+# start of its name.
+TAG_KEY_PREFIX_RE = re.compile(r"(?P<prefix>.+/)(?:\$\{TagKey}|tag-key)")
 # A type's id with the example botocore documents it by: "the instance ID (for example, i-0123456789abcdef0)".
 ID_EXAMPLE_RE = re.compile(r"\b([a-z][a-z ]*?) ID \(for example, ([a-z0-9]+-)[0-9a-f]{8,}\)")
 # An id one of botocore's request or response examples gives a member: "GroupId": "sg-903004f8".
@@ -1182,20 +1197,53 @@ def checked_actions(documents: list[dict]) -> dict[str, dict]:
     return found
 
 
-def typed_tag_keys(namespace: str, keys: list[str], kinds: dict[str, str]) -> dict[str, str]:
-    """The resource-tag condition keys among `keys` the namespace names after one of its types (`TYPED_TAG_KEY_RE`),
-    each prefix with the type it names, condition key names not being case-sensitive: `s3:BucketTag/${TagKey}` names
-    `bucket`, `s3tables:TableBucketTag/${TagKey}` names `TableBucket`."""
-    named = {kind.lower(): kind for kind in kinds}
-    found = {}
-    for key in keys:
-        match = TYPED_TAG_KEY_RE.fullmatch(key)
-        if match is None or RESOURCE_TAG_KEY_RE.fullmatch(key) or match.group("namespace") != namespace:
-            continue
-        kind = named.get(match.group("type").lower())
-        if kind is not None:
-            found[match.group("prefix")] = kind
-    return found
+@functools.cache
+def typed_tag_prefixes() -> dict[str, tuple[str, ...]]:
+    """The start of the name of each key the vendored pages on tagging give (`TYPED_TAG_KEY_SOURCES`), by namespace."""
+    found: dict[str, list[str]] = {}
+    for path in TYPED_TAG_KEY_SOURCES.values():
+        for entry in json.loads(path.read_text(encoding="utf-8"))["keys"]:
+            found.setdefault(entry["prefix"].split(":", 1)[0], []).append(entry["prefix"])
+    return {namespace: tuple(prefixes) for namespace, prefixes in sorted(found.items())}
+
+
+def _tag_key_prefix(key: str) -> str | None:
+    """The start of a tag condition key's name, before its placeholder (`TAG_KEY_PREFIX_RE`); None for a key of no
+    tag."""
+    found = TAG_KEY_PREFIX_RE.fullmatch(key)
+    return found.group("prefix") if found else None
+
+
+def held_tag_keys(document: dict) -> dict[str, str]:
+    """Each key of the document's namespace a vendored page on tagging says grants permissions to the data in, or via, a
+    resource by its tags (`typed_tag_prefixes`), by the start of its name in lower case, condition key names not being
+    case-sensitive, with the type whose tags it holds: of the types the Service Reference lists it on, the one another's
+    resource path continues (`parent_format`), the data in it, or the one type it is listed on. S3 Tables'
+    `s3tables:TableBucketTag/`, listed on `TableBucket` and `Table`, holds the table bucket's, the page saying it "acts
+    on the tags applied to the table bucket that contains that table". A key listed on types of which none, or several,
+    another lies in is refused."""
+    resources = document.get("Resources", [])
+    formats = {resource["Name"]: (resource.get("ARNFormats") or [None])[0] for resource in resources}
+    held = {}
+    for prefix in typed_tag_prefixes().get(document["Name"], ()):
+        listed = [resource["Name"] for resource in resources if prefix.lower()
+                  in {(_tag_key_prefix(key) or "").lower() for key in resource.get("ConditionKeys", [])}]
+        holding = [kind for kind in listed if formats[kind] is not None and any(
+            other != kind and formats[other] is not None and parent_format(formats[kind], formats[other]) is not None
+            for other in listed)]
+        if len(holding) == 1 or not holding and len(listed) == 1:
+            held[prefix.lower()] = (holding or listed)[0]
+        elif listed:
+            raise ValueError(f"the Service Reference lists {prefix} on {listed}, of which {holding or 'none'} other "
+                             f"types lie in, not one whose tags it holds")
+    return held
+
+
+def typed_tag_keys(held: dict[str, str], keys: list[str]) -> dict[str, str]:
+    """The keys among `keys` whose tags `held` (`held_tag_keys`) gives, each by the start of its name as `keys` spell
+    it, with the type whose tags it holds."""
+    prefixes = (_tag_key_prefix(key) for key in keys)
+    return {prefix: held[prefix.lower()] for prefix in prefixes if prefix is not None and prefix.lower() in held}
 
 
 def tag_key_format(namespace: str) -> dict[str, str] | None:
@@ -1244,7 +1292,8 @@ def formatted_tag_keys(namespace: str, keys: list[str]) -> set[str]:
 def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """Stored-tag key prefixes for every resource type of the namespaces read that has an ARN format (`formats`), as
     the Service Reference gives each type's resource-tag condition keys: one key per tag the resource holds, named
-    after its tag key (`RESOURCE_TAG_KEY_RE`), after its own type (`typed_tag_keys`), or in the format a vendored page
+    after its tag key (`RESOURCE_TAG_KEY_RE`), one a vendored page on tagging gives its own tags (`typed_tag_keys`),
+    or in the format a vendored page
     gives (`formatted_tag_keys`), each of those for the one type the reference lists it on: a key of the format listed
     on two types is refused, the format naming one resource type. A key naming one tag key of its own is not a prefix,
     nor one naming another type, whose tags `container_tag_keys` reads."""
@@ -1255,6 +1304,7 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             continue
         types = {}
         listed: dict[str, list[str]] = {}
+        held = held_tag_keys(document)
         for resource in document.get("Resources", []):
             kind = resource["Name"]
             if kind not in formats[namespace]:
@@ -1265,9 +1315,8 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             typed_prefix = f"{namespace}:{kind}-tag/"
             if typed_prefix + "${TagKey}" in keys or typed_prefix + "tag-key" in keys:
                 prefixes.add(typed_prefix)
-            # The S3 storage services write the type before `Tag`: the bucket's own `s3:BucketTag/${TagKey}`.
-            prefixes |= {prefix for prefix, named in typed_tag_keys(namespace, keys, formats[namespace]).items()
-                         if named == kind}
+            # A key a vendored page on tagging gives the tags of this type: the bucket's own `s3:BucketTag/${TagKey}`.
+            prefixes |= {prefix for prefix, named in typed_tag_keys(held, keys).items() if named == kind}
             # DMS names the type in a format its User Guide gives: a replication instance's `dms:rep-tag/${TagKey}`.
             for prefix in formatted_tag_keys(namespace, keys):
                 listed.setdefault(prefix, []).append(kind)
@@ -1285,24 +1334,25 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
 
 def container_tag_keys(documents: list[dict],
                        formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, dict[str, str]]]]:
-    """Each type the Service Reference gives a resource-tag condition key named after another type of its namespace
-    (`typed_tag_keys`) whose resource path its own continues, the key's prefix with that type and the type's format in
-    the variables of its own (`parent_format`), which an ARN of the type fills: the tags of the resource it lies in. An
-    S3 Tables table's `s3tables:TableBucketTag/` is its table bucket's, as the User Guide says the key "acts on the tags
-    applied to the table bucket that contains that table", while `aws:ResourceTag` is the table's own; an S3 object's
-    `s3:BucketTag/` is its bucket's. A key naming a type the type's resource does not lie in, as an S3 access point's
-    object does not lie in a bucket's path, is not read."""
+    """Each type the Service Reference gives a key a vendored page on tagging gives the tags of another type of its
+    namespace (`typed_tag_keys`) whose resource path its own continues, the key's prefix with that type and the type's
+    format in the variables of its own (`parent_format`), which an ARN of the type fills: the tags of the resource it
+    lies in. An S3 Tables table's `s3tables:TableBucketTag/` is its table bucket's, as the User Guide says the key "acts
+    on the tags applied to the table bucket that contains that table", while `aws:ResourceTag` is the table's own; an S3
+    object's `s3:BucketTag/` is its bucket's. A key naming a type the type's resource does not lie in, as an S3 access
+    point's object does not lie in a bucket's path, is not read."""
     result: dict[str, dict[str, dict[str, dict[str, str]]]] = {}
     for document in documents:
         namespace = document["Name"]
         kinds = formats.get(namespace, {})
         types: dict[str, dict[str, dict[str, str]]] = {}
+        held = held_tag_keys(document) if kinds else {}
         for resource in document.get("Resources", []):
             kind = resource["Name"]
             if kind not in kinds:
                 continue
-            for prefix, named in typed_tag_keys(namespace, resource.get("ConditionKeys", []), kinds).items():
-                arn = None if named == kind else parent_format(kinds[named], kinds[kind])
+            for prefix, named in typed_tag_keys(held, resource.get("ConditionKeys", [])).items():
+                arn = None if named == kind or named not in kinds else parent_format(kinds[named], kinds[kind])
                 if arn is not None:
                     types.setdefault(kind, {})[prefix] = {"type": named, "arn": arn}
         if types:
@@ -1975,8 +2025,9 @@ def parent_format(parent: str, child: str) -> str | None:
 def tag_parents(formats: dict[str, dict[str, str]],
                 path_formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
     """Each type of a namespace with a tag inheritance source (`TAG_INHERITANCE_SOURCES`) whose resource path continues
-    that of a parent the source names, with the parent and the parent's format in the type's variable names, which an
-    ARN of the type fills: an API Gateway method's tags are its REST API's, `arn:${Partition}:apigateway:${Region}::
+    that of a parent the source names, or of the one its example's resource lies in when it names none
+    (`example_parents`), with the parent and the parent's format in the type's variable names, which an ARN of the type
+    fills: an API Gateway method's tags are its REST API's, `arn:${Partition}:apigateway:${Region}::
     /restapis/${RestApiId}`. A parent the namespace has no type of, or a type under two parents, is refused, the
     source being one the reference no longer agrees with."""
     parents: dict[str, dict[str, dict[str, str]]] = {}
@@ -1985,7 +2036,8 @@ def tag_parents(formats: dict[str, dict[str, str]],
             continue
         source = json.loads(path.read_text(encoding="utf-8"))
         kinds = {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
-        named = [parent["type"] for parent in source.get("parents", [])]
+        named = [parent["type"] for parent in source.get("parents", []) if "type" in parent] \
+            or example_parents(source, kinds)
         if not named or not set(named) <= set(kinds):
             raise ValueError(f"{path.name} names {namespace}'s parents {named}, not types of its with an ARN format: "
                              f"run {source['_source']['fetcher']}")
@@ -1998,6 +2050,24 @@ def tag_parents(formats: dict[str, dict[str, str]],
             for parent, arn in under.items():
                 parents.setdefault(namespace, {})[kind] = {"type": parent, "arn": arn}
     return parents
+
+
+def example_parents(source: dict, kinds: dict[str, str]) -> list[str]:
+    """The parent of a tag inheritance source naming none: the one type the resource of its example lies in. Of the
+    types whose formats the example's ARN fits, the one no other's lies within (`format_within`), the narrowest, is the
+    resource's, and the parent is the one type whose resource path that type's continues (`parent_format`): the S3 User
+    Guide's `arn:aws:s3:::aws-s3-demo/*`, conditioned on `aws:ResourceTag`, fits a bucket's format and an object's, is
+    an object, and lies in a bucket. An example fitting no one type, or lying in none or several, is refused."""
+    resource = source.get("objectExample", {}).get("resource", "")
+    fitting = [kind for kind, written in kinds.items() if format_pattern(written).fullmatch(resource)]
+    narrowest = [kind for kind in fitting if not any(
+        other != kind and format_within(kinds[other], kinds[kind]) for other in fitting)]
+    within = [parent for parent in kinds if len(narrowest) == 1 and parent != narrowest[0]
+              and parent_format(kinds[parent], kinds[narrowest[0]]) is not None]
+    if len(within) != 1:
+        raise ValueError(f"{source.get('_source', {}).get('fetcher')} gives no type and its example's resource "
+                         f"{resource!r} is {narrowest or 'no type'} lying in {within or 'none'}, not one parent")
+    return within
 
 
 def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str, dict[str, str]],
@@ -9533,15 +9603,21 @@ def validate(document: dict) -> list[str]:
                         "type, and the word naming a request's tags there, of supported namespaces")
         tag_formats = {}
     tag_keys = document.get("resourceTagKeys", {})
+    typed = {namespace: {prefix.lower() for prefix in prefixes} for namespace, prefixes in typed_tag_prefixes().items()}
     if not isinstance(tag_keys, dict) or any(
             not isinstance(kinds, dict) or any(kind not in formats.get(namespace, {})
                 or not isinstance(keys, list) or not all(isinstance(key, str) for key in keys) or keys != sorted(set(keys))
                 or any(not isinstance(key, str) or (not re.fullmatch(r"[a-z0-9-]+:(?i:ResourceTag)/", key)
-                    and key != f"{namespace}:{kind}-tag/" and key.lower() != f"{namespace}:{kind}tag/".lower()
+                    and key != f"{namespace}:{kind}-tag/" and key.lower() not in typed.get(namespace, set())
                     and not in_tag_key_format(key, tag_formats.get(namespace)))
                     for key in keys)
-                for kind, keys in kinds.items()) for namespace, kinds in tag_keys.items()):
-        problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types")
+                for kind, keys in kinds.items())
+            # A key a vendored page on tagging gives holds the tags of one type.
+            or any(sum(key.lower() == prefix for keys in kinds.values() for key in keys) > 1
+                   for prefix in typed.get(namespace, set()))
+            for namespace, kinds in tag_keys.items()):
+        problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types, a vendored tagging "
+                        "key held by one")
         tag_keys = {}
     identity_tag_keys = document.get("identityPolicyTagKeys", {})
     if not isinstance(identity_tag_keys, dict) or any(
@@ -9558,11 +9634,14 @@ def validate(document: dict) -> list[str]:
                 or list(keys) != sorted(keys) or any(
                     not isinstance(spec, dict) or set(spec) != {"type", "arn"}
                     or spec["type"] not in formats.get(namespace, {}) or spec["type"] == kind
-                    or key.lower() != f"{namespace}:{spec['type']}tag/".lower()
+                    or key.lower() not in typed.get(namespace, set())
+                    # The key is the one resourceTagKeys gives the type whose tags it holds.
+                    or key not in tag_keys.get(namespace, {}).get(spec["type"], [])
                     or spec["arn"] != parent_format(formats[namespace][spec["type"]], formats[namespace][kind])
                     for key, spec in keys.items())
                 for kind, keys in kinds.items()) for namespace, kinds in container_keys.items()):
-        problems.append("containerTagKeys is not the prefixes of keys naming a type a supported type lies in")
+        problems.append("containerTagKeys is not the prefixes of vendored tagging keys of a type a supported type lies "
+                        "in, each among that type's resourceTagKeys")
     resource_keys_document = document.get("resourceKeys", {})
     if not isinstance(resource_keys_document, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -10339,6 +10418,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
             untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
+            # A call of its own: S3 has a tag inheritance source too.
+            untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
