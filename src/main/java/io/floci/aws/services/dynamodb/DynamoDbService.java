@@ -2197,7 +2197,7 @@ public class DynamoDbService {
                 table, accessPath, keyConditions, keyConditionExpression, filterExpression,
                 null, exprAttrNames, expressionAttrValues);
         validateExclusiveStartKeyWithinQuery(exclusiveStartKey, table, accessPath, keyConditions,
-                keyConditionExpression, expressionAttrValues, exprAttrNames);
+                keyConditionExpression, expressionAttrValues, exprAttrNames, !Boolean.FALSE.equals(scanIndexForward));
         String pkName = accessPath.partitionKeyName();
         List<String> pkNames = accessPath.partitionKeyNames();
         String skName = accessPath.sortKeyName();
@@ -2309,13 +2309,8 @@ public class DynamoDbService {
                                    JsonNode keyConditions, String keyConditionExpression,
                                    JsonNode exprAttrValues, JsonNode exprAttrNames, String filterExpression,
                                    Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes) {
-        ObjectNode partitionKey = JsonNodeFactory.instance.objectNode();
-        for (String name : accessPath.partitionKeyNames()) {
-            partitionKey.set(name, keyConditionExpression != null
-                    ? DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
-                            keyConditionExpression, exprAttrNames, exprAttrValues, name)
-                    : comparisonAttribute(keyConditions.get(name)));
-        }
+        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
+                exprAttrNames, exprAttrValues);
         String hash = DynamoDbKeyHash.hex(partitionKey, accessPath.partitionKeyNames());
         DynamoDbGsiRows.Row start = keyRangeStart(hash, partitionKey, accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues, forward);
@@ -5520,17 +5515,80 @@ public class DynamoDbService {
     private void validateExclusiveStartKeyWithinQuery(JsonNode exclusiveStartKey, TableDefinition table,
                                                       DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                                       String keyConditionExpression, JsonNode expressionAttrValues,
-                                                      JsonNode expressionAttrNames) {
+                                                      JsonNode expressionAttrNames, boolean forward) {
         if (exclusiveStartKey == null || exclusiveStartKey.isNull()) {
             return;
         }
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
 
-        if (!keyConditionMatcher(keyConditions, keyConditionExpression, expressionAttrNames, expressionAttrValues)
-                .test(exclusiveStartKey)) {
-            throw new AwsException("ValidationException",
-                    "The provided starting key is outside query boundaries based on provided condition", 400);
+        String sortKey = accessPath.sortKeyName();
+        if (!accessPath.isIndex() && sortKey == null) {
+            throw unusableStartKey("The provided exclusive start key is invalid");
         }
+        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues);
+        boolean inPartition = compareKeyAttributes(exclusiveStartKey, partitionKey,
+                accessPath.partitionKeyNames()) == 0;
+        boolean sortKeyCondition = accessPath.sortKeyNames().stream().anyMatch(name -> keyConditions != null
+                ? keyConditions.has(name)
+                : DynamoDbAccessPathValidator.hasSortKeyCondition(keyConditionExpression, expressionAttrNames, name));
+        if (!sortKeyCondition) {
+            if (!inPartition) {
+                throw unusableStartKey(
+                        "The provided starting key is outside query boundaries based on provided conditions");
+            }
+            return;
+        }
+        // AWS checks the sort key condition before the partition.
+        ObjectNode inQueriedPartition = ((ObjectNode) exclusiveStartKey).deepCopy();
+        inQueriedPartition.setAll(partitionKey);
+        if (!keyConditionMatcher(keyConditions, keyConditionExpression, expressionAttrNames, expressionAttrValues)
+                .test(inQueriedPartition)) {
+            throw outsideSortKeyCondition();
+        }
+        boolean first = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues, !forward);
+        boolean last = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues, forward);
+        if (last && !first) {
+            throw outsideSortKeyCondition();
+        }
+        if (!inPartition) {
+            throw unusableStartKey("The query can return at most one row and cannot be restarted");
+        }
+        if (last) {
+            throw unusableStartKey("The provided exclusive start key is invalid");
+        }
+    }
+
+    private static boolean endsAt(JsonNode key, DynamoDbAccessPath accessPath, JsonNode keyConditions,
+                                  String keyConditionExpression, JsonNode exprAttrNames, JsonNode exprAttrValues,
+                                  boolean forward) {
+        JsonNode end = keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression, exprAttrNames,
+                exprAttrValues, forward);
+        return end != null
+                && ExpressionEvaluator.compareAttributeValues(key.get(accessPath.sortKeyName()), end) == 0;
+    }
+
+    private static AwsException outsideSortKeyCondition() {
+        return unusableStartKey("The provided starting key does not match the range key predicate");
+    }
+
+    private static AwsException unusableStartKey(String message) {
+        return new AwsException("ValidationException", message, 400);
+    }
+
+    private static ObjectNode queriedPartitionKey(DynamoDbAccessPath accessPath, JsonNode keyConditions,
+                                                  String keyConditionExpression, JsonNode exprAttrNames,
+                                                  JsonNode exprAttrValues) {
+        ObjectNode partitionKey = JsonNodeFactory.instance.objectNode();
+        for (String name : accessPath.partitionKeyNames()) {
+            partitionKey.set(name, keyConditionExpression != null
+                    ? DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
+                            keyConditionExpression, exprAttrNames, exprAttrValues, name)
+                    : comparisonAttribute(keyConditions.get(name)));
+        }
+        return partitionKey;
     }
 
     private Predicate<JsonNode> keyConditionMatcher(JsonNode keyConditions, String keyConditionExpression,

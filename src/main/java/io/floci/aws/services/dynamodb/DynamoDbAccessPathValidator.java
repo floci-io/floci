@@ -241,6 +241,10 @@ final class DynamoDbAccessPathValidator {
         return last.put("B", Base64.getEncoder().encodeToString(padded));
     }
 
+    static boolean hasSortKeyCondition(String expression, JsonNode names, String sortKey) {
+        return sortKeyCondition(expression, names, sortKey) != null;
+    }
+
     private static Expr sortKeyCondition(String expression, JsonNode names, String sortKey) {
         return keyConditions(expression).stream()
                 .map(DynamoDbAccessPathValidator::normalizeOperandOrder)
