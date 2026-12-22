@@ -1,6 +1,9 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.athena.TrinoStatementParser.NestingLimitException;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
+import org.jboss.logging.Logger;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -105,6 +108,8 @@ import java.util.stream.Stream;
  * and its {@code ?} placeholders ({@link #bindParameters}).
  */
 final class TrinoSqlCompatibility {
+
+    private static final Logger LOG = Logger.getLogger(TrinoSqlCompatibility.class);
 
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
     private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
@@ -292,8 +297,11 @@ final class TrinoSqlCompatibility {
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
-    private static final List<String> PATH_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE");
+    private static final Pattern CAST_NAME = Pattern.compile("\\b(?:TRY_)?CAST\\b", Pattern.CASE_INSENSITIVE);
     private static final String DATE_PARSE = "DATE_PARSE";
+    /** The calls {@link #translateSyntax} rewrites: {@code date_parse} and those that take a JSON path. */
+    private static final List<String> SYNTAX_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE",
+            DATE_PARSE);
     private static final String DATE = "DATE";
     private static final String DATE_TRUNC = "DATE_TRUNC";
     private static final String EXTRACT = "EXTRACT";
@@ -315,7 +323,8 @@ final class TrinoSqlCompatibility {
     /** A window's sort key, and the direction and place of NULLs after it. */
     private static final Pattern SORT_KEY = Pattern.compile("(?is)(.*?)((?:\\s*(?<![.\\w])(?:ASC|DESC))?"
             + "(?:\\s*(?<![.\\w])NULLS\\s+(?:FIRST|LAST))?\\s*)");
-    private static final Pattern ARRAY_TYPE = Pattern.compile("(?is)ARRAY\\s*(?:\\((.*)\\)|<(.*)>)");
+    /** {@code DATE} or an array of it at any depth, whose dimensions are the group. */
+    private static final Pattern DATES_TYPE = Pattern.compile("(?i)DATE((?:\\[\\])*)");
     /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
     private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
             Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
@@ -487,9 +496,62 @@ final class TrinoSqlCompatibility {
      * {@code to_iso8601} of a value written with any other zone given that zone.
      */
     static String translate(String sql) {
-        if (sql == null) {
-            return null;
+        return sql == null ? null : translation(sql).sql();
+    }
+
+    /** {@code sql} as {@link #translate} gives it, logging for the query {@code id} why its casts were read as text. */
+    static String translateQuery(String id, String sql) {
+        Translation translation = translation(sql);
+        String fallbackReason = translation.castPath().fallbackReason();
+        if (fallbackReason != null) {
+            LOG.infov("Query {0}: translating its cast types on the text: {1}", id, fallbackReason);
         }
+        return translation.sql();
+    }
+
+    /** {@code sql} as {@link #translate} gives it, and how the types of its casts were written. */
+    static Translation translation(String sql) {
+        if (!CAST_NAME.matcher(sql).find()) {
+            return new Translation(translateAllButCasts(sql), CastPath.NO_CAST);
+        }
+        try {
+            return new Translation(translateAllButCasts(TrinoCastTranslator.translate(sql)), CastPath.TREE);
+        } catch (ParseCancellationException unreadable) {
+            return new Translation(translateAllButCasts(withCastTypes(sql)), CastPath.UNREADABLE);
+        } catch (NestingLimitException tooDeep) {
+            return new Translation(translateAllButCasts(withCastTypes(sql)), CastPath.TOO_DEEP);
+        }
+    }
+
+    /** A statement in DuckDB's syntax and how the types of its casts were written. */
+    record Translation(String sql, CastPath castPath) {
+    }
+
+    /** How the types of a statement's casts were written in DuckDB's syntax. */
+    enum CastPath {
+        /** The statement holds no cast, so it was not parsed. */
+        NO_CAST(null),
+        /** From the tree Trino's grammar gives the statement. */
+        TREE(null),
+        /** On the text, since Trino's grammar does not read the statement. */
+        UNREADABLE("Trino's grammar does not read the statement"),
+        /** On the text, since the statement nests deeper than {@link TrinoStatementParser} reads. */
+        TOO_DEEP("the statement nests too deep to parse");
+
+        private final String fallbackReason;
+
+        CastPath(String fallbackReason) {
+            this.fallbackReason = fallbackReason;
+        }
+
+        /** Why the types were written on the text; null when they were not. */
+        String fallbackReason() {
+            return fallbackReason;
+        }
+    }
+
+    /** {@link #translate} of a statement whose cast types are in DuckDB's syntax already. */
+    private static String translateAllButCasts(String sql) {
         Set<String> zones = new HashSet<>();
         String written = withZoneTypes(withIsoWeekdays(sql), zones);
         Set<String> moved = new HashSet<>(zones);
@@ -516,7 +578,7 @@ final class TrinoSqlCompatibility {
         return zones.stream().filter(zone -> !UTC.equals(zone)).count();
     }
 
-    /** {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
+    /** {@code sql} with Trino's {@code date_parse}, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
     private static String translateSyntax(String sql) {
         StringBuilder out = new StringBuilder(sql.length());
         int i = 0;
@@ -533,7 +595,7 @@ final class TrinoSqlCompatibility {
                 i = unnest.end();
                 continue;
             }
-            String function = functionAt(sql, i);
+            String function = functionAt(sql, i, SYNTAX_FUNCTIONS);
             int open = function == null ? -1 : sql.indexOf('(', i + function.length());
             int close = open < 0 ? -1 : matchingParen(sql, open);
             if (close < 0) {
@@ -548,7 +610,7 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             out.append(sql, i, open + 1)
-                    .append(CAST_FUNCTIONS.contains(function) ? translateCast(inner) : translatePathCall(inner))
+                    .append(translatePathCall(inner))
                     .append(')');
             i = close + 1;
         }
@@ -800,12 +862,23 @@ final class TrinoSqlCompatibility {
         return new StatementBounds(start, end, codeStart, several);
     }
 
+    /** {@code sql} with its cast types in DuckDB's syntax, for a statement {@link TrinoCastTranslator} does not read. */
+    private static String withCastTypes(String sql) {
+        return rewriteOutsideLiterals(sql, i -> {
+            String function = functionAt(sql, i, CAST_FUNCTIONS);
+            int open = function == null ? -1 : sql.indexOf('(', i + function.length());
+            int close = open < 0 ? -1 : matchingParen(sql, open);
+            return close < 0 ? null
+                    : new Rewrite(sql.substring(i, open + 1) + translateCast(sql.substring(open + 1, close)) + ")", close + 1);
+        });
+    }
+
     private static String translateCast(String inner) {
         int as = lastTopLevel(inner, i -> keywordsEnd(inner, i, AS) > i);
         if (as < 0) {
-            return translateSyntax(inner);
+            return withCastTypes(inner);
         }
-        return translateSyntax(inner.substring(0, as)) + inner.substring(as, as + 2) + " "
+        return withCastTypes(inner.substring(0, as)) + inner.substring(as, as + 2) + " "
                 + translateType(withoutComments(inner.substring(as + 2)).trim());
     }
 
@@ -1000,22 +1073,16 @@ final class TrinoSqlCompatibility {
         if (as < 0) {
             return null;
         }
-        String type = withoutComments(inner.substring(as + 2)).trim();
-        int depth = 0;
-        Matcher array = ARRAY_TYPE.matcher(type);
-        while (array.matches()) {
-            type = (array.group(1) == null ? array.group(2) : array.group(1)).trim();
-            depth++;
-            array = ARRAY_TYPE.matcher(type);
-        }
-        if (!DATE.equalsIgnoreCase(type)) {
+        Matcher type = DATES_TYPE.matcher(withoutComments(inner.substring(as + 2)).trim());
+        if (!type.matches()) {
             return null;
         }
+        String dimensions = type.group(1);
+        int depth = dimensions.length() / 2;
         String value = withZonedReads(inner.substring(0, as));
         if (depth == 0) {
             return ("CAST".equals(function) ? "floci_date(" : "floci_try_date(") + value + ")";
         }
-        String dimensions = "[]".repeat(depth);
         StringBuilder dates = new StringBuilder();
         String element = "CAST(floci_a AS TIMESTAMP WITH TIME ZONE" + dimensions + ")";
         for (int level = 1; level <= depth; level++) {
@@ -2831,21 +2898,19 @@ final class TrinoSqlCompatibility {
         return -1;
     }
 
-    /** The CAST or path-taking function whose name starts at {@code i} and is followed by {@code (}, or null. */
-    private static String functionAt(String sql, int i) {
+    /** The one of {@code names} that starts at {@code i} and is followed by {@code (}, or null. */
+    private static String functionAt(String sql, int i, List<String> names) {
         if (i > 0 && isIdentifierChar(sql.charAt(i - 1))) {
             return null;
         }
-        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
-            for (String name : names) {
-                if (sql.regionMatches(true, i, name, 0, name.length())) {
-                    int j = i + name.length();
-                    while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) {
-                        j++;
-                    }
-                    if (j < sql.length() && sql.charAt(j) == '(') {
-                        return name;
-                    }
+        for (String name : names) {
+            if (sql.regionMatches(true, i, name, 0, name.length())) {
+                int j = i + name.length();
+                while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) {
+                    j++;
+                }
+                if (j < sql.length() && sql.charAt(j) == '(') {
+                    return name;
                 }
             }
         }

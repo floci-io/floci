@@ -359,6 +359,13 @@
             <version>1.5.9</version>
         </dependency>
 
+        <!-- Trino's SQL grammar as an ANTLR parser (Athena query translation) -->
+        <dependency>
+            <groupId>io.trino</groupId>
+            <artifactId>trino-grammar</artifactId>
+            <version>484</version>
+        </dependency>
+
         <!-- OpenAPI/Swagger parser (API Gateway ImportRestApi) -->
         <dependency>
             <groupId>io.swagger.parser.v3</groupId>

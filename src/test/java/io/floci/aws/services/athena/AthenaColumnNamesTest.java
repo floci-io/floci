@@ -1,5 +1,7 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.services.athena.TrinoSqlCompatibility.CastPath;
+import io.floci.aws.services.athena.TrinoSqlCompatibility.Translation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -95,6 +97,22 @@ class AthenaColumnNamesTest {
 
         assertEquals("floci_unnamed__", named.placeholder());
         assertEquals("SELECT *, 1 AS \"floci_unnamed__0\" FROM (SELECT 2 AS Floci_Unnamed_0)", named.sql());
+    }
+
+    @Test
+    void theCastsOfANamedOrMarkedQueryAreTranslatedFromItsTree() {
+        assertTree("SELECT CAST(a AS BIGINT[]) AS \"_col0\" FROM t",
+                AthenaColumnNames.name("SELECT CAST(a AS ARRAY<BIGINT>) FROM t"));
+        assertTree("SELECT *, CAST(a AS BIGINT[]) AS \"floci_unnamed_0\" FROM t",
+                AthenaColumnNames.name("SELECT *, CAST(a AS ARRAY<BIGINT>) FROM t"));
+        assertTree("SELECT * FROM (SELECT CAST(a AS BIGINT[]) AS \"floci_unnamed_0\" FROM t)",
+                AthenaColumnNames.name("SELECT * FROM (SELECT CAST(a AS ARRAY<BIGINT>) FROM t)"));
+        assertTree("SELECT b FROM t WHERE a IN (SELECT CAST(c AS BIGINT[]) AS \"floci_unnamed_0\" FROM u)",
+                AthenaColumnNames.marked("SELECT b FROM t WHERE a IN (SELECT CAST(c AS ARRAY<BIGINT>) FROM u)"));
+    }
+
+    private static void assertTree(String expected, AthenaColumnNames.Named named) {
+        assertEquals(new Translation(expected, CastPath.TREE), TrinoSqlCompatibility.translation(named.sql()));
     }
 
     private static void assertNamed(String expected, String sql) {
