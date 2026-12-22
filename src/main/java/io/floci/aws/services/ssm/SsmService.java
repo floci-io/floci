@@ -94,6 +94,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
+    private static final int ADVANCED_TIER_MAX_VALUE_BYTES = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
@@ -442,6 +443,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
         // or asks for Intelligent-Tiering.
         parameter.setTier(tier != null ? tier : existing != null ? tierOf(existing) : "Standard");
+        rejectValueOverTierLimit(parameter.getTier(), value);
         parameter.setArn(parameterArn(name, region));
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
@@ -951,6 +953,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     /** The account the current request acts in; parameter storage is partitioned by it. */
     String accountId() {
         return regionResolver.getAccountId();
+    }
+
+    private static void rejectValueOverTierLimit(String tier, String value) {
+        boolean advanced = "Advanced".equals(tier);
+        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_BYTES : STANDARD_TIER_MAX_VALUE_BYTES;
+        if (value.getBytes(StandardCharsets.UTF_8).length > limit) {
+            throw new AwsException("ValidationException", (advanced ? "Advanced" : "Standard")
+                    + " tier parameters have a value limit of " + limit / 1024 + " KB.", 400);
+        }
     }
 
     /** Parameters stored before Floci kept a tier are Standard, as AWS defaults them. */

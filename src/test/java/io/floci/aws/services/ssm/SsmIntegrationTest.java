@@ -2109,6 +2109,51 @@ class SsmIntegrationTest {
             .body("Parameters", hasSize(0));
     }
 
+    static Stream<Arguments> valuesOverTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4097, "Standard tier parameters have a value limit of 4 KB."),
+                Arguments.of(", \"Tier\": \"Standard\"", 4097, "Standard tier parameters have a value limit of 4 KB."),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8193, "Advanced tier parameters have a value limit of 8 KB."),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8193,
+                        "Advanced tier parameters have a value limit of 8 KB."));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesOverTheTierLimit")
+    void putParameterRejectsAValueOverTheTierLimitAndStoresNothing(String tier, int length, String message) {
+        String name = "/tier-limit/" + UUID.randomUUID();
+        putSizedValue(name, tier, length)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+        describeParameters("{ \"ParameterFilters\": [{ \"Key\": \"Name\", \"Values\": [\"" + name + "\"] }] }")
+            .body("Parameters", hasSize(0));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesAtTheTierLimit")
+    void putParameterAcceptsAValueAtTheTierLimit(String tier, int length) {
+        putSizedValue("/tier-limit-ok/" + UUID.randomUUID(), tier, length).statusCode(200);
+    }
+
+    static Stream<Arguments> valuesAtTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4096),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8192),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8192));
+    }
+
+    private ValidatableResponse putSizedValue(String name, String extra, int length) {
+        return given()
+            .header("X-Amz-Target", "AmazonSSM.PutParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
+                    + "\", \"Type\": \"String\"" + extra + " }")
+        .when()
+            .post("/")
+        .then();
+    }
+
     @Test
     void putParameterRejectsANameOutsideTheParameterNameSyntaxAndStoresNothing() {
         for (String name : List.of("/name-syntax/db:secret", "/name-syntax/db secret", "/name-syntax/db\\t",

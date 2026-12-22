@@ -235,6 +235,25 @@ class SsmServiceTest {
     }
 
     @Test
+    void putParameterCountsTheValueLimitInUtf8Bytes() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/ok", "\u00e9".repeat(2048), "String", null, false, region);
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/over", "\u00e9".repeat(2049), "String", null, false, region));
+        assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    @Test
+    void putParameterOverwriteKeepsTheAdvancedLimit() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv", "a".repeat(8192), "String", null, true, region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/adv", "a".repeat(8193), "String", null, true, region));
+        assertEquals(2, ssmService.getParameter("/limit/adv", region).getVersion());
+    }
+
+    @Test
     void putParameterOverwrite() {
         String region = "eu-west-1";
         ssmService.putParameter("/app/key", "v1", "String", null, false, region);
