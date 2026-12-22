@@ -250,6 +250,24 @@ class SnsHttpDeliveryRetryTest {
         assertEquals(1, attempts.get(), "a retry of a deleted topic's subscription must not post");
     }
 
+    @Test
+    void purgingAnAccountCancelsOnlyItsPendingRetries() throws Exception {
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+        snsService.publish(topicArn, null, "account closed", null, REGION);
+        awaitPendingRetries(1);
+
+        snsService.purgeAccount("111111111111");
+        assertEquals(1, snsService.pendingRetryCount());
+        snsService.purgeAccount(ACCOUNT);
+
+        assertEquals(0, snsService.pendingRetryCount());
+        runHeldRetries();
+        assertEquals(1, attempts.get(), "a retry of a purged account's topic must not post");
+        assertNull(receiveDeadLetter(), "nor reach the dead-letter queue");
+    }
+
     private void awaitPendingRetries(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (snsService.pendingRetryCount() != expected) {

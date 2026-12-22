@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -152,7 +153,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class S3Service implements Resettable, ResourceProvider {
+public class S3Service implements Resettable, ResourceProvider, AccountPurgeable {
     private static final int MAX_LIST_BUCKETS = 10000;
 
     private String ownerId() {
@@ -696,6 +697,37 @@ public class S3Service implements Resettable, ResourceProvider {
             // .s3data behavior is unchanged.
             deleteAnnotationPayloadRoots();
             deleteMultipartFiles();
+        }
+    }
+
+    /** Removes the bytes of the account's objects and annotations, and the multipart uploads to its buckets. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (MultipartUpload upload : multipartUploads.values()) {
+            if (accountId.equals(upload.getOwnerAccountId())) {
+                withMultipartOperationLock(upload.getBucket(), upload.getUploadId(), () -> {
+                    if (!inMemory) {
+                        // First, so that an upload whose files stay is still there for the next purge.
+                        deleteForPurge(dataRoot.resolve(".multipart").resolve(upload.getUploadId()));
+                    }
+                    cleanupMultipart(upload.getUploadId());
+                });
+            }
+        }
+        if (inMemory) {
+            String prefix = accountId + "/";
+            memoryDataStore.keySet().removeIf(key -> key.startsWith(prefix));
+            memoryAnnotationStore.keySet().removeIf(key -> key.startsWith(prefix));
+            return;
+        }
+        deleteForPurge(dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId));
+    }
+
+    private static void deleteForPurge(Path directory) {
+        try {
+            FileTrees.delete(directory);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to delete the S3 files of a closed account in " + directory, e);
         }
     }
 

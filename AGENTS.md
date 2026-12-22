@@ -352,7 +352,11 @@ When adding functionality:
 4. Add `floci.services.<key>.enabled` to both `src/main/resources/application.yml` and
    `src/test/resources/application.yml`
 5. JSON 1.1 only: inject the `<Svc>JsonHandler` in `AwsJson11Controller`
-6. Obtain storage through `StorageFactory` and implement `Resettable`
+6. Obtain storage through `StorageFactory` and implement `Resettable`. A `Resettable` or
+   `ContainerTeardown` also implements `AccountPurgeable`, which removes what the service keeps
+   outside its storage for one account when Organizations permanently closes it, or gets a row with a
+   reason in `src/test/resources/account-purge/exemptions.tsv`; `AccountPurgeInventoryTest` fails
+   until one of the two exists
 7. List any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in
    `application.yml`
 8. Check every timestamp member you emit for a `TimestampFormatTrait` before using the

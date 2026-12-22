@@ -353,16 +353,16 @@ class OrganizationsServiceTest {
         assertTrue(service.findAccount(OUTSIDER_ACCOUNT).isEmpty());
     }
 
-    /** {@code storagePurge} and {@code purgedAccounts} stand in for the storage factory's purge and its record. */
-    private OrganizationsService serviceWithPostClosurePeriod(Duration period, Consumer<String> storagePurge,
+    /** {@code accountPurge} and {@code purgedAccounts} stand in for the purge and the storage factory's record of it. */
+    private OrganizationsService serviceWithPostClosurePeriod(Duration period, Consumer<String> accountPurge,
                                                               Predicate<String> purgedAccounts) {
         return serviceWithPostClosurePeriod(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), period,
-                storagePurge, purgedAccounts);
+                accountPurge, purgedAccounts);
     }
 
     private OrganizationsService serviceWithPostClosurePeriod(
             AccountAwareStorageBackend<OrganizationAccount> accounts, Duration period,
-            Consumer<String> storagePurge, Predicate<String> purgedAccounts) {
+            Consumer<String> accountPurge, Predicate<String> purgedAccounts) {
         return new OrganizationsService(
                 JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
@@ -375,7 +375,7 @@ class OrganizationsServiceTest {
                 true,
                 null,
                 AccountAccessRoleProvisioner.NOOP,
-                storagePurge,
+                accountPurge,
                 purgedAccounts,
                 period);
     }

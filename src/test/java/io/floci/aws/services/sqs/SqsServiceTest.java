@@ -3183,6 +3183,55 @@ class SqsServiceTest {
     }
 
     @Test
+    void purgingAnAccountEndsTheLongPollsOnItsQueues() throws Exception {
+        String queueUrl = sqsService.createQueue("purged-longpoll", null, "us-east-1").getQueueUrl();
+
+        assertEquals(List.of(),
+                receiveAfterAction(queueUrl, "us-east-1", () -> sqsService.purgeAccount("000000000000")));
+    }
+
+    @Test
+    void purgingAnAccountDropsOnlyItsMessagesAndDeduplicationIds() {
+        String region = "us-east-1";
+        String queueUrl = sqsService.createQueue("purged.fifo", Map.of("FifoQueue", "true"), region).getQueueUrl();
+        sqsService.sendMessage(queueUrl, "first", 0, "group", "same-id", region);
+
+        sqsService.purgeAccount("111111111111");
+        sqsService.sendMessage(queueUrl, "duplicate", 0, "group", "same-id", region);
+        assertEquals(List.of("first"), bodies(sqsService.peekMessages(queueUrl, region)));
+        sqsService.purgeAccount("000000000000");
+
+        assertEquals(List.of(), sqsService.peekMessages(queueUrl, region));
+        sqsService.sendMessage(queueUrl, "second", 0, "group", "same-id", region);
+        assertEquals(List.of("second"), bodies(sqsService.peekMessages(queueUrl, region)));
+    }
+
+    @Test
+    void purgingAnAccountStopsOnlyItsMessageMoveTasks() {
+        String region = "us-east-1";
+        String dlqUrl = sqsService.createQueue("purged-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("purged-dlq");
+        sqsService.createQueue("purged-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = sqsService.createQueue("purged-replay", null, region).getQueueUrl();
+        for (int i = 0; i < 50; i++) {
+            sqsService.sendMessage(dlqUrl, "msg-" + i, 0, null, null, region);
+        }
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("purged-replay"), 1, region);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !sqsService.peekMessages(replayUrl, region).isEmpty());
+
+        sqsService.purgeAccount("111111111111");
+        assertEquals("RUNNING", moveTaskStatus(dlqArn, taskHandle));
+        sqsService.purgeAccount("000000000000");
+
+        // A task still at work moves a message every second.
+        sqsService.sendMessage(dlqUrl, "after", 0, null, null, region);
+        await().during(Duration.ofMillis(1500)).atMost(Duration.ofSeconds(5)).until(() ->
+                sqsService.listMessageMoveTasks(dlqArn, region).isEmpty()
+                        && bodies(sqsService.peekMessages(dlqUrl, region)).equals(List.of("after"))
+                        && sqsService.peekMessages(replayUrl, region).isEmpty());
+    }
+
+    @Test
     void staleLongPollMustNotConsumeMessagesFromARecreatedQueue() throws InterruptedException {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("recreate-longpoll-queue", null, region);

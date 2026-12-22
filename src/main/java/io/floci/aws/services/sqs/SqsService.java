@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -67,7 +68,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SqsService implements Resettable, ResourceProvider {
+public class SqsService implements Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SqsService.class);
     private static final int DEDUP_WINDOW_SECONDS = 300; // 5 minutes
@@ -186,6 +187,10 @@ public class SqsService implements Resettable, ResourceProvider {
                 cleanup();
                 evictOldestTerminalTasks();
             }
+        }
+
+        private synchronized void remove(String taskHandle) {
+            entries.remove(taskHandle);
         }
 
         private synchronized void clear() {
@@ -471,6 +476,41 @@ public class SqsService implements Resettable, ResourceProvider {
         moveTaskCancellation.values().forEach(MoveTaskCancellation::request);
         moveTaskCancellation.clear();
         moveTasksByHandle.clear();
+    }
+
+    /** Drops the messages and deduplication state of the account's queues, and stops the move tasks out of them. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (MoveTask task : moveTasksByHandle.values()) {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(task.sourceArn(), null))) {
+                MoveTaskCancellation cancellation = moveTaskCancellation.remove(task.taskHandle());
+                if (cancellation != null) {
+                    cancellation.request();
+                }
+                moveTasksByHandle.remove(task.taskHandle());
+            }
+        }
+        messagesByQueue.forEach((storageKey, messages) -> {
+            if (isQueueOf(accountId, storageKey)) {
+                messagesByQueue.remove(storageKey);
+                messages.close();
+            }
+        });
+        for (Map<String, ?> queueState : List.of(deduplicationCache, deduplicationIdentityCache, deduplicationLocks,
+                redrivePolicyCache)) {
+            queueState.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
+        }
+        // Last, so that a receive parked on one of the queues wakes up to find it gone.
+        for (String storageKey : queueLocks.keySet()) {
+            if (isQueueOf(accountId, storageKey)) {
+                notifyReceivers(storageKey);
+                queueLocks.remove(storageKey);
+            }
+        }
+    }
+
+    private static boolean isQueueOf(String accountId, String storageKey) {
+        return accountId.equals(queuePathAccount(storageKey, null));
     }
 
     /**
