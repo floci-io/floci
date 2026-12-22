@@ -235,11 +235,11 @@ class SsmServiceTest {
     }
 
     @Test
-    void putParameterCountsTheValueLimitInUtf8Bytes() {
+    void putParameterCountsTheValueLimitInCharacters() {
         String region = "eu-west-1";
-        ssmService.putParameter("/limit/ok", "\u00e9".repeat(2048), "String", null, false, region);
+        ssmService.putParameter("/limit/ok", "\u00e9".repeat(4096), "String", null, false, region);
         AwsException ex = assertThrows(AwsException.class, () ->
-                ssmService.putParameter("/limit/over", "\u00e9".repeat(2049), "String", null, false, region));
+                ssmService.putParameter("/limit/over", "\u00e9".repeat(4097), "String", null, false, region));
         assertEquals("ValidationException", ex.getErrorCode());
     }
 

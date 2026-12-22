@@ -2109,13 +2109,21 @@ class SsmIntegrationTest {
             .body("Parameters", hasSize(0));
     }
 
+    private static final String STANDARD_TOO_LARGE = "Standard tier parameters support a maximum parameter value of"
+            + " 4096 characters. To create a larger parameter value, upgrade the parameter to use the"
+            + " advanced-parameter tier. For more information, see"
+            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+            + "parameter-store-advanced-parameters.html";
+    private static final String ADVANCED_TOO_LARGE = "The specified parameter value is too large."
+            + " Advanced-tier parameters support a maximum parameter value of 8192 characters.";
+
     static Stream<Arguments> valuesOverTheTierLimit() {
         return Stream.of(
-                Arguments.of("", 4097, "Standard tier parameters have a value limit of 4 KB."),
-                Arguments.of(", \"Tier\": \"Standard\"", 4097, "Standard tier parameters have a value limit of 4 KB."),
-                Arguments.of(", \"Tier\": \"Advanced\"", 8193, "Advanced tier parameters have a value limit of 8 KB."),
+                Arguments.of("", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Standard\"", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8193, ADVANCED_TOO_LARGE),
                 Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8193,
-                        "Advanced tier parameters have a value limit of 8 KB."));
+                        ADVANCED_TOO_LARGE));
     }
 
     @ParameterizedTest

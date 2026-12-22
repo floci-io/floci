@@ -93,8 +93,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
-    private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
-    private static final int ADVANCED_TIER_MAX_VALUE_BYTES = 8192;
+    private static final int STANDARD_TIER_MAX_VALUE_LENGTH = 4096;
+    private static final int ADVANCED_TIER_MAX_VALUE_LENGTH = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
@@ -439,7 +439,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
-                    || utf8Length(value) > STANDARD_TIER_MAX_VALUE_BYTES;
+                    || utf8Length(value) > STANDARD_TIER_MAX_VALUE_LENGTH;
             tier = advanced ? "Advanced" : "Standard";
         }
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
@@ -965,10 +965,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     private static void rejectValueOverTierLimit(String tier, String value) {
         boolean advanced = "Advanced".equals(tier);
-        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_BYTES : STANDARD_TIER_MAX_VALUE_BYTES;
-        if (utf8Length(value) > limit) {
-            throw new AwsException("ValidationException", (advanced ? "Advanced" : "Standard")
-                    + " tier parameters have a value limit of " + limit / 1024 + " KB.", 400);
+        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_LENGTH : STANDARD_TIER_MAX_VALUE_LENGTH;
+        if (value.codePointCount(0, value.length()) > limit) {
+            throw new AwsException("ValidationException", advanced
+                    ? "The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                            + " parameter value of " + limit + " characters."
+                    : "Standard tier parameters support a maximum parameter value of " + limit
+                            + " characters. To create a larger parameter value, upgrade the parameter to use"
+                            + " the advanced-parameter tier. For more information, see"
+                            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+                            + "parameter-store-advanced-parameters.html", 400);
         }
     }
 
