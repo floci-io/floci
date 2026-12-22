@@ -170,6 +170,41 @@ class IamAuthorizedActionsTest {
         assertTrue(render.readsPath());
     }
 
+    /**
+     * The Bedrock user guide's prerequisites require bedrock:ApplyGuardrail and bedrock:GetGuardrail during model
+     * invocation: each needed on the guardrail {@code bedrock:GuardrailIdentifier} holds the ARN of.
+     */
+    @Test
+    void aModelInvocationNeedsApplyAndGetGuardrailOnTheGuardrailItsKeyHolds() {
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                "bedrock:InvokeModelWithResponseStream")) {
+            for (String action : List.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail")) {
+                IamAuthorizedActions.Companion companion = only(operation, action);
+                assertEquals("bedrock:GuardrailIdentifier", companion.keyResource());
+                assertNull(companion.member());
+                assertFalse(companion.always());
+            }
+        }
+    }
+
+    @Test
+    void aCompanionCheckedOnAKeysResourceNamesAKeyOfItsNamespaceAndNothingElse() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"bedrock\": {\"Converse\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("bedrock:Converse").getFirst();
+        assertEquals("bedrock:GuardrailIdentifier", parsed.keyResource());
+        for (String companion : List.of(
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"kms:EncryptionContextKeys\", "
+                        + "\"callerPolicyWhenChained\": false}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                        + "\"member\": \"a\", \"callerPolicyWhenChained\": false}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void apiGatewaysControlsAreReadFromTheRequestTheDefinitionItImportsAndTheRecordsItActsOn() {
         IamAuthorizedActions.Companion patch = only("apigateway:UpdateRestApi", "apigateway:UpdateRestApiPolicy");

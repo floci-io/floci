@@ -994,6 +994,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
 	tools/aws/test_fetch_bedrock_prompt_permissions.py \
+	tools/aws/sources/bedrock-guardrail-permissions.json tools/aws/fetch_bedrock_guardrail_permissions.py \
+	tools/aws/test_fetch_bedrock_guardrail_permissions.py tools/aws/sources/bedrock-guardrail-condition-keys.json \
 	tools/aws/sources/instance-scheduler-permissions.json tools/aws/fetch_instance_scheduler_permissions.py \
 	tools/aws/test_fetch_instance_scheduler_permissions.py \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \

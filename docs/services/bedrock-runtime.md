@@ -94,6 +94,8 @@ Recorded against AWS: a blocked input never reaches the model and is answered wi
 
 InvokeModel and the account's enforced guardrails do not apply a guardrail yet.
 
+With IAM enforcement on, a request naming a guardrail also needs `bedrock:ApplyGuardrail` and `bedrock:GetGuardrail` on it, as the user guide's [inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html) say, whether or not the guardrail is applied, see [IAM](iam.md#amazon-bedrock-guardrails-applied-during-inference).
+
 ## Proxy Backend
 
 Model resolution order for an incoming `modelId`: explicit `model-mapping` entry, then (if `passthrough=true`) the raw `modelId` as-is, then `default-model`, else a `400 ValidationException`.
