@@ -567,6 +567,24 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         return true;
     }
 
+    /**
+     * Hard-links snapshot {@code sourceSnapshotId}'s file as snapshot {@code snapshotId}'s, a snapshot's data never
+     * changing: a quick exec.
+     *
+     * @return whether it linked; false where the storage allows no link, or there is no helper
+     */
+    public boolean linkSnapshotData(String sourceSnapshotId, String snapshotId) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            return false;
+        }
+        return execInContainer(helperId, new String[]{"ln", "-f", snapshotFile(sourceSnapshotId),
+                snapshotFile(snapshotId)}, DEFAULT_TIMEOUT_SECONDS).exitCode() == 0;
+    }
+
     /** Deletes snapshot {@code snapshotId}'s data, and any copy into it cut short, or pinned for it. */
     public boolean deleteSnapshotData(String snapshotId) {
         if (!isAvailable() || snapshotId == null) {

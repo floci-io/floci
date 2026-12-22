@@ -76,6 +76,7 @@ class Ec2SnapshotDataIntegrationTest {
         when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(true);
         when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), anyBoolean())).thenReturn(true);
         when(blockDevices.copySnapshotData(anyString(), anyString(), anyInt())).thenReturn(true);
+        when(blockDevices.linkSnapshotData(anyString(), anyString())).thenReturn(true);
         when(blockDevices.deleteSnapshotData(anyString())).thenReturn(true);
         when(blockDevices.deleteVolume(anyString())).thenReturn(true);
         when(blockDevices.resizeVolume(anyString(), anyInt())).thenReturn(true);
@@ -598,7 +599,7 @@ class Ec2SnapshotDataIntegrationTest {
             String copyId = copySnapshot(account, sourceId).then().statusCode(200)
                     .extract().xmlPath().getString("CopySnapshotResponse.snapshotId");
 
-            verify(blockDevices).copySnapshotData(sourceId, copyId, 3);
+            verify(blockDevices).linkSnapshotData(sourceId, copyId);
             String volumeId = elsewhere.createVolume(r -> r.availabilityZone(COPY_REGION.id() + "a")
                     .snapshotId(copyId)).volumeId();
             ec2Service.awaitEbsDataCopies();
@@ -738,13 +739,43 @@ class Ec2SnapshotDataIntegrationTest {
                 deleter.start();
                 ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
                 return true;
-            }).when(blockDevices).copySnapshotData(eq(sourceId), anyString(), anyInt());
+            }).when(blockDevices).linkSnapshotData(eq(sourceId), anyString());
 
             copySnapshot(lastAccount(), sourceId).then().statusCode(200);
             deleter.join(Duration.ofSeconds(30));
 
             InOrder order = inOrder(blockDevices);
-            order.verify(blockDevices).copySnapshotData(eq(sourceId), anyString(), eq(1));
+            order.verify(blockDevices).linkSnapshotData(eq(sourceId), anyString());
+            order.verify(blockDevices).deleteSnapshotData(sourceId);
+            verify(blockDevices, never()).copySnapshotData(anyString(), anyString(), anyInt());
+        }
+    }
+
+    /**
+     * Where the storage allows no hard link, CopySnapshot copies the source's file once the image lock is released: a
+     * DeleteSnapshot of the source meanwhile does not wait for the copy, and leaves the file to it to delete.
+     */
+    @Test
+    void aCopyWithoutAHardLinkCopiesOutsideTheImageLock() throws Exception {
+        String account = nextAccount();
+        try (Ec2Client ec2 = client(account, Region.US_EAST_1); Ec2Client elsewhere = client(account, COPY_REGION)) {
+            String sourceId = completedSnapshot(ec2, 1);
+            when(blockDevices.linkSnapshotData(eq(sourceId), anyString())).thenReturn(false);
+            Thread deleter = deleter(account, sourceId);
+            doAnswer(invocation -> {
+                deleter.start();
+                deleter.join(Duration.ofSeconds(10));
+                assertFalse(deleter.isAlive());
+                verify(blockDevices, never()).deleteSnapshotData(sourceId);
+                return true;
+            }).when(blockDevices).copySnapshotData(eq(sourceId), anyString(), anyInt());
+
+            String copyId = copySnapshot(account, sourceId).then().statusCode(200)
+                    .extract().xmlPath().getString("CopySnapshotResponse.snapshotId");
+
+            assertEquals("completed", describeSnapshot(elsewhere, copyId).stateAsString());
+            InOrder order = inOrder(blockDevices);
+            order.verify(blockDevices).copySnapshotData(sourceId, copyId, 1);
             order.verify(blockDevices).deleteSnapshotData(sourceId);
         }
     }
@@ -771,7 +802,7 @@ class Ec2SnapshotDataIntegrationTest {
             verify(blockDevices).deleteSnapshotData(otherId);
             InOrder order = inOrder(blockDevices);
             order.verify(blockDevices).prepareHelper();
-            order.verify(blockDevices).copySnapshotData(eq(sourceId), anyString(), eq(1));
+            order.verify(blockDevices).linkSnapshotData(eq(sourceId), anyString());
         }
     }
 

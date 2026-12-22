@@ -811,6 +811,18 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertTrue(command.get(4).contains("ln -f \"$src\" \"$dst\""));
     }
 
+    @ParameterizedTest
+    @CsvSource({"0, true", "1, false"})
+    void linkSnapshotDataHardLinksTheSourcesFile(int exitCode, boolean linked) {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "",
+                "");
+
+        assertEquals(linked, manager.linkSnapshotData("snap-1", "snap-2"));
+
+        assertEquals(List.of(List.of("ln", "-f", "/volumes/snapshots/snap-1.raw.zst",
+                "/volumes/snapshots/snap-2.raw.zst")), commands);
+    }
+
     @Test
     void deleteSnapshotDataDeletesTheFileAndAnyCopyCutShortOrPinned() {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
@@ -841,6 +853,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertFalse(manager.snapshotVolume("vol-1", null, "snap-1", 1));
         assertFalse(manager.restoreVolume("snap-1", "vol-1", 1, false));
         assertFalse(manager.copySnapshotData("snap-1", "snap-2", 1));
+        assertFalse(manager.linkSnapshotData("snap-1", "snap-2"));
         assertFalse(manager.deleteSnapshotData("snap-1"));
         verifyNoInteractions(lifecycleManager);
         verify(dockerClient, never()).execCreateCmd(anyString());

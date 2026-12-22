@@ -2321,6 +2321,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         awaitEbsDataCopiesCutShort();
+        synchronized (imageRegistryLock) {
+            snapshotFilesBeingRead.clear();
+            snapshotFilesDeletedWhileRead.clear();
+        }
         seedDefaultRegionIfEnabled();
     }
 
@@ -3319,6 +3323,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * another region shares the layer with its source.
      */
     private final Object imageRegistryLock = new Object();
+    /**
+     * Snapshots whose files a CopySnapshot copies byte by byte, outside {@link #imageRegistryLock}, on storage that
+     * allows no hard link: how many copies read each. A DeleteSnapshot meanwhile leaves the file to the last of them.
+     * Both guarded by {@link #imageRegistryLock}.
+     */
+    private final Map<String, Integer> snapshotFilesBeingRead = new HashMap<>();
+    private final Set<String> snapshotFilesDeletedWhileRead = new HashSet<>();
 
     /** The volume id AWS reports on a snapshot made by CopySnapshot, which has no source volume. */
     private static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
@@ -13547,9 +13558,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         snapshot.setHoldsData(false);
     }
 
-    /** Deletes the data a deleted snapshot held, or a copy into it that was cut short. */
+    /**
+     * Deletes the data a deleted snapshot held, or a copy into it that was cut short; under {@link #imageRegistryLock}.
+     * A file a CopySnapshot is copying is left to that copy to delete.
+     */
     private void deleteSnapshotData(Snapshot snapshot) {
         if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
+            if (snapshotFilesBeingRead.containsKey(snapshot.getSnapshotId())) {
+                snapshotFilesDeletedWhileRead.add(snapshot.getSnapshotId());
+                return;
+            }
             volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
         }
     }
@@ -13733,16 +13751,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (source.isHoldsData() && blockDevicesAvailable()) {
             int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
-            // Under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather than
-            // taking its file away mid-copy. The copy is a hard link, quick; only storage that allows none copies,
-            // the compressed file. The helper is started before, outside the lock, so the link is not an image pull.
+            // Linked under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather
+            // than taking its file away first. Where the storage allows no link the file is copied once the lock is
+            // released, marked as read so a delete meanwhile leaves it to the copy. The helper is started before,
+            // outside the lock, so the link is not an image pull.
             volumeBlockDeviceManager.prepareHelper();
+            boolean linked;
             synchronized (imageRegistryLock) {
                 requireSnapshot(sourceRegion, sourceSnapshotId);
-                if (!volumeBlockDeviceManager.copySnapshotData(source.getSnapshotId(), copy.getSnapshotId(), size)) {
-                    throw new AwsException("InternalError",
-                            "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
+                linked = volumeBlockDeviceManager.linkSnapshotData(source.getSnapshotId(), copy.getSnapshotId());
+                if (!linked) {
+                    snapshotFilesBeingRead.merge(source.getSnapshotId(), 1, Integer::sum);
                 }
+            }
+            if (!linked && !copySnapshotFileRead(source.getSnapshotId(), copy.getSnapshotId(), size)) {
+                throw new AwsException("InternalError",
+                        "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
             }
             copy.setHoldsData(true);
         }
@@ -13775,6 +13799,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             RequestScopes.runAs(accountId, destinationRegion, () -> finishSnapshot(destinationRegion, copyId, copied,
                     "Floci could not copy the data of snapshot " + sourceId));
         }));
+    }
+
+    /**
+     * Copies snapshot {@code sourceId}'s file, marked as read, as {@code copyId}'s, then ends the mark: the last copy of
+     * a file whose snapshot was deleted meanwhile deletes it.
+     */
+    private boolean copySnapshotFileRead(String sourceId, String copyId, int size) {
+        try {
+            return volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size);
+        } finally {
+            synchronized (imageRegistryLock) {
+                // Absent after a reset, which deleted every file.
+                Integer readers = snapshotFilesBeingRead.computeIfPresent(sourceId,
+                        (id, count) -> count > 1 ? count - 1 : null);
+                if (readers == null && snapshotFilesDeletedWhileRead.remove(sourceId)) {
+                    volumeBlockDeviceManager.deleteSnapshotData(sourceId);
+                }
+            }
+        }
     }
 
     /** Whether {@code snapshot}'s data is all in: it holds data and is {@code completed}. */
