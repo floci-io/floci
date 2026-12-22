@@ -7785,6 +7785,11 @@ def test_a_row_is_matched_by_the_operation_it_lists_or_by_the_permission_it_name
                                  models) == [FUNCTION_ROW]
 
 
+def test_a_row_naming_no_permission_matches_no_action():
+    # A document entry of no action (`validate` reports it) is checked as nothing a row names.
+    assert r._qualified_kinds("svc:Publish", None, GUIDE_TABLE) == set()
+
+
 @pytest.mark.parametrize("resources, message", [
     ([], "beside 0 unconditioned rows of the ['function']"),
     ([FUNCTION_ROW, FUNCTION_ROW], "beside 2 unconditioned rows"),
