@@ -840,6 +840,9 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
+    monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
+    monkeypatch.setattr(r, "verify_required_type_source", list)
+    monkeypatch.setattr(r, "verify_smithy_source", list)
     rest_models(monkeypatch, {})
     return monkeypatch
 
