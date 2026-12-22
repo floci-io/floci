@@ -60,6 +60,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -82,6 +83,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
@@ -3920,6 +3922,94 @@ class CognitoServiceTest {
                 client.getClientId(), "PASSWORD", realSession,
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
         assertNotNull(authResult.get("AuthenticationResult"));
+    }
+
+    @Test
+    void initiateAuthWithSrpCapsSimulatedSessionsWithoutEvictingRealSessions() throws Exception {
+        CognitoService clockedService = serviceWithClock(
+                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+        Function<String, Map<String, Object>> start = username -> clockedService.initiateAuth(client.getClientId(),
+                "USER_SRP_AUTH", Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA()));
+
+        Map<String, Object> realResult = start.apply("alice");
+        Map<String, Object> firstResult = start.apply("missing-0");
+        Map<String, Object> secondResult = start.apply("missing-1");
+        IntStream.range(2, CognitoAuthFlowHandler.MAX_USER_AUTH_SESSIONS_PER_PARTITION).parallel()
+                .forEach(index -> start.apply("missing-" + index));
+        Map<String, Object> newestResult = start.apply("missing-overflow");
+
+        AwsException firstException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-0", firstResult));
+        assertEquals("Session not found", firstException.getMessage());
+        AwsException secondException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-1", secondResult));
+        assertEquals("Incorrect username or password.", secondException.getMessage());
+        AwsException newestException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-overflow", newestResult));
+        assertEquals("Incorrect username or password.", newestException.getMessage());
+        assertNotNull(proveSrp(clockedService, pool, client, "alice", realResult).get("AuthenticationResult"));
+    }
+
+    @Test
+    void expiredSrpSessionsAnswerAlikeForKnownAndUnknownUsers() throws Exception {
+        MutableClock clock = new MutableClock();
+        CognitoService clockedService = serviceWithClock(clock);
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+
+        List<List<String>> answers = new ArrayList<>();
+        for (String username : List.of("alice", "nobody")) {
+            Map<String, Object> challenge = clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH",
+                    Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA()));
+            clock.advance(Duration.ofMinutes(20));
+            List<String> answer = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                answer.add(assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client, username,
+                        challenge)).getMessage());
+            }
+            answers.add(answer);
+        }
+        assertEquals(answers.get(0), answers.get(1));
+        assertEquals("Session not found", answers.get(0).get(1));
+    }
+
+    @Test
+    void initiateAuthWithSrpPurgesExpiredSessionsForKnownAndUnknownUsers() {
+        MutableClock clock = new MutableClock();
+        CognitoService clockedService = serviceWithClock(clock);
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+
+        for (String username : List.of("alice", "nobody")) {
+            Map<String, String> parameters = Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA());
+            Map<String, Object> expired =
+                    clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH", parameters);
+            clock.advance(Duration.ofMinutes(20));
+            clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH", parameters);
+
+            AwsException exception = assertThrows(AwsException.class,
+                    () -> proveSrp(clockedService, pool, client, username, expired));
+            assertEquals("Session not found", exception.getMessage(), username);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> proveSrp(CognitoService service, UserPool pool, UserPoolClient client,
+                                                String username, Map<String, Object> challenge) throws Exception {
+        return service.respondToAuthChallenge(client.getClientId(), "PASSWORD_VERIFIER",
+                (String) challenge.get("Session"), CognitoSrpTestClient.proof(pool.getId(), username, "Perm1234!",
+                        (Map<String, Object>) challenge.get("ChallengeParameters")));
     }
 
     @Test

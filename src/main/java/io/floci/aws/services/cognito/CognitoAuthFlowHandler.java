@@ -89,6 +89,8 @@ final class CognitoAuthFlowHandler {
     private final Clock clock;
     private final ConcurrentHashMap<String, PasswordChangeSession> passwordChangeSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SrpSession> srpSessions = new ConcurrentHashMap<>();
+    /** The sessions of {@link #simulatedSrpChallenge}: capped, apart from real ones, and guarded by this map. */
+    private final LinkedHashMap<String, SrpSession> simulatedSrpSessions = new LinkedHashMap<>();
     private final ConcurrentHashMap<String, CustomAuthToken> customAuthSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TotpSession> totpSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MfaSession> mfaSessions = new ConcurrentHashMap<>();
@@ -1015,11 +1017,17 @@ final class CognitoAuthFlowHandler {
         String secretBlockBase64 = Base64.getEncoder().encodeToString(secretBlock);
 
         purgeExpired(srpSessions, SrpSession::expiresAt);
+        Instant issuedAt = clock.instant();
+        synchronized (simulatedSrpSessions) {
+            simulatedSrpSessions.values().removeIf(state -> sessionExpired(state.expiresAt(), issuedAt));
+        }
         SrpSession srp = new SrpSession(pool.getId(), username, client.getClientId(),
                 aHex, bHex, bPublicHex, secretBlockBase64,
-                clientMetadata == null ? Map.of() : clientMetadata, sessionExpiry(client, clock.instant()),
+                clientMetadata == null ? Map.of() : clientMetadata, sessionExpiry(client, issuedAt),
                 recordAuthEvent, userExists);
-        if (custom == null) {
+        if (!userExists) {
+            storeSimulatedSrpSession(sessionToken, srp);
+        } else if (custom == null) {
             srpSessions.put(sessionToken, srp);
         } else {
             custom.srpSession = srp;
@@ -1041,6 +1049,36 @@ final class CognitoAuthFlowHandler {
         return result;
     }
 
+    /** Any made-up username starts one of these, so past the cap the oldest makes room, never a real user's session. */
+    private void storeSimulatedSrpSession(String sessionToken, SrpSession srp) {
+        synchronized (simulatedSrpSessions) {
+            if (simulatedSrpSessions.size() >= MAX_USER_AUTH_SESSIONS_PER_PARTITION) {
+                simulatedSrpSessions.pollFirstEntry();
+            }
+            simulatedSrpSessions.put(sessionToken, srp);
+        }
+    }
+
+    private SrpSession findSrpSession(String session) {
+        if (session == null) {
+            return null;
+        }
+        SrpSession srp = srpSessions.get(session);
+        if (srp != null) {
+            return srp;
+        }
+        synchronized (simulatedSrpSessions) {
+            return simulatedSrpSessions.get(session);
+        }
+    }
+
+    private void removeSrpSession(String session) {
+        srpSessions.remove(session);
+        synchronized (simulatedSrpSessions) {
+            simulatedSrpSessions.remove(session);
+        }
+    }
+
     private Map<String, Object> handlePasswordVerifierChallenge(UserPool pool, UserPoolClient client,
                                                                  String session, Map<String, String> responses,
                                                                  Map<String, String> clientMetadata) {
@@ -1055,10 +1093,10 @@ final class CognitoAuthFlowHandler {
                     clientMetadata);
         }
 
-        SrpSession srp = session == null ? null : srpSessions.get(session);
+        SrpSession srp = findSrpSession(session);
         if (srp == null) throw new AwsException("NotAuthorizedException", "Session not found", 400);
         if (sessionExpired(srp.expiresAt())) {
-            srpSessions.remove(session);
+            removeSrpSession(session);
             throw sessionExpiredException();
         }
         CognitoUser user = verifySrpProof(pool, client, srp, responses);
