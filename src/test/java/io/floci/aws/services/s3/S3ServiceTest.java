@@ -1169,7 +1169,7 @@ class S3ServiceTest {
     }
 
     @Test
-    void eventRecordKeyIsFormUrlEncodedLikeS3() throws IOException {
+    void formEncodedKeyIsFormUrlEncodedLikeS3() throws IOException {
         RecordingLambdaInvoker lambdaInvoker = new RecordingLambdaInvoker();
         S3Service service = bucketNotifyingOnCreation(lambdaInvoker, "notif-s3-encoded-key");
 

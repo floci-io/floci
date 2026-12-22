@@ -3105,6 +3105,58 @@ class S3IntegrationTest {
     }
 
     @Test
+    @Order(126)
+    void listingsWithEncodingTypeUrlFormEncodeSpacesAndKeepSlashes() {
+        String bucket = "form-encoding-test-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            given()
+                .urlEncodingEnabled(false)
+                .body("data")
+            .when()
+                .put("/" + bucket + "/runs/a%20b")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?encoding-type=url&prefix=runs/a%20b&marker=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Prefix>runs/a+b</Prefix>"))
+                .body(containsString("<Marker>runs/a+a</Marker>"))
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?versions&encoding-type=url&prefix=runs/a%20b")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url&start-after=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<StartAfter>runs/a+a</StartAfter>"));
+        } finally {
+            given().urlEncodingEnabled(false).when().delete("/" + bucket + "/runs/a%20b");
+            given().when().delete("/" + bucket);
+        }
+    }
+
+    @Test
     @Order(120)
     void listObjectVersionsSupportsDelimiterAndUrlEncoding() {
         String bucket = "versions-delimiter-test-bucket";

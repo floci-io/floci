@@ -8966,7 +8966,7 @@ public class S3Service implements Resettable, ResourceProvider {
             bucketNode.put("arn", bucketArn);
 
             ObjectNode objectNode = objectMapper.createObjectNode();
-            objectNode.put("key", eventRecordKey(key));
+            objectNode.put("key", formEncodedKey(key));
             objectNode.put("size", size);
             objectNode.put("eTag", eTag);
             if(isVersionEnabled) {
@@ -9017,11 +9017,11 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * The key as S3 writes it into an event record and into a listing with {@code encoding-type=url}: form URL-encoded (a space is {@code +}, a
-     * {@code +} is {@code %2B}) with {@code /} left as is, so consumers decode it the documented
-     * way, with {@code unquote_plus} or {@code URLDecoder}.
+     * The key as S3 writes it into an event record or a listing with {@code encoding-type=url}:
+     * form URL-encoded (a space is {@code +}, a {@code +} is {@code %2B}) with {@code /} left as is,
+     * so consumers decode it the documented way, with {@code unquote_plus} or {@code URLDecoder}.
      */
-    static String eventRecordKey(String key) {
+    static String formEncodedKey(String key) {
         if (key == null) {
             return null;
         }

@@ -5817,7 +5817,7 @@ public class S3Controller {
             return null;
         }
         if ("url".equalsIgnoreCase(encodingType)) {
-            return S3Service.eventRecordKey(val);
+            return S3Service.formEncodedKey(val);
         }
         return val;
     }
