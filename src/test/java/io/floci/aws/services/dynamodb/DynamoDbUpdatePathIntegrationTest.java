@@ -26,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class DynamoDbUpdatePathIntegrationTest {
 
+    private static final String INVALID_PATH =
+            "The document path provided in the update expression is invalid for update";
+
     private DynamoDbClient ddb;
     private String tableName;
 
@@ -85,8 +88,7 @@ class DynamoDbUpdatePathIntegrationTest {
                 () -> ddb.updateItem(b -> b.tableName(tableName).key(key("paths-1")).updateExpression("REMOVE m.a")));
 
         assertEquals("ValidationException", refusal.awsErrorDetails().errorCode());
-        assertEquals("The document path provided in the update expression is invalid for update",
-                refusal.awsErrorDetails().errorMessage());
+        assertEquals(INVALID_PATH, refusal.awsErrorDetails().errorMessage());
     }
 
     @Test
@@ -106,8 +108,7 @@ class DynamoDbUpdatePathIntegrationTest {
                         .build())));
 
         assertEquals("ValidationError", refusal.cancellationReasons().get(0).code());
-        assertEquals("The document path provided in the update expression is invalid for update",
-                refusal.cancellationReasons().get(0).message());
+        assertEquals(INVALID_PATH, refusal.cancellationReasons().get(0).message());
     }
 
     private void putList(String pk, String... elements) {
