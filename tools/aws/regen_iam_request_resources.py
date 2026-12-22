@@ -6513,7 +6513,8 @@ def _qualified_kinds(operation: str, action: str, source: dict | None = None) ->
     namespace, name = operation.split(":", 1)
     source = load_permission_source(namespace) if source is None else source
     return {said.lower() for row in (source or {}).get("qualifiedResources", [])
-            if any(listed["operation"] == name or listed.get("action") == action for listed in row["operations"])
+            if any(listed["operation"] == name or ("action" in listed and listed["action"] == action)
+                   for listed in row["operations"])
             for said in row["resources"]}
 
 
