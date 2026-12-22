@@ -5,6 +5,8 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksVpcNetworksProfile;
@@ -60,7 +62,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * which the API server refuses each time, so its failed scrapes reach the scraper's log group as AMP's
  * {@code COLLECTOR} events. Deleting the scraper removes its collector. A scraper of such a cluster writing to the
  * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
- * scraped names. It pulls k3s, Cortex, Prometheus and the collector, so it runs with the nightly checks.
+ * scraped names. A scraper of a VPC source with a managed Kafka exporter runs kafka_exporter beside its collector
+ * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics. It pulls k3s, Cortex,
+ * Prometheus, the collector, kafka_exporter and Redpanda, so it runs with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -102,6 +106,14 @@ class ApsScraperDockerNightlyIntegrationTest {
                     regex: default;kubernetes
             """;
 
+    /** The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets. */
+    private static final String KAFKA_CONFIGURATION = """
+            global:
+              scrape_interval: 30s
+            scrape_configs:
+              - job_name: kafka-exporter
+            """;
+
     @TestHTTPResource("/")
     URI endpoint;
     @Inject DockerClient docker;
@@ -113,6 +125,8 @@ class ApsScraperDockerNightlyIntegrationTest {
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cortex-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.scraper-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cloudwatch-collector-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.kafka-exporter-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.msk.default-image");
     }
 
     @Test
@@ -253,6 +267,103 @@ class ApsScraperDockerNightlyIntegrationTest {
         }
     }
 
+    @Test
+    void aScraperOfAVpcSourceWritesTheKafkaExportersConsumerGroupMetricsToTheWorkspace() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.184.0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.184.1.0/24")).subnet()
+                        .subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+                String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("collector-" + suffix)
+                        .description("AMP collector")).groupId();
+                cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
+
+                String clusterName = "aps-kafka-" + suffix;
+                String clusterArn = given().contentType("application/json")
+                        .body("{\"clusterName\": \"" + clusterName + "\", \"provisioned\": {"
+                                + "\"kafkaVersion\": \"3.6.0\", \"brokerNodeGroupInfo\": {"
+                                + "\"instanceType\": \"kafka.m5.large\", \"clientSubnets\": [\"" + subnetId + "\"]}, "
+                                + "\"clientAuthentication\": {\"sasl\": {\"iam\": {\"enabled\": true}}}}}")
+                        .when().post("/api/v2/clusters")
+                        .then().statusCode(200)
+                        .extract().path("clusterArn");
+                cleanup.add(() -> given().delete("/v1/clusters/{clusterArn}", clusterArn));
+                await("MSK cluster ACTIVE").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> "ACTIVE".equals(given().get("/api/v2/clusters/{clusterArn}", clusterArn)
+                                .then().extract().path("clusterInfo.state")));
+                String broker = docker.listContainersCmd().withLabelFilter(ContainerStorageHelper
+                        .resourceIdentityLabels("msk", clusterName, ACCOUNT, REGION)).exec().getFirst().getId();
+                await("topic created").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> rpk(broker, "rpk topic create orders -p 1").exitCode() == 0);
+                assertEquals(0, rpk(broker, "printf 'a\\nb\\nc\\n' | rpk topic produce orders").exitCode());
+                // A live member, as a group with none reports no offsets for the topics it consumes.
+                String consumer = docker.execCreateCmd(broker).withCmd("rpk", "topic", "consume", "orders", "-g",
+                        "payments").exec().getId();
+                docker.execStartCmd(consumer).withDetach(true).exec(new ResultCallback.Adapter<>());
+
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-kafka-nightly-" + suffix))
+                        .workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String scraperId = amp.createScraper(r -> r.alias("nightly-kafka-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(KAFKA_CONFIGURATION)))
+                        .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetId).securityGroupIds(groupId)))
+                        .exporters(e -> e.kafkaConfiguration(k -> k.clusterArn(clusterArn).topicFilter("^orders$")))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+                assertThat("the collector and its exporter", collectors(scraperId), hasSize(2));
+
+                showingTheCollectorsLog(scraperId, () -> {
+                    await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, KafkaExporter.JOB), hasItem("1")));
+                    await("the group's live member").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId,
+                                    "kafka_consumergroup_members{consumergroup=\"payments\"}"), hasItem("1")));
+                    await("the group's lag on the topic").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId,
+                                    "kafka_consumergroup_lag{consumergroup=\"payments\", topic=\"orders\"}"),
+                                    not(empty())));
+                    await("the topic's partitions").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId, "kafka_topic_partitions{topic=\"orders\"}"),
+                                    hasItem("1")));
+                });
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                assertThat(collectors(scraperId), empty());
+            } finally {
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort, as the deletions before it may have taken it already.
+                    }
+                }
+            }
+        }
+    }
+
+    /** Runs {@code command} in a shell in the broker's container, where rpk reaches the broker. */
+    private ContainerExec.Result rpk(String broker, String command) {
+        return ContainerExec.run(docker, broker, new String[] {"sh", "-c", command}, 30);
+    }
+
     /**
      * A VPC of {@code /16} at {@code prefix} with one subnet, and a cluster in it whose endpoint access includes
      * private, the user guide's prerequisite, once ACTIVE.
@@ -280,7 +391,6 @@ class ApsScraperDockerNightlyIntegrationTest {
         return amp.describeScraper(r -> r.scraperId(scraperId)).scraper();
     }
 
-    /** The containers, running or not, whose name holds {@code scraperId}: its collector's. */
     /**
      * Runs {@code steps}, failing with the collector's newest log lines when one times out: the run keeps no other
      * trace of what the agent saw.
@@ -313,6 +423,7 @@ class ApsScraperDockerNightlyIntegrationTest {
         return out.toString();
     }
 
+    /** The containers, running or not, whose name holds {@code scraperId}: its collector's and its exporter's. */
     private List<String> collectors(String scraperId) {
         return docker.listContainersCmd().withShowAll(true).withNameFilter(List.of(scraperId)).exec().stream()
                 .map(Container::getId)

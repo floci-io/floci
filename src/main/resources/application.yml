@@ -1415,6 +1415,8 @@ floci:
       scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
       cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
+      kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
       # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
       # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
       rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE

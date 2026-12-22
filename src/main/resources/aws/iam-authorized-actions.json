@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-21",
+    "retrieved": "2026-12-22",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -3582,6 +3582,16 @@
       ]
     },
     "states": {
+      "CreateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "TestState": [
         {
           "action": "states:RevealSecrets",
@@ -3591,6 +3601,16 @@
           ],
           "anyResource": true,
           "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
           "callerPolicyWhenChained": false
         }
       ]

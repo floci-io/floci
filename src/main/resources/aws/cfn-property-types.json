@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-18",
+    "retrieved": "2026-12-22",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -30,7 +30,8 @@
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
-    "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination"
+    "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
+    "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy"
   },
   "shapes": {
     "AWS::AutoScaling::LaunchConfiguration": {
@@ -4870,6 +4871,23 @@
       "minLength": 36,
       "maxLength": 1024,
       "pattern": "^arn:aws[a-z0-9-]*:sns:[a-z0-9-]+:\\d{12}:[^:]+$"
+    },
+    "AWS::SQS::QueuePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "Json",
+        "Queues": "AWS::SQS::QueuePolicy.Queues",
+        "Id": "String"
+      },
+      "required": [
+        "PolicyDocument",
+        "Queues"
+      ]
+    },
+    "AWS::SQS::QueuePolicy.Queues": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
     },
     "Boolean": {
       "type": "boolean"

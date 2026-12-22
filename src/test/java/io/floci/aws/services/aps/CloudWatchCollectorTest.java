@@ -88,11 +88,23 @@ class CloudWatchCollectorTest {
     }
 
     @Test
+    void aScraperWithAKafkaExporterScrapesItFromItsReceiversJob() {
+        Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
+                scraper("scrape_configs:\n  - job_name: kafka-exporter\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
+                true).orElseThrow());
+
+        Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
+                .getFirst();
+        assertEquals(List.of(Map.of("targets", List.of(KafkaExporter.TARGET))), job.get("static_configs"));
+    }
+
+    @Test
     void aConfigurationThatIsNoMappingIsRefused() {
         assertEquals(Optional.empty(),
-                CloudWatchCollector.configuration(scraper("- a list\n"), DATASET, "000000000000", "eu-west-2", FLOCI));
+                CloudWatchCollector.configuration(scraper("- a list\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
+                        false));
         assertEquals(Optional.empty(), CloudWatchCollector.configuration(scraper("global: [unclosed\n"), DATASET,
-                "000000000000", "eu-west-2", FLOCI));
+                "000000000000", "eu-west-2", FLOCI, false));
     }
 
     @Test
@@ -178,7 +190,7 @@ class CloudWatchCollectorTest {
 
     private static Map<String, Object> collector(String scrapeConfiguration, String accountId, String region) {
         return new Yaml().load(CloudWatchCollector.configuration(scraper(scrapeConfiguration), DATASET, accountId,
-                region, FLOCI).orElseThrow());
+                region, FLOCI, false).orElseThrow());
     }
 
     @SuppressWarnings("unchecked")

@@ -60,6 +60,7 @@ import regen_rekognition_shapes
 import regen_s3vectors_shapes
 import regen_securityhub_shapes
 import regen_sesv2_shapes
+import regen_stepfunctions_shapes
 import regen_sts_shapes
 import request_shapes as r
 
@@ -562,6 +563,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_athena_shapes,
     regen_amp_shapes,
     regen_cur_shapes,
+    regen_stepfunctions_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,

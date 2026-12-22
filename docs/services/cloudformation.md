@@ -326,7 +326,7 @@ resource status reason naming them, which `DescribeStackEvents` returns on its `
 `UPDATE_COMPLETE` event:
 
 ```
-Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, LoggingConfiguration. They were accepted and have no effect.
+Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, MetricsConfigurations. They were accepted and have no effect.
 ```
 
 The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
@@ -804,6 +804,17 @@ publishes no format for this resource's identifier, so the format is Floci's.
   the stack for instance, was not added by the resource: neither dropping it from `Certificates` nor
   deleting the resource takes it off the listener.
 
+## S3 access logging configuration
+
+`AWS::S3::Bucket.LoggingConfiguration` sets the destination bucket, log file prefix and
+object key format returned by S3 `GetBucketLogging`. The destination defaults to the source
+bucket. An explicit destination must exist in the same account and Region. Templates can
+select a simple prefix or a date-partitioned prefix.
+
+Updates apply in place. Removing a previously declared configuration disables logging.
+If the template has never declared the property, an update preserves settings applied
+directly through S3. A failed stack update restores the previous logging configuration.
+
 ## S3 ownership controls
 
 `AWS::S3::Bucket` applies `OwnershipControls` through the same S3 call as
@@ -1125,10 +1136,11 @@ before provisioning:
 
 - **`String`, `Number`, `CommaDelimitedList`, and `List<...>`** parameter types are accepted and
   substituted into resource properties via `Ref`. Where a property takes a list (a Lambda function's
-  `Layers` or `Architectures`, a layer's `CompatibleRuntimes` or `CompatibleArchitectures`), a `Ref` to
-  a `CommaDelimitedList`, `List<...>` or SSM list parameter is a list, and a `Ref` to a `String` or
-  `Number` parameter is refused as a string, as are `Fn::Select`, `Fn::Join`, `Fn::Sub`, `Fn::Base64`, a
-  pseudo-parameter but `AWS::NotificationARNs`, and an `Fn::If` choosing one of these:
+  `Layers` or `Architectures`, a layer's `CompatibleRuntimes` or `CompatibleArchitectures`, a queue
+  policy's `Queues`), a `Ref` to a `CommaDelimitedList`, `List<...>` or SSM list parameter is a list,
+  and a literal string, a `Ref` to a `String` or `Number` parameter, `Fn::Select`, `Fn::Join`,
+  `Fn::Sub`, `Fn::Base64`, a pseudo-parameter but `AWS::NotificationARNs`, and an `Fn::If` choosing one
+  of these are refused as a string:
   `Property [Architectures] expected type: JSONArray, found: String`.
 - **`AWS::SSM::Parameter::Value<String>`-typed parameters** are resolved at deploy time: the value the
   caller supplies is treated as an SSM parameter *name*, and floci substitutes the current value of

@@ -15,10 +15,13 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -29,7 +32,10 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.services.dms.migration.MappingRules.transformation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -256,6 +262,156 @@ class PostgresToRedshiftWorkerTest {
                 () -> duplicateWorker.fullLoad(duplicateRun));
     }
 
+    @Test
+    void appliesTransformationRulesToTargetTableColumnsAndCopy() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"purchases\""),
+                transformation("11", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"note\"", ""),
+                transformation("12", "column", "rename",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"name\"",
+                        ",\"value\":\"full_name\""),
+                transformation("13", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"value\":\"source_system\",\"data-type\":{\"type\":\"string\",\"length\":20}"));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of(), mappings);
+        List<List<String>> readColumns = Collections.synchronizedList(new ArrayList<>());
+        List<String> stagedCsv = Collections.synchronizedList(new ArrayList<>());
+        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class))).thenAnswer(invocation -> {
+            stagedCsv.add(gunzip(invocation.getArgument(2)));
+            return new S3Object();
+        });
+
+        worker((table, out) -> {
+            readColumns.add(table.columns().stream().map(SourceColumn::name).toList());
+            String row = table.columns().stream()
+                    .map(column -> "id".equals(column.name()) ? "1" : "x")
+                    .collect(Collectors.joining(","));
+            out.write((row + "\n").getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(List.of(ORDERS, CUSTOMERS), run.completed);
+        assertEquals(List.of(List.of("id"), List.of("id", "name")), readColumns);
+        assertEquals(List.of("1\n", "1,x\n"), stagedCsv.stream().sorted().toList());
+        assertTrue(executedSql.contains("DROP TABLE IF EXISTS \"public\".\"purchases\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"purchases\" (")
+                && !sql.contains("note")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && sql.contains("\"full_name\" ") && sql.contains("\"source_system\" VARCHAR(20)")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"public\".\"purchases\" (\"id\")")));
+        assertTrue(executedSql.stream().anyMatch(
+                sql -> sql.startsWith("COPY \"public\".\"customers\" (\"id\", \"full_name\")")));
+    }
+
+    @Test
+    void aSchemaRenameRuleTakesPrecedenceOverTargetSchema() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "schema", "rename", "\"schema-name\":\"public\"", ",\"value\":\"sales\""));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("1,x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.contains("CREATE SCHEMA IF NOT EXISTS \"sales\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"sales\".\"orders\" ")));
+        assertTrue(executedSql.stream().noneMatch(sql -> sql.contains("analytics")));
+    }
+
+    @Test
+    void definePrimaryKeyRuleSetsTheKeyOfTheCreatedTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"id\"", ""),
+                transformation("11", "table", "define-primary-key",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"name\"]}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && !sql.contains("PRIMARY KEY") && !sql.contains("\"id\"")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COMMENT ON TABLE \"public\".\"customers\" IS ")
+                && sql.contains("primary key pk (name)")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"orders\" (")
+                && sql.endsWith(", PRIMARY KEY (\"id\"))")));
+    }
+
+    @Test
+    void refusesATableWhoseTransformationsLeaveNoColumnToRead() throws Exception {
+        String removeAll = transformation("10", "column", "remove-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"%\"", "");
+        String addOne = transformation("11", "column", "add-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                ",\"value\":\"added\",\"data-type\":{\"type\":\"string\",\"length\":5}");
+        for (TableMappings mappings : List.of(
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll),
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll, addOne))) {
+            executedSql.clear();
+            FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+            assertTrue(refused.getMessage().contains("public.orders"));
+            assertTrue(run.queued.isEmpty());
+            assertTrue(executedSql.isEmpty());
+        }
+    }
+
+    @Test
+    void refusesTwoSourceTablesTransformedIntoOneTargetTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"customers\""));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("public.customers"));
+        assertTrue(run.queued.isEmpty());
+        assertTrue(executedSql.isEmpty());
+    }
+
+    @Test
+    void refusesAnAddedColumnWhoseExpressionItCannotEvaluate() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"total\",\"expression\":\"$id * 2\",\"data-type\":{\"type\":\"int4\"}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("total"));
+        assertTrue(executedSql.isEmpty());
+    }
+
+    private static String gunzip(byte[] bytes) throws IOException {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {
         return worker(rows, sqlHook, conn -> { });
     }
@@ -267,6 +423,12 @@ class PostgresToRedshiftWorkerTest {
             Connection conn = mock(Connection.class);
             Statement stmt = mock(Statement.class);
             when(conn.createStatement()).thenReturn(stmt);
+            DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+            ResultSet noTables = mock(ResultSet.class);
+            when(conn.getMetaData()).thenReturn(metaData);
+            when(metaData.getSearchStringEscape()).thenReturn("\\");
+            when(metaData.getTables(any(), any(), any(), any())).thenReturn(noTables);
+            when(noTables.next()).thenReturn(false);
             when(stmt.execute(anyString())).thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlHook.onExecute(sql);

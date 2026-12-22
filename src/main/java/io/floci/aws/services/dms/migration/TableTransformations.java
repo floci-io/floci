@@ -29,9 +29,12 @@ import java.util.stream.Collectors;
  * can still take one rule that renames it and another that changes its type, and {@code remove-column},
  * {@code include-column} and {@code add-column} apply alongside the others.
  *
- * <p>Rules for Oracle tablespaces, {@code define-primary-key}, {@code add-before-image-columns} and the data-masking
- * actions are checked for their shape and kept in {@link #ignoredRules()}: they change nothing a full load into a
- * target without those features writes.
+ * <p>A {@code define-primary-key} rule sets the key of the target table, which a full load writes into its
+ * {@code CREATE TABLE}. Without one, the table keeps the source's key, unless a rule removes one of its columns.
+ *
+ * <p>Rules for Oracle tablespaces, {@code add-before-image-columns} and the data-masking actions are checked for their
+ * shape and kept in {@link #ignoredRules()}: they change nothing a full load into a target without those features
+ * writes.
  */
 public final class TableTransformations {
 
@@ -51,14 +54,24 @@ public final class TableTransformations {
         }
     }
 
-    /** A table as the target receives it, its columns in order: the source's kept columns, then added ones. */
-    public record TargetTable(String schema, String table, List<TargetColumn> columns) {
+    /**
+     * A table as the target receives it, its columns in order: the source's kept columns, then added ones.
+     *
+     * @param definedKeyName the name a {@code define-primary-key} rule gave the key, or {@code null} when the key is
+     *                       the source's. Redshift does not enforce a key, so the target records a defined one without
+     *                       a uniqueness check.
+     */
+    public record TargetTable(String schema, String table, List<TargetColumn> columns, String definedKeyName) {
+
+        public TargetTable(String schema, String table, List<TargetColumn> columns) {
+            this(schema, table, columns, null);
+        }
     }
 
     /** One transformation rule. {@code value} and {@code oldValue} are {@code null} when the rule has none. */
     record Rule(long id, String label, String target, String action, String schemaName, String tableName,
                 String columnName, String dataTypeName, String value, String oldValue, DmsDataType dataType,
-                String expression) {
+                String expression, List<String> keyColumns, String keyName, boolean uniqueIndex) {
 
         boolean matchesSchema(String schema) {
             return locates(schemaName, schema);
@@ -85,7 +98,8 @@ public final class TableTransformations {
             "add-prefix", "remove-prefix", "replace-prefix", "add-suffix", "remove-suffix", "replace-suffix");
     private static final Set<String> COLUMN_ACTIONS = Set.of("remove-column", "include-column", "add-column",
             "change-data-type");
-    private static final Set<String> IGNORED_ACTIONS = Set.of("define-primary-key", "add-before-image-columns",
+    private static final String DEFINE_PRIMARY_KEY = "define-primary-key";
+    private static final Set<String> IGNORED_ACTIONS = Set.of("add-before-image-columns",
             "data-masking-digits-mask", "data-masking-digits-randomize", "data-masking-hash-mask");
     private static final Set<String> TARGETS = Set.of("schema", "table", "column", "table-tablespace",
             "index-tablespace");
@@ -141,6 +155,11 @@ public final class TableTransformations {
         return ignoredRules;
     }
 
+    /** Whether a schema rule renames {@code schema}, which then takes precedence over {@code TargetSchema}. */
+    public boolean renamesSchema(String schema) {
+        return nameRule("schema", rule -> rule.matchesSchema(schema)).isPresent();
+    }
+
     public boolean isEmpty() {
         return rules.isEmpty();
     }
@@ -183,7 +202,59 @@ public final class TableTransformations {
             claim(claimants, schema, table, rule.value(), "the column rule " + rule.label() + " adds");
             result.add(new TargetColumn(null, rule.value(), rule.dataType(), true, 0, rule.expression()));
         }
-        return new TargetTable(targetSchema, targetTable, List.copyOf(result));
+        Rule defined = first(DEFINE_PRIMARY_KEY, rule -> !rule.uniqueIndex() && rule.matchesTable(schema, table))
+                .orElse(null);
+        return new TargetTable(targetSchema, targetTable, withPrimaryKey(schema, table, columns, result, defined),
+                defined == null ? null : defined.keyName());
+    }
+
+    /**
+     * The key of the target table: the columns a matching {@code define-primary-key} rule names, in its order, or
+     * else the source's key, which a table loses whole when a rule removes one of its columns, since the columns
+     * left need not identify a row.
+     *
+     * @throws IllegalArgumentException when the rule names a column the target table does not have
+     */
+    private List<TargetColumn> withPrimaryKey(String schema, String table, List<TargetColumn> source,
+                                              List<TargetColumn> result, Rule rule) {
+        List<TargetColumn> keyed = new ArrayList<>(result.size());
+        if (rule != null) {
+            Map<TargetColumn, Integer> positions = new HashMap<>();
+            for (String name : rule.keyColumns()) {
+                TargetColumn column = keyColumn(result, name).orElseThrow(() -> new IllegalArgumentException(
+                        "Transformation rule " + rule.label() + " defines a primary key on column " + name
+                                + ", which " + schema + "." + table + " does not have on the target."));
+                if (positions.putIfAbsent(column, positions.size() + 1) != null) {
+                    throw new IllegalArgumentException("Transformation rule " + rule.label()
+                            + " names the primary key column " + name + " twice.");
+                }
+            }
+            for (TargetColumn column : result) {
+                keyed.add(withKeyPosition(column, positions.getOrDefault(column, 0)));
+            }
+            return List.copyOf(keyed);
+        }
+        Set<String> kept = result.stream().map(TargetColumn::sourceName).collect(Collectors.toSet());
+        boolean keyIntact = source.stream()
+                .filter(column -> column.primaryKeyPosition() > 0)
+                .allMatch(column -> kept.contains(column.sourceName()));
+        for (TargetColumn column : result) {
+            keyed.add(keyIntact ? column : withKeyPosition(column, 0));
+        }
+        return List.copyOf(keyed);
+    }
+
+    /** A column of the target table by its source name, or else by its name there, ignoring case. */
+    private static Optional<TargetColumn> keyColumn(List<TargetColumn> columns, String name) {
+        return columns.stream()
+                .filter(column -> column.sourceName() != null && column.sourceName().equalsIgnoreCase(name))
+                .findFirst()
+                .or(() -> columns.stream().filter(column -> column.name().equalsIgnoreCase(name)).findFirst());
+    }
+
+    private static TargetColumn withKeyPosition(TargetColumn column, int position) {
+        return new TargetColumn(column.sourceName(), column.name(), column.type(), column.nullable(), position,
+                column.expression());
     }
 
     /**
@@ -276,7 +347,8 @@ public final class TableTransformations {
                     + "\"; it must be schema, table, column, table-tablespace or index-tablespace.");
         }
         String action = JsonMembers.requiredText(node, "rule-action", owner);
-        if (!NAME_ACTIONS.contains(action) && !COLUMN_ACTIONS.contains(action) && !IGNORED_ACTIONS.contains(action)) {
+        if (!NAME_ACTIONS.contains(action) && !COLUMN_ACTIONS.contains(action) && !IGNORED_ACTIONS.contains(action)
+                && !DEFINE_PRIMARY_KEY.equals(action)) {
             throw new IllegalArgumentException(owner + " has rule-action \"" + action
                     + "\", which is not a transformation rule action.");
         }
@@ -305,8 +377,19 @@ public final class TableTransformations {
             throw new IllegalArgumentException(owner + " has object-locator data-type \"" + dataTypeName
                     + "\", which is not a DMS data type.");
         }
-        if ("define-primary-key".equals(action)) {
-            requirePrimaryKeyDef(node, owner);
+        List<String> keyColumns = List.of();
+        String keyName = null;
+        boolean uniqueIndex = false;
+        if (DEFINE_PRIMARY_KEY.equals(action)) {
+            keyColumns = requirePrimaryKeyDef(node, owner);
+            String definitionOwner = owner + " primary-key-def";
+            keyName = JsonMembers.requiredText(node.get("primary-key-def"), "name", definitionOwner);
+            String origin = JsonMembers.optionalText(node.get("primary-key-def"), "origin", definitionOwner);
+            if (origin != null && !"primary-key".equals(origin) && !"unique-index".equals(origin)) {
+                throw new IllegalArgumentException(definitionOwner + " has origin \"" + origin
+                        + "\", which is neither primary-key nor unique-index.");
+            }
+            uniqueIndex = "unique-index".equals(origin);
         }
         if ("add-before-image-columns".equals(action)
                 && JsonMembers.optionalObject(node, "before-image-def", owner) == null) {
@@ -332,7 +415,7 @@ public final class TableTransformations {
         }
         String expression = JsonMembers.optionalText(node, "expression", owner);
         return new Rule(id, label, target, action, schemaName, tableName, columnName, dataTypeName, value, oldValue,
-                dataType, expression);
+                dataType, expression, keyColumns, keyName, uniqueIndex);
     }
 
     /** The only rule-target {@code action} applies to, or {@code null} when it applies to several. */
@@ -345,7 +428,7 @@ public final class TableTransformations {
     }
 
     /** A {@code primary-key-def} needs a {@code name} and a non-empty {@code columns} array of column names. */
-    private static void requirePrimaryKeyDef(JsonNode node, String owner) {
+    private static List<String> requirePrimaryKeyDef(JsonNode node, String owner) {
         JsonNode definition = JsonMembers.optionalObject(node, "primary-key-def", owner);
         if (definition == null) {
             throw new IllegalArgumentException(owner + " has rule-action define-primary-key, which needs a "
@@ -363,6 +446,11 @@ public final class TableTransformations {
             throw new IllegalArgumentException(owner + " primary-key-def must have a columns array of column "
                     + "names.");
         }
+        List<String> names = new ArrayList<>(columns.size());
+        for (JsonNode column : columns) {
+            names.add(column.stringValue(""));
+        }
+        return List.copyOf(names);
     }
 
     private static boolean needsValue(String action) {
