@@ -91,20 +91,38 @@ class CloudWatchCollectorTest {
     void aScraperWithAKafkaExporterScrapesItFromItsReceiversJob() {
         Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
                 scraper("scrape_configs:\n  - job_name: kafka-exporter\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
-                true).orElseThrow());
+                ManagedExporter.of("[{\"kafkaConfiguration\":{\"clusterArn\":\"c\"}}]")).orElseThrow());
 
         Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
                 .getFirst();
-        assertEquals(List.of(Map.of("targets", List.of(KafkaExporter.TARGET))), job.get("static_configs"));
+        assertEquals(List.of(Map.of("targets", List.of(ManagedExporter.Kind.KAFKA.target()))),
+                job.get("static_configs"));
+    }
+
+    // Catches: the rename's $1 read by the collector as a variable, which leaves every OpenSearch metric named
+    // opensearch_ alone and so all of them one series.
+    @Test
+    void aScraperWithAnOpenSearchExporterRenamesItsMetricsThroughTheCollectorsEscaping() {
+        Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
+                scraper("scrape_configs:\n  - job_name: opensearch-exporter\n"), DATASET, "000000000000",
+                "eu-west-2", FLOCI, ManagedExporter.of("[{\"openSearchConfiguration\":{\"domainArn\":\"d\"}}]"))
+                .orElseThrow());
+
+        Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
+                .getFirst();
+        assertEquals(List.of(Map.of("targets", List.of(ManagedExporter.Kind.OPENSEARCH.target()))),
+                job.get("static_configs"));
+        Map<?, ?> rename = (Map<?, ?>) ((List<?>) job.get("metric_relabel_configs")).getFirst();
+        assertEquals("opensearch_$$1", rename.get("replacement"));
     }
 
     @Test
     void aConfigurationThatIsNoMappingIsRefused() {
         assertEquals(Optional.empty(),
                 CloudWatchCollector.configuration(scraper("- a list\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
-                        false));
+                        null));
         assertEquals(Optional.empty(), CloudWatchCollector.configuration(scraper("global: [unclosed\n"), DATASET,
-                "000000000000", "eu-west-2", FLOCI, false));
+                "000000000000", "eu-west-2", FLOCI, null));
     }
 
     @Test
@@ -190,7 +208,7 @@ class CloudWatchCollectorTest {
 
     private static Map<String, Object> collector(String scrapeConfiguration, String accountId, String region) {
         return new Yaml().load(CloudWatchCollector.configuration(scraper(scrapeConfiguration), DATASET, accountId,
-                region, FLOCI, false).orElseThrow());
+                region, FLOCI, null).orElseThrow());
     }
 
     @SuppressWarnings("unchecked")

@@ -1118,6 +1118,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String kafkaExporterImage();
 
         /**
+         * The elasticsearch_exporter image a scraper's managed OpenSearch exporter runs, started with the collector
+         * of a scraper that has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+         */
+        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0")
+        String opensearchExporterImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
