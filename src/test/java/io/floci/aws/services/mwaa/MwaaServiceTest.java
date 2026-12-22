@@ -363,11 +363,32 @@ class MwaaServiceTest {
     }
 
     @Test
+    void aDefaultVersionTheConfiguredListLeavesOutGivesWayToTheLatestListed() {
+        // The default is 2.10.5; "latest" is no version, and 2.10.3 is later than 2.9.3 by number, not by text.
+        MwaaService service = serviceSupporting(List.of("2.9.3", "2.10.3", "2.8.4", "latest"));
+
+        assertEquals("2.10.3", service.createEnvironment("default-version-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags")).getAirflowVersion());
+    }
+
+    @Test
     void createEnvironmentRejectsAMalformedConfiguredVersionInsteadOfCrashing() {
         // supported-versions is operator-configurable, so a stray non-numeric entry like "latest"
         // must be rejected as a clean ValidationException here, not reach
         // MwaaEnvironmentManager.pythonTagFor and surface as an internal NumberFormatException
         // well after Postgres has already been created for the environment.
+        MwaaService misconfiguredService = serviceSupporting(List.of("2.10.5", "latest"));
+
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setAirflowVersion("latest");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> misconfiguredService.createEnvironment("latest-version-env", request));
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    private MwaaService serviceSupporting(List<String> supportedVersions) {
         StorageFactory storageFactory = new StorageFactory(null, null) {
             @Override
             public synchronized <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
@@ -377,16 +398,8 @@ class MwaaServiceTest {
         };
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
-        MwaaService misconfiguredService = new MwaaService(storageFactory, testConfig(List.of("2.10.5", "latest")),
-                regionResolver, null, null, null, s3Service);
-
-        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
-        request.setAirflowVersion("latest");
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> misconfiguredService.createEnvironment("latest-version-env", request));
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("ValidationException", ex.getErrorCode());
+        return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
+                s3Service);
     }
 
     @Test
@@ -738,7 +751,7 @@ class MwaaServiceTest {
             ArgumentCaptor<MwaaWebProxy.AirflowAccount> account = ArgumentCaptor.forClass(MwaaWebProxy.AirflowAccount.class);
             verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), webTokenValidator.capture(),
                     account.capture());
-            assertEquals(new MwaaWebProxy.AirflowAccount("admin", "generated-pw"), account.getValue());
+            assertEquals(new MwaaWebProxy.AirflowAccount("admin", "generated-pw", "2.10.5"), account.getValue());
             String identity = realModeService.environmentIdentity(environment);
             assertTrue(webTokenValidator.getValue().isValid(identity, token));
             assertFalse(webTokenValidator.getValue().isValid(identity, "not-a-real-token"));
@@ -1064,7 +1077,7 @@ class MwaaServiceTest {
             ArgumentCaptor<MwaaWebProxy.AirflowAccount> account = ArgumentCaptor.forClass(MwaaWebProxy.AirflowAccount.class);
             verify(proxyManager).startProxy(eq("000000000000/us-east-1/kept-env"), eq(8705), any(), anyInt(), any(),
                     any(), any(), account.capture());
-            assertEquals(new MwaaWebProxy.AirflowAccount("admin", "saved-admin-pw"), account.getValue());
+            assertEquals(new MwaaWebProxy.AirflowAccount("admin", "saved-admin-pw", "2.10.5"), account.getValue());
             Environment restored = stored("kept-env");
             assertEquals(EnvironmentStatus.MAINTENANCE, restored.getStatus());
             assertEquals("http://floci.test:8705", restored.getWebserverUrl());
@@ -1261,7 +1274,7 @@ class MwaaServiceTest {
             verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any());
             Mockito.verifyNoInteractions(s3Service);
             verify(proxyManager).startProxy(eq("000000000000/us-east-1/survivor-env"), eq(8705), any(), anyInt(),
-                    any(), any(), any(), eq(new MwaaWebProxy.AirflowAccount("admin", "running-admin-pw")));
+                    any(), any(), any(), eq(new MwaaWebProxy.AirflowAccount("admin", "running-admin-pw", "2.10.5")));
             assertEquals(EnvironmentStatus.MAINTENANCE, stored.getStatus());
         }
 

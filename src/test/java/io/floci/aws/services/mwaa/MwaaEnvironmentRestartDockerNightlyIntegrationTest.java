@@ -13,9 +13,10 @@ import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * #5664: an MWAA environment comes back after Floci restarts with what its metadata database holds. Shutdown removes
  * the environment's containers and keeps their volumes; the startup restore starts new ones on them with the secrets
  * the database was set up with, so an Airflow variable set before, which Airflow stores encrypted with the
- * environment's Fernet key, still reads back, through the same webserver URL. Stopping the web proxy and the
+ * environment's Fernet key, still reads back, through the same webserver URL, and in a DAG's task. Stopping the web proxy and the
  * containers, as shutdown does, stands in for the shutdown, reloading the records from disk for what a restart reads
  * back, and the restore is what startup calls.
  *
@@ -50,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(MwaaEnvironmentRestartDockerNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits: the Airflow image's pull, then the environment starting twice.
+// Bounded waits, for each version: the Airflow image's pull, then the environment starting twice.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
@@ -70,6 +71,29 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     private static final String JSON = "application/json";
     private static final String VARIABLE = "restart_check";
     private static final Duration ENVIRONMENT_TIMEOUT = Duration.ofMinutes(4);
+    private static final Duration DAG_TIMEOUT = Duration.ofMinutes(2);
+    private static final String DAG = "read_variable";
+    /** Fails unless its task reads the variable the test set. */
+    private static final String DAG_FILE = """
+            import datetime
+            try:
+                from airflow.sdk import Variable, dag, task
+            except ImportError:
+                from airflow.decorators import dag, task
+                from airflow.models import Variable
+
+
+            @dag(schedule=None, start_date=datetime.datetime(2025, 1, 1), is_paused_upon_creation=False)
+            def %s():
+                @task
+                def read():
+                    assert Variable.get("%s") == "kept"
+
+                read()
+
+
+            %s()
+            """.formatted(DAG, VARIABLE, DAG);
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -95,14 +119,22 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 "Docker daemon must be available for the MWAA restart check");
     }
 
-    @Test
-    void anEnvironmentKeepsItsMetadataAcrossARestart() throws Exception {
+    /** The default version, and the latest Airflow 2, whose container runs other processes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"3.3.1", "2.11.2"})
+    void anEnvironmentKeepsItsMetadataAcrossARestart(String airflowVersion) throws Exception {
         String name = "restart-" + UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/" + name).then().statusCode(200);
+        given().body(DAG_FILE).when().put("/" + name + "/dags/" + DAG + ".py").then().statusCode(200);
+        // Airflow looks for new DAG files every 5 minutes by default, and Floci copies them in once it is up.
+        String refreshOption = airflowVersion.startsWith("3.")
+                ? "dag_processor.refresh_interval" : "scheduler.dag_dir_list_interval";
         given().contentType(JSON)
                 .body("""
                         {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
-                         "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags"}
-                        """.formatted(name))
+                         "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
+                         "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
+                        """.formatted(name, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
                 .then().statusCode(200);
         try {
@@ -127,9 +159,56 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             CliResult get = cli(name, "variables get " + VARIABLE);
             assertEquals(200, get.status(), get.toString());
             assertTrue(get.stdout().contains("kept"), get.toString());
+            assertADagRuns(name, airflowVersion.startsWith("3."));
         } finally {
             given().when().delete("/environments/" + name);
         }
+    }
+
+    /**
+     * Signs in with a web login token, as Amazon MWAA's REST API guide does for each version, and runs the DAG synced
+     * from S3 through the REST API. Its task reads the variable, which on Airflow 3 it asks the API server for.
+     */
+    private void assertADagRuns(String name, boolean airflow3) throws Exception {
+        JsonPath token = given().contentType(JSON).when().post("/webtoken/" + name)
+                .then().statusCode(200).extract().jsonPath();
+        String webserver = "http://" + token.getString("WebServerHostname");
+        HttpResponse<String> login = http.send(HttpRequest.newBuilder(
+                        URI.create(webserver + (airflow3 ? "/pluginsv2/aws_mwaa/login" : "/aws_mwaa/login")))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("token=" + token.getString("WebToken")))
+                .timeout(Duration.ofSeconds(60))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(airflow3 ? 200 : 302, login.statusCode(), login.body());
+        String cookieName = airflow3 ? "_token=" : "session=";
+        String cookie = login.headers().allValues("Set-Cookie").stream()
+                .filter(header -> header.startsWith(cookieName))
+                .map(header -> header.split(";", 2)[0])
+                .findFirst().orElseThrow();
+        String dag = webserver + (airflow3 ? "/api/v2/dags/" : "/api/v1/dags/") + DAG;
+        String header = airflow3 ? "Authorization" : "Cookie";
+        String credentials = airflow3 ? "Bearer " + cookie.substring(cookieName.length()) : cookie;
+
+        await("DAG parsed").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .until(() -> http.send(HttpRequest.newBuilder(URI.create(dag)).header(header, credentials)
+                        .timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofString())
+                        .statusCode() == 200);
+        HttpResponse<String> run = http.send(HttpRequest.newBuilder(URI.create(dag + "/dagRuns"))
+                .header(header, credentials)
+                .header("Content-Type", JSON)
+                .POST(HttpRequest.BodyPublishers.ofString(airflow3 ? "{\"logical_date\": null}" : "{\"conf\": {}}"))
+                .timeout(Duration.ofSeconds(60))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, run.statusCode(), run.body());
+        await("DAG run finished").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .until(() -> new JsonPath(http.send(HttpRequest.newBuilder(URI.create(dag + "/dagRuns"))
+                        .header(header, credentials).timeout(Duration.ofSeconds(60)).build(),
+                        HttpResponse.BodyHandlers.ofString()).body()).getString("dag_runs[0].state"), state -> {
+                            if ("failed".equals(state)) {
+                                throw new AssertionError("the DAG run failed");
+                            }
+                            return "success".equals(state);
+                        });
     }
 
     /** Waits for the environment to be AVAILABLE and returns its webserver URL. */

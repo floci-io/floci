@@ -36,6 +36,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -709,7 +710,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 cliCommand -> environmentManager.runAirflowCli(airflowContainerId, version, cliCommand),
                 (proxyIdentity, token) -> isUnexpired(webTokens, token),
                 new MwaaWebProxy.AirflowAccount(MwaaEnvironmentManager.AIRFLOW_ADMIN_USER,
-                        environment.getAirflowAdminPassword()));
+                        environment.getAirflowAdminPassword(), version));
     }
 
     /**
@@ -912,12 +913,31 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     private String resolveAirflowVersion(String requested) {
         List<String> supported = config.services().mwaa().supportedVersions();
-        String version = requested != null && !requested.isBlank() ? requested : config.services().mwaa().defaultVersion();
+        String version = requested != null && !requested.isBlank() ? requested : defaultAirflowVersion(supported);
         if (!AIRFLOW_VERSION_PATTERN.matcher(version).matches() || !supported.contains(version)) {
             throw new AwsException("ValidationException",
                     "Unsupported AirflowVersion '" + version + "'. Supported versions: " + supported, 400);
         }
         return version;
+    }
+
+    /**
+     * The configured default version or, when the configured list leaves it out, the latest version in the list: Amazon
+     * MWAA's own default is the latest version it supports.
+     */
+    private String defaultAirflowVersion(List<String> supported) {
+        String configured = config.services().mwaa().defaultVersion();
+        if (supported.contains(configured)) {
+            return configured;
+        }
+        return supported.stream()
+                .filter(version -> AIRFLOW_VERSION_PATTERN.matcher(version).matches())
+                .max((left, right) -> Arrays.compare(versionNumbers(left), versionNumbers(right)))
+                .orElse(configured);
+    }
+
+    private static int[] versionNumbers(String version) {
+        return Arrays.stream(version.split("\\.")).mapToInt(Integer::parseInt).toArray();
     }
 
     // CreateEnvironment's botocore model caps AirflowConfigurationOptions to these key/value

@@ -53,7 +53,7 @@ class MwaaIntegrationTest {
                 .then().statusCode(200)
                 .body("Environment.Name", equalTo(ENV))
                 .body("Environment.Status", equalTo("AVAILABLE"))
-                .body("Environment.AirflowVersion", equalTo("2.10.5"))
+                .body("Environment.AirflowVersion", equalTo("3.3.1"))
                 .body("Environment.WebserverUrl", notNullValue())
                 .body("Environment.NetworkConfiguration.SubnetIds", hasItem("subnet-1"));
     }
@@ -162,8 +162,8 @@ class MwaaIntegrationTest {
     @Test
     @Order(10)
     void everySupportedAirflowVersionRoundTrips() {
-        String[] versions = {"2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1", "2.9.3", "2.9.2", "2.8.4", "2.8.1",
-                "2.7.2"};
+        String[] versions = {"3.3.1", "3.2.1", "3.0.6", "2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1",
+                "2.9.3", "2.9.2", "2.8.4", "2.8.1", "2.7.2"};
         for (String version : versions) {
             String name = "mwaa-it-v" + version.replace(".", "");
             given().contentType(JSON)
