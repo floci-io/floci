@@ -716,7 +716,9 @@ where they differ. A resource that does not declare the request's method yields 
 An `AWS_PROXY` integration receives the request path as the caller encoded it, as on AWS: nothing
 in `path`, `requestContext.path` or `pathParameters` is decoded. `/files/a%2Fb/c` on
 `/files/{proxy+}` gives `proxy` the value `a%2Fb/c`, and `/items/caf%C3%A9` on `/items/{id}`
-gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path.
+gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path, so a parameter
+keeps its decoded value when the encoded segment in its place decodes to something else:
+`/files%2Fa/b/c`, which AWS refuses, reaches `/files/{kind}/{rest+}` with `kind` = `a` and `rest` = `b/c`.
 
 REST `HTTP_PROXY` and `HTTP` integrations also accept `context.*` sources in header, query
 and path parameter mappings. Supported request fields are `accountId`, `apiId`, `deploymentId`,

@@ -161,6 +161,18 @@ class ProxyEventPathParametersTest {
     }
 
     @Test
+    void anEncodedSlashBeforeALiteralSegmentKeepsTheRoutedParameters() throws Exception {
+        when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1/files%2Fa/b/c"));
+
+        JsonNode pp = MAPPER.readTree(controller.buildProxyEvent(
+                "us-east-1", "api1", "GET", "/files/a/b/c", "/files/{kind}/{rest+}", "res1", "v1", null,
+                headers, uriInfo, null, "req-1", null, null, null, null)).get("pathParameters");
+
+        assertEquals("a", pp.path("kind").asString());
+        assertEquals("b/c", pp.path("rest").asString());
+    }
+
+    @Test
     void greedyResourceBelowAPathParameterReceivesBothParameters() throws Exception {
         JsonNode pp = pathParametersFor("/v1/admin/catalog/scopes/teos/sur-df",
                 "/v1/admin/catalog/{kind}/{name+}");

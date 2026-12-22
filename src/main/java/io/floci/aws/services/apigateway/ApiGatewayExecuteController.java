@@ -1783,11 +1783,19 @@ public class ApiGatewayExecuteController {
         putMultiValueQueryStringParameters(event, uriInfo);
 
         // pathParameters come from the matcher, which ran on the normalized path, so the greedy
-        // value has no trailing slash on real AWS even when event.path keeps one.
+        // value has no trailing slash on real AWS even when event.path keeps one. A value keeps the
+        // caller's encoding only when its raw capture decodes to it: an encoded slash before a literal
+        // segment shifts the raw captures away from the route's.
         ObjectNode pathParams = event.putObject("pathParameters");
         Map<String, String> params = requestPathParams(resourcePath, path);
-        Map<String, String> receivedParams = asReceived ? requestPathParams(resourcePath, rawPath) : params;
-        (receivedParams.keySet().containsAll(params.keySet()) ? receivedParams : params).forEach(pathParams::put);
+        if (asReceived) {
+            Map<String, String> receivedParams = requestPathParams(resourcePath, rawPath);
+            params.replaceAll((name, value) -> {
+                String received = receivedParams.get(name);
+                return PathTemplateResolver.pathValueDecodesTo(received, value) ? received : value;
+            });
+        }
+        params.forEach(pathParams::put);
 
         Map<String, String> stageVars = stage != null ? stage.getVariables() : null;
         putStageVariables(event, stageVars);
