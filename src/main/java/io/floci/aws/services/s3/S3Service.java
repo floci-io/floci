@@ -1151,6 +1151,19 @@ public class S3Service implements Resettable, ResourceProvider {
         return createObject(bucketName, key, data, contentType, metadata, options, "ObjectCreated:Post");
     }
 
+    /**
+     * A browser POST upload written by {@code writerAccount}, the account of the form's credential, as a PutObject is
+     * written by its caller's: the object's owner where the bucket's ownership controls leave it to the writer, and
+     * the account its KMS key is read in. The request's account where null.
+     */
+    public S3Object postObject(String writerAccount, String bucketName, String key, byte[] data,
+                               String contentType, Map<String, String> metadata, PutObjectOptions options) {
+        S3Object object = storeObject(bucketName, key, new BytesBody(data), contentType, metadata, null, null, options,
+                null, writerAccount == null ? ownerId() : writerAccount);
+        fireNotifications(bucketName, key, "ObjectCreated:Post", object);
+        return object;
+    }
+
     private S3Object createObject(String bucketName, String key, byte[] data,
                                   String contentType, Map<String, String> metadata,
                                   PutObjectOptions options, String eventName) {

@@ -1113,7 +1113,7 @@ public class S3Controller {
             authorizeObjectCreation(bucket, key, "s3:PutObject", httpHeaders, uriInfo, authorization);
             String written = key;
             authorizeKmsKeys(httpHeaders, uriInfo, "s3:PutObject",
-                    () -> creationKmsKey(bucket, written, httpHeaders, null), null);
+                    () -> creationKmsKey(bucket, written, httpHeaders::getHeaderString, null), null);
             authorizePreconditionReads("s3:PutObject", bucket, key, httpHeaders, uriInfo, authorization);
             long declaredSize = requireDeclaredSizeWithin(httpHeaders, contentEncoding, contentSha256,
                     S3Service.MAX_PUT_OBJECT_SIZE);
@@ -1840,7 +1840,7 @@ public class S3Controller {
                         authorization);
                 String initiated = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CreateMultipartUpload",
-                        () -> creationKmsKey(bucket, initiated, httpHeaders, null), null);
+                        () -> creationKmsKey(bucket, initiated, httpHeaders::getHeaderString, null), null);
                 String multipartWebsiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
                         httpHeaders.getHeaderString("x-amz-website-redirect-location"));
                 MultipartUpload upload = s3Service.initiateMultipartUpload(bucket, key, contentType,
@@ -3653,7 +3653,7 @@ public class S3Controller {
         authorizeCopiedAnnotations(httpHeaders, uriInfo, sourceObject, destBucket, destKey, annotationDirective,
                 authorization);
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:CopyObject",
-                () -> creationKmsKey(destBucket, destKey, httpHeaders, sourceObject),
+                () -> creationKmsKey(destBucket, destKey, httpHeaders::getHeaderString, sourceObject),
                 () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(), sourceObject.versionId()));
         String copyContentEncoding = toPersistedContentEncoding(httpHeaders.getHeaderString("Content-Encoding"));
         String copyContentDisposition = httpHeaders.getHeaderString("Content-Disposition");
@@ -4567,10 +4567,12 @@ public class S3Controller {
         if (!verifiedForm) {
             recordPostKeyUse(credential);
         }
+        String formRegion = credential == null || credential.isEmpty() ? null
+                : regionResolver.resolveRegionFromPresignedCredential(credential);
         if (credential != null && !credential.isEmpty()) {
             iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
-                    S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
-                    regionResolver.resolveRegionFromPresignedCredential(credential), requestConditions);
+                    S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), formRegion,
+                    requestConditions);
         }
 
         if (verifiedForm) {
@@ -4620,7 +4622,28 @@ public class S3Controller {
             }
         }
 
-        S3Object obj = s3Service.postObject(bucket, key, fileData, objectContentType,
+        // The form's write asks KMS as the operation the IAM table serves a POST as (PutObject, whose request headers
+        // the form's fields are) does: the key it encrypts under, named by the bucket the write goes to, which is read
+        // where the write reads it, and found in the form credential's account
+        // (IamEnforcementFilter#authorizeForwarded), with the Region and partition the credential names, as a request
+        // signed for them runs in. A refusal is recorded as the POST's own are.
+        if (credential != null && !credential.isEmpty()) {
+            String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
+            Supplier<S3Service.NamedKmsKey> formKey = () -> creationKmsKey(bucket, key, lcFields::get, null);
+            try {
+                inRegion(formRegion, () -> authorizeKmsKeys(formCredential, IamAuthorizedActions.postObjectFields(),
+                        formKey, null));
+            } catch (AwsException e) {
+                if ("AccessDenied".equals(e.getErrorCode())) {
+                    iamEnforcementFilter.recordPostObjectDenial(formCredential,
+                            S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), formRegion, e);
+                }
+                throw e;
+            }
+        }
+
+        // The object is written by the form's account, as a PutObject is by its caller's.
+        S3Object obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
             metadata.isEmpty() ? null : metadata, new PutObjectOptions()
                 .withServerSideEncryption(encryption)
                 .withSseKmsKeyId(kmsKeyId)
@@ -5569,10 +5592,19 @@ public class S3Controller {
      */
     private void authorizeKmsKeys(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                   Supplier<S3Service.NamedKmsKey> target, Supplier<S3Service.NamedKmsKey> source) {
+        if (!IamAuthorizedActions.forwarded(operation).isEmpty() && iamEnforcementFilter.enforces()) {
+            authorizeKmsKeys(iamCredential(httpHeaders, uriInfo), operation, target, source);
+        }
+    }
+
+    /**
+     * As {@link #authorizeKmsKeys(HttpHeaders, UriInfo, String, Supplier, Supplier)}, for a request whose credential
+     * is {@code credential}, as a browser POST's form carries it; null for none, which needs nothing.
+     */
+    private void authorizeKmsKeys(String credential, String operation, Supplier<S3Service.NamedKmsKey> target,
+                                  Supplier<S3Service.NamedKmsKey> source) {
         List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded(operation);
-        String credential = uses.isEmpty() || !iamEnforcementFilter.enforces() ? null
-                : iamCredential(httpHeaders, uriInfo);
-        if (credential == null) {
+        if (credential == null || uses.isEmpty() || !iamEnforcementFilter.enforces()) {
             return;
         }
         for (IamAuthorizedActions.Forwarded use : uses) {
@@ -5614,20 +5646,41 @@ public class S3Controller {
     }
 
     /**
-     * The KMS key an object a PutObject, CopyObject or CreateMultipartUpload writes to {@code bucket} is encrypted
-     * with, by the encryption its headers name, else the bucket's default ({@link S3Service#creationKmsKey}), with
-     * the S3 Bucket Key and the encryption context pairs its headers give it, a copy keeping the Bucket Key of its
-     * {@code source} ({@link S3Service#copiedBucketKey(Boolean, String, String, String)}; null for no copy).
+     * The KMS key an object a PutObject, CopyObject, CreateMultipartUpload or browser POST writes to {@code bucket} is
+     * encrypted with, by the encryption its headers name, read through {@code header} (a POST's form fields, the
+     * headers' names in lower case), else the bucket's default ({@link S3Service#creationKmsKey}), with the S3 Bucket
+     * Key and the encryption context pairs its headers give it, a copy keeping the Bucket Key of its {@code source}
+     * ({@link S3Service#copiedBucketKey(Boolean, String, String, String)}; null for no copy).
      */
-    private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, HttpHeaders httpHeaders,
+    private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, Function<String, String> header,
                                                  CopySourceRef source) {
-        Boolean requested = bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER));
-        return s3Service.creationKmsKey(bucket, key, httpHeaders.getHeaderString("x-amz-server-side-encryption"),
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-aws-kms-key-id"),
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm") != null,
+        Boolean requested = bucketKeyChoice(header.apply(BUCKET_KEY_HEADER));
+        return s3Service.creationKmsKey(bucket, key, header.apply("x-amz-server-side-encryption"),
+                header.apply("x-amz-server-side-encryption-aws-kms-key-id"),
+                header.apply("x-amz-server-side-encryption-customer-algorithm") != null,
                 source == null ? requested
                         : s3Service.copiedBucketKey(requested, source.bucket(), source.objectKey(), source.versionId()),
-                providedEncryptionContext(httpHeaders));
+                S3Service.providedEncryptionContext(header.apply(S3Service.ENCRYPTION_CONTEXT_HEADER)));
+    }
+
+    /**
+     * Runs {@code work} with the request in {@code region} and that Region's partition, as a request signed for it
+     * runs ({@link RequestContext#applyRegion}), and the request's own back after it; as it is for a null one.
+     */
+    private void inRegion(String region, Runnable work) {
+        if (region == null) {
+            work.run();
+            return;
+        }
+        String ownRegion = requestContext.getRegion();
+        String ownPartition = requestContext.getPartition();
+        requestContext.applyRegion(region, regionResolver);
+        try {
+            work.run();
+        } finally {
+            requestContext.setRegion(ownRegion);
+            requestContext.setPartition(ownPartition);
+        }
     }
 
     /** A write's {@link #BUCKET_KEY_HEADER} choice: {@code true} or {@code false}, null where it sends none. */
