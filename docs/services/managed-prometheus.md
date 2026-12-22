@@ -359,8 +359,9 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination). A managed Kafka exporter runs beside the
-collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
+[CloudWatch destination](#cloudwatch-destination). A managed Kafka or OpenSearch exporter runs
+beside the collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
+and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
@@ -429,9 +430,7 @@ collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-m
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
-- **Not yet.** A managed OpenSearch exporter fails the scraper with a reason saying so. Security
-  groups must exist but do not filter
-  the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
+- **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
   access entry is not created (a session of the cluster's account has `system:masters`), and the
   user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
@@ -482,6 +481,44 @@ rest) reach the destination under the same names and labels.
   interval but not to what, so the configured one applies. A group without members reports only
   `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
   sent to the scraper's log group.
+
+### The managed OpenSearch exporter
+
+An `openSearchConfiguration` exporter is the user guide's managed collector for Amazon OpenSearch
+Service. Floci runs it as elasticsearch_exporter (`FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE`,
+`prometheuscommunity/elasticsearch-exporter:v1.11.0` by default) in the collector's network
+namespace, reading the domain's OpenSearch node with its cluster health, node, index, index settings,
+shard and cluster settings collectors. The exporter names its metrics `elasticsearch_`, and Floci
+renames them `opensearch_`, so the metrics in the guide's tables (`opensearch_cluster_health_status`,
+`opensearch_indices_docs_primary`, `opensearch_index_stats_`, `opensearch_indices_shards_` and the
+rest) reach the destination under the guide's names; the two device I/O ones,
+`opensearch_filesystem_io_stats_device_read_operations_count` and `_read_size_kilobytes_sum`, stay
+absent, as OpenSearch reports no device I/O in a container. The tables are "representative" of the
+"several hundred" metrics the collector emits, so none of the exporter's others is dropped.
+
+- **The `opensearch-exporter` job.** The configuration must have a job named exactly
+  `opensearch-exporter`; `CreateScraper` and `UpdateScraper` answer `ValidationException` for one
+  without it, which "is rejected". Floci points the job at the exporter as it does the
+  `kafka-exporter` job, and renames the metrics before the job's own `metric_relabel_configs`, which
+  see the `opensearch_` names.
+- **Resolved on create and update.** "The scraper uses the domain's VPC endpoint as resolved when
+  you create the scraper": the collector resolves the domain as it starts after `CreateScraper` or
+  `UpdateScraper`, and collects from that domain until the next update. A domain deleted and created
+  again under the same name keeps its ARN and `DomainId`, so the scraper keeps the domain's creation
+  time, and collects from the new one once it is updated, as the guide says. The
+  scraper fails with a reason when the domain does not exist or has public access ("Domains with
+  public access are not supported").
+- **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
+  next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
+  stopped, or whose domain's node came back at another address, is restarted the same way.
+- **Not yet.** A domain whose node runs the Security plugin, or will once its image downloads
+  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), fails the scraper, as Floci does
+  not sign the exporter's requests. A domain in another account, which AWS reaches through
+  `roleConfiguration`, fails the scraper as every cross-account scraper does. The domain is not
+  placed in its VPC, so the exporter reads its node on Floci's network whatever subnets the scraper
+  names, even a domain in another VPC or Region that AWS's collector could not reach, and the
+  domain's security groups do not filter that traffic. The exporter's own log lines are not sent to the scraper's log
+  group.
 
 ### CloudWatch destination
 

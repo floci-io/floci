@@ -118,7 +118,7 @@ starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerInt
        BatchDockerRunnerDockerIntegrationTest SageMakerDockerNightlyIntegrationTest DockerPoolSaturationNightlyIntegrationTest \
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
 # Bind-directory ownership uses the default OpenSearch image, whose cold pull can outlast a test, and the nightly
-# OpenSearchDomainRestartNightlyIntegrationTest runs a domain on it.
+# OpenSearchDomainRestartNightlyIntegrationTest and ApsScraperDockerNightlyIntegrationTest run a domain on it.
 OPENSEARCH_VERSIONS="$(find src/main/java -name OpenSearchVersions.java -print -quit)"
 opensearch_default_image() {
     file="${OPENSEARCH_VERSIONS:-/dev/null}"
@@ -133,7 +133,7 @@ opensearch_default_image() {
 }
 OPENSEARCH_IMAGE="$(opensearch_default_image)"
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
-    && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
+    ApsScraperDockerNightlyIntegrationTest && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
 # MwaaEnvironmentRestartDockerNightlyIntegrationTest runs an environment on the default Airflow version, whose image
 # pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and one on
 # the latest Airflow 2.
@@ -323,8 +323,9 @@ starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransac
 # AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
 # Prometheus image, or on the configured OpenTelemetry collector image for a CloudWatch destination, against a k3s
 # cluster (pulled below), a managed Kafka exporter on the configured kafka_exporter image against an MSK cluster's
-# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, and an
-# anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
+# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, a managed
+# OpenSearch exporter on the configured elasticsearch_exporter image against an OpenSearch domain (its image above),
+# and an anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
 # through the Floci it runs, which reads the same configuration.
 starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
     ApsAnomalyDetectorDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
@@ -334,6 +335,7 @@ starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyInt
     && configured_image aps scraper-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps cloudwatch-collector-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps kafka-exporter-image
+starts ApsScraperDockerNightlyIntegrationTest && configured_image aps opensearch-exporter-image
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
     && configured_image msk default-image
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \

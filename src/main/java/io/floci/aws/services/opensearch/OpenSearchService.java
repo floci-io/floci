@@ -502,10 +502,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domainManager.clientEndpoint(domain);
     }
 
+    /**
+     * Whether the domain's node runs the Security plugin, or will once it starts: decided, as its start decides it,
+     * from what the domain kept at creation, so it is known while its image still downloads.
+     */
+    public static boolean runsSecurityPlugin(Domain domain) {
+        return Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) || OpenSearchSecurityPlugin.appliesTo(domain);
+    }
+
     /** The domain an ARN names in the caller's account, empty when there is none. */
     public Optional<Domain> findDomainByArn(String arn) {
+        return findDomainForAccount(regionResolver.getAccountId(), arn);
+    }
+
+    /** The domain an ARN names in {@code accountId}, for work outside a request; empty when there is none. */
+    public Optional<Domain> findDomainForAccount(String accountId, String arn) {
         try {
-            return Optional.of(findByArn(arn));
+            return Optional.of(findByArn(arn, accountId));
         } catch (AwsException e) {
             return Optional.empty();
         }
@@ -768,6 +781,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * matches only when its own ARN is the one asked for.
      */
     private Domain findByArn(String arn) {
+        return findByArn(arn, regionResolver.getAccountId());
+    }
+
+    /** {@link #findByArn(String)} in {@code accountId}. */
+    private Domain findByArn(String arn, String accountId) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
@@ -777,7 +795,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         if (!"es".equals(parsed.service()) || !parsed.resource().startsWith("domain/")) {
             throw domainNotFoundForArn(arn);
         }
-        if (AwsArnUtils.isForeignAccount(parsed, regionResolver.getAccountId())) {
+        if (AwsArnUtils.isForeignAccount(parsed, accountId)) {
             throw domainNotFoundForArn(arn);
         }
         String domainName = parsed.resource().substring("domain/".length());
