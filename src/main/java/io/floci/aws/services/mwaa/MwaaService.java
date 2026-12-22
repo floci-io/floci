@@ -92,6 +92,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private static final int MAX_REST_API_PATH_LENGTH = 64;
     private static final List<String> REST_API_METHODS = List.of("GET", "PUT", "POST", "PATCH", "DELETE");
 
+    /** The options Amazon MWAA does not let an environment set, which Airflow has since 3.2. */
+    private static final List<String> UNSUPPORTED_OPTIONS = List.of("core.multi_team", "triggerer.queues_enabled");
+
     /** The states of an environment whose containers the startup restore brings back. */
     private static final Set<EnvironmentStatus> RESTORED_STATUSES = Set.of(EnvironmentStatus.CREATING,
             EnvironmentStatus.AVAILABLE, EnvironmentStatus.MAINTENANCE, EnvironmentStatus.UNAVAILABLE);
@@ -652,6 +655,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
 
         String version = resolveAirflowVersion(request.getAirflowVersion());
+        refuseUnsupportedOptions(version, request.getAirflowConfigurationOptions());
 
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
 
@@ -1046,6 +1050,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         JsonNode queryParameters = request.queryParameters();
         if (queryParameters != null && !queryParameters.isNull() && !queryParameters.isObject()) {
             throw new AwsException("ValidationException", "QueryParameters must be a JSON object", 400);
+        }
+    }
+
+    /** "You cannot set or override these options using the Amazon MWAA console or API" (user guide). */
+    private static void refuseUnsupportedOptions(String airflowVersion, Map<String, String> options) {
+        if (options == null || !MwaaEnvironmentManager.isAtLeast(airflowVersion, 3, 2)) {
+            return;
+        }
+        for (String option : UNSUPPORTED_OPTIONS) {
+            if (options.containsKey(option)) {
+                throw new AwsException("ValidationException", "The Apache Airflow configuration option " + option
+                        + " is not available in Amazon MWAA.", 400);
+            }
         }
     }
 

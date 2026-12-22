@@ -440,6 +440,20 @@ class MwaaServiceTest {
     }
 
     @Test
+    void theOptionsAmazonMwaaDoesNotSupportAreRefused() {
+        for (String option : List.of("core.multi_team", "triggerer.queues_enabled")) {
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setAirflowVersion("3.3.1");
+            request.setAirflowConfigurationOptions(Map.of(option, "True"));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> serviceSupporting(List.of("3.3.1")).createEnvironment("unsupported-option-env", request));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains(option), refused.getMessage());
+        }
+    }
+
+    @Test
     void getEnvironment() {
         mwaaService.createEnvironment("my-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
