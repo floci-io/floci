@@ -13,6 +13,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
@@ -305,6 +306,26 @@ class BedrockRuntimeIntegrationTest {
         assertThat(body, containsString("messageStop"));
         assertThat(body, containsString("end_turn"));
         assertThat(body, containsString("metadata"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void guardrailConfigIsIgnoredWhileGuardrailsAreDisabled(String operation) {
+        String body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                 "guardrailConfig": {"guardrailIdentifier": "abcdef123456", "guardrailVersion": "DRAFT"}}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/" + operation)
+        .then()
+            .statusCode(200)
+            .extract().body().asString();
+
+        assertThat(body, containsString("end_turn"));
+        assertThat(body, not(containsString("guardrail_intervened")));
     }
 
     @Test

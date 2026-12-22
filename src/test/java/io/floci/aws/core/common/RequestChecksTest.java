@@ -4,11 +4,13 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -26,6 +28,23 @@ class RequestChecksTest {
                 checks("emr-serverless:StartApplication", "{\"applicationId\":\"a\"}"));
         assertEquals(List.of(new RequestChecks.Check("emr-serverless:CreateApplication", "*", Map.of())),
                 checks("emr-serverless:CreateApplication", "{}"));
+    }
+
+    /**
+     * A Data API request also needs reading the secret it names, as the Aurora user guide says the Data API reads it as
+     * its caller ("Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the
+     * secret"); a secret named by no ARN of a secret needs nothing more.
+     */
+    @Test
+    void aDataApiRequestAlsoNeedsReadingTheSecretItNames() throws Exception {
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:orders";
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
+        assertEquals(List.of(new RequestChecks.Check("rds-data:ExecuteStatement", cluster, Map.of()),
+                        new RequestChecks.Check("secretsmanager:GetSecretValue", secret, Map.of())),
+                checks("rds-data:ExecuteStatement",
+                        "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"" + secret + "\",\"sql\":\"select 1\"}"));
+        assertEquals(List.of(new RequestChecks.Check("rds-data:BeginTransaction", cluster, Map.of())),
+                checks("rds-data:BeginTransaction", "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"db\"}"));
     }
 
     /** A request naming none of the resources its operation acts on is checked on {@code *}, as the filter does. */
@@ -82,14 +101,17 @@ class RequestChecksTest {
     }
 
     /**
-     * A create whose tags need either of two tagging actions is refused rather than misread, since no list of checks
-     * that must all pass says either: CreateLogGroup's API reference has "you must have either the logs:TagResource or
-     * logs:TagLogGroup permission". One carrying no tags needs neither.
+     * A create whose tags need either of two tagging actions has each one's checks marked as one of those any one of
+     * which will do: CreateLogGroup's API reference has "you must have either the logs:TagResource or
+     * logs:TagLogGroup permission". Its own action is checked as always. One carrying no tags needs neither.
      */
     @Test
-    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsIsNotReadFromABody() throws Exception {
-        assertThrows(IllegalArgumentException.class,
-                () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
+    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsChecksEachAsAnyOne() throws Exception {
+        Map<String, List<Boolean>> anyAction = new TreeMap<>();
+        checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}").forEach(check ->
+                anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check.anyAction()));
+        assertEquals(Map.of("logs:CreateLogGroup", List.of(false), "logs:TagLogGroup", List.of(true),
+                "logs:TagResource", List.of(true)), anyAction);
         assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
                 .map(RequestChecks.Check::action).toList());
     }
@@ -139,6 +161,134 @@ class RequestChecksTest {
                         new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
                 checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
                         + "\",\"ResourcePolicy\":\"{}\"}"));
+    }
+
+    /**
+     * A check of the request itself takes the keys its request carries of its own action, as the filter gives them,
+     * each side of a ReEncrypt included; a part's, a passed role's and a tagging action's take none.
+     */
+    @Test
+    void theKeysOfTheRequestGoToTheChecksOfTheRequestItself() throws Exception {
+        for (RequestChecks.Check check : checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\","
+                + "\"SourceKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/1111\","
+                + "\"DestinationKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/2222\"}")) {
+            assertEquals(Optional.of(check.action()), RequestChecks.requestKeysOf("kms:ReEncrypt", check));
+        }
+        JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}}]}");
+        RequestChecks.Check item = RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1",
+                "000000000000", null).getFirst();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("dynamodb:TransactWriteItems", item));
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("emr-serverless:StartJobRun",
+                new RequestChecks.Check("iam:PassRole", "arn:aws:iam::000000000000:role/job", Map.of())));
+        RequestChecks.Check tagging = checks("sns:CreateTopic",
+                "{\"Name\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}").stream()
+                .filter(check -> "sns:TagResource".equals(check.action())).findFirst().orElseThrow();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("sns:CreateTopic", tagging));
+    }
+
+    /**
+     * An action the operation needs beside its own when its request names a member is checked where the request names
+     * it, on what the operation is checked on: a CreateSecret naming {@code AddReplicaRegions} needs
+     * {@code secretsmanager:ReplicateSecretToRegions}. One not naming it needs nothing more.
+     */
+    @Test
+    void anActionAMemberCallsForIsCheckedWhereTheRequestNamesIt() throws Exception {
+        List<RequestChecks.Check> replicated = checks("secretsmanager:CreateSecret",
+                "{\"Name\":\"s\",\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}]}");
+        List<String> created = replicated.stream().filter(check -> check.action().equals("secretsmanager:CreateSecret"))
+                .map(RequestChecks.Check::resource).toList();
+        assertEquals(created, replicated.stream()
+                .filter(check -> check.action().equals("secretsmanager:ReplicateSecretToRegions"))
+                .map(RequestChecks.Check::resource).toList());
+        assertEquals(List.of("secretsmanager:CreateSecret"), checks("secretsmanager:CreateSecret", "{\"Name\":\"s\"}")
+                .stream().map(RequestChecks.Check::action).distinct().toList());
+    }
+
+    /** One the table checks on what a member names is checked on the ARN the body gives there: a Rerank's model. */
+    @Test
+    void anActionCheckedOnWhatAMemberNamesIsCheckedOnTheArnTheBodyGives() throws Exception {
+        String model = "arn:aws:bedrock:us-east-1::foundation-model/amazon.rerank-v1:0";
+        List<RequestChecks.Check> checks = checks("bedrock:Rerank", "{\"rerankingConfiguration\":{"
+                + "\"bedrockRerankingConfiguration\":{\"modelConfiguration\":{\"modelArn\":\"" + model + "\"}}},"
+                + "\"queries\":[],\"sources\":[]}");
+        assertEquals(List.of(model), checks.stream().filter(check -> check.action().equals("bedrock:InvokeModel"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * One the table checks on {@code *} is so checked, with the keys it gives it: a CodeArtifact GetAuthorizationToken
+     * needs {@code sts:GetServiceBearerToken} with {@code sts:AWSServiceName}. A member a body cannot carry, the
+     * {@code ?duration} query parameter, gives no key.
+     */
+    @Test
+    void anActionCheckedOnAnyResourceIsCheckedWithTheKeysTheTableGivesIt() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("sts:GetServiceBearerToken", "*",
+                        Map.of("sts:AWSServiceName", List.of("codeartifact.amazonaws.com")))),
+                checks("codeartifact:GetAuthorizationToken", "{\"domain\":\"d\"}").stream()
+                        .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
+    }
+
+    /**
+     * One a flag of the body calls for is checked where the body sets it, letter case aside as a handler reads it: a
+     * FilterLogEvents setting {@code unmask} needs {@code logs:Unmask} on its log group. One leaving it unset or false
+     * needs nothing more.
+     */
+    @Test
+    void anActionAFlagCallsForIsCheckedWhereTheBodySetsIt() throws Exception {
+        String group = "arn:aws:logs:us-east-1:000000000000:log-group:g";
+        for (String unmask : List.of("true", "\"TRUE\"")) {
+            assertEquals(List.of(new RequestChecks.Check("logs:Unmask", group, Map.of())),
+                    checks("logs:FilterLogEvents", "{\"logGroupName\":\"g\",\"unmask\":" + unmask + "}").stream()
+                            .filter(check -> check.action().equals("logs:Unmask")).toList(), unmask);
+        }
+        for (String body : List.of("{\"logGroupName\":\"g\",\"unmask\":false}", "{\"logGroupName\":\"g\"}")) {
+            assertEquals(List.of("logs:FilterLogEvents"), checks("logs:FilterLogEvents", body).stream()
+                    .map(RequestChecks.Check::action).distinct().toList(), body);
+        }
+    }
+
+    /** A member only a label of a URI sets is none a body sets: a Converse's {@code /modelId} names no prompt here. */
+    @Test
+    void aMemberOnlyAUriSetsCallsForNothingInABody() throws Exception {
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"arn:aws:bedrock:us-east-1:000000000000:"
+                + "prompt/P1\",\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:RenderPrompt")).toList());
+    }
+
+    /**
+     * A Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it, named by its ID or its ARN, as the
+     * filter checks the same request; one applying none needs nothing of it.
+     */
+    @Test
+    void aGuardrailAConverseAppliesIsCheckedForApplyingIt() throws Exception {
+        String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
+        for (String named : List.of("gr1", guardrail)) {
+            assertEquals(List.of(guardrail), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[],"
+                    + "\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named + "\",\"guardrailVersion\":\"1\"}}")
+                    .stream().filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
+                    .map(RequestChecks.Check::resource).toList());
+        }
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:ApplyGuardrail")).toList());
+    }
+
+    /**
+     * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
+     * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
+     * {@code Attributes} map names needs {@code iam:PassRole}.
+     */
+    @Test
+    void aQueryFormIsReadAsTheSameRequestMadeDirectly() {
+        String role = "arn:aws:iam::000000000000:role/feedback";
+        List<RequestChecks.Check> checks = RequestChecks.of("sns:CreateTopic", new SentRequest(null, Map.of(
+                "Action", "CreateTopic", "Name", "t", "Tags.member.1.Key", "team", "Tags.member.1.Value", "data",
+                "Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value", role)),
+                "aws", "us-east-1", "000000000000", null, null);
+
+        assertEquals(List.of(List.of("data")), checks.stream().filter(check -> check.action().equals("sns:TagResource"))
+                .map(check -> check.context().get("aws:RequestTag/team")).toList());
+        assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
+                .map(RequestChecks.Check::resource).toList());
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

@@ -41,9 +41,6 @@ public final class JacksonConfig {
 
     // Jackson 2's longest string; Jackson 3 raised the default to 100 MB.
     private static final int JACKSON2_MAX_STRING_LENGTH = 20_000_000;
-    // Jackson 2's read and write nesting limit; Jackson 3 lowered both defaults to 500, and its
-    // builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
-    private static final int JACKSON2_MAX_NESTING_DEPTH = 1000;
 
     private JacksonConfig() {
     }
@@ -244,14 +241,16 @@ public final class JacksonConfig {
         }
     }
 
+    // Jackson 2's read and write nesting limit, which floci-core sets on the Quarkus-managed mapper too. Jackson 3
+    // lowered both defaults to 500, and its builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
     private static StreamReadConstraints.Builder jackson2ReadConstraints() {
         return StreamReadConstraints.builder()
-                .maxNestingDepth(JACKSON2_MAX_NESTING_DEPTH)
+                .maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH)
                 .maxStringLength(JACKSON2_MAX_STRING_LENGTH);
     }
 
     private static StreamWriteConstraints jackson2WriteConstraints() {
-        return StreamWriteConstraints.builder().maxNestingDepth(JACKSON2_MAX_NESTING_DEPTH).build();
+        return StreamWriteConstraints.builder().maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH).build();
     }
 
     private static StreamReadConstraints largePayloadConstraints() {

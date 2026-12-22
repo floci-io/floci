@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -15,8 +16,10 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -168,6 +171,102 @@ class IamAuthorizedActionsTest {
         assertTrue(render.readsPath());
     }
 
+    /**
+     * The Bedrock user guide's prerequisites require bedrock:ApplyGuardrail and bedrock:GetGuardrail during model
+     * invocation: each needed on the guardrail {@code bedrock:GuardrailIdentifier} holds the ARN of.
+     */
+    @Test
+    void aModelInvocationNeedsApplyAndGetGuardrailOnTheGuardrailItsKeyHolds() {
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                "bedrock:InvokeModelWithResponseStream")) {
+            for (String action : List.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail")) {
+                IamAuthorizedActions.Companion companion = only(operation, action);
+                assertEquals("bedrock:GuardrailIdentifier", companion.keyResource());
+                assertNull(companion.member());
+                assertFalse(companion.always());
+            }
+        }
+    }
+
+    @Test
+    void aCompanionCheckedOnAKeysResourceNamesAKeyOfItsNamespaceAndNothingElse() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"bedrock\": {\"Converse\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("bedrock:Converse").getFirst();
+        assertEquals("bedrock:GuardrailIdentifier", parsed.keyResource());
+        for (String companion : List.of(
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"kms:EncryptionContextKeys\", "
+                        + "\"callerPolicyWhenChained\": false}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                        + "\"member\": \"a\", \"callerPolicyWhenChained\": false}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    @Test
+    void apiGatewaysControlsAreReadFromTheRequestTheDefinitionItImportsAndTheRecordsItActsOn() {
+        IamAuthorizedActions.Companion patch = only("apigateway:UpdateRestApi", "apigateway:UpdateRestApiPolicy");
+        assertEquals("patchOperations[path=/policy].op", patch.member());
+        assertTrue(patch.readsPath());
+        assertTrue(only("apigateway:ImportRestApi", "apigateway:UpdateRestApiPolicy").readsDefinition());
+        assertEquals(List.of("add"), only("apigateway:UpdateDomainName", "apigateway:AddCertificateToDomain").values());
+        IamAuthorizedActions.Companion removal = only("apigateway:DeleteDomainName",
+                "apigateway:RemoveCertificateFromDomain");
+        assertEquals("mutualTlsAuthentication", removal.held());
+        assertNull(removal.member());
+        assertEquals(List.of("PortalProduct"), only("apigateway:PublishPortal", "apigateway:GetPortalProduct").types());
+        assertEquals(List.of(List.of("/resource_arn"), List.of("/resource-arn")),
+                IamAuthorizedActions.companions("apigateway:TagResource").stream()
+                        .map(IamAuthorizedActions.Companion::on).toList());
+    }
+
+    @Test
+    void aCompanionARecordCallsForNamesNothingOfTheRequestAndAnyTypesItHolds() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"apigateway\": {\"PublishPortal\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"includedPortalProductArns\", "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("includedPortalProductArns", parsed.held());
+        assertEquals(List.of("PortalProduct"), parsed.types());
+        assertFalse(parsed.readsDefinition());
+        IamAuthorizedActions.Companion flagged = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"member\": \"c\", \"values\": [\"true\"], "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("c", flagged.member());
+        assertEquals(List.of("true"), flagged.values());
+        assertFalse(flagged.readsPath());
+        for (String companion : List.of(
+                // Beside a member but a flag of the request's own on what the record holds of a type, a key, every
+                // request or any resource; with no types; or holding nothing.
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\"}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\", "
+                        + "\"values\": [\"true\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a.b\", "
+                        + "\"values\": [\"true\"], \"types\": [\"PortalProduct\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"values\": [\"true\"], "
+                        + "\"types\": [\"PortalProduct\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"key\": \"aws:A\"}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"always\": true}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"anyResource\": true}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"types\": []}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    /** The one companion of the operation that needs the action. */
+    private static IamAuthorizedActions.Companion only(String operation, String action) {
+        List<IamAuthorizedActions.Companion> found = IamAuthorizedActions.companions(operation).stream()
+                .filter(companion -> companion.action().equals(action)).toList();
+        assertEquals(1, found.size(), operation + " " + action);
+        return found.getFirst();
+    }
+
     @Test
     void aCompanionCheckedOnWhatMembersNameNamesThemAndTheirTypes() throws IOException {
         String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
@@ -181,7 +280,16 @@ class IamAuthorizedActionsTest {
                 + "\"bedrock:RenderPrompt\", \"member\": \"/modelId\", \"on\": [\"/modelId\"], "
                 + "\"types\": [\"prompt\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals(List.of("/modelId"), labelled.on());
+        // Another namespace's action, on what the request names of that namespace's types.
+        IamAuthorizedActions.Companion elsewhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"secretsmanager:GetSecretValue\", \"member\": \"secretArn\", \"on\": [\"secretArn\"], "
+                + "\"types\": [\"Secret\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
+        assertEquals("secretsmanager:GetSecretValue", elsewhere.action());
         for (String companion : List.of(
+                // Another namespace's action of a type it does not give, or on no member's value.
+                "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"on\": [\"a\"], "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"types\": [\"Secret\"]}",
                 // No types, a slash that is no label of the URI, a header, or no member.
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a.b\"], "
@@ -213,8 +321,11 @@ class IamAuthorizedActionsTest {
                 // Another namespace's action, not on any resource, or keys for a companion checked where it is.
                 "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true}",
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"always\": true, \"keys\": {}}",
-                // On any resource or with keys, though not every request needs it.
+                // On any resource or with keys, though not every request needs it, or a member on its own any value
+                // of which calls for it.
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true, "
+                        + "\"keys\": {}}",
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"keys\": {}}",
                 // No keys, a key with two sources or none, a blank one, or no action.
                 "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true}",
@@ -247,6 +358,19 @@ class IamAuthorizedActionsTest {
         assertTrue(byPath.anyResource());
         assertFalse(byPath.always());
         assertEquals(List.of("a"), byPath.values());
+        // A flag a member on its own sets: Step Functions' TestState setting revealSecrets needs states:RevealSecrets.
+        IamAuthorizedActions.Companion flag = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"states:RevealSecrets\", \"member\": \"revealSecrets\", \"values\": [\"true\"], "
+                + "\"anyResource\": true, \"keys\": {}}]}}}"))
+                .companions().get("codeartifact:GetAuthorizationToken").getFirst();
+        assertTrue(flag.anyResource());
+        assertFalse(flag.readsPath());
+        assertTrue(flag.setTo(List.of("true")));
+        assertTrue(flag.setTo(List.of("TRUE")));
+        // A handler parsing the flag with Boolean.parseBoolean reads one padded with blanks as false.
+        assertFalse(flag.setTo(List.of(" true ")));
+        assertFalse(flag.setTo(List.of("false")));
+        assertFalse(flag.setTo(List.of()));
     }
 
     @Test
@@ -254,9 +378,13 @@ class IamAuthorizedActionsTest {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessage"));
     }
 
+    /**
+     * TransactGetItems takes the action the Service Reference authorizes it as, dynamodb:GetItem; its items are each
+     * checked as that action on their own table by the operation's own name (RequestResources#checkedByParts).
+     */
     @Test
-    void transactGetItemsKeepsItsOwnNameForTheItemByItemCheck() {
-        assertEquals("dynamodb:TransactGetItems", IamAuthorizedActions.actionFor("dynamodb", "TransactGetItems"));
+    void transactGetItemsIsAuthorizedAsTheReferenceGivesIt() {
+        assertEquals("dynamodb:GetItem", IamAuthorizedActions.actionFor("dynamodb", "TransactGetItems"));
     }
 
     @Test
@@ -278,13 +406,188 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "authorizedByModel": {"s3": {"s3control": {"GetPublicAccessBlock": "s3:GetAccountPublicAccessBlock"}}},
                  "versioned": {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject",
-                                                    "with": "s3:GetObjectVersion"}}},
+                                                    "with": "s3:GetObjectVersion"},
+                                      "GetObjectAttributes": {"parameter": "versionId", "without": "s3:GetObject",
+                                                              "with": "s3:GetObjectVersion",
+                                                              "alsoWith": ["s3:GetObjectVersionAttributes"],
+                                                              "alsoWithout": ["s3:GetObjectAttributes"]}}},
                  "spellings": {"memorydb": {"CreateACL": "memorydb:CreateAcl"}}}
                 """));
         assertEquals(Map.of("s3:GetPublicAccessBlock@s3control", "s3:GetAccountPublicAccessBlock"), parsed.byModel());
         assertEquals(Map.of("s3:GetObject", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
-                "s3:GetObjectVersion")), parsed.versioned());
+                        "s3:GetObjectVersion", List.of(), List.of()),
+                "s3:GetObjectAttributes", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
+                        "s3:GetObjectVersion", List.of("s3:GetObjectAttributes"),
+                        List.of("s3:GetObjectVersionAttributes"))), parsed.versioned());
         assertEquals(Map.of("memorydb:CreateACL", "memorydb:CreateAcl"), parsed.spellings());
+    }
+
+    /**
+     * The Application Load Balancers guide: "This policy grants permissions to the log delivery service", and "here
+     * are the IDs of the Elastic Load Balancing accounts to specify in Principal in the legacy policy. Note that
+     * Regions that are not in this list do not support the legacy policy."
+     */
+    @Test
+    void theFileGivesWhatABucketPolicyGrantsElasticLoadBalancingForAccessLogs() {
+        IamAuthorizedActions.LoadBalancerLogDelivery delivery = IamAuthorizedActions.loadBalancerLogDelivery();
+        assertEquals("logdelivery.elasticloadbalancing.amazonaws.com", delivery.service());
+        assertEquals("s3:PutObject", delivery.action());
+        assertEquals(Optional.of("127311923021"), delivery.legacyAccount("us-east-1"));
+        assertEquals(Optional.of("048591011584"), delivery.legacyAccount("us-gov-west-1"));
+        assertEquals(Optional.empty(), delivery.legacyAccount("ap-southeast-5"));
+    }
+
+    /**
+     * The actions botocore documents as needing no permission: GetCallerIdentity's "No permissions are required to
+     * perform this operation" and GetSessionToken's "No permissions are required for users to perform this operation".
+     */
+    @Test
+    void theFileGivesTheActionsBotocoreDocumentsAsNeedingNoPermission() {
+        assertTrue(IamAuthorizedActions.needsNoPermission("sts:GetCallerIdentity"));
+        assertTrue(IamAuthorizedActions.needsNoPermission("sts:GetSessionToken"));
+        assertFalse(IamAuthorizedActions.needsNoPermission("sts:GetFederationToken"));
+        assertFalse(IamAuthorizedActions.needsNoPermission("sts:AssumeRole"));
+        assertFalse(IamAuthorizedActions.needsNoPermission(null));
+    }
+
+    /**
+     * The actions botocore documents an operation as needing beside its own on what a member of its request names:
+     * RotateSecret's "You also need lambda:InvokeFunction permissions on the rotation function", which its
+     * RotationLambdaARN names.
+     */
+    @Test
+    void theFileGivesTheActionsBotocoreDocumentsAsNeededOnWhatAMemberNames() {
+        assertEquals(List.of("lambda:InvokeFunction"),
+                IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN"));
+        assertEquals(List.of(), IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "SecretId"));
+        assertEquals(List.of(), IamAuthorizedActions.neededOn("secretsmanager", "CancelRotateSecret", "SecretId"));
+    }
+
+    /**
+     * A browser POST upload is checked as what the S3 ACL overview maps the access the POST Object page says it needs
+     * to: "To add an object to a bucket, you must have WRITE access on the bucket", WRITE on a bucket being
+     * s3:PutObject.
+     */
+    @Test
+    void theFileGivesTheActionsABrowserPostIsCheckedAs() {
+        assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
+    }
+
+    /**
+     * A browser POST upload is served as the operation whose request headers the POST Object page says its form fields
+     * are, so the KMS use S3 makes for a PutObject is checked for it too.
+     */
+    @Test
+    void theFileGivesTheOperationABrowserPostIsServedAs() {
+        assertEquals("s3:PutObject", IamAuthorizedActions.postObjectFields());
+        assertEquals("kms:GenerateDataKey",
+                IamAuthorizedActions.forwarded(IamAuthorizedActions.postObjectFields()).get(0).action());
+    }
+
+    /**
+     * The actions a resource's policy must allow a delivering service, as its guide gives the statement: SES's and
+     * IAM's topic policies allowing them to publish, SNS's queue policy allowing it to send and Lambda's function
+     * policy allowing SNS to invoke.
+     */
+    @Test
+    void theFileGivesTheActionsAResourcePolicyAllowsADeliveringService() {
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.grantedTo("s3", "sqs"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("s3", "sns"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedTo("s3", "lambda"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("ses", "sns"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("iam", "sns"));
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.grantedTo("sns", "sqs"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedTo("sns", "lambda"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedTo("iam", "sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedTo("sqs", "sns"));
+    }
+
+    /**
+     * The action the S3 API reference says tells a read of a missing object apart: "If you have the s3:ListBucket
+     * permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error."
+     */
+    @Test
+    void theFileGivesTheActionTellingAMissingObjectApartForEachReadOfOne() {
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * The headers setting what each action the user guide marks conditionally required for an object creation
+     * governs: PutObjectAcl's page sets an ACL "explicitly with the x-amz-grant-read, ... headers" as well as with
+     * {@code x-amz-acl}, and PutObjectRetention's and PutObjectLegalHold's bodies carry what the creation's Object Lock
+     * headers set.
+     */
+    @Test
+    void theFileGivesTheHeadersSettingWhatEachConditionallyRequiredActionOfACreationGoverns() {
+        Map<String, List<String>> setting = new HashMap<>();
+        IamAuthorizedActions.settingHeaders("s3:PutObject")
+                .forEach(each -> setting.put(each.action(), each.headers()));
+        assertTrue(setting.get("s3:PutObjectAcl").contains("x-amz-grant-read"));
+        assertFalse(setting.get("s3:PutObjectAcl").contains("x-amz-acl"));
+        assertTrue(setting.get("s3:PutObjectRetention").contains("x-amz-object-lock-mode"));
+        assertTrue(setting.get("s3:PutObjectRetention").contains("x-amz-object-lock-retain-until-date"));
+        assertEquals(List.of("x-amz-object-lock-legal-hold"), setting.get("s3:PutObjectLegalHold"));
+        assertEquals(List.of(), IamAuthorizedActions.settingHeaders("s3:GetObject"));
+    }
+
+    /**
+     * The call each EventBridge V2 target gets and the dead-letter queue's action, as the EventBridge user guide gives
+     * them: "EventBridge calls SendMessageBatch", "One Invoke carries the whole batch", "sqs:SendMessage on the
+     * dead-letter queue in OnFailureConfiguration.Arn".
+     */
+    @Test
+    void theFileGivesTheCallOfEachSubscriberTargetAndWhatTheDeadLetterQueueNeeds() {
+        IamAuthorizedActions.SubscriberDelivery delivery = IamAuthorizedActions.subscriberDelivery();
+        assertEquals(Optional.of("sqs:SendMessageBatch"), delivery.call("sqs"));
+        assertEquals(Optional.of("sns:PublishBatch"), delivery.call("sns"));
+        assertEquals(Optional.of("lambda:Invoke"), delivery.call("lambda"));
+        assertEquals(Optional.empty(), delivery.call("events"));
+        assertEquals("sqs:SendMessage", delivery.deadLetter());
+    }
+
+    /**
+     * The governance bypass the S3 user guide's rows and botocore's requests give: "Required if you want to delete an
+     * object that's protected by governance mode for Object Lock retention."
+     */
+    @Test
+    void theFileGivesTheGovernanceBypassOfEachOperationThatOverridesGovernanceMode() {
+        IamAuthorizedActions.GovernanceBypass bypass = new IamAuthorizedActions.GovernanceBypass(
+                "s3:BypassGovernanceRetention", "x-amz-bypass-governance-retention");
+        assertEquals(Optional.of(bypass), IamAuthorizedActions.governanceBypass("s3:DeleteObject"));
+        assertEquals(Optional.of(bypass), IamAuthorizedActions.governanceBypass("s3", "PutObjectRetention"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.governanceBypass("s3:GetObject"));
+    }
+
+    /**
+     * Parameter Store's read of a parameter referencing a Secrets Manager secret, from the Systems Manager user guide
+     * and the Amazon ECS developer guide.
+     */
+    @Test
+    void theFileGivesWhatAReadOfAParameterReferencingASecretNeedsOnIt() {
+        IamAuthorizedActions.Reference reference = new IamAuthorizedActions.Reference("secretsmanager:GetSecretValue",
+                "Secret", "/aws/reference/secretsmanager/");
+        assertEquals(Optional.of(reference), IamAuthorizedActions.reference("ssm:GetParameter"));
+        assertEquals(Optional.of(reference), IamAuthorizedActions.reference("ssm:GetParameters"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.reference("ssm:PutParameter"));
+    }
+
+    /**
+     * GetObjectAttributes' API reference: "If you pass a version ID in your request, you need both the
+     * s3:GetObjectVersion and s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your
+     * request, you need the s3:GetObject and s3:GetObjectAttributes permissions."
+     */
+    @Test
+    void theFileGivesWhatEachVersionChoiceOfGetObjectAttributesNeedsBesideItsAction() {
+        MultivaluedMap<String, String> versioned = new MultivaluedHashMap<>();
+        versioned.add("versionId", "3");
+        assertEquals(List.of("s3:GetObjectVersionAttributes"),
+                IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes", versioned));
+        assertEquals(List.of("s3:GetObjectAttributes"),
+                IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes", new MultivaluedHashMap<>()));
+        assertEquals(List.of(), IamAuthorizedActions.versionedAlso("s3:GetObject", versioned));
+        assertTrue(IamAuthorizedActions.isVersionedAction("s3:GetObjectVersionAttributes"));
     }
 
     /**
@@ -512,7 +815,9 @@ class IamAuthorizedActionsTest {
         JsonNodeFactory nodes = JsonNodeFactory.instance;
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", true)));
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "true")));
-        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "TRUE")));
+        // A number names no boolean: Parameter Store's request check refuses it before the read is made.
+        assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
         assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", false)));
         assertFalse(decrypt.madeFor(nodes.objectNode()));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
@@ -850,6 +1155,29 @@ class IamAuthorizedActionsTest {
               {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
               {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
 
+    /** A WebSocket route's ARN format as the file gives it. */
+    private static final String WEB_SOCKET_ROUTE =
+            "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}";
+    /** The ARN format of REST APIs a call to the {@code @connections} API is checked on, as the file gives it. */
+    private static final String REST_FORMAT =
+            "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}";
+    /** The action controlling the {@code @connections} API and its ARN format, as the file gives them. */
+    private static final String CONNECTIONS = "\"connections\": {\"action\": \"execute-api:ManageConnections\", "
+            + "\"resource\": \"" + REST_FORMAT + "\"}";
+    /**
+     * The action calling an API under IAM authorization needs, with the ARN format of a WebSocket route it is checked
+     * on, the action a Lambda authorizer's policy is checked for and the {@code @connections} API's action and format,
+     * as the file gives them, for a fixture that needs one.
+     */
+    private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
+            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", " + CONNECTIONS
+            + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+
+    /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
+    private static final String MAPPING_ROLE = """
+            "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+                                                      "sqs:GetQueueAttributes"]}""";
+
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
             "authTokens": {"elasticache": {"action": "elasticache:Connect",
@@ -875,12 +1203,26 @@ class IamAuthorizedActionsTest {
     private static final String PACKAGE_ENDPOINTS = "\"packageEndpoints\": {\"codeartifact\": {" + PACKAGE_READ + ", "
             + PACKAGE_PUBLISH + ", " + PACKAGE_FORMAT_PUBLISH + ", " + PACKAGE_TAG_CHANGE + "}}";
 
+    /** What a Step Functions task needs as the file gives it, for a fixture that has to carry it. */
+    private static final String STEP_FUNCTIONS_TASKS = """
+            "stepFunctionsTasks": {
+              "calls": {"elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
+                                                                       "elasticmapreduce:ModifyInstanceFleet"]},
+              "http": {"resource": "http:invoke", "checks": [
+                {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
+                 "keys": {"states:HTTPEndpoint": "ApiEndpoint"}},
+                {"action": "events:RetrieveConnectionCredentials", "type": "connection"}]},
+              "assumedRole": {"action": "sts:AssumeRole",
+                              "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
+              "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
+                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
+                + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -893,8 +1235,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS + "," + BEARER_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -907,12 +1249,132 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theVendoredFileMustGiveWhatCallingAnApiUnderIamAuthorizationNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
+        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE,
+                        "execute-api:Invoke",
+                        new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT)),
+                IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
+    }
+
+    @Test
+    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteAndAnAuthorizersActionInItsNamespace()
+            throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
+        String authorizer = ", " + CONNECTIONS + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"" + authorizer;
+        String invoke = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + CONNECTIONS;
+        String authorized = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + "\"authorizerPolicy\": \"execute-api:Invoke\"";
+        for (String malformed : List.of("{\"action\": \"Invoke\"" + route, "{\"action\": \"execute-api:\"" + route,
+                "{\"action\": \"execute-api:Invoke\", \"keys\": {}" + route,
+                "{\"actions\": [\"execute-api:Invoke\"]" + route, "[\"execute-api:Invoke\"]",
+                "{\"action\": \"execute-api:Invoke\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]" + authorizer,
+                // The action of a Lambda authorizer's policy: missing, no action, or of another namespace.
+                invoke + "}", invoke + ", \"authorizerPolicy\": \"Invoke\"}",
+                invoke + ", \"authorizerPolicy\": \"apigateway:Invoke\"}",
+                invoke + ", \"authorizerPolicy\": [\"execute-api:Invoke\"]}",
+                // The @connections API's action and format: missing, of another namespace, or not both.
+                authorized + "}",
+                authorized + ", \"connections\": {\"action\": \"apigateway:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT.replace("execute-api", "apigateway") + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\"}}",
+                authorized + ", \"connections\": [\"execute-api:ManageConnections\", \"" + REST_FORMAT + "\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertNull(IamAuthorizedActions.parse(json(actions.formatted("{}"))).executeApiInvocation());
+    }
+
+    /** The developer guide's action for invoking an API, which its permissions model says a caller's policies hold. */
+    @Test
+    void theShippedFileChecksACallUnderIamAuthorizationForInvoke() {
+        assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiInvocation());
+    }
+
+    /** The developer guide's ARN format of a WebSocket route, in the Service Reference's form. */
+    @Test
+    void theShippedFileGivesAWebSocketRouteTheGuidesArnFormat() {
+        assertEquals(WEB_SOCKET_ROUTE, IamAuthorizedActions.executeApiWebSocketRoute());
+    }
+
+    /** The developer guide's action of a Lambda authorizer's returned policy: its statement's verb, {@code invoke}. */
+    @Test
+    void theShippedFileChecksALambdaAuthorizersPolicyForInvoke() {
+        assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiAuthorizerPolicy());
+    }
+
+    /** The developer guide's action controlling the {@code @connections} API, on the reference's REST format. */
+    @Test
+    void theShippedFileChecksTheConnectionsApiForManageConnectionsOnTheRestFormat() {
+        assertEquals(new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT),
+                IamAuthorizedActions.executeApiConnections());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAMappingsExecutionRoleNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
+        assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+                IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"))
+                        .eventSourceMappingRoleActions());
+    }
+
+    @Test
+    void aMappingsExecutionRoleNeedsActionsOfItsOwnNamespaceEachOnce() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "eventSourceMappingRoleActions": %s}""";
+        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": []}",
+                "{\"sqs\": \"sqs:ReceiveMessage\"}", "{\"sqs\": [\"sns:Publish\"]}", "{\"sqs\": [\"sqs:\"]}",
+                "{\"sqs\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(),
+                IamAuthorizedActions.parse(json(actions.formatted("{}"))).eventSourceMappingRoleActions());
+    }
+
+    /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
+    @Test
+    void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
+        assertEquals(List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+                IamAuthorizedActions.eventSourceMappingRoleActions("sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+    }
+
+    @Test
     void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + BEARER_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -926,8 +1388,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -941,8 +1403,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -958,12 +1420,109 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theVendoredFileMustGiveWhatAStepFunctionsTaskNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"type\": \"connection\"", "\"type\": \"\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"namespace\": \"states\", ", ""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"action\": \"states:StartExecution\"", "\"action\": \"StartExecution\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"running\"", "\"redriving\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'), STEP_FUNCTIONS_TASKS.indexOf(
+                        ",\n  \"distributedMap\"")) + "}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                    json(actions + ", \"stepFunctionsTasks\": " + malformed + "}")), malformed);
+        }
+        assertEquals(new IamAuthorizedActions.StepFunctionsTasks(
+                        Map.of("elasticmapreduce:modifyInstanceFleetByName",
+                                List.of("elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet")),
+                        List.of(new IamAuthorizedActions.TaskCheck("states:InvokeHTTPEndpoint", "statemachine",
+                                        Map.of("states:HTTPEndpoint", "ApiEndpoint")),
+                                new IamAuthorizedActions.TaskCheck("events:RetrieveConnectionCredentials", "connection",
+                                        Map.of())),
+                        "sts:AssumeRole",
+                        Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
+                        Map.of("running", List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution",
+                                "statemachine", Map.of())))),
+                IamAuthorizedActions.vendored(json(actions + "," + STEP_FUNCTIONS_TASKS + "}")).stepFunctionsTasks());
+    }
+
+    /**
+     * The calls of an optimized integration's API, the checks of an HTTP Task and the keys of a task's assumed role
+     * are the Step Functions guide's, as the file gives them.
+     */
+    @Test
+    void aStepFunctionsTaskNeedsWhatTheGuideSays() {
+        assertEquals(List.of("elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet"),
+                IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", "modifyInstanceFleetByName"));
+        assertEquals(List.of("emr-serverless:StartJobRun"),
+                IamAuthorizedActions.stepFunctionsCalls("emr-serverless", "startJobRun"));
+        assertEquals(List.of(), IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", "describeCluster"));
+        assertEquals(List.of("states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
+                        "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"),
+                IamAuthorizedActions.stepFunctionsHttpChecks().stream().map(IamAuthorizedActions.TaskCheck::action)
+                        .toList());
+        assertEquals(Map.of("states:HTTPEndpoint", "ApiEndpoint", "states:HTTPMethod", "Method"),
+                IamAuthorizedActions.stepFunctionsHttpChecks().getFirst().keys());
+        assertEquals("sts:AssumeRole", IamAuthorizedActions.stepFunctionsAssumeRoleAction());
+        assertEquals(Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
+                IamAuthorizedActions.stepFunctionsAssumeRoleKeys());
+        assertEquals(List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution", "statemachine", Map.of()),
+                        new IamAuthorizedActions.TaskCheck("states:DescribeExecution", "execution", Map.of())),
+                IamAuthorizedActions.stepFunctionsDistributedMap("running"));
+        assertEquals(List.of(), IamAuthorizedActions.stepFunctionsDistributedMap("reading"));
+        assertEquals(IamAuthorizedActions.stepFunctionsDistributedMap("running"),
+                IamAuthorizedActions.stepFunctionsDistributedMapRun());
+    }
+
+    /**
+     * The call Floci makes to cancel a {@code .sync} task's job is the one the guide's policy for that task grants to
+     * cancel it, as the generated table gives it. A {@code createCluster.sync} cancels nothing: "Step Functions does not
+     * terminate an Amazon EMR cluster automatically if execution is stopped."
+     */
+    @ParameterizedTest
+    @CsvSource({"ecs:RunTask,ecs:StopTask", "states:StartExecution,states:StopExecution",
+            "elasticmapreduce:AddJobFlowSteps,elasticmapreduce:CancelSteps",
+            "emr-serverless:StartJobRun,emr-serverless:CancelJobRun",
+            "emr-serverless:CreateApplication,emr-serverless:DeleteApplication",
+            "emr-serverless:StartApplication,emr-serverless:StopApplication"})
+    void theCallFlociCancelsASyncJobWithIsTheOneTheGuideGrantsForIt(String own, String cancel) throws IOException {
+        try (InputStream committed = IamAuthorizedActions.class.getResourceAsStream("/aws/iam-authorized-actions.json")) {
+            JsonNode sync = JacksonConfig.jsonMapper().readTree(committed).path("stepFunctionsTasks").path("sync");
+            assertEquals(List.of(cancel), sync.path(own).path("cancel").valueStream().map(JsonNode::asString).toList());
+        }
+    }
+
+    /** A Data API request reads the secret it names as its caller, as the Aurora user guide says. */
+    @Test
+    void aDataApiRequestNeedsReadingTheSecretItNames() {
+        for (String operation : List.of("BatchExecuteStatement", "BeginTransaction", "CommitTransaction",
+                "ExecuteStatement", "RollbackTransaction")) {
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("rds-data:" + operation);
+            assertEquals(1, companions.size(), operation);
+            assertEquals("secretsmanager:GetSecretValue", companions.getFirst().action());
+            assertEquals(List.of("secretArn"), companions.getFirst().on());
+            assertEquals(List.of("Secret"), companions.getFirst().types());
+        }
+    }
+
+    @Test
     void aPackageManagersRequestNeedsActionsOfItsOwnNamespaceOnAResourceType() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
+                + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
         List<String> documents = new ArrayList<>();

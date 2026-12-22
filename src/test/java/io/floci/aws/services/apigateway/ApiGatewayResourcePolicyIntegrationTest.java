@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -35,8 +34,9 @@ import static org.hamcrest.Matchers.startsWith;
  * (floci-io/floci#4898, matrix S3, eu-west-1, 2026-10-02): on an {@code AWS_IAM} method the signing role session is
  * checked for {@code execute-api:Invoke} on the method's ARN once its signature holds, on a {@code NONE} method the
  * caller is anonymous, and a refusal is a 403 {@code AccessDeniedException} whose {@code Message} names the caller
- * and the method's ARN with its account masked. An API without a policy checks nothing. A MOCK integration stands in
- * for the backend, so a 200 says the call got past the policy.
+ * and the method's ARN with its account masked. An API without a policy leaves the signing caller to its own policies
+ * and lets the anonymous one through. A MOCK integration stands in for the backend, so a 200 says the call got past
+ * the policy.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -252,17 +252,46 @@ class ApiGatewayResourcePolicyIntegrationTest {
         signedGet(apiId, "x", session(roleA)).statusCode(200);
     }
 
+    /**
+     * An API without a policy is one whose policy neither allows nor denies: the developer guide's Table A leaves a
+     * caller of the API's account to its own policies, which must allow the call. A method that authenticates nobody
+     * still lets the anonymous caller through.
+     */
     @Test
-    void anApiWithoutAPolicyChecksNoCaller() throws Exception {
+    void anApiWithoutAPolicyLeavesTheSigningCallerToItsOwnPolicies() throws Exception {
         String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String roleC = role("policy-role-c", INVOKE_ANYTHING);
         String apiId = api(null);
 
-        signedGet(apiId, "x", session(roleB)).statusCode(200).body("reached", equalTo("integration"));
+        signedGet(apiId, "x", session(roleC)).statusCode(200).body("reached", equalTo("integration"));
+        signedGet(apiId, "x", session(roleB))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", startsWith("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName(roleB)
+                        + "/" + SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
+                        + maskedMethodArn(apiId, "GET", "x")));
         given().when().get(executePath(apiId, "open")).then()
                 .statusCode(200).body("reached", equalTo("integration"));
         given().when().get(executePath(apiId, "x")).then()
                 .statusCode(403)
                 .header("x-amzn-ErrorType", "MissingAuthenticationTokenException");
+    }
+
+    /**
+     * A caller of another account needs the API's policy to allow it as well as its own, the guide's Table B, so an
+     * API without a policy refuses it whatever its own policies allow.
+     */
+    @Test
+    void anApiWithoutAPolicyRefusesACallerOfAnotherAccount() throws Exception {
+        String caller = role(OTHER_ACCOUNT, "policy-role-x", INVOKE_ANYTHING);
+        String apiId = api(null);
+
+        signedGet(apiId, "x", session(caller))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", startsWith(refusalOfTheOtherAccounts(caller, apiId)));
     }
 
     @Test
@@ -366,18 +395,12 @@ class ApiGatewayResourcePolicyIntegrationTest {
 
     /** A session of {@code roleArn}, assumed by the root of the role's own account. */
     private static SignedSession session(String roleArn) {
-        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, AwsArnUtils.parse(roleArn).accountId(),
-                roleArn, SESSION);
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, SESSION);
     }
 
     private static ValidatableResponse signedGet(String apiId, String pathPart, SignedSession session)
             throws Exception {
-        String path = userRequestPath(apiId, pathPart);
-        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
-                "localhost:" + RestAssured.port, null, session.accessKeyId(), session.secretAccessKey(), REGION,
-                Instant.now()));
-        headers.put("X-Amz-Security-Token", session.sessionToken());
-        return given().headers(headers).when().get(path).then();
+        return EnforcementFixtures.executeApiGet(RestAssured.port, userRequestPath(apiId, pathPart), session, REGION);
     }
 
     /** A presigned GET by {@code session}, with {@code authorization} as its Authorization header unless null. */

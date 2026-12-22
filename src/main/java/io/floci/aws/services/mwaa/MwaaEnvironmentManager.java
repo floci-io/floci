@@ -31,6 +31,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -78,9 +79,13 @@ public class MwaaEnvironmentManager {
     private static final String STARTUP_ENV_PATH = REQUIREMENTS_DIR + "/mwaa-startup.env";
     /** A first {@code pip install} of a real requirements file can take minutes. */
     private static final int REQUIREMENTS_INSTALL_TIMEOUT_SECONDS = 900;
+    private static final String FAB_AUTH_MANAGER =
+            "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager";
+    private static final long WEB_SESSION_SECONDS = Duration.ofHours(12).toSeconds();
     /** The Airflow web UI admin Floci creates, and the identity a web login token signs in as. */
     static final String AIRFLOW_ADMIN_USER = "admin";
     private static final Set<String> MWAA_CLI_COMMANDS = Set.of("cheat-sheet", "version");
+    /** The subcommands Amazon MWAA's CLI reference lists for Airflow v2. */
     private static final Map<String, Set<String>> MWAA_CLI_SUBCOMMANDS = Map.of(
             "connections", Set.of("add", "delete"),
             "dags", Set.of("backfill", "delete", "list", "list-import-errors", "list-jobs",
@@ -91,6 +96,20 @@ public class MwaaEnvironmentManager {
                     "secrets", "triggerer", "widgets"),
             "roles", Set.of("add-perms", "create", "del-perms", "list"),
             "tasks", Set.of("clear", "failed-deps", "list", "render", "run", "state",
+                    "states-for-dag-run", "test"),
+            "variables", Set.of("delete", "get", "list", "set"));
+    /** The subcommands the same reference lists for Airflow v3, the same ones for each v3 version. */
+    private static final Map<String, Set<String>> MWAA_CLI_SUBCOMMANDS_V3 = Map.of(
+            "assets", Set.of("details", "list", "materialize"),
+            "backfill", Set.of("create"),
+            "connections", Set.of("add", "delete"),
+            "dags", Set.of("delete", "list", "list-import-errors", "list-jobs", "list-runs",
+                    "next-execution", "pause", "report", "reserialize", "show", "state", "test",
+                    "trigger", "unpause"),
+            "db", Set.of("clean"),
+            "providers", Set.of("behaviours", "get", "hooks", "links", "list", "notifications",
+                    "secrets", "triggers", "widgets"),
+            "tasks", Set.of("clear", "failed-deps", "list", "render", "state",
                     "states-for-dag-run", "test"),
             "variables", Set.of("delete", "get", "list", "set"));
 
@@ -148,13 +167,28 @@ public class MwaaEnvironmentManager {
      */
     public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
                                  byte[] requirementsContent) {
+        prepareNewEnvironment(environment);
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
+    public void prepareNewEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
         newSecrets(environment);
         removeSurvivingContainers(environment);
         for (String volume : allVolumeNames(environment)) {
             lifecycleManager.removeVolumeStrict(volume);
         }
-        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Whether an environment's first start downloads an image. */
+    public boolean needsImagePull(String airflowVersion) {
+        return lifecycleManager.needsImagePull(config.services().mwaa().defaultPostgresImage())
+                || lifecycleManager.needsImagePull(airflowImage(airflowVersion));
+    }
+
+    private static String airflowImage(String airflowVersion) {
+        return "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
     }
 
     /**
@@ -195,6 +229,8 @@ public class MwaaEnvironmentManager {
         }
         requireNotShuttingDown(environment);
         removeSurvivingContainers(environment);
+        // One removed from outside Floci is not found by its name, and still holds its VPC address.
+        releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
     }
 
@@ -398,7 +434,7 @@ public class MwaaEnvironmentManager {
         lifecycleManager.ensureVolume(dagsVolume);
         lifecycleManager.ensureVolume(logsVolume);
 
-        String image = "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
+        String image = airflowImage(airflowVersion);
         // The environment's own, generated the first time it starts.
         if (environment.getAirflowAdminPassword() == null) {
             environment.setAirflowAdminPassword(generateSecret(24));
@@ -418,11 +454,11 @@ public class MwaaEnvironmentManager {
                 "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
                 "AIRFLOW__CORE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
                 "AIRFLOW__CORE__FERNET_KEY=" + environment.getFernetKey(),
-                "AIRFLOW__WEBSERVER__SECRET_KEY=" + generateSecret(32),
                 "AIRFLOW__CORE__LOAD_EXAMPLES=false",
                 "_AIRFLOW_WWW_USER_USERNAME=" + AIRFLOW_ADMIN_USER,
                 "_AIRFLOW_WWW_USER_PASSWORD=" + adminPassword));
-        env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions()));
+        env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
+        env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions(), airflowVersion));
         env.addAll(signInRateLimitEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
@@ -431,10 +467,11 @@ public class MwaaEnvironmentManager {
                 // Overrides the stock apache/airflow entrypoint, which is designed to run a single
                 // role per container. This runs migrations, the admin bootstrap (using the stock
                 // _AIRFLOW_WWW_USER_* var names, since the stock entrypoint's own auto-creation
-                // logic is bypassed along with the rest of it), then backgrounds the triggerer and the
-                // scheduler and execs the webserver as PID 1 so container signals reach it directly.
+                // logic is bypassed along with the rest of it), then backgrounds the triggerer, the
+                // scheduler and, on Airflow 3, the DAG processor, and execs the webserver (Airflow 3's
+                // API server) as PID 1 so container signals reach it directly.
                 .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of(airflowBootstrapScript()))
+                .withCmd(List.of(airflowBootstrapScript(airflowVersion)))
                 .withNamedVolume(dagsVolume, DAGS_MOUNT)
                 .withNamedVolume(logsVolume, LOGS_MOUNT)
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
@@ -512,15 +549,16 @@ public class MwaaEnvironmentManager {
     }
 
     /**
-     * Polls the Airflow container's unauthenticated {@code /health} endpoint until
-     * {@link #isHealthy} accepts it.
+     * Polls the Airflow container's unauthenticated health endpoint ({@code /health}, which Airflow 3
+     * moved to {@code /api/v2/monitor/health}) until {@link #isHealthy} accepts it.
      */
     public boolean isReady(Environment environment) {
         String host = environment.getAirflowInternalHost();
         if (host == null || environment.getAirflowContainerId() == null) {
             return false;
         }
-        String url = "http://" + host + ":" + environment.getAirflowInternalPort() + "/health";
+        String airflowVersion = environment.getAirflowVersion();
+        String url = "http://" + host + ":" + environment.getAirflowInternalPort() + healthPath(airflowVersion);
         try {
             HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
             conn.setRequestMethod("GET");
@@ -533,7 +571,7 @@ public class MwaaEnvironmentManager {
             try (InputStream in = conn.getInputStream()) {
                 body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
-            return isHealthy(body);
+            return isHealthy(body, airflowVersion);
         } catch (Exception e) {
             return false;
         }
@@ -542,11 +580,17 @@ public class MwaaEnvironmentManager {
     /**
      * Requires {@code metadatabase}, {@code scheduler} and {@code triggerer} to report
      * {@code "healthy"}, so an environment is never AVAILABLE without the triggerer its deferrable
-     * tasks need.
+     * tasks need, and on Airflow 3 {@code dag_processor} too: DAGs are parsed there, not in the
+     * scheduler.
      */
-    static boolean isHealthy(String body) {
+    static boolean isHealthy(String body, String airflowVersion) {
         return healthySection(body, "metadatabase") && healthySection(body, "scheduler")
-                && healthySection(body, "triggerer");
+                && healthySection(body, "triggerer")
+                && (!isAirflow3(airflowVersion) || healthySection(body, "dag_processor"));
+    }
+
+    static String healthPath(String airflowVersion) {
+        return isAirflow3(airflowVersion) ? "/api/v2/monitor/health" : "/health";
     }
 
     /**
@@ -853,12 +897,14 @@ public class MwaaEnvironmentManager {
         if (MWAA_CLI_COMMANDS.contains(arguments.getFirst())) {
             return true;
         }
-        Set<String> subcommands = MWAA_CLI_SUBCOMMANDS.get(arguments.getFirst());
+        boolean airflow3 = isAirflow3(airflowVersion);
+        Set<String> subcommands = (airflow3 ? MWAA_CLI_SUBCOMMANDS_V3 : MWAA_CLI_SUBCOMMANDS)
+                .get(arguments.getFirst());
         if (arguments.size() < 2 || subcommands == null || !subcommands.contains(arguments.get(1))) {
             return false;
         }
         // Amazon MWAA's CLI reference lists "providers notifications" from v2.8 on. It is the one
-        // command above whose minimum is newer than v2.7.2, the oldest version MWAA still offers.
+        // v2 command above whose minimum is newer than v2.7.2, the oldest version MWAA still offers.
         boolean providersNotifications = "providers".equals(arguments.getFirst())
                 && "notifications".equals(arguments.get(1));
         return !providersNotifications || isAtLeast(airflowVersion, 2, 8);
@@ -990,7 +1036,34 @@ public class MwaaEnvironmentManager {
                 + "AUTH_RATE_LIMITED=False");
     }
 
-    static boolean isAtLeast(String airflowVersion, int major, int minor) {
+    /**
+     * The settings of the server behind the environment's webserver URL. Airflow 2's webserver only needs its
+     * secret key. Airflow 3 replaced it with an API server, which also signs the tokens its REST API and its own
+     * task processes authenticate with: all of the container's components need the same secret, and tasks report to
+     * the API server inside the container whatever {@code api.base_url} an option sets. The Flask-AppBuilder auth
+     * manager, Airflow 2's only one, is no longer the default there and is what holds the admin account. A web
+     * session lasts 12 hours, as Amazon MWAA's REST API guide says, unless an option sets it.
+     */
+    static List<String> webserverEnv(String airflowVersion, Map<String, String> options) {
+        if (!isAirflow3(airflowVersion)) {
+            return List.of("AIRFLOW__WEBSERVER__SECRET_KEY=" + generateSecret(32));
+        }
+        List<String> env = new ArrayList<>(List.of(
+                "AIRFLOW__API__SECRET_KEY=" + generateSecret(32),
+                "AIRFLOW__API_AUTH__JWT_SECRET=" + generateSecret(64),
+                "AIRFLOW__CORE__AUTH_MANAGER=" + FAB_AUTH_MANAGER,
+                "AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://localhost:" + AIRFLOW_WEBSERVER_PORT + "/execution/"));
+        if (options == null || !options.containsKey("api_auth.jwt_expiration_time")) {
+            env.add("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=" + WEB_SESSION_SECONDS);
+        }
+        return env;
+    }
+
+    public static boolean isAirflow3(String airflowVersion) {
+        return isAtLeast(airflowVersion, 3, 0);
+    }
+
+    public static boolean isAtLeast(String airflowVersion, int major, int minor) {
         String[] parts = airflowVersion.split("\\.", 3);
         int actualMajor = Integer.parseInt(parts[0]);
         int actualMinor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
@@ -1003,14 +1076,15 @@ public class MwaaEnvironmentManager {
      * variables real Amazon MWAA sets for the same option, matching Airflow's own {@code conf.get}
      * section/key model. An entry without a non-empty section and key on both sides of the dot is
      * malformed per AWS's own format and is skipped rather than guessed at. An entry that would
-     * collide with one of {@link #PROTECTED_ENV_VARS} is skipped too and logged: those are Floci's
+     * collide with one of {@link #protectedEnvVars} is skipped too and logged: those are Floci's
      * own required LocalExecutor/DB/security wiring, not something a configuration option request
      * gets to override.
      */
-    static List<String> airflowConfigurationOptionsEnv(Map<String, String> options) {
+    static List<String> airflowConfigurationOptionsEnv(Map<String, String> options, String airflowVersion) {
         if (options == null || options.isEmpty()) {
             return List.of();
         }
+        List<String> protectedVars = protectedEnvVars(airflowVersion);
         List<String> env = new ArrayList<>();
         for (Map.Entry<String, String> entry : options.entrySet()) {
             String dotted = entry.getKey();
@@ -1022,7 +1096,7 @@ public class MwaaEnvironmentManager {
             }
             String key = "AIRFLOW__" + dotted.substring(0, dot).toUpperCase(Locale.ROOT)
                     + "__" + dotted.substring(dot + 1).toUpperCase(Locale.ROOT);
-            if (PROTECTED_ENV_VARS.contains(key)) {
+            if (protectedVars.contains(key)) {
                 LOG.warnv("Ignoring AirflowConfigurationOptions entry ''{0}'': it maps to {1}, "
                         + "which Floci itself manages for this environment", dotted, key);
                 continue;
@@ -1047,7 +1121,6 @@ public class MwaaEnvironmentManager {
             "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
             "AIRFLOW__CORE__SQL_ALCHEMY_CONN",
             "AIRFLOW__CORE__FERNET_KEY",
-            "AIRFLOW__WEBSERVER__SECRET_KEY",
             "AIRFLOW__CORE__LOAD_EXAMPLES",
             "AIRFLOW_HOME",
             "AWS_DEFAULT_REGION",
@@ -1060,10 +1133,27 @@ public class MwaaEnvironmentManager {
             "FLOCI_ENDPOINT");
 
     /**
+     * {@link #PROTECTED_ENV_VARS} and the ones {@link #webserverEnv} sets for the version. Only those the container
+     * has: restoring one it does not have would set it to an empty value, which Airflow reads as the setting.
+     */
+    static List<String> protectedEnvVars(String airflowVersion) {
+        List<String> names = new ArrayList<>(PROTECTED_ENV_VARS);
+        if (isAirflow3(airflowVersion)) {
+            names.addAll(List.of("AIRFLOW__API__SECRET_KEY", "AIRFLOW__API_AUTH__JWT_SECRET",
+                    "AIRFLOW__CORE__AUTH_MANAGER", "AIRFLOW__CORE__EXECUTION_API_SERVER_URL"));
+        } else {
+            names.add("AIRFLOW__WEBSERVER__SECRET_KEY");
+        }
+        return names;
+    }
+
+    /**
      * Overridden ENTRYPOINT script: run the optional startup script (if {@code /startup.sh} was
      * injected before the container started), migrate the metadata database, idempotently
      * bootstrap the admin user from the stock {@code _AIRFLOW_WWW_USER_*} env var names,
-     * background the scheduler, then {@code exec} the webserver so it becomes PID 1.
+     * background the scheduler, then {@code exec} the webserver so it becomes PID 1. On Airflow 3
+     * the API server takes the webserver's place, and the DAG processor, a process of its own there,
+     * is backgrounded too.
      *
      * <p>The startup script is {@code .}-sourced (not run as a subshell) so any environment
      * variables it exports — its documented purpose on real MWAA, mirroring
@@ -1073,7 +1163,7 @@ public class MwaaEnvironmentManager {
      * real MWAA gating environment creation on startup-script failure — a broken startup script
      * prevents Airflow from ever starting rather than being silently ignored.
      *
-     * <p>{@link #PROTECTED_ENV_VARS} are snapshotted to {@code _FLOCI_ORIG_*} names before the
+     * <p>{@link #protectedEnvVars} are snapshotted to {@code _FLOCI_ORIG_*} names before the
      * script runs and re-exported from those snapshots immediately after, so a script that
      * overwrites e.g. {@code AIRFLOW__CORE__FERNET_KEY} or {@code AWS_ENDPOINT_URL} — accidentally
      * or otherwise — can't actually corrupt the environment Floci just set up, matching real MWAA
@@ -1085,18 +1175,21 @@ public class MwaaEnvironmentManager {
      * start racing the migration instead of after it, since {@code &} has lower precedence than
      * {@code &&} and would apply to the entire left-hand chain.
      */
-    static String airflowBootstrapScript() {
-        String snapshot = PROTECTED_ENV_VARS.stream()
+    static String airflowBootstrapScript(String airflowVersion) {
+        List<String> protectedVars = protectedEnvVars(airflowVersion);
+        boolean airflow3 = isAirflow3(airflowVersion);
+        String snapshot = protectedVars.stream()
                 .map(v -> "_FLOCI_ORIG_" + v + "=\"$" + v + "\"")
                 .collect(Collectors.joining("\n", "", "\n"));
-        String restore = PROTECTED_ENV_VARS.stream()
+        String restore = protectedVars.stream()
                 .map(v -> "export " + v + "=\"$_FLOCI_ORIG_" + v + "\"")
                 .collect(Collectors.joining("\n", "", "\n"));
 
         // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
         // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
-        // The triggerer is restarted if it exits, since nothing else would bring it back.
+        // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
+        // would bring them back.
         return snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
@@ -1107,10 +1200,15 @@ public class MwaaEnvironmentManager {
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
                 + "--password \"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
-                + "(while true; do airflow triggerer; echo 'airflow triggerer exited; restarting it' >&2; "
-                + "sleep 5; done) & "
-                + "airflow scheduler & "
-                + "exec airflow webserver";
+                + restartedInBackground("triggerer")
+                + (airflow3 ? restartedInBackground("dag-processor") : "")
+                + restartedInBackground("scheduler")
+                + "exec airflow " + (airflow3 ? "api-server" : "webserver");
+    }
+
+    private static String restartedInBackground(String component) {
+        return "(while true; do airflow " + component + "; echo 'airflow " + component
+                + " exited; restarting it' >&2; sleep 5; done) & ";
     }
 
     /**

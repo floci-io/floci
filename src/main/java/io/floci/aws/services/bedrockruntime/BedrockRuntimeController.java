@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
@@ -9,7 +10,9 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.GenericEntity;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
@@ -47,23 +50,26 @@ public class BedrockRuntimeController {
 
     private final BedrockRuntimeService service;
     private final ObjectMapper objectMapper;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public BedrockRuntimeController(BedrockRuntimeService service, ObjectMapper objectMapper) {
+    public BedrockRuntimeController(BedrockRuntimeService service, ObjectMapper objectMapper,
+            RegionResolver regionResolver) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.regionResolver = regionResolver;
     }
 
     @POST
     @Blocking
     @Path("/{modelId:.+}/converse")
-    public Response converse(@PathParam("modelId") String modelId, String body) {
+    public Response converse(@PathParam("modelId") String modelId, @Context HttpHeaders headers, String body) {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
         ConverseToolValidator.validate(request);
 
-        ObjectNode response = service.buildConverseResponse(modelId, request);
+        ObjectNode response = service.buildConverseResponse(modelId, request, regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock Converse: modelId={0}, messages={1}", modelId, messages.size());
         return Response.ok(response).build();
     }
@@ -112,13 +118,15 @@ public class BedrockRuntimeController {
     @Blocking
     @Path("/{modelId:.+}/converse-stream")
     @Consumes(MediaType.WILDCARD)
-    public Response converseStream(@PathParam("modelId") String modelId, String body) {
+    public Response converseStream(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
+            String body) {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
         ConverseToolValidator.validate(request);
 
-        Consumer<OutputStream> stream = service.buildConverseStreamResponse(modelId, request);
+        Consumer<OutputStream> stream = service.buildConverseStreamResponse(modelId, request,
+                regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock Converse Stream: modelId={0}, messages={1}", modelId, messages.size());
         return Response.ok(streaming(stream))
                 .header("Content-Type", "application/vnd.amazon.eventstream")

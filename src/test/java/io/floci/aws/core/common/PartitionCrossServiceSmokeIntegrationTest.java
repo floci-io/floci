@@ -1319,7 +1319,9 @@ class PartitionCrossServiceSmokeIntegrationTest {
         PartitionMatrix.assertArnIn(partitionCase, created.jsonPath().getString("arn"));
         String endpoint = signed(region, "aps").when().get("/workspaces/" + workspaceId)
             .then().statusCode(200).extract().jsonPath().getString("workspace.prometheusEndpoint");
-        assertRegionalHostIn(partitionCase, URI.create(endpoint).getHost());
+        // The default endpoint strategy names Floci's own aps-workspaces host, region label included,
+        // so the region (and with it the partition) still reaches the workspace's data plane.
+        assertEquals("aps-workspaces." + region + ".localhost.floci.io", URI.create(endpoint).getHost());
     }
 
     @ParameterizedTest

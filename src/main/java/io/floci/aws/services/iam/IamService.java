@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
@@ -1989,8 +1990,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * is, and the find and the delete share the lock, so a role deleted in between is not an error.
      */
     public void deleteServiceLinkedRoleIfPresent(String roleName) {
+        deleteServiceLinkedRoleIfPresent(roleName, null);
+    }
+
+    /** A later role with the same name does not belong to the original owner. */
+    public void deleteServiceLinkedRoleIfPresent(String roleName, String expectedRoleId) {
         synchronized (resourceNameLock) {
-            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole).isPresent()) {
+            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole)
+                    .filter(role -> expectedRoleId == null || expectedRoleId.equals(role.getRoleId())).isPresent()) {
                 deleteServiceLinkedRole(roleName);
             }
         }
@@ -2364,6 +2371,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
                 counts.merge(policyArn, 1, Integer::sum);
             }
+        }
+    }
+
+    /** How many of this account's users and roles use each policy as their permissions boundary. */
+    public Map<String, Integer> permissionsBoundaryUsageCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        String accountId = requestAccountId();
+        AccountAwareStorageBackend.readAllInAccount(users, accountId, k -> true)
+                .forEach(user -> tallyBoundaryUsage(user.getPermissionsBoundaryArn(), counts));
+        AccountAwareStorageBackend.readAllInAccount(roles, accountId, k -> true)
+                .forEach(role -> tallyBoundaryUsage(role.getPermissionsBoundaryArn(), counts));
+        return counts;
+    }
+
+    private static void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> counts) {
+        if (permissionsBoundaryArn != null) {
+            counts.merge(permissionsBoundaryArn, 1, Integer::sum);
         }
     }
 
@@ -5496,6 +5520,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The MFA claim a request for {@code action} makes, where the STS model documents members its request passes an
+     * MFA device and its code in ({@link StsRequestShapes#mfaMembers}), read from its {@code form}: AWS STS "provides
+     * two API operations that let users pass MFA information", and the model gives the members of each. Null where
+     * the action's request passes none, or the request names neither member; the form is read only for an action
+     * whose request passes them.
+     */
+    public RequestMfaClaim presentedMfaClaim(RequestContext requestContext, String accessKeyId, String action,
+                                             Supplier<Map<String, String>> form) {
+        Optional<StsRequestShapes.MfaMembers> members = StsRequestShapes.mfaMembers(action);
+        if (members.isEmpty()) {
+            return null;
+        }
+        Map<String, String> params = form.get();
+        String serialNumber = params.get(members.get().device());
+        String tokenCode = params.get(members.get().code());
+        if (serialNumber == null && tokenCode == null) {
+            return null;
+        }
+        return requestMfaClaim(requestContext, accessKeyId, serialNumber, tokenCode);
+    }
+
+    /**
      * The MFA claim of the request in flight, computed on the first ask and remembered on the
      * request for every later one, since a code is spent when it authenticates and the filter and
      * the operation both have to read one answer.
@@ -6942,8 +6988,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         String namespace = action.substring(0, namespaceEnd);
         String operation = action.substring(namespaceEnd + 1);
-        boolean iamAction = "iam".equals(namespace);
-        if (!iamAction && !"sts".equals(namespace)) {
+        StsRequestShapes.SessionNamespaces namespaces = StsRequestShapes.sessionNamespaces();
+        boolean iamAction = namespaces.iam().equals(namespace);
+        if (!iamAction && !namespaces.sts().equals(namespace)) {
             return Optional.empty();
         }
         StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");
@@ -7638,23 +7685,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
          * requests made during the role session".
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
-            context.put("aws:PrincipalArn", List.of(principalArn));
+            IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ARN, List.of(principalArn));
             putMfaKeys(context);
             if (principalType != null) {
-                context.put("aws:PrincipalType", List.of(principalType));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_TYPE, List.of(principalType));
             }
             if (userId != null) {
-                context.put("aws:userid", List.of(userId));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ID, List.of(userId));
             }
             if (userName != null) {
-                context.put("aws:username", List.of(userName));
+                IamGlobalConditionKeys.put(context, ValueSource.USER_NAME, List.of(userName));
             }
-            principalTags.forEach((key, value) -> context.put("aws:PrincipalTag/" + key, List.of(value)));
+            String principalTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_TAG);
+            principalTags.forEach((key, value) -> context.put(principalTag + key, List.of(value)));
             if (organization != null) {
                 organization.putOrganizationKeys(context);
             }
             if (tokenIssueTime != null) {
-                context.put("aws:TokenIssueTime", List.of(tokenIssueTime.toString()));
+                IamGlobalConditionKeys.put(context, ValueSource.TOKEN_ISSUE_TIME, List.of(tokenIssueTime.toString()));
             }
             carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
         }
@@ -7678,9 +7726,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (sessionMfa == null) {
                 return;
             }
-            context.put("aws:MultiFactorAuthPresent", List.of(Boolean.toString(sessionMfa.present())));
+            IamGlobalConditionKeys.put(context, ValueSource.MFA_PRESENT,
+                    List.of(Boolean.toString(sessionMfa.present())));
             if (sessionMfa.present()) {
-                context.put("aws:MultiFactorAuthAge", List.of(Long.toString(sessionMfa.authAgeSeconds())));
+                IamGlobalConditionKeys.put(context, ValueSource.MFA_AGE,
+                        List.of(Long.toString(sessionMfa.authAgeSeconds())));
             }
         }
     }
@@ -8717,10 +8767,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> boundaryUsageCounts,
                                      Set<String> referencedAwsManagedArns) {
-        if (permissionsBoundaryArn == null) {
-            return;
-        }
-        boundaryUsageCounts.merge(permissionsBoundaryArn, 1, Integer::sum);
+        tallyBoundaryUsage(permissionsBoundaryArn, boundaryUsageCounts);
         if (AwsManagedPolicies.isManagedPolicyArn(permissionsBoundaryArn)) {
             referencedAwsManagedArns.add(permissionsBoundaryArn);
         }

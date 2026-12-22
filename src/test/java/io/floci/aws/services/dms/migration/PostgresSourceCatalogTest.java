@@ -3,8 +3,6 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.CatalogRow;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

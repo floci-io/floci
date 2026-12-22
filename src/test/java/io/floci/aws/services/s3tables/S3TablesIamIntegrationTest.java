@@ -154,32 +154,11 @@ class S3TablesIamIntegrationTest {
         }
     }
 
-    /** Tags a {@code CreateTable} sends are checked as {@code s3tables:TagResource} on the table it makes. */
-    @Test
-    void aTaggedCreateTableNeedsTagResourceOnTheTable() throws Exception {
-        String bucket = createBucket();
-        String path = "/tables/" + encoded(bucket) + "/analytics/";
-        send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"analytics\"]}").then().statusCode(200);
-        String tagged = "{\"name\":\"events\",\"format\":\"ICEBERG\",\"tags\":{\"team\":\"data\"}}";
-        String onBucket = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
-                + "[\"s3tables:CreateTable\",\"s3tables:TagResource\"],\"Resource\":\"" + bucket + "\"}]}";
-        String onTables = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
-                + "\"s3tables:CreateTable\",\"Resource\":\"" + bucket + "\"},{\"Effect\":\"Allow\",\"Action\":"
-                + "\"s3tables:TagResource\",\"Resource\":\"" + bucket + "/table/*\"}]}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create", onBucket)) {
-            denied(send(user.signer("s3tables"), "PUT", path, tagged), "s3tables:TagResource");
-        }
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create", onTables)) {
-            send(user.signer("s3tables"), "PUT", path, tagged).then().statusCode(200);
-        } finally {
-            deleteBucket(bucket, "analytics");
-        }
-    }
-
     @ParameterizedTest
     @CsvSource({
         "PutTableEncryption, encryptionConfiguration, sseAlgorithm, AES256",
-        "PutTableStorageClass, storageClassConfiguration, storageClass, INTELLIGENT_TIERING"
+        "PutTableStorageClass, storageClassConfiguration, storageClass, INTELLIGENT_TIERING",
+        "TagResource, tags, team, data"
     })
     void createTableWithConfigurationNeedsTheAdditionalPermission(
             String permission, String member, String key, String value) throws Exception {
@@ -198,7 +177,9 @@ class S3TablesIamIntegrationTest {
                         tableCreateWith(action, bucket, bucket + "/table/*"))) {
             AwsRequestSigner signer = createOnly.signer("s3tables");
             denied(send(signer, "PUT", path, configured), action);
-            denied(send(onTables.signer("s3tables"), "PUT", path, configured), action);
+            Response refused = send(onTables.signer("s3tables"), "PUT", path, configured);
+            denied(refused, action);
+            refused.then().body(containsString("on resource: " + bucket + " "));
             send(signer, "PUT", path, "{\"name\":\"basic\",\"format\":\"ICEBERG\"}").then().statusCode(200);
             send(configuredCreate.signer("s3tables"), "PUT", path, configured).then().statusCode(200);
         } finally {

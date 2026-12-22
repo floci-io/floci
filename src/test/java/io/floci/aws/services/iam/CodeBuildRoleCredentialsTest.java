@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codebuild.CodeBuildRoleCredentials;
+import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsCredentialsProxy;
 import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
@@ -61,7 +62,8 @@ class CodeBuildRoleCredentialsTest {
         EcsTaskRoleCredentialsServer server = mock(EcsTaskRoleCredentialsServer.class);
         when(server.start()).thenReturn(CompletableFuture.completedFuture(null));
         proxy = mock(EcsCredentialsProxy.class);
-        credentials = new CodeBuildRoleCredentials(sessions, server, proxy, new EcsTaskLinkLocalAddresses());
+        credentials = new CodeBuildRoleCredentials(sessions,
+                new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()));
     }
 
     @Test

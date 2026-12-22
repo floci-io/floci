@@ -58,6 +58,9 @@ public interface DynamoDbTableAccess {
      */
     TableDefinition enableServerSideEncryption(Scope scope, String tableName, String sseType, String kmsMasterKeyId);
 
+    /** One UpdateTable that turns deletion protection on or off. */
+    TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled);
+
     TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                         List<AttributeDefinition> attributeDefinitions,
                                         List<GlobalSecondaryIndex> globalSecondaryIndexes,

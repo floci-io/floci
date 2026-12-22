@@ -1,0 +1,16 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/iam-principal-types.json",
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
+    ],
+    "generator": "tools/aws/regen_iam_principal_types.py",
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them."
+  },
+  "principalTypes": [
+    "AWS",
+    "Federated",
+    "Service",
+    "CanonicalUser"
+  ]
+}

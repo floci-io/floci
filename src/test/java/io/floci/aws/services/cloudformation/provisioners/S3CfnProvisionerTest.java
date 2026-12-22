@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -88,6 +90,58 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void loggingDefaultsToTheSourceBucketAndEscapesThePrefix() {
+        provisionBucket("""
+                {"BucketName":"source","LoggingConfiguration":{"LogFilePrefix":"logs/&<",
+                  "TargetObjectKeyFormat":{"PartitionedPrefix":{}}}}
+                """);
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals("source", XmlParser.extractFirst(xml.getValue(), "TargetBucket", null));
+        assertEquals("logs/&<", XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+        assertEquals("EventTime", XmlParser.extractFirst(xml.getValue(), "PartitionDateSource", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"7", "true"})
+    void loggingPrefixUsesTheResolvedScalarText(String scalar) {
+        provisionBucket("{\"BucketName\":\"source\",\"LoggingConfiguration\":{\"LogFilePrefix\":" + scalar + "}}");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals(scalar, XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                    | 0
+            {"SimplePrefix":{},"PartitionedPrefix":{}}             | 2
+            {"PartitionedPrefix":{"PartitionDateSource":"Other"}} | 0
+            """)
+    void loggingKeyFormatMustMatchExactlyOneSchema(String format, int matches) {
+        String template = "{\"LoggingConfiguration\":{\"TargetObjectKeyFormat\":" + format + "}}";
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(template));
+        assertEquals("InvalidRequest", failure.getErrorCode());
+        assertEquals("Model validation failed (#/LoggingConfiguration/TargetObjectKeyFormat: #: "
+                + matches + " subschemas matched instead of one)", failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
+            {"LogFilePrefix":{}} | expected type: String
+            {"DestinationBucketName":[]} | expected type: String
+            """)
+    void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"source\",\"LoggingConfiguration\":" + logging + "}"));
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
     }
 
     @ParameterizedTest

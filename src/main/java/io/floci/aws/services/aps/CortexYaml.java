@@ -1,0 +1,138 @@
+package io.floci.aws.services.aps;
+
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.representer.Representer;
+import org.yaml.snakeyaml.resolver.Resolver;
+
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+
+/**
+ * Reads and writes the YAML Floci hands to Cortex as a tree of nodes whose scalars stay the text the client wrote:
+ * nothing is typed, so a label value such as {@code yes} or {@code 1.50} reaches Cortex as it was written and Cortex's
+ * own parser decides what it means. Only a numeral with a leading zero, which YAML 1.1 reads as octal, is written back
+ * quoted, which a string field reads as the same text.
+ */
+final class CortexYaml {
+
+    /** The plain scalars YAML reads as null. */
+    private static final Set<String> NULLS = Set.of("", "~", "null", "Null", "NULL");
+
+    private CortexYaml() {
+    }
+
+    /**
+     * The document's node tree, or null for an empty document.
+     *
+     * @throws IllegalArgumentException when the bytes are no UTF-8 or no single YAML document
+     */
+    static Node compose(byte[] document) {
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(document))
+                    .toString();
+            return compose(text);
+        } catch (CharacterCodingException e) {
+            throw new IllegalArgumentException("not UTF-8", e);
+        }
+    }
+
+    /**
+     * The document's node tree, or null for an empty document.
+     *
+     * @throws IllegalArgumentException when the text is no single YAML document
+     */
+    static Node compose(String document) {
+        return compose(document, new LoaderOptions().getCodePointLimit());
+    }
+
+    /**
+     * {@link #compose(String)} for a document already read whole, such as Cortex's answer, whatever its length: the
+     * loader's limit on one guards reading a stream, and this one is read.
+     *
+     * @throws IllegalArgumentException when the text is no single YAML document
+     */
+    static Node composeWhole(String document) {
+        return compose(document, Math.max(document.length(), new LoaderOptions().getCodePointLimit()));
+    }
+
+    private static Node compose(String document, int codePointLimit) {
+        try {
+            return yaml(codePointLimit).compose(new StringReader(document));
+        } catch (YAMLException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /** The node as a YAML document of its own, in block style. */
+    static String serialize(Node node) {
+        StringWriter out = new StringWriter();
+        yaml(new LoaderOptions().getCodePointLimit()).serialize(node, out);
+        return out.toString();
+    }
+
+    /** The text of a scalar node, such as a mapping's key; null for any other node. */
+    static String text(Node node) {
+        return node instanceof ScalarNode scalar ? scalar.getValue() : null;
+    }
+
+    /** The mapping's entry whose key is the scalar {@code name}, or null. */
+    static NodeTuple tuple(MappingNode mapping, String name) {
+        for (NodeTuple entry : mapping.getValue()) {
+            if (name.equals(text(entry.getKeyNode()))) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** The value of the mapping's entry {@code name}, or null. */
+    static Node member(MappingNode mapping, String name) {
+        NodeTuple entry = tuple(mapping, name);
+        return entry == null ? null : entry.getValueNode();
+    }
+
+    /** The text of the mapping's entry {@code name} when it is a scalar, or null. */
+    static String scalar(MappingNode mapping, String name) {
+        return text(member(mapping, name));
+    }
+
+    /** Whether the node is YAML's null: absent, or a plain scalar YAML reads as null. */
+    static boolean isNull(Node node) {
+        return node == null || node instanceof ScalarNode scalar
+                && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN && NULLS.contains(scalar.getValue());
+    }
+
+    private static Yaml yaml(int codePointLimit) {
+        LoaderOptions loading = new LoaderOptions();
+        loading.setAllowRecursiveKeys(false);
+        loading.setCodePointLimit(codePointLimit);
+        DumperOptions dumping = new DumperOptions();
+        dumping.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+        dumping.setWidth(Integer.MAX_VALUE);
+        return new Yaml(new SafeConstructor(loading), new Representer(dumping), dumping, loading, new UntypedResolver());
+    }
+
+    /** Resolves no scalar to a type, so every scalar keeps its text and its tag stays the one written. */
+    private static final class UntypedResolver extends Resolver {
+
+        @Override
+        protected void addImplicitResolvers() {
+        }
+    }
+}

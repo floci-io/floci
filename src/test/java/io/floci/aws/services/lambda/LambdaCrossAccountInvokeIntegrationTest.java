@@ -182,6 +182,7 @@ class LambdaCrossAccountInvokeIntegrationTest {
         invoke(user, name).statusCode(403);
         invoke(user, functionArn).statusCode(403);
         invoke(user, OWNER + ":function:" + name).statusCode(403);
+        invoke(user, "function:" + name).statusCode(403);
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any(), anyInt(), any(), any());
     }

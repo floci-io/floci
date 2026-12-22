@@ -322,7 +322,7 @@ class AslExecutorMockedResponsesTest {
         Execution mocked = run(definition, testCase(Map.of("Elsewhere", List.of())), "{}", "mocked");
 
         assertEquals("SUCCEEDED", mocked.getStatus(), mocked.getCause());
-        verify(authorizer).authorizeMapS3(any(), eq("States.ItemReaderFailed"), any());
+        verify(authorizer).authorizeMap(any(), eq("States.ItemReaderFailed"), any());
         verify(s3).listObjects(eq("b"), any(), any(), anyInt());
     }
 

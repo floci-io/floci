@@ -413,6 +413,31 @@ class EmrClusterStorageTest {
         assertEquals("0.0.0.0", Files.readString(bind).strip());
     }
 
+    @Test
+    void thePrimaryNodesHostNameKeepsOnlyTheAddressItsDaemonsListenOn(@TempDir Path folder) throws Exception {
+        Path hosts = folder.resolve("hosts");
+        Files.writeString(hosts, """
+                127.0.0.1\tlocalhost
+                172.17.0.4\tprimary.internal primary
+                172.17.0.5\tprimary.internal.example
+                """);
+        String setup = EmrClusterStorage.HOSTS_SETUP.replace("/etc/hosts", hosts.toString())
+                .replace("/tmp/floci-hosts", folder.resolve("rewritten").toString());
+
+        ProcessBuilder builder = new ProcessBuilder("bash", "-c", setup);
+        builder.environment().put("FLOCI_HDFS_HOST", "primary.internal");
+        builder.environment().put("address", "172.20.3.7");
+        BootstrapProcess.Result result = BootstrapProcess.run(builder);
+
+        assertEquals(0, result.exit(), result.output());
+        assertEquals("""
+                127.0.0.1\tlocalhost
+                172.17.0.5\tprimary.internal.example
+                172.20.3.7 primary.internal
+                """, Files.readString(hosts));
+        assertFalse(Files.exists(folder.resolve("rewritten")));
+    }
+
     // A node script's wait until condition holds, which ends the node if one of its daemons exits meanwhile.
     private static String waitUntil(String condition) {
         return "until " + condition + "; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; ";
@@ -1781,7 +1806,7 @@ class EmrClusterStorageTest {
                 "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                         && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
-                ">> /etc/hosts || exit\nchown hadoop:hadoop /emr/metricscollector || exit\n")));
+                "/etc/hosts && rm /tmp/floci-hosts || exit\nchown hadoop:hadoop /emr/metricscollector || exit\n")));
         // On a network of the cluster's own, which only its steps join, not the one they run on, where other
         // clusters' steps would reach it.
         verify(lifecycle).ensureNetwork(eq(hdfsName), argThat(labels ->
@@ -1798,7 +1823,10 @@ class EmrClusterStorageTest {
                 && entrypoint.get(2).contains(String.join("\n",
                 "echo \"$FLOCI_HDFS_BIND\" > /tmp/floci-hdfs-bind || exit",
                 "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
-                "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit\n"))));
+                "awk -v h=\"$FLOCI_HDFS_HOST\" '{ for (i = 2; i <= NF; i++) if ($i == h) next; print }' /etc/hosts"
+                        + " > /tmp/floci-hosts || exit",
+                "echo \"$address $FLOCI_HDFS_HOST\" >> /tmp/floci-hosts || exit",
+                "cat /tmp/floci-hosts > /etc/hosts && rm /tmp/floci-hosts || exit\n"))));
         // Every one of its daemons' listeners is on that address.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join(" ",
                 "\"<property><name>dfs.namenode.rpc-bind-host</name><value>$FLOCI_HDFS_BIND</value></property>\"",

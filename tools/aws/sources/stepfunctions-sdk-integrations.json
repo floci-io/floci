@@ -4,7 +4,7 @@
       "https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.md"
     ],
     "fetcher": "tools/aws/fetch_stepfunctions_sdk_integrations.py",
-    "retrieved": "2026-12-13",
+    "retrieved": "2026-12-20",
     "note": "The name each AWS SDK service integration of Step Functions is called by in its task state resource, and the operations the page lists as unsupported for each, as it writes them."
   },
   "services": [
@@ -112,6 +112,7 @@
     "connectcontactlens",
     "connecthealth",
     "connectparticipant",
+    "continuum",
     "controlcatalog",
     "controltower",
     "costandusagereport",
@@ -159,6 +160,7 @@
     "emr",
     "emrcontainers",
     "emrserverless",
+    "endusermessaging",
     "entityresolution",
     "eventbridge",
     "eventbridgev2",
@@ -196,7 +198,6 @@
     "internetmonitor",
     "invoicing",
     "iot",
-    "iotanalytics",
     "iotdeviceadvisor",
     "iotfleetwise",
     "iotjobsdataplane",
@@ -237,15 +238,12 @@
     "licensemanagerusersubscriptions",
     "lightsail",
     "location",
-    "lookoutequipment",
-    "lookoutvision",
     "m2",
     "macie2",
     "mailmanager",
     "managedblockchain",
     "managedblockchainquery",
     "marketplacecatalog",
-    "marketplacecommerceanalytics",
     "marketplacediscovery",
     "marketplaceentitlement",
     "marketplacemetering",
@@ -268,7 +266,6 @@
     "migrationhubstrategy",
     "mpa",
     "mq",
-    "mturk",
     "mwaa",
     "mwaaserverless",
     "neptune",
@@ -312,7 +309,6 @@
     "polly",
     "pricing",
     "pricingplanmanager",
-    "privatenetworks",
     "proton",
     "qapps",
     "qbusiness",
@@ -357,6 +353,7 @@
     "sagemakermetrics",
     "sagemakerruntime",
     "sagemakerruntimehttp2",
+    "sagemakertrainingsessionruntime",
     "savingsplans",
     "scheduler",
     "schemas",
@@ -378,8 +375,6 @@
     "signerdata",
     "signin",
     "simpledbv2",
-    "simspaceweaver",
-    "sms",
     "snowball",
     "snowdevicemanagement",
     "sns",
@@ -437,7 +432,13 @@
       "DescribeExportConfigurations",
       "ExportConfigurations"
     ],
+    "bedrock": [
+      "StartTrustedAccessProgramAccountApplication",
+      "StartTrustedAccessProgramOrganizationApplication",
+      "StartTrustedAccessProgramProjectApplication"
+    ],
     "bedrockagentcore": [
+      "CreateBuyerApprovalUrl",
       "InvokeAgentRuntimeCommand",
       "InvokeCodeInterpreter",
       "InvokeHarness"
@@ -459,11 +460,17 @@
       "GetLogObject",
       "StartLiveTail"
     ],
+    "cloudwatchomni": [
+      "GetSpaceDataAccess"
+    ],
     "codedeploy": [
       "BatchGetDeploymentInstances",
       "GetDeploymentInstance",
       "ListDeploymentInstances",
       "SkipWaitTimeForInstanceTermination"
+    ],
+    "cognitoidentityprovider": [
+      "GetDerivedToken"
     ],
     "comprehendmedical": [
       "DetectEntities"
@@ -488,10 +495,14 @@
       "DeleteMultiRegionClusters"
     ],
     "efs": [
+      "CreateMountSession",
       "CreateTags"
     ],
     "emr": [
       "DescribeJobFlows"
+    ],
+    "healthlake": [
+      "UpdateProfileWithAgent"
     ],
     "iot": [
       "AttachPrincipalPolicy",
@@ -537,6 +548,9 @@
     "kinesis": [
       "SubscribeToShard"
     ],
+    "lakeformation": [
+      "GetTemporaryGlueFunctionCredentials"
+    ],
     "lambda": [
       "InvokeAsync",
       "InvokeWithResponseStream"
@@ -546,6 +560,9 @@
     ],
     "mediapackage": [
       "RotateChannelCredentials"
+    ],
+    "mwaaserverless": [
+      "CreateAirflowUiUrl"
     ],
     "polly": [
       "StartSpeechSynthesisStream"
@@ -561,6 +578,9 @@
     ],
     "s3control": [
       "SelectObjectContent"
+    ],
+    "s3files": [
+      "CreateMountSession"
     ],
     "sagemakerruntime": [
       "InvokeEndpointWithResponseStream"
@@ -596,10 +616,17 @@
     "shield": [
       "DeleteSubscription"
     ],
+    "signin": [
+      "CreateBearerToken",
+      "CreateOAuth2Token",
+      "CreateOAuth2TokenWithIAM",
+      "CreateOAuth2TokenWithTokenExchange"
+    ],
     "sts": [
       "AssumeRole",
       "AssumeRoleWithSAML",
-      "AssumeRoleWithWebIdentity"
+      "AssumeRoleWithWebIdentity",
+      "GetScopedCredentials"
     ]
   }
 }

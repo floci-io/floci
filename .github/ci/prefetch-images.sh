@@ -89,6 +89,14 @@ fi
 if starts EksNodeRestartDockerNightlyIntegrationTest; then
     pull alpine:3.21
 fi
+# EksAutoModeBlockStorageDockerNightlyIntegrationTest builds the Auto Mode EBS CSI driver's image from the bases its
+# Dockerfile names (ECR Public ones queued), and attaches the driver's volumes through the volume helper.
+if starts EksAutoModeBlockStorageDockerNightlyIntegrationTest; then
+    for image in $(awk '$1 == "FROM" {print $2}' src/main/resources/docker/eks-auto-mode-ebs-csi.Dockerfile); do
+        case "$image" in public.ecr.aws/*) ecr "$image";; *) pull "$image";; esac
+    done
+    pull alpine:3.21
+fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: TestImages.$1 not readable" >> "$PREFETCH_LOG"
@@ -127,7 +135,8 @@ OPENSEARCH_IMAGE="$(opensearch_default_image)"
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
     && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
 # MwaaEnvironmentRestartDockerNightlyIntegrationTest runs an environment on the default Airflow version, whose image
-# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database.
+# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and one on
+# the latest Airflow 2.
 if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     MWAA_CONFIG="$(sed -n '/^    mwaa:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null)"
     MWAA_VERSION="$(printf '%s\n' "$MWAA_CONFIG" | grep -oE 'default-version: "[0-9.]+"' | cut -d '"' -f 2)"
@@ -138,6 +147,7 @@ if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     esac
     if [ -n "$MWAA_VERSION" ] && [ -n "$MWAA_POSTGRES_IMAGE" ]; then
         pull "apache/airflow:$MWAA_VERSION-$MWAA_PYTHON"
+        pull "apache/airflow:2.11.2-python3.12"
         pull "$MWAA_POSTGRES_IMAGE"
     else
         echo "$(date -u +%H:%M:%S) prefetch skipped: MWAA default images not readable" >> "$PREFETCH_LOG"
@@ -180,7 +190,8 @@ starts EcsContainerManagerFirelensDockerNightlyIntegrationTest && [ -n "$FLUENT_
 # shard reaches it; the two Python runtimes each have one Docker-backed class; nodejs:18 was
 # pulled by every shard and started by none. A class missed here pulls inline, as before.
 { grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" \
-    || starts EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest; } && ecr public.ecr.aws/lambda/nodejs:20
+    || starts EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest \
+    || starts SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest; } && ecr public.ecr.aws/lambda/nodejs:20
 grep -qE '/lambdaweb/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:24
 starts SwfLambdaIntegrationTest && ecr public.ecr.aws/lambda/python:3.12
 starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/python:3.14
@@ -257,6 +268,8 @@ fi
 starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
+# EcrRegistryAuthenticationDockerNightlyIntegrationTest runs the backing registry, and its probes on the same image.
+starts EcrRegistryAuthenticationDockerNightlyIntegrationTest && pull registry:2
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
 grep -q '/ec2/'         "$SHARD_FILE" && { pull busybox:stable; pull alpine:latest; }
 # The Cedar sidecar pin lives in application.yml; read it rather than duplicate it.
@@ -285,8 +298,8 @@ fi
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
@@ -307,6 +320,26 @@ DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { ex
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
+# AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
+# Prometheus image, or on the configured OpenTelemetry collector image for a CloudWatch destination, against a k3s
+# cluster (pulled below), a managed Kafka exporter on the configured kafka_exporter image against an MSK cluster's
+# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, and an
+# anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
+# through the Floci it runs, which reads the same configuration.
+starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
+    ApsAnomalyDetectorDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image aps cortex-image
+starts ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps rcf-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image aps scraper-image
+starts ApsScraperDockerNightlyIntegrationTest && configured_image aps cloudwatch-collector-image
+starts ApsScraperDockerNightlyIntegrationTest && configured_image aps kafka-exporter-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image msk default-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image msk node-exporter-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image ec2 socat-image
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.
 starts CodeArtifactMavenDockerIntegrationTest CodeArtifactMavenExternalConnectionDockerIntegrationTest \
@@ -331,8 +364,30 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
 fi
+# Use the engine versions requested by the snapshot fixture's parameterized cases.
+prefetch_snapshot_engine() {
+    local engine="$1" repository="${2%:*}" fixture="$3" versions version
+    versions="$(awk -F '[[:space:]]*[|][[:space:]]*' -v engine="$engine" '
+        { sub(/^[[:space:]]*"/, "", $1) }
+        NF >= 3 && $1 == engine && $2 ~ /^[[:alnum:]_][[:alnum:]_.-]*$/ { print $2 }
+    ' "${fixture:-/dev/null}")"
+    if [[ -z "$repository" || -z "$versions" ]]; then
+        echo "$(date -u +%H:%M:%S) prefetch skipped: RdsMysqlSnapshotDockerNightlyIntegrationTest $engine image or version not readable" >> "$PREFETCH_LOG"
+        return
+    fi
+    while IFS= read -r version; do
+        pull "$repository:$version"
+    done <<< "$versions"
+}
+if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
+    SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
+    prefetch_snapshot_engine mysql "$MYSQL_DEFAULT" "$SNAPSHOT_TEST"
+    prefetch_snapshot_engine mariadb "$MARIADB_DEFAULT" "$SNAPSHOT_TEST"
+fi
 # RedshiftFederatedMysqlDockerNightlyIntegrationTest reads a federated schema from RDS MySQL at its default version.
 starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
+# DmsMySqlToRedshiftDockerNightlyIntegrationTest loads a DMS task from RDS MySQL at its default version.
+starts DmsMySqlToRedshiftDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
 # RdsMysqlIamUserDockerNightlyIntegrationTest logs IAM users in to MySQL at its default version and at 8.4, and to
 # MariaDB at its default.
 if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then
@@ -344,6 +399,7 @@ INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/a
 grep -q '/timestreaminfluxdb/' "$SHARD_FILE" && [ -n "$INFLUX_IMAGE" ] && pull "$INFLUX_IMAGE"
 K3S_IMAGE="$(grep -oE 'default-image: *"rancher/k3s:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q '/eks/' "$SHARD_FILE" && [ -n "$K3S_IMAGE" ] && pull "$K3S_IMAGE"
+starts ApsScraperDockerNightlyIntegrationTest && [ -n "$K3S_IMAGE" ] && pull "$K3S_IMAGE"
 # The nightly AmazonMqBrokerRestartNightlyIntegrationTest runs a broker in the RabbitMQ image Amazon MQ defaults to,
 # pinned in application.yml too.
 RABBITMQ_IMAGE="$(grep -oE 'default-image: *"rabbitmq:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

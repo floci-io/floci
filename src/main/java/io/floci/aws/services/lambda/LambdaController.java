@@ -8,6 +8,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -111,10 +112,22 @@ public class LambdaController {
         ObjectNode root = objectMapper.createObjectNode();
         root.set("Configuration", objectMapper.valueToTree(buildReadConfiguration(fn, effectiveQualifier)));
         ObjectNode code = root.putObject("Code");
-        if ("Image".equals(fn.getPackageType()) && fn.getImageUri() != null) {
+        // Read as a pair under the lock UpdateFunctionCode writes it under (see LambdaFunctionStore).
+        String imageUri;
+        String resolvedImageUri;
+        if ("Image".equals(fn.getPackageType())) {
+            synchronized (lambdaService.lockForImageUriPair(fn.getFunctionArn())) {
+                imageUri = fn.getImageUri();
+                resolvedImageUri = fn.getResolvedImageUri();
+            }
+        } else {
+            imageUri = null;
+            resolvedImageUri = null;
+        }
+        if ("Image".equals(fn.getPackageType()) && imageUri != null) {
             code.put("RepositoryType", "ECR");
-            code.put("ImageUri", fn.getImageUri());
-            code.put("ResolvedImageUri", fn.getImageUri());
+            code.put("ImageUri", imageUri);
+            code.put("ResolvedImageUri", resolvedImageUri != null ? resolvedImageUri : imageUri);
         } else {
             String base = uriInfo.getBaseUri().toString();
             if (base.endsWith("/")) {
@@ -182,15 +195,24 @@ public class LambdaController {
     @GET
     @Path("/functions")
     public Response listFunctions(@Context HttpHeaders headers,
+                                  @Context UriInfo uriInfo,
                                   @QueryParam("MaxItems") String maxItems,
                                   @QueryParam("Marker") String marker) {
+        // Read from the query itself: @QueryParam reports a present but empty FunctionVersion as null, and Lambda
+        // validates an empty one.
+        String functionVersion = uriInfo.getQueryParameters().getFirst("FunctionVersion");
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, maxItems, marker);
+        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, functionVersion, maxItems, marker);
 
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Functions");
         for (LambdaFunction fn : page.items()) {
-            items.add(objectMapper.valueToTree(buildFunctionConfiguration(fn)));
+            Map<String, Object> configuration = buildFunctionConfiguration(fn);
+            // Listed beside its versions, $LATEST carries the qualified ARN; alone it carries the unqualified one.
+            if (functionVersion != null && "$LATEST".equals(fn.getVersion())) {
+                configuration.put("FunctionArn", configuration.get("FunctionArn") + ":$LATEST");
+            }
+            items.add(objectMapper.valueToTree(configuration));
         }
         if (page.nextToken() != null) {
             root.put("NextMarker", page.nextToken());
@@ -301,6 +323,11 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
+        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
+        if (!qualifierViolations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(qualifierViolations);
+        }
+        LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
@@ -387,12 +414,18 @@ public class LambdaController {
     @GET
     @Path("/event-source-mappings")
     public Response listEventSourceMappings(@QueryParam("FunctionName") String functionArn,
-                                            @QueryParam("EventSourceArn") String eventSourceArn) {
-        List<EventSourceMapping> esms = lambdaService.listEventSourceMappings(functionArn, eventSourceArn);
+                                            @QueryParam("EventSourceArn") String eventSourceArn,
+                                            @QueryParam("MaxItems") String maxItems,
+                                            @QueryParam("Marker") String marker) {
+        PaginatedResult<EventSourceMapping> page =
+                lambdaService.listEventSourceMappings(functionArn, eventSourceArn, maxItems, marker);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("EventSourceMappings");
-        for (EventSourceMapping esm : esms) {
+        for (EventSourceMapping esm : page.items()) {
             items.add(objectMapper.valueToTree(buildEsmResponse(esm)));
+        }
+        if (page.nextToken() != null) {
+            root.put("NextMarker", page.nextToken());
         }
         return Response.ok(root).build();
     }

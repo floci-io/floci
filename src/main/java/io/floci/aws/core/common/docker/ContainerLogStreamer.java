@@ -303,6 +303,22 @@ public class ContainerLogStreamer {
     }
 
     /**
+     * Like {@link #observe}, for a long-lived service container whose lines are read rather than forwarded: its
+     * complete log, read on a timer as {@link #attachPolled} reads one, or claimed as the log driver pushes it, so no
+     * streaming connection is held for the container's life. Hand the handle to
+     * {@code ContainerLifecycleManager.stopAndRemoveStrict}, which reads the last lines between the container's stop
+     * and its removal.
+     */
+    public Closeable observePolled(String containerId, Consumer<String> observer) {
+        BiConsumer<StreamType, String> sink = (stream, line) -> observer.accept(line);
+        Closeable pushed = attachPushed(containerId, sink);
+        if (pushed != null) {
+            return pushed;
+        }
+        return new PolledLogHandle(pollingDockerClient, containerId, null, sink).start(pollInterval);
+    }
+
+    /**
      * A stream that logs each line written to it to the console logger as it arrives, as the attach methods
      * log a container's: for the output of a command run in a container. A line is held only until its
      * newline, or split at {@link LogLineBuffer}'s cap, so output without a newline holds no more than that.

@@ -293,6 +293,58 @@ class Ec2CreateFleetIntegrationTest {
 
     @Test
     @Order(7)
+    void createFleetOverrideMappingsMergeOverTheLaunchTemplates() {
+        // The template asks for a gp3 root; the override adds a 20 GiB data volume and leaves the root as it is.
+        String templateId = given()
+                .formParam("Action", "CreateLaunchTemplate")
+                .formParam("LaunchTemplateName", "create-fleet-override-mappings")
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "gp3")
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+
+        String instanceId = given()
+                .formParam("Action", "CreateFleet")
+                .formParam("Type", "instant")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.BlockDeviceMapping.1.Ebs.VolumeSize", "20")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateFleetResponse.fleetInstanceSet.item.instanceIds.item");
+
+        given()
+                .formParam("Action", "DescribeVolumes")
+                .formParam("Filter.1.Name", "attachment.instance-id")
+                .formParam("Filter.1.Value.1", instanceId)
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .body("DescribeVolumesResponse.volumeSet.item.size()", equalTo(2))
+                .body("DescribeVolumesResponse.volumeSet.item.find { it.attachmentSet.item.device == '/dev/xvda' }"
+                        + ".volumeType", equalTo("gp3"))
+                .body("DescribeVolumesResponse.volumeSet.item.find { it.attachmentSet.item.device == '/dev/sdf' }"
+                        + ".size", equalTo("20"));
+    }
+
+    @Test
+    @Order(8)
     void createFleetReadsNoConfigUnderModifyFleetsListName() {
         if (launchTemplateId == null) {
             launchTemplateId = createLaunchTemplate();

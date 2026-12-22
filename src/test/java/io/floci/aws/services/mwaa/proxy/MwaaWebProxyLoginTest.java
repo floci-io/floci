@@ -11,6 +11,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.json.JsonObject;
 import io.vertx.core.net.SelfSignedCertificate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,6 +84,15 @@ class MwaaWebProxyLoginTest {
                             + CSRF + "\"><input name=\"username\"><input name=\"password\"></form>");
             return;
         }
+        if (req.method() == HttpMethod.POST && "/auth/token".equals(req.path())) {
+            req.body().onSuccess(body -> {
+                boolean signedIn = new JsonObject().put("username", "admin").put("password", "s3cret&=")
+                        .equals(body.toJsonObject());
+                req.response().setStatusCode(signedIn ? 201 : 401)
+                        .end(signedIn ? "{\"access_token\":\"a.jwt.token\"}" : "{\"detail\":\"Invalid credentials\"}");
+            });
+            return;
+        }
         if (req.method() == HttpMethod.POST && "/login/".equals(req.path())) {
             req.body().onSuccess(body -> {
                 Map<String, String> form = parseForm(body.toString(StandardCharsets.UTF_8));
@@ -115,21 +125,29 @@ class MwaaWebProxyLoginTest {
     }
 
     private void startProxy(String password) throws Exception {
+        startProxy(password, "2.10.5");
+    }
+
+    private void startProxy(String password, String airflowVersion) throws Exception {
         proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", password));
+                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion));
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
     }
 
     private LoginResponse postLogin(String contentType, String body) throws Exception {
+        return postLogin("/aws_mwaa/login", contentType, body);
+    }
+
+    private LoginResponse postLogin(String path, String contentType, String body) throws Exception {
         return client.request(new RequestOptions()
                         .setHost("127.0.0.1")
                         .setPort(proxyPort)
                         .setMethod(HttpMethod.POST)
-                        .setURI("/aws_mwaa/login"))
+                        .setURI(path))
                 .compose(request -> {
                     request.putHeader("Content-Type", contentType);
                     return request.send(Buffer.buffer(body));
@@ -149,6 +167,45 @@ class MwaaWebProxyLoginTest {
         assertEquals("/home", response.location());
         assertEquals(List.of(SIGNED_IN_COOKIE), response.cookies());
         assertEquals(List.of("GET /login/", "POST /login/"), backendRequests);
+    }
+
+    @Test
+    void airflow3SignsInOnItsOwnPathAndReturnsTheApiTokenAsACookie() throws Exception {
+        startProxy("s3cret&=", "3.3.1");
+
+        LoginResponse response = postLogin("/pluginsv2/aws_mwaa/login", "application/x-www-form-urlencoded",
+                "token=good-token");
+        LoginResponse wrongToken = postLogin("/pluginsv2/aws_mwaa/login", "application/x-www-form-urlencoded",
+                "token=other-token");
+        LoginResponse airflow2Path = postLogin("application/x-www-form-urlencoded", "token=good-token");
+
+        assertEquals(200, response.statusCode());
+        assertEquals(List.of("_token=a.jwt.token; Path=/; HttpOnly"), response.cookies());
+        assertEquals(401, wrongToken.statusCode());
+        assertEquals("forwarded /aws_mwaa/login", airflow2Path.body());
+        assertEquals(List.of("POST /auth/token", "POST /aws_mwaa/login"), backendRequests);
+    }
+
+    @Test
+    void airflow30sUiReadsTheTokenFromTheCookie() throws Exception {
+        startProxy("s3cret&=", "3.0.6");
+
+        LoginResponse response = postLogin("/pluginsv2/aws_mwaa/login", "application/x-www-form-urlencoded",
+                "token=good-token");
+
+        assertEquals(List.of("_token=a.jwt.token; Path=/"), response.cookies());
+    }
+
+    @Test
+    void anAirflow3ThatRefusesTheSignInAnswersBadGateway() throws Exception {
+        startProxy("wrong-password", "3.3.1");
+
+        LoginResponse response = postLogin("/pluginsv2/aws_mwaa/login", "application/x-www-form-urlencoded",
+                "token=good-token");
+
+        assertEquals(502, response.statusCode());
+        assertTrue(response.cookies().isEmpty());
+        assertTrue(response.body().contains("HTTP 401"), response.body());
     }
 
     @Test
@@ -203,7 +260,7 @@ class MwaaWebProxyLoginTest {
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, token) -> "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", "s3cret&="));
+                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"));
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort, SelfSignedCertificate.create("localhost").keyCertOptions());
         tlsClient = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)

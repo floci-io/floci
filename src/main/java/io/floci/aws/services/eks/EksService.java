@@ -601,7 +601,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             List<Tag> tags = List.of(
                     new Tag("Name", groupName),
-                    new Tag("kubernetes.io/cluster/" + clusterName, "owned"),
+                    new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + clusterName, "owned"),
                     new Tag("aws:eks:cluster-name", clusterName)
             );
             ec2Service.createSystemTags(region, List.of(sg.getGroupId()), tags);
@@ -1251,6 +1251,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     static final List<String> DEFAULT_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0");
+    /** EKS's default for an IPv6 cluster: {@code 0.0.0.0/0} "and additionally {@code ::/0}" (API reference). */
+    static final List<String> DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0", "::/0");
+
+    /** EKS's default {@code publicAccessCidrs} for a cluster of {@code ipFamily}: every address of its families. */
+    static List<String> defaultPublicAccessCidrs(String ipFamily) {
+        return "ipv6".equals(ipFamily) ? DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS : DEFAULT_PUBLIC_ACCESS_CIDRS;
+    }
+
+    /** As {@link #defaultPublicAccessCidrs(String)}, for a stored cluster's {@code ipFamily}. */
+    public static List<String> defaultPublicAccessCidrs(Cluster cluster) {
+        KubernetesNetworkConfig network = cluster == null ? null : cluster.getKubernetesNetworkConfig();
+        return defaultPublicAccessCidrs(network == null ? null : network.getIpFamily());
+    }
 
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
@@ -1296,7 +1309,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean storedPublic = vpc == null || vpc.getEndpointPublicAccess() == null ? Boolean.TRUE : vpc.getEndpointPublicAccess();
         Boolean storedPrivate = vpc == null || vpc.getEndpointPrivateAccess() == null ? Boolean.FALSE : vpc.getEndpointPrivateAccess();
         List<String> storedCidrs = vpc == null || vpc.getPublicAccessCidrs() == null
-                ? DEFAULT_PUBLIC_ACCESS_CIDRS : vpc.getPublicAccessCidrs();
+                ? defaultPublicAccessCidrs(cluster) : vpc.getPublicAccessCidrs();
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
@@ -1356,6 +1369,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
+        boolean[] computeWasOn = new boolean[1];
         boolean loadBalancingWasOn = ElasticLoadBalancing.loadBalancingOn(
                 elasticLoadBalancing(cluster.getKubernetesNetworkConfig()));
 
@@ -1368,6 +1383,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            computeWasOn[0] = EksClusterManager.computeOn(current);
             savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
@@ -1440,15 +1456,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
-        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
-                && clusterManager != null) {
-            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
-            clusterManager.endpointAccessChanged(savedCluster[0]);
+        if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
+            // An endpoint update changes the access (requireEndpointChange): its node answers the private endpoint, or
+            // stops, its name resolves, or no longer, and port 443 serves the public endpoint to whom it allows.
+            clusterManager.endpointAccessChanged(savedCluster[0], !finalPrivateAccess.equals(storedPrivate));
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
-            clusterManager.applyBlockStorage(cluster.getContainerId(), requireClusterInRequestRegion(name));
+            Cluster updated = requireClusterInRequestRegion(name);
+            clusterManager.applyBlockStorage(cluster.getContainerId(), updated);
+            clusterManager.blockStorageDriverChanged(updated);
         }
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1462,6 +1480,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 clusterManager.applyCompute(updated.getContainerId(), updated);
                 // Auto Mode's nodes may now run the pods the node ran, or no longer.
                 clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
+            }
+            if (nextAutoMode.computeOn() && !computeWasOn[0]) {
+                // Auto Mode runs the EKS Pod Identity Agent built in: a node standing for its nodes answers on its address.
+                clusterManager.autoModeComputeTurnedOn(updated);
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -1669,12 +1691,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
-        Cluster[] privateAccessChanged = {null};
+        Cluster[] accessChanged = {null};
+        boolean[] privateChanged = {false};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
-                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
-                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
-                    privateAccessChanged[0] = current;
+                // Unset values read as EKS's defaults: private off, public on, every address.
+                ResourcesVpcConfig stored = current.getResourcesVpcConfig();
+                privateChanged[0] = Boolean.TRUE.equals(stored.getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess());
+                if (privateChanged[0]
+                        || Boolean.FALSE.equals(stored.getEndpointPublicAccess())
+                        != Boolean.FALSE.equals(endpoint.getEndpointPublicAccess())
+                        || !Objects.equals(Objects.requireNonNullElse(stored.getPublicAccessCidrs(),
+                                defaultPublicAccessCidrs(current)), Objects.requireNonNullElse(
+                                endpoint.getPublicAccessCidrs(), defaultPublicAccessCidrs(current)))) {
+                    accessChanged[0] = current;
                 }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
@@ -1697,8 +1728,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
-        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
-            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        if (accessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(accessChanged[0], privateChanged[0]);
         }
     }
 
@@ -1892,17 +1923,33 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
         Optional<String> privateEndpoint = privateEndpoint(cluster);
         if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            ClientVpc from = caller;
-            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
-                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
-                return privateEndpoint.get();
-            }
-            if (reachesNode.test(from)) {
+            if (inClusterVpc(cluster, caller) || reachesNode.test(caller)) {
                 return privateEndpoint.get();
             }
         }
         return cluster.getEndpoint();
+    }
+
+    /**
+     * The endpoint a stack's {@code Endpoint} attribute holds: the endpoint name while every caller is given it
+     * ({@link EksClusterManager#endpointNameForEveryCaller}), else the endpoint published on the Docker host, since a
+     * stack's outputs are read from the host.
+     */
+    public String stackEndpoint(Cluster cluster) {
+        Optional<String> named = clusterManager == null ? Optional.empty()
+                : clusterManager.endpointNameForEveryCaller(cluster);
+        return named.orElse(cluster.getEndpoint());
+    }
+
+    /** Whether {@code client} is in the cluster's VPC, in its account and Region; false for a null client. */
+    public static boolean inClusterVpc(Cluster cluster, ClientVpc client) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        if (client == null || vpc == null || vpc.getVpcId() == null || cluster.getArn() == null) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+        return arn.accountId().equals(client.accountId()) && arn.region().equals(client.region())
+                && vpc.getVpcId().equals(client.vpcId());
     }
 
     /**
@@ -3138,7 +3185,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     request.getEndpointPrivateAccess() != null ? request.getEndpointPrivateAccess() : Boolean.FALSE);
             requireValidPublicAccessCidrs(request.getPublicAccessCidrs(), ipFamily);
             response.setPublicAccessCidrs(
-                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs() : DEFAULT_PUBLIC_ACCESS_CIDRS);
+                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs()
+                            : defaultPublicAccessCidrs(ipFamily));
             response.setControlPlaneEgressMode(requireEgressMode(request.getControlPlaneEgressMode()));
         } else {
             response.setSubnetIds(List.of());
@@ -3146,7 +3194,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             response.setVpcId("");
             response.setEndpointPublicAccess(Boolean.TRUE);
             response.setEndpointPrivateAccess(Boolean.FALSE);
-            response.setPublicAccessCidrs(DEFAULT_PUBLIC_ACCESS_CIDRS);
+            response.setPublicAccessCidrs(defaultPublicAccessCidrs(ipFamily));
         }
         // AWS reports AWS_MANAGED for a cluster that named no mode.
         if (response.getControlPlaneEgressMode() == null) {

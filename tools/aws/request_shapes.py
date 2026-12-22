@@ -1,10 +1,11 @@
 """Shared generator for the vendored request shapes a service's request check reads.
 
 `regen_dynamodb_shapes.py`, `regen_sesv2_shapes.py`, `regen_apigateway_shapes.py`,
-`regen_ecs_shapes.py`, `regen_eks_shapes.py` and `regen_organizations_shapes.py` each name a botocore model
-and an output file and hand the rest to `main()`. The output keeps only what `RequestShapeModel` reads: the input
-shape of every operation, reduced to the members carried in the JSON body, and for every shape
-reachable from one, its type and the shapes of its members, list elements or map values.
+`regen_ecs_shapes.py`, `regen_eks_shapes.py`, `regen_codebuild_shapes.py`, `regen_ssm_shapes.py`,
+`regen_secretsmanager_shapes.py`, `regen_memorydb_shapes.py` and `regen_organizations_shapes.py` each name a botocore
+model and an output file and hand the rest to `main()`. The output keeps only what
+`RequestShapeModel` reads: the input shape of every operation, reduced to the members carried in the JSON body, and
+for every shape reachable from one, its type and the shapes of its members, list elements or map values.
 `regen_emr_serverless_shapes.py` keeps every operation's output shape too, with `outputs=True`.
 `regen_dynamodb_shapes.py` keeps the members each structure requires too, with `required=True`.
 `regen_iam_cloudtrail_shapes.py` keeps what a CloudTrail record reads of every call: each operation's
@@ -177,11 +178,12 @@ def query_members(model: dict, operations: tuple[str, ...]) -> dict[str, list[st
 
 
 def build_constraints(model: dict, operations: tuple[str, ...], provenance: str, generator: str,
-                      sensitive: bool = False, query: bool = False) -> dict:
+                      sensitive: bool = False, query: bool = False, union: bool = False) -> dict:
     """The input shapes of `operations` with the constraints `RequestConstraintCheck` reads: for every
     shape reachable from one, its type, required members, min, max, pattern, the pattern a violation
     quotes where that is not the one matched on, and enum, and the shapes of its members, list
-    elements or map keys and values. `sensitive` marks the shapes the model marks `sensitive`.
+    elements or map keys and values. `sensitive` marks the shapes the model marks `sensitive`, and
+    `union` the structures it marks `union`, of which a request sets exactly one member.
     Unlike `build`, it keeps members bound to
     the URI, query string or headers, so it suits the JSON protocols, whose members all travel in
     the body. `query` names, under `query`, the members each operation carries in the query string
@@ -196,6 +198,8 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
                  if k in shape}
         if sensitive and shape.get("sensitive"):
             entry["sensitive"] = True
+        if union and shape.get("union"):
+            entry["union"] = True
         kept[name] = entry
         if shape["type"] == "structure":
             entry["members"] = {k: v["shape"] for k, v in shape.get("members", {}).items()}
@@ -223,12 +227,16 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
 # every partition it serves.
 COMMERCIAL = "arn:aws:"
 EVERY_PARTITION = "arn:aws[a-z0-9-]*:"
+# MWAA's model takes one further part, which fits `aws-cn` and not `aws-us-gov`.
+ONE_PART_PARTITION = "arn:aws(-[a-z]+)?:"
 
 # The region the model writes in its ARN patterns and on `Region`, which fits the commercial
 # partition's two-part prefix alone, and the one that fits every published region: `us-gov-west-1`
 # has a further part and `eusc-de-east-1` a longer prefix.
 COMMERCIAL_REGION = "[a-z]{2}-[a-z]{1,16}-[0-9]+"
 EVERY_REGION = "[a-z]{2,4}(-[a-z]{1,16})+-[0-9]+"
+# The same region as MWAA's model writes it.
+SHORT_COMMERCIAL_REGION = r"[a-z]{2}-[a-z]+-\d:"
 
 
 def widen_partition_and_region(model: dict) -> dict:
@@ -241,7 +249,10 @@ def widen_partition_and_region(model: dict) -> dict:
     for shape in model["shapes"].values():
         pattern = shape.get("pattern")
         if pattern:
-            shape["pattern"] = pattern.replace(COMMERCIAL, EVERY_PARTITION).replace(COMMERCIAL_REGION, EVERY_REGION)
+            for narrow, every in ((COMMERCIAL, EVERY_PARTITION), (ONE_PART_PARTITION, EVERY_PARTITION),
+                                  (COMMERCIAL_REGION, EVERY_REGION), (SHORT_COMMERCIAL_REGION, EVERY_REGION + ":")):
+                pattern = pattern.replace(narrow, every)
+            shape["pattern"] = pattern
     return model
 
 
@@ -290,7 +301,7 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
          check: Callable[[str, dict], None] | None = None, query: bool = False,
-         extend: Callable[[dict, dict], None] | None = None) -> int:
+         extend: Callable[[dict, dict], None] | None = None, union: bool = False) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -307,7 +318,7 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     the reading it has today.
 
     `results`, `errors` and `check` are `build`'s, for a generator that keeps every
-    operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` is
+    operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` and `union` are
     `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
     generator's own reading of the model to the document before it is written or checked."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -323,7 +334,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     if constraints and operations is None:
         operations = tuple(name for name, operation in sorted(loaded["operations"].items()) if "input" in operation)
     generator = generator_name(script)
-    document = (build_constraints(loaded, operations, provenance, generator, sensitive=sensitive, query=query)
+    document = (build_constraints(loaded, operations, provenance, generator, sensitive=sensitive, query=query,
+                                  union=union)
                 if operations is not None
                 else build(loaded, provenance, generator, outputs, required,
                            results=results, sensitive=sensitive, errors=errors, check=check))

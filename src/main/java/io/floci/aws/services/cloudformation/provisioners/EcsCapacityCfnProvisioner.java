@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -183,7 +184,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         if (asg == null || !asg.isObject()) {
             return new LinkedHashMap<>();
         }
-        Object converted = CfnApiShapeConverter.convertToJava(ctx.engine().resolveNode(asg));
+        Object converted = ApiShapeConverter.convertToJava(ctx.engine().resolveNode(asg));
         if (converted instanceof Map<?, ?> map) {
             @SuppressWarnings("unchecked")
             Map<String, Object> typed = (Map<String, Object>) map;

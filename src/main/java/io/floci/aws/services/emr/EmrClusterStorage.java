@@ -485,10 +485,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then " + EmrPhoenix.COMMAND_FOLDER + "/"
             + EmrPhoenix.COMMAND_NAME + " & n=$((n + 1)); fi; "
             + "fi; ";
+    /**
+     * Makes {@code $FLOCI_HDFS_HOST} name {@code $address} alone. Docker's own line for that host name comes first and
+     * names the address on the network the node joined, so it goes: the DataNode would look for the NameNode there.
+     * {@code /etc/hosts} is a mount, so it is written in place.
+     */
+    static final String HOSTS_SETUP = String.join("\n",
+            "awk -v h=\"$FLOCI_HDFS_HOST\" '{ for (i = 2; i <= NF; i++) if ($i == h) next; print }' /etc/hosts"
+                    + " > /tmp/floci-hosts || exit",
+            "echo \"$address $FLOCI_HDFS_HOST\" >> /tmp/floci-hosts || exit",
+            "cat /tmp/floci-hosts > /etc/hosts && rm /tmp/floci-hosts || exit");
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
-            "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
+            HOSTS_SETUP,
             "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"

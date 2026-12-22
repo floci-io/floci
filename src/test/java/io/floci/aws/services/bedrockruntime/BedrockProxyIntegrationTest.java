@@ -1189,6 +1189,32 @@ class BedrockProxyIntegrationTest {
     }
 
     @Test
+    void converseStream_toolCallWithEmptyArguments_emitsToolUse() {
+        nextResponseBody.set("""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"now","arguments":""}}]},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+            """);
+
+        String body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [{"role": "user", "content": [{"text": "what time is it?"}]}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/converse-stream")
+        .then()
+            .statusCode(200)
+            .extract().body().asString();
+
+        assertThat(body, containsString("call_1"));
+        assertThat(body, containsString("toolUse"));
+        assertThat(body, containsString("\"input\":\"{}\""));
+        assertThat(body, containsString("tool_use"));
+    }
+
+    @Test
     void converseStream_noUsableSseChunks_emitsInBandStreamError() {
         // A 2xx response with a body that isn't SSE-shaped at all (e.g. a plain JSON error
         // object) never reaches a finish_reason or "[DONE]". The HTTP status is already 200 by

@@ -123,6 +123,18 @@ for one build, as on AWS, so `privilegedModeOverride: false` runs a privileged p
 unprivileged without the switch. The setting is fixed when the build starts: a later
 `UpdateProject` does not change it.
 
+Every request body of an operation Floci serves, including the one an `AWS::CodeBuild::Project`
+stack resource sends, is checked against botocore's CodeBuild request shapes, vendored by
+`tools/aws/regen_codebuild_shapes.py`, before it is read; an operation Floci does not serve is
+answered with `InvalidAction` whatever its body holds. A boolean member given anything but a JSON
+boolean or the text `true` or `false` in any case (`"fAlsE"` is read as false), such as
+`"privilegedMode": 1` or `"privilegedModeOverride": 1`, is refused with `SerializationException`,
+so it cannot reach a project or a build as `true` while its condition key, such as
+`codebuild:environment.privilegedMode`, carries no value. A structure, list or map of the wrong
+kind is refused the same way. CodeBuild's own wording for this error has not been measured; Floci
+answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
+Boolean` for a number.
+
 ## CLI Examples
 
 ```bash

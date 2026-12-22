@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
@@ -35,6 +36,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -101,6 +104,19 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     static final String MANAGED_LAUNCH = "eks-auto";
     /** The principal that manages Auto Mode's instances (measured). */
     static final String MANAGED_BY = ServicePrincipals.of("eks");
+    /**
+     * The device of a node's data volume, which holds its ephemeral storage (containers, images, logs, emptyDir) apart
+     * from the read-only root, as Auto Mode's launch templates map it (measured).
+     */
+    static final String DATA_DEVICE = "/dev/xvdb";
+    /**
+     * A NodeClass's {@code ephemeralStorage} defaults, as Auto Mode's NodeClass kind gives them; Floci's kind gives the
+     * same ones (auto-mode-compute.yaml): keep them in step.
+     */
+    static final String DEFAULT_EPHEMERAL_SIZE = "80Gi";
+    static final int DEFAULT_EPHEMERAL_IOPS = 3000;
+    static final int DEFAULT_EPHEMERAL_THROUGHPUT = 125;
+
     /** How long a launched node may take to register before its pool may get another. */
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
     /**
@@ -187,7 +203,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     synchronized void reconcile(Cluster cluster, String region) {
         List<Instance> launched = instancesOf(cluster, region, "pending", "running");
         JsonNode podList = read(cluster, "pods");
-        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList);
+        // A pod's bound volumes decide which nodes can take it, as Karpenter reads them: where a node for it is
+        // launched, and where it could move when its node is consolidated.
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.claimsVolumes(podList)
+                ? EksAutoModeNodes.ClaimedVolumes.of(read(cluster, "pvc"), read(cluster, "pv"))
+                : EksAutoModeNodes.ClaimedVolumes.NONE;
+        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList, volumes);
         if (launched.isEmpty()) {
             emptySince.remove(cluster.getArn());
             consolidation.forget(cluster.getArn());
@@ -202,6 +223,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
+        clusterManager.reconcileBlockStorageWorkers(cluster, region, readyWorkers(region, launched, nodesByName));
         // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
         Map<String, CatalogImage> workerImages = clusterManager.autoModeWorkerImages(cluster);
         clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
@@ -225,7 +247,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         Map<String, long[]> requests = EksAutoModeNodes.requestsByNode(podList);
         Map<String, List<EksAutoModeNodes.BoundPod>> boundPods = EksAutoModeNodes.boundPodsByNode(podList);
         Set<String> busy = EksAutoModeNodes.nodesWithWorkloads(podList);
-        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList);
+        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList, volumes);
         List<EksAutoModeConsolidation.Candidate> underutilized = new ArrayList<>();
         Set<String> readyIds = new HashSet<>();
         List<EksAutoModeNodes.PoolNode> poolNodes = new ArrayList<>();
@@ -766,7 +788,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
                 tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
                 Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)), false, null, null,
-                null, false, null, null);
+                List.of(dataVolume(nodeClass)), false, null, null);
         String instanceId = reservation.getInstances().getFirst().getInstanceId();
         // As on AWS, Auto Mode's node is a managed instance, hidden from list and filter calls by default.
         ec2.setInstanceOperator(region, instanceId, new InstanceOperator(true, MANAGED_BY, true));
@@ -787,6 +809,32 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         makeNodeClaim(cluster, region, launch, instance, claim, imageId, poolItem,
                 EksAutoModeNodeClaims.requests(launch));
         return instanceId;
+    }
+
+    /**
+     * The node's data volume, from its NodeClass's {@code ephemeralStorage}: an encrypted gp3 volume, with the
+     * NodeClass's KMS key when it names one, deleted with the instance, as Auto Mode's are. A size Floci can't read
+     * counts as unset.
+     */
+    static LaunchTemplateData.BlockDeviceMapping dataVolume(JsonNode nodeClass) {
+        JsonNode storage = nodeClass.path("ephemeralStorage");
+        BigDecimal bytes = EksAutoModeNodes.quantity(JsonNodes.asText(storage.path("size"), DEFAULT_EPHEMERAL_SIZE));
+        if (bytes == null) {
+            bytes = EksAutoModeNodes.quantity(DEFAULT_EPHEMERAL_SIZE);
+        }
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeType("gp3");
+        ebs.setVolumeSize(Math.max(1, bytes.divide(BigDecimal.valueOf(1L << 30), 0, RoundingMode.CEILING).intValue()));
+        ebs.setIops(JsonNodes.asInt(storage.path("iops"), DEFAULT_EPHEMERAL_IOPS));
+        ebs.setThroughput(JsonNodes.asInt(storage.path("throughput"), DEFAULT_EPHEMERAL_THROUGHPUT));
+        ebs.setEncrypted(true);
+        String kmsKeyId = JsonNodes.asText(storage.path("kmsKeyID"), "");
+        ebs.setKmsKeyId(kmsKeyId.isEmpty() ? null : kmsKeyId);
+        ebs.setDeleteOnTermination(true);
+        LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
+        mapping.setDeviceName(DATA_DEVICE);
+        mapping.setEbs(ebs);
+        return mapping;
     }
 
     /** The name derived from an instance's pool and ID, another derivation while {@code taken} holds it. */
@@ -1326,6 +1374,23 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /** The cluster's Auto Mode instances in one of {@code states}, found by the tags they were launched with. */
+    /**
+     * Of {@code launched}, the instances whose own kubelet registered a node that is Ready, by the node's name: where the
+     * block storage driver's node part runs.
+     */
+    private Map<Instance, String> readyWorkers(String region, List<Instance> launched, Map<String, JsonNode> nodesByName) {
+        Map<Instance, String> ready = new LinkedHashMap<>();
+        for (Instance instance : launched) {
+            String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
+            JsonNode node = nodesByName.get(nodeName);
+            if (node != null && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))
+                    && clusterManager.kubeletRegistersNode(instance)) {
+                ready.put(instance, nodeName);
+            }
+        }
+        return ready;
+    }
+
     List<Instance> instancesOf(Cluster cluster, String region, String... states) {
         Map<String, List<String>> filters = Map.of(
                 "tag:" + CLUSTER_TAG, List.of(cluster.getName()),
@@ -1363,7 +1428,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private static List<Tag> tags(Cluster cluster, NodePool pool) {
         return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(AWS_CLUSTER_TAG, cluster.getName()),
                 new Tag(POOL_TAG, pool.name()),
-                new Tag(NODE_CLASS_TAG, pool.nodeClass()), new Tag("kubernetes.io/cluster/" + cluster.getName(), "owned"),
+                new Tag(NODE_CLASS_TAG, pool.nodeClass()),
+                new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + cluster.getName(), "owned"),
                 new Tag(MANAGED_LAUNCH_TAG, MANAGED_LAUNCH));
     }
 
@@ -1581,7 +1647,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     private JsonNode read(Cluster cluster, String kind) {
         List<String> command = "nodes".equals(kind) || "nodepools".equals(kind) || "nodeclasses".equals(kind)
-                || "nodeclaims".equals(kind) || "csr".equals(kind)
+                || "nodeclaims".equals(kind) || "csr".equals(kind) || "pv".equals(kind)
                 ? List.of("kubectl", "get", kind, "-o", "json") : List.of("kubectl", "get", kind, "-A", "-o", "json");
         return readJson(cluster, command, "get " + kind);
     }

@@ -18,7 +18,8 @@ import java.util.regex.PatternSyntaxException;
  * the {@code RELEVANCE} threshold on 2026-12-18. Every refusal is a 400 {@code ValidationException}, answered the same
  * on both operations.
  *
- * <p>A member of the wrong JSON type is passed over here: what the model says about it is not this class's to answer.
+ * <p>The request has passed the AWS model's constraints and {@link GuardrailModelDepartures}'s quotas before it gets
+ * here, so a member of the wrong JSON type never reaches these rules; they still pass one over.
  * The contextual grounding threshold rule was measured with two filters breaking it, and AWS names each in list order,
  * one message per line. Every other rule was only measured breaking one at a time, so when several break, the one
  * answered is Floci's choice: the policies in the order the model lists them, and inside a policy the rules on one
@@ -36,18 +37,11 @@ final class GuardrailPolicyRules {
             "wordPolicyConfig", "sensitiveInformationPolicyConfig", "contextualGroundingPolicyConfig",
             "automatedReasoningPolicyConfig");
 
-    /**
-     * The longest custom word, {@code GuardrailWordConfigTextString}'s maximum in the AWS model. AWS answers a longer
-     * word with a quota message of its own rather than the model's length violation.
-     */
-    private static final int WORD_MAX = 100;
-
     private static final String NO_POLICY = "Guardrail must have at least one policy.";
     private static final String DUPLICATE_TOPIC = "Topic policy topic names are not unique.";
     private static final String PROMPT_ATTACK_OUTPUT =
             "PROMPT ATTACK content filter strength for response must be NONE.";
     private static final String DUPLICATE_FILTER = "Content policy must not include duplicate filters.";
-    private static final String WORD_TOO_LONG = "The custom word length in this Word policy exceeds quota limit.";
     private static final String DUPLICATE_WORD = "Custom words cannot have case-insensitive duplicates.";
     private static final String DUPLICATE_PII = "The PII entity configs cannot have duplicates.";
     private static final String INVALID_REGEX = "Regex pattern is invalid.";
@@ -72,7 +66,7 @@ final class GuardrailPolicyRules {
         JsonNode topics = request.path("topicPolicyConfig").path("topicsConfig");
         requireUnique(topics, "name", false, DUPLICATE_TOPIC);
         checkContentFilters(request.path("contentPolicyConfig").path("filtersConfig"));
-        checkWords(request.path("wordPolicyConfig").path("wordsConfig"));
+        requireUnique(request.path("wordPolicyConfig").path("wordsConfig"), "text", true, DUPLICATE_WORD);
         JsonNode sensitiveInformation = request.path("sensitiveInformationPolicyConfig");
         requireUnique(sensitiveInformation.path("piiEntitiesConfig"), "type", false, DUPLICATE_PII);
         checkRegexes(sensitiveInformation.path("regexesConfig"));
@@ -87,16 +81,6 @@ final class GuardrailPolicyRules {
             }
         }
         requireUnique(filters, "type", false, DUPLICATE_FILTER);
-    }
-
-    private static void checkWords(JsonNode words) {
-        for (JsonNode word : words) {
-            String text = text(word, "text");
-            if (text != null && text.codePointCount(0, text.length()) > WORD_MAX) {
-                throw invalid(WORD_TOO_LONG);
-            }
-        }
-        requireUnique(words, "text", true, DUPLICATE_WORD);
     }
 
     /** A pattern counts as invalid when it does not compile; only {@code (} and {@code [a-} were measured. */

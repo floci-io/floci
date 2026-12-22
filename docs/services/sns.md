@@ -56,6 +56,14 @@ reports or CloudWatch delivery logs.
 `AddPermission` and `RemovePermission` edit the topic's `Policy` attribute the way AWS does: the
 label becomes the statement's `Sid` and each account becomes its `root` principal. A topic with no
 policy set starts from the default one AWS gives a new topic, and `GetTopicAttributes` returns it.
+That policy is the one the
+[SNS developer guide's `get-topic-attributes` example](https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html)
+prints, its version, ids, principal and actions in its order, naming the topic as its `Resource` and
+the account that owns it under `AWS:SourceOwner`. The example prints a 13-digit value there; the
+[EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html) and
+[Developer Tools console](https://docs.aws.amazon.com/dtconsole/latest/userguide/set-up-sns.html) guides
+print the same statement with the topic owner's account under that key. `sns-default-topic-policy.json`
+holds the policy, generated from those pages (`make sns-default-topic-policy-sync`).
 A policy may only grant SNS's own actions: `AddPermission`, and a `Policy` set through
 `SetTopicAttributes` or `CreateTopic`, answer `InvalidParameter` ("Policy statement action out of
 service scope!") for an `sns:` action SNS does not have, such as `sns:PublishBatch`, which AWS
@@ -63,12 +71,10 @@ covers with `sns:Publish`. `Receive` is accepted, and action names in a policy a
 ignoring case. Wildcards, `NotAction` and other services' actions are not checked.
 Under IAM enforcement the topic policy decides what AWS services may publish to the topic, such as
 [SES's event destinations and notifications](ses.md#iam-enforcement), and takes part in an IAM
-caller's request the way any [resource-based policy](iam.md#resource-based-policies) does when the
-request names the topic in a JSON-protocol body. A Query-protocol request carries the topic in its
-form body, which enforcement does not read yet, so the topic policy plays no part in it. A
-Query-protocol request that IAM enforcement refuses answers `AuthorizationError` (HTTP 403), the
-error every SNS operation lists for a caller denied access, which SDKs raise as
-`AuthorizationErrorException`.
+caller's request the way any [resource-based policy](iam.md#resource-based-policies) does, over the
+Query protocol and SNS's JSON protocol alike. A Query-protocol request that IAM enforcement refuses
+answers `AuthorizationError` (HTTP 403), the error every SNS operation lists for a caller denied
+access, which SDKs raise as `AuthorizationErrorException`.
 
 ## SMS sandbox and opt-out
 
@@ -86,6 +92,8 @@ curl -s "$AWS_ENDPOINT_URL/_aws/sns?phone=%2B15555550100"   # {"messages":[{"Mes
 aws sns verify-sms-sandbox-phone-number --phone-number +15555550100 --one-time-password 123456 \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+The inspection endpoint lists messages oldest first, so the last one is the newest code.
 
 A wrong code fails with `VerificationException` and the number stays `Pending`. AWS requires the
 error's `Status` member but documents no values for it, so Floci picks one: the number's verification
@@ -167,6 +175,21 @@ retries. If all attempts fail and the subscription has a `RedrivePolicy` contain
 `deadLetterTargetArn` for an SQS queue, Floci sends the original notification to that queue. SNS
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
+
+Under [IAM enforcement](iam.md#iam-enforcement-mode) SNS delivers to a queue or a Lambda function only
+when its resource policy lets SNS deliver the topic's notifications, as AWS requires of every subscribed
+queue and function, one in the topic's own account included. The policy decides alone, as for any
+[call a service makes on its own behalf](iam.md#resource-based-policies): a statement has to allow
+`sqs:SendMessage` on the queue, or `lambda:InvokeFunction` on the function (the permission
+`AddPermission --principal sns.amazonaws.com` adds), to `{"Service": "sns.amazonaws.com"}` or `"*"`, and its
+conditions see the topic's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`. A queue without a
+policy, a function without a permission, one whose statements name another topic as `aws:SourceArn` or
+grant only an account, and one a matching `Deny` covers, receive nothing (measured, us-east-1, 2026-12-20).
+A refused notification is not retried, since nothing changes until the policy does. It goes to the
+subscription's `RedrivePolicy` dead-letter queue when that queue's policy admits SNS the same way, as the
+SNS envelope for a function's subscription, and is dropped otherwise; a dead-letter queue is checked so
+whatever the subscription's protocol. With enforcement off every queue and function receives its
+notifications.
 
 ## HTTP and HTTPS delivery retries
 

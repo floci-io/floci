@@ -112,6 +112,13 @@ class S3GlobalBucketNamespaceTest {
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
                 new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
         assertFalse(service.ownsBucket("logged-target"));
+        service.createBucket("other-source", "eu-west-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.putBucketLogging("other-source", "<BucketLoggingStatus><LoggingEnabled>"
+                        + "<TargetBucket>logged-target</TargetBucket><TargetPrefix/>"
+                        + "</LoggingEnabled></BucketLoggingStatus>"));
+        assertEquals("InvalidTargetBucketForLogging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
     }
 
     private Instance<RequestContext> mutableContext() {
@@ -480,7 +487,8 @@ class S3GlobalBucketNamespaceTest {
         globalNs.createBucket("central-logs-bucket", "us-east-1");
 
         caller.set(DEFAULT_ACCT);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"s3:DeleteBucket\",\"Resource\":\"arn:aws:s3:::central-logs-bucket\"}]}";
         assertDoesNotThrow(() -> globalNs.putBucketPolicy("central-logs-bucket", policy));
         assertEquals(policy, globalNs.getBucketPolicy("central-logs-bucket"));
 

@@ -7,6 +7,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.REGION;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
@@ -45,7 +47,8 @@ class Ec2CreateVolumeClientTokenTest {
     private static final String TOKEN = "4f9a8d0c2b7e41f3a6c5d8e9b0a1c2d3";
     private static final String MISMATCH = "Parameters differ from the previous request with this ClientToken.";
 
-    private final Ec2QueryHandler handler = queryHandler(mockModeService());
+    private final Ec2Service service = mockModeService();
+    private final Ec2QueryHandler handler = queryHandler(service);
 
     @Test
     void aRetryWithTheSameTokenAndParametersReturnsTheFirstVolume() {
@@ -71,6 +74,91 @@ class Ec2CreateVolumeClientTokenTest {
 
         assertNotEquals(first, second);
         assertEquals(Stream.of(first, second).sorted().toList(), describedVolumeIds());
+    }
+
+    /** A retry gets the first call's volume even once that volume's snapshot is deleted. */
+    @Test
+    void aRetryFromADeletedSnapshotReturnsTheFirstVolume() {
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId",
+                volumeId(createVolume(null, "us-east-1a", "3", "source"))), "snapshotId", null);
+        String[] fromSnapshot = {"AvailabilityZone", "us-east-1a", "SnapshotId", snapshot, "ClientToken", TOKEN};
+        String first = volumeId(send(handler, "CreateVolume", fromSnapshot));
+        ok(handler, "DeleteSnapshot", "SnapshotId", snapshot);
+
+        assertEquals(first, volumeId(send(handler, "CreateVolume", fromSnapshot)));
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot),
+                "InvalidSnapshot.NotFound", "Snapshot does not exist");
+    }
+
+    /** A retry that asks an encrypted snapshot's volume to be unencrypted is refused, not given the first volume. */
+    @Test
+    void aRetryAskingAnEncryptedSnapshotsVolumeToBeUnencryptedIsRefused() {
+        String source = volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "Size", "3",
+                "Encrypted", "true"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        String first = volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "ClientToken", TOKEN));
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "Encrypted", "false", "ClientToken", TOKEN), "InvalidParameterCombination",
+                "EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]");
+        assertEquals(Stream.of(source, first).sorted().toList(), describedVolumeIds());
+    }
+
+    /**
+     * A volume stored before an omitted Size took a snapshot's size, which the handler then sent as 8, still answers a
+     * retry that leaves Size out.
+     */
+    @Test
+    void aRetryWithoutASizeMatchesAVolumeStoredWhenItsSizeWasSentAs8() {
+        String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, snapshot, List.of(),
+                TOKEN).getVolumeId();
+
+        assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
+                "VolumeType", "gp3", "SnapshotId", snapshot, "ClientToken", TOKEN)));
+        assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds());
+    }
+
+    /** A size below 1 GiB is refused without a snapshot, and a negative one with one too, as AWS refuses them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "0  | gp3 | false | The volume size is invalid for gp3 volumes: 0 GiB. gp3 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "0  |     | false | The volume size is invalid for gp2 volumes: 0 GiB. gp2 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "-1 | gp3 | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
+            "-1 | gp3 | true  | Value (-1) for parameter size is invalid. Value must be a positive integer."})
+    void aVolumeSizeBelowOneGibIsRefused(String size, String volumeType, boolean fromSnapshot, String message) {
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "Size", size, "DryRun", "true"));
+        if (volumeType != null) {
+            params.addAll(List.of("VolumeType", volumeType));
+        }
+        if (fromSnapshot) {
+            // A snapshot the Region does not hold: the size is checked before the snapshot is looked up.
+            params.addAll(List.of("SnapshotId", "snap-0123456789abcdef0"));
+        }
+
+        assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
+    }
+
+    /** With a snapshot, a size of 0 counts as unset: the volume takes the snapshot's size (measured). */
+    @Test
+    void aVolumeFromASnapshotWithASizeOfZeroTakesTheSnapshotsSize() {
+        String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+
+        String volume = ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot, "Size", "0");
+
+        assertEquals("3", XmlParser.extractFirst(volume, "size", null));
+    }
+
+    /** A volume needs a size or a snapshot: AWS refuses a request with neither, a dry run too, and makes none. */
+    @ParameterizedTest
+    @ValueSource(strings = {"false", "true"})
+    void aVolumeWithNeitherASizeNorASnapshotIsRefused(String dryRun) {
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", "gp3",
+                "DryRun", dryRun), "MissingParameter", "The request must contain the parameter size/snapshot");
+        assertEquals(List.of(), describedVolumeIds());
     }
 
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */

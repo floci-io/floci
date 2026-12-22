@@ -485,6 +485,12 @@ public class CloudMapService implements StoredResourceArns {
         return scanInstances(serviceId);
     }
 
+    public PaginatedResult<Instance> listInstances(String serviceId, String region, Integer maxResults,
+                                                   String nextToken) {
+        return paginate(listInstances(serviceId, region), Instance::getInstanceId,
+                maxResults, nextToken, "ListInstances", region, serviceId);
+    }
+
     public Map<String, String> getInstancesHealthStatus(String serviceId, List<String> instanceIds, String region) {
         requireService(serviceId, region);
         Map<String, String> status = new LinkedHashMap<>();

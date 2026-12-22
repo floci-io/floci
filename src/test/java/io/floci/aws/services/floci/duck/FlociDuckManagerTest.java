@@ -5,6 +5,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
@@ -124,6 +125,8 @@ class FlociDuckManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
         assertTrue(spec.getValue().init());
+        assertEquals("duck", spec.getValue().labels().get(ContainerStorageHelper.SERVICE_LABEL),
+                "the sidecar's service names it in floci.docker.service-memory-mb");
     }
 
     @Test

@@ -19,11 +19,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.policyOn;
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.request;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -81,16 +84,17 @@ class DynamoDbResourcePolicyTest {
 
     private ObjectMapper mapper;
     private DynamoDbService service;
+    private InMemoryStorage<String, TableDefinition> tableStore;
     private NativeDynamoDbJsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        InMemoryStorage<String, TableDefinition> tableStore = new InMemoryStorage<>();
+        tableStore = new InMemoryStorage<>();
         mapper = JacksonConfig.jsonMapper();
-        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
-                new DynamoDbStreamService(mapper, tableStore, DynamoDbStreamService.Settings.DEFAULTS,
-                        new MutableClock()), null);
-        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, tableStore,
+                DynamoDbStreamService.Settings.DEFAULTS, new MutableClock());
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT), streams, null);
+        handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
     }
@@ -120,28 +124,8 @@ class DynamoDbResourcePolicyTest {
         return policyOn(streamArn, "\"" + ROOT + "\"", "\"" + action + "\"", null);
     }
 
-    private static String policyOn(String resource, String principal, String action, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":" + principal
-                + "},\"Action\":" + action + ",\"Resource\":\"" + resource + "\""
-                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
-    }
-
     private String stored() throws Exception {
         return call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString();
-    }
-
-    private ObjectNode request(String arn, String policy, String expected) {
-        ObjectNode request = mapper.createObjectNode();
-        if (arn != null) {
-            request.put("ResourceArn", arn);
-        }
-        if (policy != null) {
-            request.put("Policy", policy);
-        }
-        if (expected != null) {
-            request.put("ExpectedRevisionId", expected);
-        }
-        return request;
     }
 
     private JsonNode call(String operation, ObjectNode request) throws Exception {
@@ -451,6 +435,96 @@ class DynamoDbResourcePolicyTest {
         assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
                 NOT_FOUND_PREFIX + newArn);
         assertTrue(service.storedResourcePolicy(newArn).isEmpty());
+    }
+
+    @Test
+    void anEarlierStreamKeepsItsPolicyAfterANewStreamStarts() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+        enableUsersStream();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertEquals(Optional.of(streamPolicy(oldArn, "dynamodb:GetRecords")), service.storedResourcePolicy(oldArn));
+        String next = put(oldArn, streamPolicy(oldArn, "dynamodb:DescribeStream"), null);
+        assertEquals(next, call("DeleteResourcePolicy", request(oldArn, null, null)).get("RevisionId").asString());
+        assertFails("GetResourcePolicy", request(oldArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + oldArn);
+    }
+
+    @Test
+    void aDeletedTablesStreamKeepsItsPolicyWhichCanBeDeletedButNotReplaced() throws Exception {
+        String streamArn = enableUsersStream();
+        String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.deleteTable("Users", REGION);
+
+        assertEquals(revision, revisionOf(streamArn));
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+        for (String expected : new String[] {null, "NO_POLICY"}) {
+            assertFails("PutResourcePolicy",
+                    request(streamArn, streamPolicy(streamArn, "dynamodb:DescribeStream"), expected),
+                    "ResourceNotFoundException", "Requested resource not found: Table: Users not found");
+        }
+        assertEquals(revision, call("DeleteResourcePolicy", request(streamArn, null, null)).get("RevisionId").asString());
+        assertFails("GetResourcePolicy", request(streamArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + streamArn);
+        assertTrue(call("DeleteResourcePolicy", request(streamArn, null, null)).isEmpty());
+        assertStreamNotFound("GetResourcePolicy", request(TABLE_ARN + "/stream/2000-01-01T00:00:00.000", null, null),
+                "2000-01-01T00:00:00.000", "Users");
+    }
+
+    @Test
+    void anEarlierTableOfTheSameNameLeavesItsStreamsPolicyToThatStream() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        service.deleteTable("Users", REGION);
+        service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+        String newArn = enableUsersStream();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + newArn);
+        assertEquals(revision, put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null));
+        assertEquals(revision, call("DeleteResourcePolicy", request(oldArn, null, null)).get("RevisionId").asString());
+    }
+
+    @Test
+    void theLatestStreamsPolicyComesBackAfterARestartAlsoWhenTheStreamIsDisabled() throws Exception {
+        String streamArn = enableUsersStream();
+        String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+
+        restart(DynamoDbStreamService.Settings.DEFAULTS, Clock.systemUTC());
+
+        assertEquals(revision, revisionOf(streamArn));
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+    }
+
+    @Test
+    void aRestartKeepsTheTimeTheLatestStreamWasDisabled() throws Exception {
+        DynamoDbStreamService.Settings retention = new DynamoDbStreamService.Settings(1, null, false, true);
+        MutableClock clock = new MutableClock();
+        restart(retention, clock);
+        String streamArn = enableUsersStream();
+        put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+
+        clock.advance(Duration.ofHours(23));
+        restart(retention, clock);
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+        clock.advance(Duration.ofHours(2));
+
+        assertStreamNotFound("GetResourcePolicy", request(streamArn, null, null), label(streamArn), "Users");
+    }
+
+    private void restart(DynamoDbStreamService.Settings settings, Clock clock) {
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
+                new DynamoDbStreamService(mapper, tableStore, settings, clock), null);
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
     }
 
     @Test
@@ -960,5 +1034,71 @@ class DynamoDbResourcePolicyTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.putResourcePolicy("Users", policy("dynamodb:GetRecords"), REGION));
         assertEquals(invalidActions("\"dynamodb:GetRecords\""), e.getMessage());
+    }
+
+    private static final String MADE = "Made";
+    private static final String MADE_ARN = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + MADE;
+
+    private ObjectNode createRequest(String name, String policy) {
+        ObjectNode request = mapper.createObjectNode().put("TableName", name).put("BillingMode", "PAY_PER_REQUEST");
+        request.putArray("AttributeDefinitions").addObject().put("AttributeName", "pk").put("AttributeType", "S");
+        request.putArray("KeySchema").addObject().put("AttributeName", "pk").put("KeyType", "HASH");
+        if (policy != null) {
+            request.put("ResourcePolicy", policy);
+        }
+        return request;
+    }
+
+    private void assertCreateRefused(ObjectNode request, String message) throws Exception {
+        assertValidation("CreateTable", request, message);
+        assertTrue(tableStore.get(REGION + "::" + request.get("TableName").asString()).isEmpty());
+    }
+
+    @Test
+    void createTableAttachesItsPolicyWithTheCreationTimeAsItsRevision() throws Exception {
+        String sent = pretty(mapper, policyOn(MADE_ARN, "\"" + ACCOUNT + "\"", "[\"dynamodb:GetItem\"]", null));
+        ObjectNode request = createRequest(MADE, sent);
+        request.putObject("StreamSpecification").put("StreamEnabled", true).put("StreamViewType", "KEYS_ONLY");
+        JsonNode table = call("CreateTable", request).get("TableDescription");
+
+        JsonNode attached = call("GetResourcePolicy", request(MADE_ARN, null, null));
+        assertEquals(policyOn(MADE_ARN, "\"" + ROOT + "\"", "\"dynamodb:GetItem\"", null), attached.get("Policy").asString());
+        String revision = table.get("CreationDateTime").decimalValue().movePointRight(3).toBigInteger().toString();
+        assertEquals(revision, attached.get("RevisionId").asString());
+        assertEquals(revision, put(MADE_ARN, sent, null));
+        assertEquals(attached.get("Policy").asString(),
+                tableStore.get(REGION + "::" + MADE).orElseThrow().getResourcePolicy());
+        String streamArn = table.get("LatestStreamArn").asString();
+        assertFails("GetResourcePolicy", request(streamArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + streamArn);
+    }
+
+    @Test
+    void createTableRefusesAPolicyAsPutResourcePolicyDoesAndMakesNoTable() throws Exception {
+        assertCreateRefused(createRequest(MADE, ""), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "{"), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "null"), DOCUMENT + "This text appears not to be a policy");
+        assertCreateRefused(createRequest(MADE, "{" + " ".repeat(20480)),
+                INVALID + "Maximum policy size of 20480 bytes exceeded");
+        assertCreateRefused(createRequest(MADE, policyOn(MADE_ARN, "\"" + ROOT + "\"", "\"dynamodb:GetRecords\"", null)),
+                invalidActions("\"dynamodb:GetRecords\""));
+        assertCreateRefused(createRequest(MADE, policyOn(MADE_ARN + "/stream/*", "\"" + ROOT + "\"",
+                "\"dynamodb:GetItem\"", null)), invalidRelativeId("table/" + MADE + "/stream/*", MADE_ARN + "/stream/*"));
+        assertCreateRefused(createRequest(MADE, policyOn("x", "\"" + ROOT + "\"", "\"dynamodb:GetItem\"", null)),
+                DOCUMENT + "The following resources are invalid : x");
+    }
+
+    @Test
+    void createTableChecksItsPolicyAfterItsNameAndBeforeItsOtherMembers() throws Exception {
+        assertValidation("CreateTable", createRequest("a", "{"), "1 validation error detected: Value 'a' at "
+                + "'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3");
+        assertValidation("CreateTable", createRequest("Users", "{"), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "{").put("BillingMode", "X"), INVALID_JSON);
+        ObjectNode undefinedKey = createRequest(MADE, "{");
+        ((ObjectNode) undefinedKey.get("KeySchema").get(0)).put("AttributeName", "zz");
+        assertCreateRefused(undefinedKey, INVALID_JSON);
+        ObjectNode emptyTagKey = createRequest(MADE, "{");
+        emptyTagKey.putArray("Tags").addObject().put("Key", "").put("Value", "v");
+        assertCreateRefused(emptyTagKey, INVALID_JSON);
     }
 }

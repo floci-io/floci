@@ -379,19 +379,19 @@ class MwaaEnvironmentManagerTest {
     void airflowConfigurationOptionsEnvTranslatesSectionDotKeyToAirflowDoubleUnderscoreFormat() {
         assertEquals(List.of("AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=false"),
                 MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                        Map.of("core.dags_are_paused_at_creation", "false")));
+                        Map.of("core.dags_are_paused_at_creation", "false"), "2.10.5"));
     }
 
     @Test
     void airflowConfigurationOptionsEnvSkipsAKeyMissingTheSectionDotKeySeparator() {
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of("not_dotted", "value")));
+                Map.of("not_dotted", "value"), "2.10.5"));
     }
 
     @Test
     void airflowConfigurationOptionsEnvSkipsAnEmptySectionOrKey() {
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of(".key", "value", "section.", "value")));
+                Map.of(".key", "value", "section.", "value"), "2.10.5"));
     }
 
     @Test
@@ -399,13 +399,13 @@ class MwaaEnvironmentManagerTest {
         // core.executor -> AIRFLOW__CORE__EXECUTOR, one of Floci's own mandatory (LocalExecutor)
         // vars. A configuration option request doesn't get to override that.
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of("core.executor", "CeleryExecutor")));
+                Map.of("core.executor", "CeleryExecutor"), "2.10.5"));
     }
 
     @Test
     void airflowConfigurationOptionsEnvHandlesANullOrEmptyMap() {
-        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(null));
-        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of()));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(null, "2.10.5"));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of(), "2.10.5"));
     }
 
     @Test
@@ -513,17 +513,17 @@ class MwaaEnvironmentManagerTest {
         assertTrue(script.contains("airflow db migrate"));
         assertTrue(script.contains("airflow users create"));
         assertTrue(script.contains("(while true; do airflow triggerer; "));
-        assertTrue(script.contains("airflow scheduler &"));
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
         assertTrue(script.contains("exec airflow webserver"));
         // migrate/user-create must precede the background triggerer and scheduler, not run inside
         // their background chain.
         assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow triggerer"));
-        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler &"));
+        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler; "));
     }
 
     @Test
     void bootstrapScriptInstallsRequirementsAfterTheStartupScriptAndBeforeAirflowStarts() {
-        String script = MwaaEnvironmentManager.airflowBootstrapScript();
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("2.10.5");
 
         int startupIdx = script.indexOf("/startup.sh");
         int saveEnvIdx = script.indexOf("(umask 077; export -p > /tmp/mwaa-startup.env)");
@@ -701,8 +701,60 @@ class MwaaEnvironmentManagerTest {
         String noTriggerer = "{\"metadatabase\": {\"status\": \"healthy\"}, \"scheduler\": {\"status\": \"healthy\"}, "
                 + "\"triggerer\": {\"latest_triggerer_heartbeat\": null, \"status\": null}}";
 
-        assertTrue(MwaaEnvironmentManager.isHealthy(allHealthy));
-        assertFalse(MwaaEnvironmentManager.isHealthy(noTriggerer));
+        assertTrue(MwaaEnvironmentManager.isHealthy(allHealthy, "2.10.5"));
+        assertFalse(MwaaEnvironmentManager.isHealthy(noTriggerer, "2.10.5"));
+    }
+
+    @Test
+    void airflow3AlsoNeedsItsDagProcessorHealthyAndMovedTheHealthEndpoint() {
+        String others = "{\"metadatabase\":{\"status\":\"healthy\"},\"scheduler\":{\"status\":\"healthy\"},"
+                + "\"triggerer\":{\"status\":\"healthy\"},\"dag_processor\":";
+
+        assertTrue(MwaaEnvironmentManager.isHealthy(others + "{\"status\":\"healthy\"}}", "3.3.1"));
+        assertFalse(MwaaEnvironmentManager.isHealthy(others + "{\"status\":null}}", "3.3.1"));
+        assertEquals("/api/v2/monitor/health", MwaaEnvironmentManager.healthPath("3.0.6"));
+        assertEquals("/health", MwaaEnvironmentManager.healthPath("2.11.2"));
+    }
+
+    @Test
+    void airflow3RunsItsApiServerAndADagProcessorInsteadOfTheWebserver() {
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1");
+
+        assertTrue(script.endsWith("& exec airflow api-server"), script);
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
+        assertTrue(script.contains("(while true; do airflow triggerer; "));
+        assertTrue(script.contains("(while true; do airflow dag-processor; "));
+        assertTrue(script.indexOf("airflow users create") < script.indexOf("airflow dag-processor"));
+        assertFalse(MwaaEnvironmentManager.airflowBootstrapScript("2.11.2").contains("dag-processor"));
+    }
+
+    @Test
+    void airflow3GetsItsApiServersSettingsAndAirflow2Its() {
+        List<String> names = MwaaEnvironmentManager.webserverEnv("3.3.1", Map.of()).stream()
+                .map(entry -> entry.substring(0, entry.indexOf('='))).toList();
+
+        assertEquals(List.of("AIRFLOW__API__SECRET_KEY", "AIRFLOW__API_AUTH__JWT_SECRET",
+                "AIRFLOW__CORE__AUTH_MANAGER", "AIRFLOW__CORE__EXECUTION_API_SERVER_URL",
+                "AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME"), names);
+        assertTrue(MwaaEnvironmentManager.webserverEnv("3.3.1", null)
+                .contains("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=43200"));
+        assertFalse(MwaaEnvironmentManager.webserverEnv("3.3.1", Map.of("api_auth.jwt_expiration_time", "60"))
+                .contains("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=43200"));
+        List<String> airflow2 = MwaaEnvironmentManager.webserverEnv("2.11.2", null);
+        assertEquals(1, airflow2.size());
+        assertTrue(airflow2.getFirst().startsWith("AIRFLOW__WEBSERVER__SECRET_KEY="));
+    }
+
+    @Test
+    void eachVersionProtectsOnlyTheVariablesItsContainerHas() {
+        // Restoring one the container does not have would leave Airflow 2 with an empty auth manager.
+        assertFalse(MwaaEnvironmentManager.airflowBootstrapScript("2.11.2").contains("AIRFLOW__CORE__AUTH_MANAGER"));
+        assertTrue(MwaaEnvironmentManager.airflowBootstrapScript("3.3.1").contains(
+                "export AIRFLOW__CORE__AUTH_MANAGER=\"$_FLOCI_ORIG_AIRFLOW__CORE__AUTH_MANAGER\""));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
+                Map.of("api_auth.jwt_secret", "mine"), "3.3.1"));
+        assertEquals(List.of("AIRFLOW__API_AUTH__JWT_SECRET=mine"),
+                MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of("api_auth.jwt_secret", "mine"), "2.11.2"));
     }
 
     @Test
@@ -718,7 +770,7 @@ class MwaaEnvironmentManagerTest {
 
     @Test
     void bootstrapScriptSnapshotsAndRestoresProtectedVarsAroundTheStartupScript() {
-        String script = MwaaEnvironmentManager.airflowBootstrapScript();
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("2.10.5");
 
         int snapshotIdx = script.indexOf("_FLOCI_ORIG_AIRFLOW__CORE__FERNET_KEY=\"$AIRFLOW__CORE__FERNET_KEY\"");
         int startupIdx = script.indexOf("/startup.sh");
@@ -983,6 +1035,26 @@ class MwaaEnvironmentManagerTest {
         }
 
         @Test
+        void airflow3HasItsOwnListOfSupportedCommands() {
+            for (String command : List.of(
+                    "assets details", "assets list", "assets materialize", "backfill create", "cheat-sheet",
+                    "connections add", "connections delete", "dags delete", "dags list", "dags list-jobs",
+                    "dags list-import-errors", "dags list-runs", "dags next-execution", "dags pause",
+                    "dags report", "dags reserialize", "dags show", "dags state", "dags test", "dags trigger",
+                    "dags unpause", "db clean", "providers behaviours", "providers get", "providers hooks",
+                    "providers links", "providers list", "providers notifications", "providers secrets",
+                    "providers triggers", "providers widgets", "tasks clear", "tasks failed-deps", "tasks list",
+                    "tasks render", "tasks state", "tasks states-for-dag-run", "tasks test", "variables delete",
+                    "variables get", "variables set", "variables list", "version")) {
+                assertTrue(MwaaEnvironmentManager.isSupportedCliCommand(List.of(command.split(" ")), "3.0.6"), command);
+            }
+            for (String command : List.of("dags backfill", "roles list", "tasks run", "providers triggerer")) {
+                assertFalse(MwaaEnvironmentManager.isSupportedCliCommand(List.of(command.split(" ")), "3.0.6"), command);
+            }
+            assertFalse(MwaaEnvironmentManager.isSupportedCliCommand(List.of("assets", "list"), "2.11.2"));
+        }
+
+        @Test
         void providersNotificationsNeedsAirflow28() throws Exception {
             List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, AIRFLOW_ID, 0, "", "");
 
@@ -1171,6 +1243,27 @@ class MwaaEnvironmentManagerTest {
 
             assertEquals(List.of(legacy(dbName())), createdSpec().mounts().stream().map(Mount::getSource).toList());
             verify(lifecycleManager).ensureVolume(legacy(dbName()));
+        }
+
+        @Test
+        void aRestartGivesBackTheVpcAddressOfAContainerRemovedFromOutside() {
+            withSavedSecrets();
+            airflowContainerStarts();
+            subnetInVpc("subnet-a", "vpc-1");
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-a"))
+                    .thenReturn(Optional.of("172.31.0.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a",
+                    "airflow-container-id", "172.31.0.25")).thenReturn(Optional.of("floci-vpc-1"));
+            environment.setAccountId("000000000000");
+            environment.setNetworkConfiguration(environmentInSubnets("subnet-a").getNetworkConfiguration());
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null);
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+
+            verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.25");
+            assertFalse(manager.holdsSubnet("000000000000", "us-east-1", "subnet-a"));
         }
 
         @Test

@@ -11,6 +11,16 @@ its botocore shape each comes from, are generated from the Service Reference and
 every interface is checked against its own keys and tags before any tag changes; another
 interface's VPC or tags cannot authorize it. Authorization reads do not create default resources.
 
+A request acting on an instance, volume, snapshot, VPC, subnet, security group, route table,
+network ACL, internet gateway, DHCP options set, launch template, Capacity Reservation,
+transit gateway or transit gateway route table carries the same generated keys, read from the
+record Floci holds for it: `StopInstances` on an instance carries its `ec2:InstanceType`,
+`CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
+`AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
+does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
+Floci holds. A transit gateway attachment is read from either side of it and carries none of
+its keys yet.
+
 A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
 `ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
 so a cross-account or cross-Region peering can be scoped by either side.
@@ -135,6 +145,9 @@ For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
 
 `processor-info.supported-architecture` matches any architecture an instance
 type supports. For example, `t2.small` matches both `i386` and `x86_64`.
+
+Use `supported-usage-class` to select types by the purchase options listed in
+`SupportedUsageClasses`. For example, `t3.small` matches `spot` and `on-demand`.
 
 `DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
 or without local disks and `instance-storage-info.total-size-in-gb` to select
@@ -497,7 +510,7 @@ IMDS answers a request only for the instance its source address is registered to
 instance's container, helper namespace or relay. A source registered to no instance gets no token from
 `PUT /latest/api/token` and no metadata, even with a token another source obtained, so a token is honoured only from
 the source registered to the instance it was issued for. Such a source gets 404; the text explaining why goes only to
-a source on loopback or on one of Docker's networks, and any other source gets an empty 404.
+a source on loopback, on a Docker `bridge` network or on a network Floci made, and any other source gets an empty 404.
 
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,
@@ -557,6 +570,8 @@ User data is returned as the original base64-decoded bytes, without decompressin
 | `GET /latest/meta-data/local-hostname` | Private DNS name |
 | `GET /latest/meta-data/hostname` | Private DNS name |
 | `GET /latest/meta-data/mac` | MAC address of first ENI |
+| `GET /latest/meta-data/block-device-mapping[/]` | `ami`, `ebs1` and on, `root`: one `ebsN` for each EBS volume other than the root attached when the instance launched or last started; a volume attached or detached since changes the list at the next start. An instance Floci doesn't launch or start through EC2 (an EKS cluster node or an EMR node), and one stored before Floci recorded the list until its next start, lists `ami` and `root` only |
+| `GET /latest/meta-data/block-device-mapping/{entry}` | The entry's device: `ami` and `ebsN` without `/dev/` (`xvda`, `sdf`), `root` with it (`/dev/xvda`) |
 | `GET /latest/meta-data/network/interfaces/macs[/]` | MAC addresses of the instance's current attached interfaces |
 | `GET /latest/meta-data/network/interfaces/macs/{mac}[/]` | Available fields for that attached interface |
 | `GET /latest/meta-data/network/interfaces/macs/{mac}/{field}` | IPv4 interface identity, addresses, security groups, subnet and VPC CIDRs |
@@ -656,7 +671,7 @@ naming different VPCs find nothing.
 |--------|-------------|
 | RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
-| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
 | StopInstances | Stops running instances and updates their stored lifecycle state. |
@@ -704,6 +719,11 @@ Endpoint services are configuration only: no traffic is forwarded, other account
 them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpointConnections`,
 `RejectVpcEndpointConnections`) are not served, and deleting a load balancer an endpoint service uses is
 not refused.
+
+With IAM enforcement on, an `available` gateway endpoint for S3 or DynamoDB routes the requests of the instances in
+the subnets of its route tables: such a request carries the endpoint's condition keys (`aws:SourceVpce`,
+`aws:SourceVpc` and the rest) instead of `aws:SourceIp`, and the endpoint's `PolicyDocument` decides beside the
+caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 
 ### Subnets
 
@@ -1300,7 +1320,7 @@ back, and a new address that is already held fails the update and leaves the gat
 | DescribeInstanceConnectEndpoints | Lists endpoints; filters `instance-connect-endpoint-id`, `state`, `vpc-id`, `subnet-id`, `tag:<key>`, `tag-key`, `tag-value`. |
 | DeleteInstanceConnectEndpoint | Deletes an endpoint and answers with it in `delete-in-progress`. |
 
-A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries only the `ipv4` names. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
+A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries the `ipv4` names, plus `dualstack` names (`<id>-dualstack` and `<id>-fips-dualstack`), as AWS gives the `dualstack` member to `ipv4` endpoints too. AWS publishes no pattern for the dualstack hostname, so that pattern is Floci's own; it stays under `*.localhost.floci.io` so TLS and DNS keep working. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
 
 ### Capacity Reservations
 
@@ -1456,7 +1476,7 @@ allocated address.
 | Action | Description |
 |--------|-------------|
 | DescribeAvailabilityZones | Returns the configured local availability zones. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DescribeRegions | Returns the regions known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation`. |
+| DescribeRegions | Returns the regions known to the local EC2 service, narrowed by `RegionName` and the `endpoint`, `opt-in-status` and `region-name` filters. `DryRun=true` is answered with `DryRunOperation`. |
 | DescribeAccountAttributes | Returns local account-level EC2 attributes. `DryRun=true` is answered with `DryRunOperation`. |
 
 The modeled zones are standard Availability Zones. Each reports `NetworkBorderGroup` as its
@@ -1526,9 +1546,9 @@ Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read
 three of its timeout members.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
-request's, field by field: a request entry for a `DeviceName` the template maps, spelled `xvdf` or
-`/dev/xvdf`, changes only the members it sets, and the rest keep the template's values; devices
-only one side maps apply as given. A request entry that makes the device something else, an EBS
+request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
+template maps, spelled `xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep
+the template's values; devices only one side maps apply as given. A request entry that makes the device something else, an EBS
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
@@ -1562,8 +1582,9 @@ launch creates one EBS volume for each device left, attached at that device:
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
   `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
   to `gp3`, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A volume is encrypted when its entry or its snapshot says so, or when encryption
-  by default is on.
+  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  IOPS and 125 MiB/s, as `CreateVolume` and `ModifyVolume` give one. A volume is encrypted when
+  its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them
@@ -1685,7 +1706,7 @@ profile.
 |--------|-------------|
 | CreateNetworkInterface | Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
 | DescribeNetworkInterfaces | Lists network interfaces, including primary interfaces for EC2 instances and EKS nodes, standalone ENIs created with `CreateNetworkInterface`, and ENIs for interface VPC endpoints. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
+| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. An interface a service holds, such as an ECS `awsvpc` task's, is refused; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents the refusal but no error code). `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
 | DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |
 | UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) from an interface; `unassignedIpv6Addresses` lists only the ones it held. `Ipv6Prefix` answers `UnsupportedOperation`. |
@@ -1702,7 +1723,7 @@ aws --endpoint-url http://localhost:4566 ec2 describe-network-interfaces \
   --query 'NetworkInterfaces[].NetworkInterfaceId'
 ```
 
-A standalone ENI created via `CreateNetworkInterface` can also be handed to `RunInstances` as an instance's primary interface (`NetworkInterface.1.NetworkInterfaceId` / `NetworkInterface.1.DeviceIndex`) instead of letting the instance create its own implicit one, the pattern Terraform's `aws_instance` resource uses for `network_interface { network_interface_id = ... }`. AWS only allows this for a single instance per launch call; `RunInstances` rejects it otherwise with `InvalidParameterCombination`.
+A standalone ENI created via `CreateNetworkInterface` can also be handed to `RunInstances` as an instance's primary interface (`NetworkInterface.1.NetworkInterfaceId` / `NetworkInterface.1.DeviceIndex`) instead of letting the instance create its own implicit one, the pattern Terraform's `aws_instance` resource uses for `network_interface { network_interface_id = ... }`. AWS only allows this for a single instance per launch call; `RunInstances` rejects it otherwise with `InvalidParameterCombination`. An interface a service holds, such as an ECS `awsvpc` task's, is refused too, since AWS does not allow launching with a requester-managed interface; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents no error code for this).
 
 AWS takes one attribute per `ModifyNetworkInterfaceAttribute` call; Floci applies every attribute a call names. A route table's `CreateRoute` with a `NetworkInterfaceId` target is accepted but not recorded, since `Route` does not yet model an ENI target; a subsequent `plan` against such a route may show drift.
 
@@ -1747,7 +1768,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 
 | Action | Description |
 |--------|-------------|
-| CreateVolume | Creates an EBS volume record. |
+| CreateVolume | Creates an EBS volume record. A request with neither `Size` nor `SnapshotId` fails with `MissingParameter` ("The request must contain the parameter size/snapshot"), a dry run included; a negative `Size` fails with `InvalidParameterValue`, and so does `Size=0` without a snapshot (with one, `0` counts as unset). With `SnapshotId`, the volume takes the snapshot's size unless `Size` names a larger one (a smaller `Size` is raised to the snapshot's, as AWS does, rather than refused), and is encrypted when the snapshot is; `Encrypted=false` for an encrypted snapshot fails with `InvalidParameterCombination`, a dry run included, and makes no volume. A snapshot the Region does not hold fails with `InvalidSnapshot.NotFound` ("Snapshot does not exist"), a dry run included. |
 | DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |
@@ -1755,7 +1776,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 | AttachVolume | Attaches a volume to an instance at the requested device; returns the attachment in `attaching` state. |
 | DetachVolume | Detaches a volume from an instance, optionally forced; returns the attachment in `detaching` state. |
 
-An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). Keys are kept as given (a key id, key ARN, alias name or alias ARN) and are not checked against KMS; AWS reports the key's ARN, and fails the volume later when the key cannot be used. A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. A launch volume encrypted only by its snapshot and naming no key gets the region's default key, where AWS keeps the snapshot's: snapshots record no key. Volumes stored before Floci kept keys report none.
+An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). As on AWS, the volume reports the key's ARN however it was named (a key id, key ARN, alias name or alias ARN, the AWS-managed `alias/aws/ebs` included), resolved through Floci's KMS in the volume's account and Region. A key KMS doesn't know is kept as given; AWS fails such a volume later, when the key cannot be used. A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. A launch volume encrypted only by its snapshot and naming no key gets the region's default key, where AWS keeps the snapshot's: snapshots record no key. Volumes stored before Floci kept keys report none.
 
 When `floci.services.ec2.volume-block-devices` is enabled (the default), attached EBS volumes are backed by real Linux loop devices inside running instance containers and synthesized EKS cluster node containers:
 - **Storage mechanism**: Backing sparse raw image files are allocated in Floci storage under `floci-aws-ec2-volumes` (named volume or host path). A privileged helper container (`floci-aws-ec2-volume-helper`, running `floci.services.ec2.volume-helper-image`, default `alpine:3.21`) manages Linux loop devices via `losetup`. It starts on the first volume operation and is removed when Floci shuts down; the backing files stay in storage. Shutting down releases the loop devices, except those of volumes attached to an instance whose container is still running, such as an EKS node or cluster container left running with `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` ([EKS: Clusters survive a restart](eks.md#clusters-survive-a-restart)): a loop device released while the instance has it mounted would go on its next unmount, leaving its device node with nothing behind it, so it stays bound and the restarted Floci reuses it. A container whose state Docker cannot tell counts as running, and a shutdown that could not list the attachments keeps every loop device. A reset releases them all. A loop device detached while it was in use, as an earlier release's shutdown did, is not protected: it is still released on its instance's next unmount, and Floci logs a warning naming the loop device, the volume and the instance when it restores such a device. When upgrading from such a release with instances or EKS clusters kept running, stop them before the upgrade, so their loop devices are released and the new release binds new ones. A volume that loses its device after such an upgrade gets a new loop device when Floci restarts once more.

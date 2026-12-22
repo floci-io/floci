@@ -750,6 +750,24 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         delegate().apply(StorageBatch.deletes(rawKeys));
     }
 
+    /**
+     * Deletes every entry the accounts own: those under an account's prefix and, for the default account, those
+     * under an unprefixed key from before accounts. One commit, except in a partitioned store, which has no batch.
+     */
+    public synchronized void purgeAccounts(Set<String> accountIds) {
+        Set<String> rawKeys = new LinkedHashSet<>();
+        for (String rawKey : delegate().keys()) {
+            if (accountIds.contains(ownerOf(rawKey))) {
+                rawKeys.add(rawKey);
+            }
+        }
+        if (writesEntries()) {
+            rawKeys.forEach(delegate()::delete);
+        } else {
+            delegate().apply(StorageBatch.deletes(rawKeys));
+        }
+    }
+
     /** Whether the delegate only retains values in memory, without persistence or serialization. */
     public boolean isInMemory() {
         return delegate() instanceof InMemoryStorage<?, ?>;

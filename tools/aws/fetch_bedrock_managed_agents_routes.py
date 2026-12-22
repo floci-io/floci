@@ -45,9 +45,23 @@ A path's words are its segments split at `_`, without its labels, the route's ve
 `bedrock` segment the page puts Bedrock's own routes under; an action's are its name's after `Anthropic`, without
 `WithResponseStream`. A row left unpaired, an action of the word left without a row unless the page names it beside
 the table, or a page in other words are refused, so a reworded page fails rather than authorizing a route as another
-action. The tag rows are copied apart, with the sentence naming the shared tagging actions they use. Nothing in the
-output is written by hand; the generators read it against botocore's bedrock model, which signs for the credential
-scope, and the Service Reference's actions and types.
+action.
+
+The tag rows, each giving a route for every type that takes tags, are copied apart, with the sentence naming the shared
+tagging actions they use ("The tag operations use the shared actions bedrock:TagResource, bedrock:UntagResource, and
+bedrock:ListTagsForResource"). Each is paired with its action by the security page's table of the tag routes, which
+gives each request with the types it is made on:
+
+    Or set them later with its tag routes, where <type> is agents, memory_stores, or sessions:
+
+    POST /<type>/{id}/tags with {"tags": {"team": "blue"}}    bedrock:TagResource
+
+    https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html
+
+A row of several routes the table gives as no request, or as the routes of two, a request of the table no row gives
+the routes of, and actions other than the ones the sentence names are refused. Nothing in the output is written by
+hand; the generators read it against botocore's bedrock model, which signs for the credential scope, and the Service
+Reference's actions and types.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_bedrock_managed_agents_routes.py           # rewrite the vendored file from the pages
@@ -71,6 +85,7 @@ from fetch_required_resource_types import ACTION_RE
 PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html"
 REFERENCE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html"
 RESPONSES = fetch_bedrock_responses_routes.PAGE
+SECURITY = "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/bedrock-managed-agents-routes.json"
@@ -89,6 +104,10 @@ OWN = "An operation on a resource is authorized on that resource's ARN."
 TAGS_RE = re.compile(r"^The tag operations use the shared actions "
                      r"(?P<actions>[a-z]+:[A-Za-z]+(?:, [a-z]+:[A-Za-z]+)*,? and [a-z]+:[A-Za-z]+), "
                      r"which [a-z]+:\*[A-Za-z]+\* does not grant\.$")
+TYPES_RE = re.compile(r"^Or set them later with its tag routes, where <type> is "
+                      r"(?P<types>[a-z_]+(?:, [a-z_]+)*,? or [a-z_]+):$")
+REQUEST_RE = re.compile(r"^(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>/<type>(?:/[A-Za-z0-9_{}]+)+)"
+                        r"(?: with \S.*)?$")
 HEADER_RE = re.compile(r"^The Amazon Bedrock project, as a project ID such as [a-z]+ or proj_\.\.\., "
                        r"or a project ARN\. Without it, the request goes to the default project\.")
 ROUTE_RE = re.compile(r"^(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>/[A-Za-z0-9_/{}.-]*)$")
@@ -98,8 +117,6 @@ LABEL_RE = re.compile(r"\{[a-z_]+\}")
 WORD_RE = re.compile(r"[A-Z][a-z]+")
 # The words of a row's name that name nothing: its articles.
 ARTICLES = ("a", "an", "the")
-# The last segment of each route of a tag operation: the routes listing and setting tags, and the one removing them.
-TAG_SEGMENTS = ("tags", "untag")
 
 
 def matched(said: list[str], pattern: re.Pattern, what: str) -> re.Match:
@@ -283,24 +300,57 @@ def unrouted(said: list[str], described: dict[str, str], paired: list[dict], nam
     return found
 
 
-def tags(said: list[str], rows: list[dict]) -> dict:
-    """The tag rows, apart, with the sentence naming the shared actions they use: each row giving several routes, one
-    for each type taking tags, every one ending in a tag segment, and as many as the actions the sentence names."""
+def requests(security: str, base: str) -> tuple[dict, list[dict]]:
+    """The sentence of the security page listing the types the tag routes are made on, with those types, and each
+    request of its table of the tag routes, with its action and its route under each of those types."""
+    typed = one([match for sentence in page_sentences(security) if (match := TYPES_RE.match(sentence))],
+                "sentences listing the types of the tag routes", SECURITY)
+    kinds = re.split(r",? or |, ", typed.group("types"))
+    found = tables(security, ["Request", "IAM action"])
+    if len(found) != 1:
+        raise ValueError(f"{SECURITY} gives {len(found)} tables of the tag routes' requests, not one")
+    given = []
+    for request, action in found[0]:
+        route = REQUEST_RE.match(request)
+        if not route or not re.fullmatch(r"[a-z][a-z0-9-]*:[A-Z][A-Za-z]+", action):
+            raise ValueError(f"{SECURITY} gives the tag request {request!r} the action {action!r}, not in the "
+                             f"wording this script reads")
+        given.append({"request": request, "action": action,
+                      "routes": sorted((route.group("method"), base + route.group("path").replace("<type>", kind))
+                                       for kind in kinds)})
+    return {"page": SECURITY, "sentence": typed.group(0), "types": kinds}, given
+
+
+def tags(said: list[str], rows: list[dict], security: str, base: str) -> dict:
+    """The tag rows, apart, with the sentence naming the shared actions they use: each row giving several routes,
+    paired with the action of the one request of the security page's table whose routes they are, each request of
+    that table the one of a row, and each action the sentence names the one of a row."""
     match = matched(said, TAGS_RE, "sentences naming the tag operations' actions")
     actions = re.split(r",? and |, ", match.group("actions"))
-    tagged = [row for row in rows if len(row["routes"]) > 1]
-    for row in tagged:
-        if any(route["path"].rsplit("/", 1)[1] not in TAG_SEGMENTS for route in row["routes"]):
-            raise ValueError(f"{PAGE} gives the operation '{row['name']}' several routes, which this script reads "
-                             f"only for a tag operation")
-    if len(tagged) != len(actions):
-        raise ValueError(f"{PAGE} gives {len(tagged)} tag operations and names {len(actions)} shared actions for "
-                         f"them")
-    return {"sentence": match.group(0), "actions": actions, "rows": tagged}
+    typed, given = requests(security, base)
+    tagged = []
+    for row in rows:
+        if len(row["routes"]) < 2:
+            continue
+        routes = sorted((route["method"], route["path"]) for route in row["routes"])
+        paired = [request for request in given if request["routes"] == routes]
+        if len(paired) != 1:
+            raise ValueError(f"{PAGE} gives the operation '{row['name']}' several routes, the routes of "
+                             f"{len(paired)} requests of {SECURITY}'s tag routes, not one")
+        tagged.append({"name": row["name"], "action": paired[0]["action"], "request": paired[0]["request"],
+                       "routes": row["routes"]})
+    unpaired = [request["request"] for request in given if request["request"] not in
+                [row["request"] for row in tagged]]
+    if unpaired:
+        raise ValueError(f"{SECURITY} gives the tag requests {unpaired}, whose routes no row of {PAGE} gives")
+    if sorted(row["action"] for row in tagged) != sorted(actions):
+        raise ValueError(f"{PAGE} gives tag operations of the actions {[row['action'] for row in tagged]} and names "
+                         f"{actions} as the shared actions they use")
+    return {"sentence": match.group(0), "actions": actions, "types": typed, "rows": tagged}
 
 
 def build(fetch) -> dict:
-    page, reference, responses = fetch(PAGE), fetch(REFERENCE), fetch(RESPONSES)
+    page, reference, responses, security = fetch(PAGE), fetch(REFERENCE), fetch(RESPONSES), fetch(SECURITY)
     said = page_sentences(page)
     found = endpoint(said)
     named = naming(said)
@@ -311,7 +361,7 @@ def build(fetch) -> dict:
     return {
         "_source": {
             "page": PAGE,
-            "also": [REFERENCE, RESPONSES],
+            "also": [REFERENCE, RESPONSES, SECURITY],
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The endpoint prefix, path and signing name of the base URL the Claude Managed Agents REST API "
@@ -319,7 +369,9 @@ def build(fetch) -> dict:
                     "the header naming a request's project and the default project's ID, the description of each "
                     "action the Service Authorization Reference names with the word, each route of the operations "
                     "table with the action it is paired with and the step pairing it, each action no route is paired "
-                    "with by the sentence naming it, and the tag rows apart with the shared actions they use.",
+                    "with by the sentence naming it, and the tag rows apart with the shared actions they use, each "
+                    "with the action of the request of the security page's table of the tag routes whose routes it "
+                    "gives.",
         },
         "endpoint": found,
         "naming": named,
@@ -327,13 +379,13 @@ def build(fetch) -> dict:
         "actions": described,
         "authorized": {"routes": paired},
         "unrouted": unrouted(said, described, paired, named["namespace"]),
-        "tags": tags(said, rows),
+        "tags": tags(said, rows, security, found["path"]),
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
     """The pages, by URL."""
-    return {url: fetch(url) for url in (PAGE, REFERENCE, RESPONSES)}
+    return {url: fetch(url) for url in (PAGE, REFERENCE, RESPONSES, SECURITY)}
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:

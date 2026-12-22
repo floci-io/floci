@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -52,6 +53,14 @@ class StepFunctionsMapS3IamIntegrationTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String READER_REFUSED = "States.ItemReaderFailed";
+    private static final String RUN_REFUSED = "States.Runtime";
+    /**
+     * The grant every Distributed Map here needs before its children: "When you include a Distributed Map state in
+     * your workflows, Step Functions needs appropriate permissions to allow the state machine role to invoke the
+     * StartExecution API action for the Distributed Map state."
+     */
+    private static final Map<String, Object> STARTS_CHILDREN = Map.of("Effect", "Allow",
+            "Action", "states:StartExecution", "Resource", "arn:aws:states:" + REGION + ":" + ACCOUNT + ":stateMachine:sfn-map-*");
     private static final String WRITER_REFUSED = "States.ResultWriterFailed";
     private static final Map<String, Object> PASS_CHILD = processor(Map.of("StartAt", "Item",
             "States", Map.of("Item", Map.of("Type", "Pass", "End", true))));
@@ -403,6 +412,55 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals(2, described.jsonPath().getInt("itemCounts.succeeded"), described.asString());
     }
 
+    /** Refused, the Map Run fails before its first child, whatever the Map reads. */
+    @ParameterizedTest
+    @ValueSource(strings = {"LIST", "JSON"})
+    void anExecutionRoleNotAllowedToStartTheChildrenFailsTheMapRunWithNoChild(String form) throws Exception {
+        Reader reader = reader(form);
+        String machine = machine(readerMap(reader), roleOnly(STATES_TRUST, reader.grant()));
+
+        String execution = start(machine, "{}");
+        Response completed = terminal(execution);
+
+        assertFailed(completed, RUN_REFUSED);
+        String cause = completed.jsonPath().getString("cause");
+        assertTrue(cause.contains("states:StartExecution"), cause);
+        assertTrue(cause.contains(machine), cause);
+        List<JsonNode> started = eventsOfType(execution, "MapRunStarted");
+        assertEquals(1, started.size());
+        String mapRun = started.getFirst()
+                .path("mapRunStartedEventDetails").path("mapRunArn").asString();
+        Response described = request("DescribeMapRun", Map.of("mapRunArn", mapRun));
+        assertEquals("FAILED", described.jsonPath().getString("status"), described.asString());
+        assertEquals(0, described.jsonPath().getInt("itemCounts.succeeded"), described.asString());
+        assertEquals(0, described.jsonPath().getInt("executionCounts.succeeded"), described.asString());
+    }
+
+    @Test
+    void aGrantToStartAnotherMachineDoesNotStartTheChildren() throws Exception {
+        Reader reader = reader("LIST");
+        String role = roleOnly(STATES_TRUST, withStatement(reader.grant(), Map.of("Effect", "Allow",
+                "Action", "states:StartExecution", "Resource", "arn:aws:states:" + REGION + ":" + ACCOUNT
+                        + ":stateMachine:other-*")));
+
+        Response completed = terminal(start(machine(readerMap(reader), role), "{}"));
+
+        assertFailed(completed, RUN_REFUSED);
+    }
+
+    /** A Distributed Map reading its input makes no S3 call, but still starts its children as its role. */
+    @Test
+    void aDistributedMapOverItsInputNeedsOnlyToStartItsChildren() throws Exception {
+        Map<String, Object> map = mapState(PASS_CHILD);
+        map.put("ItemsPath", "$.items");
+
+        Response refused = terminal(start(machine(map, roleOnly(STATES_TRUST, READ_ONLY)), TWO_ITEMS));
+        Response completed = terminal(start(machine(map, role(STATES_TRUST, READ_ONLY)), TWO_ITEMS));
+
+        assertFailed(refused, RUN_REFUSED);
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+    }
+
     @Test
     void aGrantOnAnotherPrefixDoesNotCoverTheExport() throws Exception {
         String bucket = bucket();
@@ -489,12 +547,12 @@ class StepFunctionsMapS3IamIntegrationTest {
     }
 
     @Test
-    void aWriterConfigAloneWritesNothingAndNeedsNothing() throws Exception {
+    void aWriterConfigAloneWritesNothingAndNeedsNoS3() throws Exception {
         Map<String, Object> map = mapState(PASS_CHILD);
         map.put("ItemsPath", "$.items");
         map.put("ResultWriter", Map.of("WriterConfig", Map.of("Transformation", "COMPACT", "OutputType", "JSON")));
 
-        Response completed = terminal(start(machine(map, role(LAMBDA_TRUST, READ_ONLY)), TWO_ITEMS));
+        Response completed = terminal(start(machine(map, role(STATES_TRUST, READ_ONLY)), TWO_ITEMS));
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
@@ -548,7 +606,7 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         JsonNode caught = MAPPER.readTree(completed.jsonPath().getString("output")).path("caught");
         assertEquals(error, caught.path("Error").asString(), completed.asString());
-        verify(taskAuthorizer, times(2)).authorizeMapS3(
+        verify(taskAuthorizer, times(2)).authorizeMap(
                 argThat(machine -> machineArn.equals(machine.getStateMachineArn())), eq(READER_REFUSED), anyList());
         JsonNode described = MAPPER.readTree(completed.asString());
         assertTrue(described.path("stopDate").asDouble() - described.path("startDate").asDouble() >= 1,
@@ -657,10 +715,10 @@ class StepFunctionsMapS3IamIntegrationTest {
     }
 
     /** No S3 call, nothing to evaluate: neither of these reaches the role at all. */
-    @ParameterizedTest
-    @ValueSource(strings = {"INLINE", "DISTRIBUTED"})
-    void aMapOverItsInputNeedsNothing(String mode) throws Exception {
-        Map<String, Object> map = mapState(processor(mode, Map.of("StartAt", "Item",
+    /** An Inline Map runs its items in the execution itself, starting nothing. */
+    @Test
+    void anInlineMapOverItsInputNeedsNothing() throws Exception {
+        Map<String, Object> map = mapState(processor("INLINE", Map.of("StartAt", "Item",
                 "States", Map.of("Item", Map.of("Type", "Pass", "End", true)))));
         map.put("ItemsPath", "$.items");
 
@@ -765,8 +823,19 @@ class StepFunctionsMapS3IamIntegrationTest {
                 "Action", action, "Resource", resource)));
     }
 
+    /** A role {@code trust} lets assume, granting {@code policy} and the start of the children of this class's Maps. */
     private String role(String trust, String policy) {
+        return roleOnly(trust, withStatement(policy, STARTS_CHILDREN));
+    }
+
+    private String roleOnly(String trust, String policy) {
         return sfn().role(ACCOUNT, "sfn-map-", trust, policy);
+    }
+
+    private static String withStatement(String policy, Map<String, Object> statement) {
+        JsonNode document = MAPPER.readTree(policy);
+        ((ArrayNode) document.path("Statement")).add(MAPPER.valueToTree(statement));
+        return document.toString();
     }
 
     private String bucket() {

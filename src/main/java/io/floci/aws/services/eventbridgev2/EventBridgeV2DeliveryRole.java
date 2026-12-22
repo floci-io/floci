@@ -3,8 +3,10 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 
 @ApplicationScoped
 public class EventBridgeV2DeliveryRole {
@@ -70,8 +73,33 @@ public class EventBridgeV2DeliveryRole {
         return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region(), false);
     }
 
+    /**
+     * Whether the subscriber's delivery role may perform {@code action} on {@code resourceArn}: the role trusts
+     * EventBridge for the subscriber, and the action on the resource, with the condition keys the resource gives it,
+     * is allowed to the role in the subscriber's Region ({@link RoleResourceAccessAuthorizer#resourceRefusal}). For
+     * what the EventBridge user guide gives as an action the role needs on a resource and names no call for, as it
+     * does the dead-letter queue's ({@link IamAuthorizedActions#subscriberDelivery}).
+     */
+    boolean mayPerform(SubscriberV2 subscriber, String action, String resourceArn) {
+        return decide(subscriber, action, (roleArn, owner) -> roleAccess.resourceRefusal(roleArn, action, resourceArn,
+                owner.region())).outcome() == Access.Outcome.ALLOWED;
+    }
+
     private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
                           boolean requestKeys) {
+        return decide(subscriber, operation, (roleArn, owner) -> requestKeys
+                ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
+                        owner.accountId(), null)
+                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
+                        region, owner.accountId()));
+    }
+
+    /**
+     * Whether the subscriber's delivery role may make {@code call}: the role trusts EventBridge for the subscriber,
+     * and {@code refusalOf}, given the role's ARN and the subscriber's, gives no refusal.
+     */
+    private Access decide(SubscriberV2 subscriber, String call,
+                          BiFunction<String, AwsArnUtils.Arn, Optional<String>> refusalOf) {
         if (!config.services().iam().enforcementEnabled()) {
             return Access.ALLOWED;
         }
@@ -81,18 +109,13 @@ public class EventBridgeV2DeliveryRole {
                 subscriber.getArn(), List.of());
         Access.Outcome outcome = Access.Outcome.ROLE_NOT_TRUSTED;
         if (refusal.isEmpty()) {
-            refusal = requestKeys
-                    ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                            owner.accountId(), null)
-                    : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                            owner.accountId());
+            refusal = refusalOf.apply(roleArn, owner);
             outcome = Access.Outcome.REQUEST_REFUSED;
         }
         if (refusal.isEmpty()) {
             return Access.ALLOWED;
         }
-        LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}", subscriber.getArn(), operation,
-                refusal.get());
+        LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}", subscriber.getArn(), call, refusal.get());
         return new Access(outcome, refusal.get());
     }
 }

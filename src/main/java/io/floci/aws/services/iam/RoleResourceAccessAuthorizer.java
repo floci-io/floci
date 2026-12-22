@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
@@ -20,6 +21,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,76 +65,89 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * Returns why {@code roleArn} may not make the JSON request for {@code operation}, as
-     * {@code <namespace>:<Operation>}, that a service sends as the role in the partition, Region and account given, or
-     * nothing when it may: each check the same request made directly needs ({@link ResourceArnBuilder#requestChecks}),
-     * with the condition keys its resource gives it as it does a direct request
-     * ({@link IamConditionContextResolver#withResourceContext}), decided as {@link #refusal} decides it. The action,
-     * the resources and their keys come from the generated tables, so a regeneration moves the call and the direct
-     * request together. An operation the tables do not read is refused, since nothing says what it may act on.
+     * Returns why {@code roleArn} may not make the request for {@code operation}, as {@code <namespace>:<Operation>},
+     * a JSON request or a Query request's form, that a service sends as the role in the partition, Region and account
+     * given, or nothing when it may: each check the same request made directly needs
+     * ({@link ResourceArnBuilder#requestChecks}), with the condition keys the request and its resource give it as they
+     * do a direct request ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources
+     * and their keys come from the generated tables, so a regeneration moves the call and the direct request together.
+     * An operation the tables do not read is refused, since nothing says what it may act on.
      */
-    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+    public Optional<String> requestRefusal(String roleArn, String operation, SentRequest request, String partition,
                                            String region, String accountId) {
-        return requestRefusalAs(operation, request, partition, region, accountId,
-                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+        return requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
+                refusal(roleArn, check.action(), check.resource(), region, context, request.body()));
     }
 
     /**
-     * Returns why the JSON request for {@code operation} may not be made, as {@code decision} decides each check the
-     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys its
-     * resource gives it ({@link IamConditionContextResolver#withResourceContext}), or nothing when every check
-     * passes. An operation the tables do not read is refused, since nothing says what it may act on.
+     * Returns why the request for {@code operation}, a JSON request or a Query request's form, may not be made, as
+     * {@code decision} decides each check the same request made directly needs
+     * ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request and its resource give it
+     * ({@link #checksRefusal}), or nothing when every check passes. An operation the tables do not read is refused,
+     * since nothing says what it may act on.
      */
-    public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
+    public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        return checksRefusal(operation, region,
-                resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
+        return checksRefusal(operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision);
     }
 
     /**
-     * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
-     * roles the request passes, a task definition's among them, and the operation's own action also given the keys the
-     * request carries ({@link IamConditionContextResolver#jsonRequestConditions}), such as {@code ecs:cluster}, as a
-     * direct request has both.
+     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for a JSON request, with
+     * {@code roles} finding the roles the request passes, a task definition's among them.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
-        int colon = operation.indexOf(':');
-        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
-        Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
-        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
-                roles).stream().map(check -> withCarried(check, action, carried)).toList();
-        return checksRefusal(operation, region, checks,
+        SentRequest sent = SentRequest.json(request);
+        return checksRefusal(operation, sent, region, accountId,
+                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles),
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
-    private static RequestChecks.Check withCarried(RequestChecks.Check check, String action,
-                                                   Map<String, List<String>> carried) {
-        if (carried == null || carried.isEmpty() || !check.action().equals(action)) {
-            return check;
-        }
-        Map<String, List<String>> context = new LinkedHashMap<>(carried);
-        context.putAll(check.context());
-        return new RequestChecks.Check(check.action(), check.resource(), context, check.part());
-    }
-
     /**
-     * The first of {@code checks} {@code decision} refuses, each with the keys its part of the request gives it
-     * ({@link IamConditionContextResolver#jsonPartConditions}), where it checks one, and those its resource gives it.
+     * The first of {@code checks} {@code decision} refuses ({@link #checkRefusal}). The checks of actions any one of
+     * which will do ({@link RequestChecks.Check#anyAction}) are passed where every check of any one of them passes,
+     * as the filter decides a create whose tags need either of two tagging actions, and refused as the first action
+     * is otherwise.
      */
-    private Optional<String> checksRefusal(String operation, String region, List<RequestChecks.Check> checks,
-                                           CheckDecision decision) {
+    private Optional<String> checksRefusal(String operation, SentRequest request, String region, String accountId,
+                                           List<RequestChecks.Check> checks, CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
+        Map<String, List<RequestChecks.Check>> anyAction = new LinkedHashMap<>();
         for (RequestChecks.Check check : checks) {
-            Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
-                    check.part(), region);
-            Map<String, List<String>> requestKeys = check.context();
-            if (partKeys != null && !partKeys.isEmpty()) {
-                requestKeys = new LinkedHashMap<>(partKeys);
-                requestKeys.putAll(check.context());
+            if (check.anyAction()) {
+                anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check);
+                continue;
             }
+            Optional<String> refused = checkRefusal(operation, request, region, accountId, check, decision);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        Optional<String> first = Optional.empty();
+        for (List<RequestChecks.Check> each : anyAction.values()) {
+            Optional<String> refused = each.stream()
+                    .map(check -> checkRefusal(operation, request, region, accountId, check, decision))
+                    .flatMap(Optional::stream).findFirst();
+            if (refused.isEmpty()) {
+                return Optional.empty();
+            }
+            if (first.isEmpty()) {
+                first = refused;
+            }
+        }
+        return first;
+    }
+
+    /**
+     * Why {@code decision} refuses {@code check}, decided with each set of condition keys a direct request's check has
+     * ({@link #checkContexts}) and those its resource gives it.
+     */
+    private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
+                                          RequestChecks.Check check, CheckDecision decision) {
+        for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
             Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
                     check.resource());
             Optional<String> refused = decision.refusal(check, context);
@@ -141,6 +156,39 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * The sets of condition keys {@code check}, one of the checks of {@code request} for {@code operation}, has as a
+     * direct request's check has them, its resource's aside: those {@code request} carries for the action the check
+     * takes them of ({@link RequestChecks#requestKeysOf}), one set for each the request gives
+     * ({@link IamConditionContextResolver#requestContexts}), such as {@code ecs:cluster} or
+     * {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
+     * ({@link IamConditionContextResolver#jsonPartConditions}); and the check's own. {@code accountId} is the
+     * caller's, whose resources a name in the request names. At least one set, the check's own where the request
+     * carries none.
+     */
+    public List<Map<String, List<String>>> checkContexts(String operation, SentRequest request, String region,
+                                                         String accountId, RequestChecks.Check check) {
+        List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
+                .map(keysOf -> conditionContext.requestContexts(keysOf, request, check.resource(), region,
+                        accountId))
+                .orElse(List.of());
+        if (carried.isEmpty()) {
+            carried = List.of(Map.of());
+        }
+        Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
+                check.part(), region, accountId);
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        for (Map<String, List<String>> each : carried) {
+            Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
+            if (partKeys != null) {
+                requestKeys.putAll(partKeys);
+            }
+            requestKeys.putAll(check.context());
+            contexts.add(requestKeys);
+        }
+        return contexts;
     }
 
     /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */
@@ -172,8 +220,7 @@ public class RoleResourceAccessAuthorizer {
      * serving, on the resource the service holds under {@code name} in the account and Region given, or nothing when
      * it may: what {@link io.floci.aws.core.common.IamEnforcementFilter#forwardedRefusal} decides for the signer of a
      * request, with the same condition keys, for a role no request is signed by. An AWS managed key is decided as any
-     * other: its policy lets its account use it through the one service it belongs to, and no caller of this method is
-     * that service.
+     * other, by its key policy, which lets the principals of its account use it through its service.
      *
      * @param request the JSON body of the forwarded request, or null for one whose body no condition key reads
      */
@@ -207,6 +254,16 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                     Map<String, List<String>> conditionKeys) {
         return refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, null);
+    }
+
+    /**
+     * As {@link #refusal(String, String, String, String, Map)}, with the condition keys the resource gives the action
+     * ({@link IamConditionContextResolver#withResourceContext}), such as its tags as {@code aws:ResourceTag}, as a
+     * signed request's check of that resource has them.
+     */
+    public Optional<String> resourceRefusal(String roleArn, String action, String resourceArn, String requestedRegion) {
+        return refusal(roleArn, action, resourceArn, requestedRegion,
+                conditionContext.withResourceContext(Map.of(), action, resourceArn));
     }
 
     /**

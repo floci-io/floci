@@ -44,8 +44,8 @@
 | `PutKeyPolicy` | Update a key's resource policy |
 | `ListKeyPolicies` | List a key's policy names (always the single `default` policy) |
 | `UpdateKeyDescription` | Update a key's description |
-| `GetKeyRotationStatus` | Check if automatic key rotation is enabled |
-| `EnableKeyRotation` | Enable automatic key rotation (symmetric keys only) |
+| `GetKeyRotationStatus` | Check if automatic key rotation is enabled, with its period and next rotation date |
+| `EnableKeyRotation` | Enable automatic key rotation (symmetric keys only), with an optional `RotationPeriodInDays` |
 | `DisableKeyRotation` | Disable automatic key rotation |
 | `EnableKey` | Enable a key |
 | `DisableKey` | Disable a key |
@@ -54,6 +54,12 @@
 | `GetParametersForImport` | Get the wrapping key and import token for an `EXTERNAL` key |
 | `ImportKeyMaterial` | Import key material into an `EXTERNAL` key |
 | `DeleteImportedKeyMaterial` | Delete imported key material, returning the key to `PendingImport` |
+| `CreateCustomKeyStore` | Create an external key store (`EXTERNAL_KEY_STORE`, `PUBLIC_ENDPOINT`) |
+| `UpdateCustomKeyStore` | Rename an external key store or change its proxy settings |
+| `ConnectCustomKeyStore` | Connect an external key store, checking its proxy's health |
+| `DisconnectCustomKeyStore` | Disconnect an external key store |
+| `DeleteCustomKeyStore` | Delete a disconnected external key store |
+| `DescribeCustomKeyStores` | Describe external key stores, with pagination |
 <!-- floci:actions:end -->
 
 ## Asymmetric Encryption
@@ -112,7 +118,12 @@ is imported. The existing limitation on rotating imported material still applies
 Rotation dates are recorded for rotations performed by versions supporting this operation.
 Older persisted backing material remains usable and appears in the all-material listing, but
 Floci cannot reconstruct its historical rotation dates. Enabling automatic rotation stores the
-setting; it does not schedule rotations or create synthetic rotation-history entries.
+setting and its `RotationPeriodInDays` (365 when the request leaves it out); it does not perform
+the scheduled rotations or create synthetic rotation-history entries. While rotation is enabled,
+`GetKeyRotationStatus` reports that period and a `NextRotationDate` at the first whole period after
+rotation was enabled that is still ahead; changing the period keeps that start date. With rotation off it reports neither, as AWS
+does. An AWS managed key, or a key whose rotation was enabled by a version that did not record the
+period, reports 365 days from its creation.
 
 ### Legacy blob formats (read-only)
 
@@ -239,11 +250,48 @@ They behave as AWS's keys, not the account's:
 - They cannot be given a second alias. `CreateAlias` or `UpdateAlias` naming an AWS managed key as
   the target is rejected with `AccessDeniedException`.
 
-Two deliberate simplifications: the key policy is the standard account-root policy rather than
-the service-principal policy with a `kms:ViaService` condition that AWS attaches, and AWS
-distinguishes some of the refusals above as unsupported operations rather than access denials.
+Their key policy holds the default account-root statement and the statement the KMS developer guide
+gives an AWS managed key ("This policy statement is in the key policy for the AWS managed key for
+Amazon EBS"): every principal of the account (`kms:CallerAccount`) may use the key through the
+service that created it (`kms:ViaService`), since "All AWS managed keys use a kms:ViaService
+condition key in their key policy document. This condition allows the KMS key to be used only for
+requests that come from the service that created the KMS key." That service is the one the alias
+names ("aliases, which have the format aws/service-name"), where the guide's table gives that
+service a ViaService name, named as a request the service forwards names it, by its endpoint in the
+key's Region: `alias/aws/ssm` is used through `ssm.<region>.amazonaws.com`. The
+statement, the table and the alias format come from the guide (`tools/aws/fetch_kms_conditions.py`
+vendors them, `regen_kms_shapes.py` writes them into `kms-request-shapes.json`). The table gives
+EBS `ec2.<region>.amazonaws.com` "(EBS only)", so `alias/aws/ebs` is used through EC2. An alias of
+a service the table does not list (`alias/aws/acm`, `alias/aws/codecommit`) gets the account-root
+statement alone. `GetKeyPolicy` returns that policy, whatever a
+version before it stored. One simplification remains: AWS distinguishes some of the refusals above as
+unsupported operations rather than access denials.
 The catalog itself is `src/main/resources/kms/aws-managed-keys.yaml`; adding a service is a line
 there.
+
+## External key stores
+
+Floci serves the management plane of [external key stores](https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html): custom key stores of type `EXTERNAL_KEY_STORE` reaching their external key store proxy over `PUBLIC_ENDPOINT` connectivity. A `CustomKeyStoreType` of `AWS_CLOUDHSM`, which is what a request giving no type asks for, and `VPC_ENDPOINT_SERVICE` connectivity are refused with `UnsupportedOperationException`. Keys cannot yet be created in a custom key store.
+
+Each request member is checked against botocore's KMS model, read from `kms-request-shapes.json`: its length, its pattern and its enum, including the two members of `XksProxyAuthenticationCredential`. `XksProxyUriPath` must end in `/kms/xks/v<n>`. A member the model marks sensitive, such as `RawSecretAccessKey`, is refused without its value, `Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey'`. Store names are unique in an account and Region (`CustomKeyStoreNameInUseException`), and so are a proxy's endpoint and path together (`XksProxyUriInUseException`) and its endpoint alone (`XksProxyUriEndpointInUseException`). An account holds at most 10 custom key stores in a Region, the [resource quota](https://docs.aws.amazon.com/kms/latest/developerguide/resource-limits.html) the developer guide gives, and an eleventh `CreateCustomKeyStore` is refused with `LimitExceededException`.
+
+`CreateCustomKeyStore` leaves a store `DISCONNECTED` and does not call the proxy. `ConnectCustomKeyStore` answers at once and leaves the store `CONNECTING` while Floci asks the proxy for its health, `POST <XksProxyUriEndpoint><XksProxyUriPath>/health` signed with SigV4 for the service `kms-xks-proxy` with the store's credential, within the 250 ms the [XKS proxy API specification](https://github.com/aws/aws-kms-xksproxy-api-spec) gives. A response carrying every member that specification requires makes the store `CONNECTED`. Anything else makes it `FAILED` with this `ConnectionErrorCode`:
+
+| Outcome | `ConnectionErrorCode` |
+|---|---|
+| HTTP 401, or `AuthenticationFailedException` | `INVALID_CREDENTIALS` |
+| HTTP 403, or `AccessDeniedException` | `XKS_PROXY_ACCESS_DENIED` |
+| `InvalidUriPathException` | `XKS_PROXY_INVALID_CONFIGURATION` |
+| `ThrottlingException`, `DependencyTimeoutException`, a host that does not resolve or refuses the connection | `XKS_PROXY_NOT_REACHABLE` |
+| No answer within the deadline, or a host that does not resolve within it | `XKS_PROXY_TIMED_OUT` |
+| A TLS handshake that fails, such as an untrusted certificate | `XKS_PROXY_INVALID_TLS_CONFIGURATION` |
+| Any other error, or a health status missing a required member | `XKS_PROXY_INVALID_RESPONSE` |
+
+A `FAILED` store must be disconnected before it is connected again. A connection still running when Floci stops is started again the next time the store is read.
+
+`UpdateCustomKeyStore` changes the name, the path and the credential of a store that is `CONNECTED` or `DISCONNECTED`, and its endpoint and connectivity only while it is `DISCONNECTED`. `DeleteCustomKeyStore` needs a `DISCONNECTED` store. `DescribeCustomKeyStores` never returns the secret access key.
+
+Floci calls a proxy only at a public address, as the endpoint must be one on AWS: a host resolving to a private, loopback or link-local address is answered `XKS_PROXY_NOT_REACHABLE` unless it is listed in `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS`, and a metadata address is never called. An endpoint written as an IP address is refused the same way. The secret access key is stored as given unless `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` holds a base64 encoded 32 byte key, which seals it with AES-256-GCM. A value that is blank, not base64 or not 32 bytes stops Floci at startup. A secret sealed under a key can be read only with that key: a store whose secret cannot be opened fails to connect with `INTERNAL_ERROR`.
 
 ## Grant Support Scope
 
@@ -260,6 +308,14 @@ An identifier names an alias only when it is an alias name, `alias/ExampleAlias`
 `CreateAlias` refuses a name without the `alias/` prefix with `ValidationException` ("Alias must start with the prefix "alias/". Please see https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html"), and one in the reserved `alias/aws/` namespace with `NotAuthorizedException` ("The alias name for a customer managed CMK cannot begin with alias/aws/."), as AWS answers each. botocore's model gives neither: the prefix rule is the developer guide's, and `NotAuthorizedException` is not among `CreateAlias`'s errors. The model says the name "must begin with alias/ followed by a name", and no source gives AWS's answer to the bare prefix `alias/`, so Floci reads it as a name without the prefix and refuses it the same way.
 
 `CreateAlias`, `UpdateAlias` and `DeleteAlias` read their required `AliasName` as botocore's `AliasNameType` gives it, a string of 1 to 256 characters matching `^[a-zA-Z0-9:/_-]+$`, its length and pattern read from `kms-request-shapes.json`. One missing or null is refused with `ValidationException` ("Member must not be null"), one that is not a JSON string with `SerializationException` ("NUMBER_VALUE can not be converted to a String"), and one outside its length or pattern, such as `alias/my alias`, with `ValidationException` listing each constraint it fails, an empty name failing both its length and its pattern.
+
+## Resource tags
+
+Floci pages [`ListResourceTags`](https://docs.aws.amazon.com/kms/latest/APIReference/API_ListResourceTags.html)
+in tag key order. The request model accepts a `Limit` from 1 to 1000. Floci uses the documented
+page size of 50 by default and caps larger requests at 50. When `Truncated` is true, pass
+`NextMarker` as `Marker` with the same key ID or its ARN. The next page starts after the last
+tag key returned, even if that tag has since been removed.
 
 ## Key last usage
 
@@ -299,17 +355,21 @@ The keys the [developer guide](https://docs.aws.amazon.com/kms/latest/developerg
 
 On every operation acting on a key, `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin`, `kms:MultiRegion` and `kms:MultiRegionKeyType` hold the key's properties as `DescribeKey` gives them: its `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, and the `MultiRegionKeyType` of a multi-Region key, `PRIMARY` or `REPLICA`. The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html) gives each as "the KeySpec property of the AWS KMS key that is created by or used in the operation", for "the CreateKey operation or any operation that is authorized for a KMS key resource". A key in one Region has no `kms:MultiRegionKeyType`. `CreateKey`, which acts on no stored key, reads `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin` and `kms:MultiRegion` from its request, as above. It holds `kms:MultiRegionKeyType` as `PRIMARY` when its `MultiRegion` is `true`, and none otherwise: the guide's page on [creating multi-Region primary keys](https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html) says the key can "allow or deny permission to create multi-Region primary keys", that such a key is created by `CreateKey` with "the MultiRegion parameter with a value of True", and its sample of `aws kms create-key --multi-region` answers `"MultiRegionKeyType": "PRIMARY"`.
 
-On the same operations `kms:ResourceAliases` holds the name of each alias pointing at the key, as `ListAliases` answers for its key ID, however the request names the key. The [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-resource-aliases) gives it as "the aliases that are associated with the KMS key" and says to "use an alias name", not an alias ARN. It is a multivalued key, so a policy reads it with `ForAnyValue` or `ForAllValues`. A key with no alias has no `kms:ResourceAliases`, so `ForAnyValue` does not match it and `ForAllValues` does. The value is read when the request is checked, so moving an alias with `UpdateAlias` moves the condition with it at once, where the guide says a tag or alias change "might take up to five minutes to affect the authorization". The guide's table lists the key for "IAM policies only", so a key policy is evaluated without it: a key policy statement conditioned on `kms:ResourceAliases` finds no value, as one on any key the request lacks. The guide says the key is "effective only when the KMS key conforms to" the quota of 50 aliases per customer managed key; Floci does not enforce that quota on `CreateAlias` or `UpdateAlias` yet.
+On the same operations `kms:ResourceAliases` holds the name of each alias pointing at the key, as `ListAliases` answers for its key ID, however the request names the key. The [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-resource-aliases) gives it as "the aliases that are associated with the KMS key" and says to "use an alias name", not an alias ARN. It is a multivalued key, so a policy reads it with `ForAnyValue` or `ForAllValues`. A key with no alias has no `kms:ResourceAliases`, so `ForAnyValue` does not match it and `ForAllValues` does. The value is read when the request is checked, so moving an alias with `UpdateAlias` moves the condition with it at once, where the guide says a tag or alias change "might take up to five minutes to affect the authorization". The guide's table lists the key for "IAM policies only", so a key policy is evaluated without it: a key policy statement conditioned on `kms:ResourceAliases` finds no value, as one on any key the request lacks. The guide says the key is "effective only when the KMS key conforms to" the quota of aliases per KMS key, and Floci enforces that quota, so a key always conforms: its [resource quotas](https://docs.aws.amazon.com/kms/latest/developerguide/resource-limits.html) page gives "Aliases per KMS key" a default of 50 customer created aliases and says "You might encounter this quota when you create or update an alias". A `CreateAlias` on a key already holding 50 aliases, or an `UpdateAlias` moving an alias onto one, is refused with `LimitExceededException`, "The request was rejected because a length constraint or quota was exceeded. For more information, see Quotas in the AWS Key Management Service Developer Guide.", and the alias stays where it was. An `UpdateAlias` naming the key the alias already points at takes no place. Floci gives every account the default value; the quota is vendored, with the operations the page says meet each of its quotas, in `tools/aws/sources/kms-resource-quotas.json` by `tools/aws/fetch_kms_resource_quotas.py`, and `RotateKeyOnDemand` reads its own, 25 on-demand rotations, from the same page.
+
+A key's tags are read the same way. The guide's [ABAC page](https://docs.aws.amazon.com/kms/latest/developerguide/abac.html) lists `aws:ResourceTag` for "IAM policy only" on "KMS key resource operations", and its page on [using tags to control access to KMS keys](https://docs.aws.amazon.com/kms/latest/developerguide/tag-authorization.html) says "In AWS KMS, the aws:ResourceTag/tag-key condition key is supported only in IAM policies. It isn't supported in key policies". So a key policy is evaluated without the key's `aws:ResourceTag/<key>` values, and a key policy statement conditioned on one finds no value, while an identity policy reads them as on any tagged resource. Another service's resource policy, such as a bucket policy, still reads its own resource's tags. The ABAC table is vendored in `tools/aws/sources/kms-condition-keys.json` by `tools/aws/fetch_kms_conditions.py`.
 
 A key's policy is evaluated as its resource policy. An explicit `Deny` in it refuses the request, and an `Allow` naming the caller grants it. A key in another account needs both its key policy and the caller's own policies to allow the request. An `Allow` naming only the account, as the default key policy's does, leaves the decision to the account's IAM policies. Within the account too, the key policy must allow the request, as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html) says: "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key. Without permission from the key policy, IAM policies that allow permissions have no effect." So a key policy that allows the action neither for the caller nor for its account refuses it whatever the caller's own policies allow, with `AccessDeniedException` "User: `<caller>` is not authorized to perform: `<action>` on resource: `<key>` because no resource-based policy allows the `<action>` action", and a key policy delegating some actions to the account leaves only those to its IAM policies. The key types this holds for are vendored in `src/main/resources/aws/resource-policy-requirements.json` by `tools/aws/fetch_resource_policy_requirements.py`. A key that does not exist has no policy, so a request on one still answers `NotFoundException`. `SimulatePrincipalPolicy` and `SimulateCustomPolicy` given such a key policy still read it as any other resource policy, as AWS's evaluation suite records its simulator doing. A grant allows its grantee the operations it names where the key policy does not, an explicit `Deny` aside (see [Grant Support Scope](#grant-support-scope)).
 
-The same check applies when another service asks KMS, as the caller, to use a key its resource is encrypted with. Restoring a Redshift or Redshift Serverless snapshot encrypted with a customer managed key needs `kms:Decrypt` on that key, read from the key policy in the snapshot owner's account and from the caller's own policies. The request carries `aws:ViaAWSService` as `true` and `kms:ViaService` naming the service's endpoint in the request's Region (`redshift-serverless.us-east-1.amazonaws.com`), as AWS's forward access sessions do. A key KMS would not use, disabled or pending deletion, refuses the restore whatever the policies say, as KMS refuses the request the service makes with it; Floci answers it as an access denial naming `kms:Decrypt`. A key AWS manages (`alias/aws/redshift`, which a snapshot copy grant made without a key records) needs no permission: AWS writes its key policy to let every principal of the account use it through the service. KMS itself still serves only the caller's own keys: a direct request naming another account's key is refused.
+The same check applies when another service asks KMS, as the caller, to use a key its resource is encrypted with. Restoring a Redshift or Redshift Serverless snapshot encrypted with a customer managed key needs `kms:Decrypt` on that key, read from the key policy in the snapshot owner's account and from the caller's own policies. The request carries `aws:ViaAWSService` as `true` and `kms:ViaService` naming the service's endpoint in the request's Region (`redshift-serverless.us-east-1.amazonaws.com`), as AWS's forward access sessions do. A key KMS would not use, disabled or pending deletion, refuses the restore whatever the policies say, as KMS refuses the request the service makes with it; Floci answers it as an access denial naming `kms:Decrypt`. A key AWS manages (`alias/aws/redshift`, which a snapshot copy grant made without a key records) is decided by its key policy as any key is: its statement lets every principal of its account use it through the service that created it ([AWS Managed Keys](#aws-managed-keys)), so a caller of that account needs no `kms:Decrypt` of its own when the request comes through that service, an explicit Deny in the caller's policies still refuses it, and a caller of another account is refused. KMS itself still serves only the caller's own keys: a direct request naming another account's key is refused.
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_KMS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS` | (none) | Comma separated external key store proxy hosts Floci may call at a private address |
+| `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` | (none) | Base64 encoded 32 byte key sealing external key store proxy secrets at rest |
 
 ## Examples
 

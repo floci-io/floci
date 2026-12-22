@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -89,11 +88,11 @@ final class DynamoDbResourcePolicies {
         }
     }
 
-    static Target target(String arn, String region, String callerAccount) {
+    static Target target(String arn, String region, String partition, String callerAccount) {
         requireArnFormat(arn);
         AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, () -> invalidResourceArn(arn));
         String account = parsed.accountId();
-        if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(AwsRegions.partitionFor(region))
+        if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(partition)
                 || !parsed.region().equals(region) || account.isEmpty()) {
             throw invalidResourceArn(arn);
         }
@@ -159,7 +158,8 @@ final class DynamoDbResourcePolicies {
         }
     }
 
-    static JsonNode requirePolicyDocument(String policy, Target target, String region, String account) {
+    static JsonNode requirePolicyDocument(String policy, Target target, String region, String partition,
+                                          String account) {
         if (policy.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
             throw DynamoDbService.invalidParameter("Maximum policy size of 20480 bytes exceeded");
         }
@@ -171,7 +171,7 @@ final class DynamoDbResourcePolicies {
             throw DynamoDbService.invalidParameter("Invalid policy document: This text appears not to be a policy");
         }
         requireActionsAndResources(PolicyDocument.statementsOf(tree).stream().filter(JsonNode::isObject).toList(),
-                target, region, account);
+                target, region, partition, account);
         return tree;
     }
 
@@ -180,7 +180,7 @@ final class DynamoDbResourcePolicies {
     }
 
     private static void requireActionsAndResources(List<JsonNode> statements, Target target, String region,
-                                                   String account) {
+                                                   String partition, String account) {
         for (JsonNode statement : statements) {
             for (String field : new String[] {"Action", "NotAction", "Resource", "NotResource"}) {
                 JsonNode value = statement.get(field);
@@ -212,7 +212,7 @@ final class DynamoDbResourcePolicies {
         Pattern shape = target.streamLabel() == null ? TABLE_POLICY_RESOURCE : STREAM_POLICY_RESOURCE;
         for (JsonNode statement : statements) {
             for (String resource : resources(statement)) {
-                requireResource(resource, resourceArn(resource), shape, region, account);
+                requireResource(resource, resourceArn(resource), shape, region, partition, account);
             }
         }
     }
@@ -247,8 +247,8 @@ final class DynamoDbResourcePolicies {
     }
 
     private static void requireResource(String resource, AwsArnUtils.Arn arn, Pattern shape, String region,
-                                        String account) {
-        if (!arn.partition().equals(AwsRegions.partitionFor(region)) && !"*".equals(arn.partition())) {
+                                        String partition, String account) {
+        if (!arn.partition().equals(partition) && !"*".equals(arn.partition())) {
             throw invalidDocument("The partition \"" + arn.partition() + "\" is invalid for ARN \"" + resource + "\"");
         }
         if (!arn.region().equals(region) && !"*".equals(arn.region())) {

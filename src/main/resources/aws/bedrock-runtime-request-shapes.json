@@ -1,0 +1,119 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_bedrock_runtime_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "ApplyGuardrail": "ApplyGuardrailRequest"
+  },
+  "shapes": {
+    "ApplyGuardrailRequest": {
+      "type": "structure",
+      "required": [
+        "guardrailIdentifier",
+        "guardrailVersion",
+        "source",
+        "content"
+      ],
+      "members": {
+        "guardrailIdentifier": "GuardrailIdentifier",
+        "guardrailVersion": "GuardrailVersion",
+        "source": "GuardrailContentSource",
+        "content": "GuardrailContentBlockList",
+        "outputScope": "GuardrailOutputScope"
+      }
+    },
+    "GuardrailContentBlock": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "text": "GuardrailTextBlock",
+        "image": "GuardrailImageBlock"
+      }
+    },
+    "GuardrailContentBlockList": {
+      "type": "list",
+      "member": "GuardrailContentBlock"
+    },
+    "GuardrailContentQualifier": {
+      "type": "string",
+      "enum": [
+        "grounding_source",
+        "query",
+        "guard_content"
+      ]
+    },
+    "GuardrailContentQualifierList": {
+      "type": "list",
+      "member": "GuardrailContentQualifier"
+    },
+    "GuardrailContentSource": {
+      "type": "string",
+      "enum": [
+        "INPUT",
+        "OUTPUT"
+      ]
+    },
+    "GuardrailIdentifier": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "(|([a-z0-9]+)|(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail/[a-z0-9]+))"
+    },
+    "GuardrailImageBlock": {
+      "type": "structure",
+      "required": [
+        "format",
+        "source"
+      ],
+      "sensitive": true,
+      "members": {
+        "format": "GuardrailImageFormat",
+        "source": "GuardrailImageSource"
+      }
+    },
+    "GuardrailImageFormat": {
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg"
+      ]
+    },
+    "GuardrailImageSource": {
+      "type": "structure",
+      "sensitive": true,
+      "union": true,
+      "members": {
+        "bytes": "GuardrailImageSourceBytesBlob"
+      }
+    },
+    "GuardrailImageSourceBytesBlob": {
+      "type": "blob",
+      "min": 1
+    },
+    "GuardrailOutputScope": {
+      "type": "string",
+      "enum": [
+        "INTERVENTIONS",
+        "FULL"
+      ]
+    },
+    "GuardrailTextBlock": {
+      "type": "structure",
+      "required": [
+        "text"
+      ],
+      "members": {
+        "text": "String",
+        "qualifiers": "GuardrailContentQualifierList"
+      }
+    },
+    "GuardrailVersion": {
+      "type": "string",
+      "pattern": "(|([1-9][0-9]{0,7})|(DRAFT))"
+    },
+    "String": {
+      "type": "string"
+    }
+  }
+}

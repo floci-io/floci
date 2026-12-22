@@ -180,6 +180,51 @@ class SsmIntegrationTest {
             .body("Parameters.size()", equalTo(2));
     }
 
+    /**
+     * Recursive is read as IAM reads {@code ssm:Recursive}: {@code "TRUE"} is true, and a number, which IAM gives no
+     * key, is refused before the path is walked.
+     */
+    @Test
+    void getParametersByPathReadsRecursiveAsIamReadsIt() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.PutParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "Name": "/recursive-read/nested/leaf", "Value": "v", "Type": "String" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        try {
+            recursiveByPath("\"TRUE\"").statusCode(200).body("Parameters.size()", equalTo(1));
+            recursiveByPath("\"false\"").statusCode(200).body("Parameters.size()", equalTo(0));
+            recursiveByPath("1").statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+        } finally {
+            given()
+                .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("{ \"Name\": \"/recursive-read/nested/leaf\" }")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
+    }
+
+    private static ValidatableResponse recursiveByPath(String recursive) {
+        return given()
+            .header("X-Amz-Target", "AmazonSSM.GetParametersByPath")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"Path\": \"/recursive-read\", \"Recursive\": " + recursive + " }")
+        .when()
+            .post("/")
+        .then();
+    }
+
     @Test
     @Order(7)
     void getParameters() {
@@ -685,6 +730,24 @@ class SsmIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("UnsupportedOperation"));
+    }
+
+    /**
+     * An operation SSM's model has and Floci does not serve is answered as unsupported whatever its body holds, before
+     * the body is checked against the model: CreateMaintenanceWindow with a number for a boolean.
+     */
+    @Test
+    void anOperationNotServedIsUnsupportedWhateverItsBodyHolds() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.CreateMaintenanceWindow")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"AllowUnassociatedTargets\": 1}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnsupportedOperation"))
+            .body("message", equalTo("Operation CreateMaintenanceWindow is not supported."));
     }
 
     @Test
@@ -1228,7 +1291,7 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void modifyDocumentPermission_nonListAccountIdsToAddReturnsValidationException() {
+    void modifyDocumentPermission_nonListAccountIdsToAddIsRefusedBeforeItIsRead() {
         createSharableDocument("Non-List-Account-Ids-Document");
 
         given()
@@ -1245,7 +1308,9 @@ class SsmIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            // The body check refuses a scalar where the model gives a list, before the handler reads it.
+            .body("__type", equalTo("SerializationException"))
+            .body("message", equalTo("Expected list or null"));
 
         // Nothing may have been shared — the scalar must not be silently treated as empty.
         given()

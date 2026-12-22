@@ -155,6 +155,7 @@ AWS::IAM::InstanceProfile	IamInstanceProfileCfnProvisioner
 AWS::IAM::ManagedPolicy	IamManagedPolicyCfnProvisioner
 AWS::IAM::Policy	IamPolicyCfnProvisioner
 AWS::IAM::Role	IamRoleCfnProvisioner
+AWS::IAM::ServiceLinkedRole	IamServiceLinkedRoleCfnProvisioner
 AWS::IAM::User	IamUserCfnProvisioner
 AWS::IoT::Authorizer	IotAuthorizerCfnProvisioner
 AWS::IoT::DomainConfiguration	IotDomainConfigurationCfnProvisioner
@@ -174,6 +175,7 @@ AWS::Lambda::LayerVersion	LambdaCfnProvisioner
 AWS::Lambda::MicrovmImage	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::NetworkConnector	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::Permission	LambdaAddressingCfnProvisioner
+AWS::Lambda::ResourcePolicy	LambdaResourcePolicyCfnProvisioner
 AWS::Lambda::Url	LambdaAddressingCfnProvisioner
 AWS::Lambda::Version	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::WebFunction	LambdaWebCfnProvisioner
@@ -231,6 +233,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
+AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner

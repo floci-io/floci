@@ -53,6 +53,8 @@ public class BridgeGatewayRelay {
     private static final Logger LOG = Logger.getLogger(BridgeGatewayRelay.class);
 
     static final String DEFAULT_BRIDGE = "bridge";
+    private static final String BRIDGE_DRIVER = "bridge";
+    private static final AwsNetworkOwnership OWNERSHIP = new AwsNetworkOwnership();
     private static final long SUBNET_REFRESH_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     private final Vertx vertx;
@@ -196,11 +198,15 @@ public class BridgeGatewayRelay {
         }
     }
 
-    /** Every IPv4 and IPv6 subnet of the given networks, in CIDR form. */
+    /**
+     * Every IPv4 and IPv6 subnet, in CIDR form, of the given networks that only this host's containers are on: each
+     * {@code bridge} network, and any network Floci made itself, whatever its driver.
+     */
     public static List<String> subnetsOf(List<Network> networks) {
         List<String> subnets = new ArrayList<>();
         for (Network network : networks) {
-            if (network == null || network.getIpam() == null || network.getIpam().getConfig() == null) {
+            if (network == null || !holdsOnlyContainers(network) || network.getIpam() == null
+                    || network.getIpam().getConfig() == null) {
                 continue;
             }
             for (Network.Ipam.Config ipam : network.getIpam().getConfig()) {
@@ -211,6 +217,15 @@ public class BridgeGatewayRelay {
             }
         }
         return subnets;
+    }
+
+    /**
+     * Whether a network's subnets hold only containers. A {@code bridge} network's do. One with another driver, such
+     * as {@code macvlan} or {@code ipvlan}, usually shares the subnet of the LAN it is attached to, so it counts only
+     * when Floci made it, as a VPC network configured with that driver.
+     */
+    private static boolean holdsOnlyContainers(Network network) {
+        return BRIDGE_DRIVER.equalsIgnoreCase(network.getDriver()) || OWNERSHIP.madeByEmulator(network.getLabels());
     }
 
     /** Whether {@code address}, an IP literal, lies in one of {@code subnets}, as this relay admits a source. */

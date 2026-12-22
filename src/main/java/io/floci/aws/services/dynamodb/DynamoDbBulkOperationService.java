@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -206,8 +205,8 @@ public class DynamoDbBulkOperationService implements Resettable {
 
             Instant now = clock.instant();
             BulkOperationDescription desc = new BulkOperationDescription();
-            desc.setBulkOperationArn(AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                    RESOURCE_ID_PREFIX + newOperationId(now)).toString());
+            desc.setBulkOperationArn(regionResolver.buildArn("dynamodb", region, accountId,
+                    RESOURCE_ID_PREFIX + newOperationId(now)));
             desc.setBulkOperationStatus(IN_PROGRESS);
             desc.setTableDetails(List.of(new BulkOperationDescription.TableDetail(table.getTableName(), table.getTableId())));
             desc.setClientToken(clientToken);
@@ -644,7 +643,7 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     private void readObjects(Job job, String bucket, List<S3Object> objects, Set<String> outputTypes, Report report) {
         BulkOperationDescription desc = job.operation().getDescription();
-        String partition = AwsRegions.partitionFor(job.region());
+        String partition = regionResolver.partitionForRegion(job.region());
         for (S3Object object : objects) {
             if (stale(job)) {
                 return;

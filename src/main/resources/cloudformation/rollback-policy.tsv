@@ -155,6 +155,7 @@ AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not che
 AWS::IAM::ManagedPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Role	own
+AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
@@ -174,6 +175,7 @@ AWS::Lambda::LayerVersion	none:no property is updated in place
 AWS::Lambda::MicrovmImage	unchecked:replaying the previous properties is not checked yet
 AWS::Lambda::NetworkConnector	own
 AWS::Lambda::Permission	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::ResourcePolicy	own
 AWS::Lambda::Url	none:the update cannot clear every property
 AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
@@ -231,6 +233,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
+AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own

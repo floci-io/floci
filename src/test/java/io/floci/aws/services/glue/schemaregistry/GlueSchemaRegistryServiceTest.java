@@ -706,6 +706,20 @@ class GlueSchemaRegistryServiceTest {
                 service.registerSchemaVersion(
                         new SchemaId("reg", "users", null), AVRO_V2_BACKWARD_OK, REGION));
         assertEquals("InvalidInputException", ex.getErrorCode());
+        assertEquals("Compatibility DISABLED does not allow versioning. SchemaId: "
+                + "SchemaId(schemaArn=null, schemaName=users, registryName=reg)", ex.getMessage());
+    }
+
+    @Test
+    void registerSchemaVersionWithDisabledCompatByArnNamesTheArn() {
+        preCreateRegistry();
+        String arn = service.createSchema(new RegistryId("reg", null),
+                "users", "AVRO", "DISABLED", null, AVRO_V1, null, REGION).schema().getSchemaArn();
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                service.registerSchemaVersion(new SchemaId(null, null, arn), AVRO_V2_BACKWARD_OK, REGION));
+        assertEquals("Compatibility DISABLED does not allow versioning. SchemaId: "
+                + "SchemaId(schemaArn=" + arn + ", schemaName=null, registryName=null)", ex.getMessage());
     }
 
     @Test

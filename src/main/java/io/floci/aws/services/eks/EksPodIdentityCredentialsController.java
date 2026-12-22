@@ -3,6 +3,7 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.common.WebIdentityTokenVerifier.ExpiredTokenException;
@@ -10,7 +11,9 @@ import io.floci.aws.core.common.WebIdentityTokenVerifier.InvalidTokenException;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.EksPodIdentityCredentialsResponse;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
+import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,6 +29,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -52,18 +56,27 @@ public class EksPodIdentityCredentialsController {
     private final EksPodIdentityAssociationService associationService;
     private final IamService iamService;
     private final WebIdentityTokenVerifier tokenVerifier;
+    private final EksBlockStorageCredentials blockStorageCredentials;
+    private final ServiceRoleAuthorizer serviceRoleAuthorizer;
+
+    /** The principal EKS assumes a cluster role as. */
+    private static final String EKS_SERVICE_PRINCIPAL = ServicePrincipals.of("eks");
 
     @Inject
     public EksPodIdentityCredentialsController(EksService eksService,
                                                EksOidcService oidcService,
                                                EksPodIdentityAssociationService associationService,
                                                IamService iamService,
-                                               WebIdentityTokenVerifier tokenVerifier) {
+                                               WebIdentityTokenVerifier tokenVerifier,
+                                               EksBlockStorageCredentials blockStorageCredentials,
+                                               ServiceRoleAuthorizer serviceRoleAuthorizer) {
+        this.serviceRoleAuthorizer = serviceRoleAuthorizer;
         this.eksService = eksService;
         this.oidcService = oidcService;
         this.associationService = associationService;
         this.iamService = iamService;
         this.tokenVerifier = tokenVerifier;
+        this.blockStorageCredentials = blockStorageCredentials;
     }
 
     @GET
@@ -79,6 +92,11 @@ public class EksPodIdentityCredentialsController {
         }
         if (token.isEmpty()) {
             return error(400, "Service account token cannot be empty\n");
+        }
+
+        Optional<EksBlockStorageCredentials.ClusterRef> blockStorage = blockStorageCredentials.clusterFor(token);
+        if (blockStorage.isPresent()) {
+            return blockStorageControllerCredentials(blockStorage.get());
         }
 
         Optional<String> maybeIssuer = tokenVerifier.peekIssuer(token);
@@ -128,7 +146,37 @@ public class EksPodIdentityCredentialsController {
         }
 
         PodIdentityAssociation association = maybeAssociation.get();
-        String roleArn = association.roleArn();
+        return roleCredentials(callerAccountId, association.roleArn(),
+                podIdentitySessionName(cluster.getName(), association.serviceAccount()), association.policy(),
+                "The role of the association cannot be assumed: ");
+    }
+
+    /**
+     * The cluster role's credentials, for EKS Auto Mode's EBS CSI controller, which acts as the cluster role on AWS
+     * ({@code AmazonEKSBlockStoragePolicy} is attached to it).
+     */
+    private Response blockStorageControllerCredentials(EksBlockStorageCredentials.ClusterRef ref) {
+        Optional<Cluster> cluster = eksService.findAuthenticationCluster(ref.accountId(), ref.region(), ref.name());
+        // Block storage turned off ends the token at once, before the reconcile that revokes it runs.
+        if (cluster.isEmpty() || cluster.get().getRoleArn() == null || cluster.get().getRoleArn().isBlank()
+                || !StorageConfig.blockStorageOn(cluster.get().getStorageConfig())) {
+            return error(400, "AccessDeniedException: The cluster role cannot be assumed\n");
+        }
+        String callerAccountId = AwsArnUtils.accountOrDefault(cluster.get().getArn(), ref.accountId());
+        // As EKS assumes the cluster role: in the cluster's own account, trusting eks.amazonaws.com for the cluster.
+        Optional<String> refusal = serviceRoleAuthorizer.refusal(cluster.get().getRoleArn(), callerAccountId,
+                EKS_SERVICE_PRINCIPAL, cluster.get().getArn(), List.of());
+        if (refusal.isPresent()) {
+            return error(400, "AccessDeniedException: The cluster role cannot be assumed: " + refusal.get() + "\n");
+        }
+        return roleCredentials(callerAccountId, cluster.get().getRoleArn(),
+                truncatedSessionName("eks-block-storage-" + ref.name()), null,
+                "The cluster role cannot be assumed: ");
+    }
+
+    /** Credentials of a session of {@code roleArn}, named {@code sessionName}, minted in {@code callerAccountId}. */
+    private Response roleCredentials(String callerAccountId, String roleArn, String sessionName, String policy,
+                                     String deniedMessage) {
         String roleAccountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
 
         String accessKeyId = "ASIA" + randomId(16);
@@ -136,7 +184,6 @@ public class EksPodIdentityCredentialsController {
         String sessionToken = randomSecret(200);
         Instant expiration = Instant.now().plus(Duration.ofHours(1));
 
-        String sessionName = podIdentitySessionName(cluster.getName(), association.serviceAccount());
         String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : roleArn;
         // EKS Auth assumes the association's role through STS, so a role that is gone gets no
         // credentials. The lookup is by name only, and enforcement loads a session's policies the
@@ -145,8 +192,7 @@ public class EksPodIdentityCredentialsController {
         Optional<IamRole> role = iamService.findRole(roleAccountId, roleName)
                 .filter(found -> IamService.roleArnMatches(roleArn, found));
         if (role.isEmpty()) {
-            return error(400, "AccessDeniedException: The role of the association cannot be assumed: "
-                    + roleArn + "\n");
+            return error(400, "AccessDeniedException: " + deniedMessage + roleArn + "\n");
         }
         String assumedRoleId = role.map(IamRole::getRoleId).filter(id -> !id.isBlank())
                 .map(id -> id + ":" + sessionName)
@@ -157,7 +203,7 @@ public class EksPodIdentityCredentialsController {
         String sessionRoleArn = role.map(IamRole::getArn).filter(AwsArnUtils::isArn).orElse(roleArn);
         RequestScopes.runAs(callerAccountId, () -> iamService.registerSession(
                 accessKeyId, secretAccessKey, sessionToken, sessionRoleArn,
-                expiration, association.policy(), callerAccountId, sessionName, assumedRoleId));
+                expiration, policy, callerAccountId, sessionName, assumedRoleId));
 
         EksPodIdentityCredentialsResponse response = new EksPodIdentityCredentialsResponse(
                 accessKeyId,
@@ -194,9 +240,13 @@ public class EksPodIdentityCredentialsController {
     }
 
     private String podIdentitySessionName(String clusterName, String serviceAccount) {
+        return truncatedSessionName("eks-" + (clusterName != null && !clusterName.isBlank() ? clusterName + "-" : "")
+                + serviceAccount);
+    }
+
+    /** {@code base}, cut to fit STS's 64-character session names, with a random suffix. */
+    private String truncatedSessionName(String base) {
         String randomSuffix = randomId(8);
-        String prefix = "eks-";
-        String base = prefix + (clusterName != null && !clusterName.isBlank() ? clusterName + "-" : "") + serviceAccount;
         int maxBaseLen = 64 - 1 - randomSuffix.length();
         if (base.length() > maxBaseLen) {
             base = base.substring(0, maxBaseLen);

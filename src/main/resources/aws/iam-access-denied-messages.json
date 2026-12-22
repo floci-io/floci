@@ -1,0 +1,119 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_access_denied_messages.py",
+    "retrieved": "2026-12-19",
+    "note": "Every access denied example of the IAM user guide's troubleshooting page, by the policy type its heading's id names, with the name the last line of its message gives the type; and under `noAllow`, an implicit denial, and `explicitDeny`, an explicit one, the heading, that line, and the reason it gives: the refused action as `{action}`, and the denying policy's ARN left out, `namesPolicyArn` saying whether the line names one."
+  },
+  "policyTypes": {
+    "identity-based-policy": {
+      "name": "identity-based policy",
+      "noAllow": {
+        "message": "because no identity-based policy allows the codecommit:ListRepositories action",
+        "reason": "because no identity-based policy allows the {action} action",
+        "heading": "Access denied due to identity-based policies \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in an identity-based policy: arn:aws:iam::123456789012:policy/HRAccessPolicy",
+        "reason": "with an explicit deny in an identity-based policy",
+        "namesPolicyArn": true,
+        "heading": "Access denied due to identity-based policies \u2013 explicit denial"
+      }
+    },
+    "permissions-boundary": {
+      "name": "permissions boundary",
+      "noAllow": {
+        "message": "because no permissions boundary allows the codedeploy:ListDeployments action",
+        "reason": "because no permissions boundary allows the {action} action",
+        "heading": "Access denied due to a permissions boundary \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in a permissions boundary: arn:aws:iam::123456789012:policy/DeveloperPermissionBoundary",
+        "reason": "with an explicit deny in a permissions boundary",
+        "namesPolicyArn": true,
+        "heading": "Access denied due to a permissions boundary \u2013 explicit denial"
+      }
+    },
+    "rcp": {
+      "name": "resource control policy",
+      "explicitDeny": {
+        "message": "with an explicit deny in a resource control policy: arn:aws:organizations::777788889999:policy/o-exampleorgid/resource_control_policy/p-examplepolicyid456",
+        "reason": "with an explicit deny in a resource control policy",
+        "namesPolicyArn": true,
+        "heading": "Access denied due to a resource control policy \u2013 explicit denial"
+      }
+    },
+    "resource-based-policy": {
+      "name": "resource-based policy",
+      "noAllow": {
+        "message": "because no resource-based policy allows the secretsmanager:GetSecretValue action",
+        "reason": "because no resource-based policy allows the {action} action",
+        "heading": "Access denied due to resource-based policies \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in a resource-based policy",
+        "reason": "with an explicit deny in a resource-based policy",
+        "namesPolicyArn": false,
+        "heading": "Access denied due to resource-based policies \u2013 explicit denial"
+      }
+    },
+    "role-trust-policy": {
+      "name": "role trust policy",
+      "noAllow": {
+        "message": "because no role trust policy allows the sts:AssumeRole action",
+        "reason": "because no role trust policy allows the {action} action",
+        "heading": "Access denied due to role trust policies \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in the role trust policy",
+        "reason": "with an explicit deny in the role trust policy",
+        "namesPolicyArn": false,
+        "heading": "Access denied due to role trust policies \u2013 explicit denial"
+      }
+    },
+    "scp": {
+      "name": "service control policy",
+      "noAllow": {
+        "message": "because no service control policy allows the codecommit:ListRepositories action",
+        "reason": "because no service control policy allows the {action} action",
+        "heading": "Access denied due to a service control policy \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in a service control policy: arn:aws:organizations::777788889999:policy/o-exampleorgid/service_control_policy/p-examplepolicyid123",
+        "reason": "with an explicit deny in a service control policy",
+        "namesPolicyArn": true,
+        "heading": "Access denied due to a service control policy \u2013 explicit denial"
+      }
+    },
+    "session-policy": {
+      "name": "session policy",
+      "noAllow": {
+        "message": "because no session policy allows the codecommit:ListRepositories action",
+        "reason": "because no session policy allows the {action} action",
+        "heading": "Access denied due to session policies \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in a session policy: arn:aws:iam::123456789012:policy/DeveloperSessionPolicy",
+        "reason": "with an explicit deny in a session policy",
+        "namesPolicyArn": true,
+        "heading": "Access denied due to session policies \u2013 explicit denial"
+      }
+    },
+    "vpc-endpoint": {
+      "name": "VPC endpoint policy",
+      "noAllow": {
+        "message": "because no VPC endpoint policy allows the codecommit:ListRepositories action",
+        "reason": "because no VPC endpoint policy allows the {action} action",
+        "heading": "Access denied due to a VPC endpoint policy \u2013 implicit denial"
+      },
+      "explicitDeny": {
+        "message": "with an explicit deny in a VPC endpoint policy",
+        "reason": "with an explicit deny in a VPC endpoint policy",
+        "namesPolicyArn": false,
+        "heading": "Access denied due to a VPC endpoint policy \u2013 explicit denial"
+      }
+    }
+  }
+}

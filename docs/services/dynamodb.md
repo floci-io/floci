@@ -171,7 +171,7 @@ DynamoDB Streams are supported via a separate target (`DynamoDBStreams_20120810`
 |---|---|
 | `ListStreams` | List all streams |
 | `DescribeStream` | Get stream and shard info |
-| `GetShardIterator` | Get a shard iterator |
+| `GetShardIterator` | Get a shard iterator by position, sequence number or timestamp |
 | `GetRecords` | Read stream records from a shard |
 
 Redshift zero-ETL integrations can consume these stream records directly. See the
@@ -210,9 +210,10 @@ stays readable. A `GetRecords` call that reaches the end of a closed shard retur
 `NextShardIterator`. `GetShardIterator` for a shard the stream does not have answers
 `ResourceNotFoundException`. A table keeps its earlier streams, as on AWS. Enabling its stream
 again, or deleting the table, leaves the stream it had `DISABLED` and readable, and `ListStreams`
-lists the streams of a table newest first. While its stream is disabled, a table's description
-leaves out `StreamSpecification` and keeps `LatestStreamArn`. The 1,000-record limit is for the
-whole stream: the oldest record goes
+lists the streams of a table newest first. Each stream keeps its own resource-based policy. After
+the table is deleted, that policy can still be read and deleted, but not replaced. While its stream
+is disabled, a table's description leaves out `StreamSpecification` and keeps `LatestStreamArn`.
+The 1,000-record limit is for the whole stream: the oldest record goes
 first, whichever shard holds it. AWS has no such limit, so if a consumer can fall more than 1,000
 records behind, for example one that starts at `LATEST` before a large seed, raise it with
 `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS`. A closed shard that holds no records is dropped once
@@ -389,6 +390,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS` | `0` | Milliseconds an `UpdateTable` that changes throughput, billing mode, stream or table class keeps the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays in resource allocation, with the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays backfilling, after allocation |
+| `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
@@ -808,10 +810,13 @@ the `EnableKinesisStreamingDestination` and `DisableKinesisStreamingDestination`
 
 On the native backend, `UpdateKinesisStreamingDestination` changes an active destination's precision without stopping
 forwarding. Its response carries `UpdateKinesisStreamingConfiguration`, and subsequent item changes
-use the updated precision. Omitting the configuration or its precision retains the current value.
+use the updated precision. A request without a precision is refused.
 The update accepts a table name or table ARN, persists across restarts, and rejects missing tables,
-missing destinations, inactive destinations, and precision values other than `MILLISECOND` or
-`MICROSECOND`.
+missing destinations, inactive destinations, precision values other than `MILLISECOND` or
+`MICROSECOND`, and the precision the destination already has.
+
+A table streams to one Kinesis stream at a time. `EnableKinesisStreamingDestination` is refused while
+any destination of the table is active. Disable that destination first.
 
 Enabling a Kinesis streaming destination does not change the table's DynamoDB Streams setting.
 Kinesis forwarding works whether or not `StreamSpecification.StreamEnabled` is set.

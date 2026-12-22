@@ -73,7 +73,7 @@ class CfnSchemaCoverageTest {
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 83;
+    private static final int PROVISIONER_ROWS = 48;
     private static final int INLINE_ROWS = 20;
     private static final int UNCHECKED_ROWS = 72;
     private static final Path CHANGE_EXEMPT =
@@ -145,14 +145,14 @@ class CfnSchemaCoverageTest {
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
-     * per helper: {@code camelisedProperties} (AppSync), {@code CfnApiShapeConverter} over the resolved node
+     * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
      * request} (EventBridge V2).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",
-            "CfnApiShapeConverter.convert(ctx.engine().resolveNode(props)",
+            "ApiShapeConverter.convert(ctx.engine().resolveNode(props)",
             "jsonObjectToMap(ctx.engine().resolveNode(props))",
             "toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props)",
             "toCamelCase(resolved,",

@@ -641,7 +641,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     private LogDeliveryConfiguration settleLogDelivery(LogDeliveryConfiguration configuration, String region) {
         if ("cloudwatch-logs".equals(configuration.destinationType())
                 && !logsService.logGroupExists(configuration.logGroup(), region)) {
-            return configuration.failed("Destination log group " + configuration.logGroup() + " does not exist.");
+            return configuration.failed(CloudWatchLogsService.missingLogGroupReason(configuration.logGroup()));
         }
         return configuration;
     }

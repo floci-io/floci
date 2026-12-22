@@ -3,6 +3,8 @@ package io.floci.aws.services.rds.telemetry;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.services.dsql.ExternalPostgresServer.DockerUnavailableException;
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.RdsService.PostgresTelemetryTarget;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -33,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 @QuarkusTest
 @Tag("docker")
@@ -49,6 +52,9 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
 
     @Inject
     PostgresLoadHistory history;
+
+    @Inject
+    RdsService service;
 
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
@@ -68,7 +74,20 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
                     throw failure;
                 }
                 DBInstance instance = waitForAvailableInstance(rds, id);
+                assertTrue(instance.performanceInsightsEnabled());
+                assertEquals(7, instance.performanceInsightsRetentionPeriod());
                 verifyLockSample(instance.endpoint().port(), instance.dbiResourceId());
+                PostgresTelemetryTarget target = service.postgresTelemetryTargets().stream()
+                        .filter(candidate -> candidate.resourceId().equals(instance.dbiResourceId()))
+                        .findFirst().orElseThrow();
+
+                rds.modifyDBInstance(b -> b.dbInstanceIdentifier(id)
+                        .enablePerformanceInsights(false).applyImmediately(true));
+                assertFalse(rds.describeDBInstances(b -> b.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().performanceInsightsEnabled());
+                assertTrue(service.postgresTelemetryTargets().stream()
+                        .noneMatch(candidate -> candidate.resourceId().equals(instance.dbiResourceId())));
+                service.publishPostgresTelemetrySample(target, ignored -> fail("Disabled target accepted a sample"));
             } finally {
                 cleanupDockerInstance(rds, id, createFailure, CLEANUP_TIMEOUT);
             }

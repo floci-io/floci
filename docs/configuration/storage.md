@@ -56,6 +56,12 @@ one compaction interval behind, and the journal is replayed on the next start. A
 `cwlogs-events.json`, `cwmetrics.json` or `s3-objects.json` from an older version is picked up as the first snapshot
 without any migration.
 
+## WAL recovery archives
+
+When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
+
+This also applies to the journaled stores under `persistent` mode described above.
+
 ## Per-Service Override
 
 When not set for a service, it inherits `FLOCI_STORAGE_MODE`. Only override when you need different behavior for a specific service.
@@ -170,6 +176,7 @@ floci-aws-rds-a1b2c3         # RDS instance container and volume
 floci-aws-opensearch-b4c5d6  # OpenSearch domain container and volume
 floci-aws-msk-e7f8a9         # MSK cluster container and volume
 floci-aws-ecr-registry-data  # ECR shared registry volume (singleton)
+floci-aws-aps-cortex-data    # AMP shared Cortex volume (singleton, persistent storage modes only)
 ```
 
 ### Upgrading from a version that used the `floci-` prefix

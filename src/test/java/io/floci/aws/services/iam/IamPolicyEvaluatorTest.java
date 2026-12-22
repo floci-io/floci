@@ -282,6 +282,31 @@ class IamPolicyEvaluatorTest {
                 "kms:DescribeKey", key, ctx));
     }
 
+    /**
+     * A key policy is evaluated without the key's stored tags: the KMS developer guide gives
+     * {@code aws:ResourceTag/tag-key} "IAM policy only", so a key policy's deny on a tag has nothing to match, while an
+     * identity policy's does. Only a KMS key's tags are dropped: a bucket policy still reads its resource's tags, and
+     * so does a policy evaluated on a KMS alias, a type the table gives no tags.
+     */
+    @Test
+    void aKeyPolicyIsEvaluatedWithoutTheKeysTags() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        Map<String, List<String>> ctx = Map.of("aws:ResourceTag/Team", List.of("finance"));
+        String byTag = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"finance\"}}}]}";
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                evaluator.evaluateResourcePolicyFor(List.of(byTag), alice, "kms:DescribeKey", key, ctx));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                byTag.replace(",\"Principal\":\"*\"", ""))), null, "kms:DescribeKey", key, ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, evaluator.evaluateResourcePolicyFor(List.of(byTag), alice,
+                "s3:GetObject", "arn:aws:s3:::finance-bucket/report.csv", ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, evaluator.evaluateResourcePolicyFor(List.of(byTag), alice,
+                "kms:DescribeKey", "arn:aws:kms:us-east-1:123456789012:alias/finance-key", ctx));
+    }
+
     @Test
     void onlyAResourceWhosePolicyMustAllowAndHasOneIsRefusedForWantOfIt() {
         String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";

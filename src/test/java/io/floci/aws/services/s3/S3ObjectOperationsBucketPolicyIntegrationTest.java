@@ -76,6 +76,27 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
         owner().when().get(bucket + "/doc").then().statusCode(200);
     }
 
+    /**
+     * Its API reference: "If you pass a version ID in your request, you need both the s3:GetObjectVersion and
+     * s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your request, you need the
+     * s3:GetObject and s3:GetObjectAttributes permissions."
+     */
+    @Test
+    void getObjectAttributesNamingAVersionNeedsTheVersionAttributes() {
+        String bucket = bucket(true);
+        String versionId = owner().body("data").when().put(bucket + "/doc").then().statusCode(200)
+                .extract().header("x-amz-version-id");
+
+        policy(bucket, deny("s3:GetObjectVersionAttributes"));
+        owner().queryParam("versionId", versionId).queryParam("attributes", "")
+                .header("x-amz-object-attributes", "ETag").when().get(bucket + "/doc").then().statusCode(403);
+        attributes(bucket + "/doc").then().statusCode(200);
+
+        policy(bucket, deny("s3:GetObjectAttributes"));
+        owner().queryParam("versionId", versionId).queryParam("attributes", "")
+                .header("x-amz-object-attributes", "ETag").when().get(bucket + "/doc").then().statusCode(200);
+    }
+
     @Test
     void aWriteCarryingIfMatchNeedsTheReadAsWell() {
         String bucket = bucket(false);

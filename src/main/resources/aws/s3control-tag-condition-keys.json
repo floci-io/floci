@@ -2,575 +2,1508 @@
   "_source": {
     "generator": "tools/aws/regen_s3control_tag_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json",
+    "sentences": "tools/aws/sources/s3-equated-condition-keys.json",
+    "signingSentences": "tools/aws/sources/s3-signing-condition-keys.json",
     "note": "make s3control-tag-condition-keys-verify checks actions against AWS."
+  },
+  "equatedKeys": {
+    "s3:ResourceAccount": "aws:ResourceAccount"
+  },
+  "signingKeys": {
+    "s3:TlsVersion": {
+      "valueFrom": "tlsVersion",
+      "example": "1.2"
+    },
+    "s3:authType": {
+      "valueFrom": "authenticationMethod",
+      "values": {
+        "authorizationHeader": "REST-HEADER",
+        "postForm": "POST",
+        "queryString": "REST-QUERY-STRING"
+      }
+    },
+    "s3:signatureAge": {
+      "valueFrom": "signatureAge",
+      "unit": "milliseconds",
+      "methods": [
+        "postForm",
+        "queryString"
+      ]
+    },
+    "s3:signatureversion": {
+      "valueFrom": "signatureVersion",
+      "values": {
+        "2": "AWS",
+        "4": "AWS4-HMAC-SHA256"
+      }
+    },
+    "s3:x-amz-content-sha256": {
+      "valueFrom": "header",
+      "header": "x-amz-content-sha256",
+      "methods": [
+        "authorizationHeader"
+      ],
+      "signatureVersions": {
+        "4": "AWS4-HMAC-SHA256",
+        "4A": "AWS4-ECDSA-P256-SHA256"
+      }
+    }
   },
   "actions": {
     "s3:AbortMultipartUpload": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:AssociateAccessGrantsIdentityCenter": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:BypassGovernanceRetention": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateAccessGrant": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateAccessGrantsInstance": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateAccessGrantsLocation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateAccessPointForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateBucket": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateBucketMetadataTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateJob": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:CreateMultiRegionAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:CreateStorageLensGroup": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessGrant": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessGrantsInstance": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessGrantsInstanceResourcePolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessGrantsLocation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessPointForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessPointPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteAccessPointPolicyForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteBucket": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteBucketMetadataTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteBucketPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteBucketWebsite": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteJobTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteMultiRegionAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:DeleteObject": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteObjectAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectVersion": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteObjectVersionAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectVersionTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteStorageLensConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteStorageLensConfigurationTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DeleteStorageLensGroup": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DescribeJob": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:DescribeMultiRegionAccessPointOperation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:DissociateAccessGrantsIdentityCenter": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccelerateConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessGrant": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessGrantsInstance": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessGrantsInstanceForPrefix": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessGrantsInstanceResourcePolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessGrantsLocation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointConfigurationForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointPolicyForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointPolicyStatus": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccessPointPolicyStatusForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAccountPublicAccessBlock": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetAnalyticsConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketAbac": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketCORS": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketDefaultStorageClass": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketLocation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketLogging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketMetadataTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketNotification": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketObjectLockConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:GetBucketOwnershipControls": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketPolicyStatus": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketPublicAccessBlock": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketRequestPayment": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketVersioning": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetBucketWebsite": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetDataAccess": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetEncryptionConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetIncompleteUpload": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetIntelligentTieringConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetInventoryConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetJobTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetLifecycleConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetMetricsConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetMultiRegionAccessPoint": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:GetMultiRegionAccessPointPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:GetMultiRegionAccessPointPolicyStatus": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:GetMultiRegionAccessPointRoutes": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:GetObject": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAcl": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAttributes": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectLegalHold": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetObjectRetention": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetObjectTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectTorrent": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetObjectVersion": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAcl": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAnnotationForReplication": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetObjectVersionAttributes": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionForReplication": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetObjectVersionTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionTorrent": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetReplicationConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetStorageLensConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetStorageLensConfigurationTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetStorageLensDashboard": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:GetStorageLensGroup": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:InitiateReplication": [
       "s3:ResourceAccount"
     ],
     "s3:ListAccessGrants": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListAccessGrantsInstances": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListAccessGrantsLocations": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListAccessPoints": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListAccessPointsForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListAllMyBuckets": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListBucket": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListBucketMultipartUploads": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListBucketVersions": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListCallerAccessGrants": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListJobs": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListMultiRegionAccessPoints": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:ListMultipartUploadParts": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListObjectAnnotations": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:ListObjectVersionAnnotations": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:ListStorageLensConfigurations": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListStorageLensGroups": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ListTagsForResource": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ObjectOwnerOverrideToBucketOwner": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PauseReplication": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccelerateConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccessGrantsInstanceResourcePolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccessPointConfigurationForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccessPointPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccessPointPolicyForObjectLambda": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAccountPublicAccessBlock": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutAnalyticsConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketAbac": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketCORS": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketDefaultStorageClass": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketLogging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketNotification": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketObjectLockConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:PutBucketOwnershipControls": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketPublicAccessBlock": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketRequestPayment": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketVersioning": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutBucketWebsite": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutEncryptionConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutIntelligentTieringConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutInventoryConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutJobTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutLifecycleConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutMetricsConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutMultiRegionAccessPointPolicy": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:PutObject": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutObjectAcl": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectLegalHold": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutObjectRetention": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutObjectTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionAcl": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionAnnotation": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionTagging": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutReplicationConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutStorageLensConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:PutStorageLensConfigurationTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ReplicateDelete": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ReplicateObject": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ReplicateObjectAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:ReplicateTags": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:RestoreObject": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:SubmitMultiRegionAccessPointRoutes": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion"
     ],
     "s3:TagResource": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UntagResource": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateAccessGrantsLocation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateBucketMetadataAnnotationTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateBucketMetadataInventoryTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateBucketMetadataJournalTableConfiguration": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateJobPriority": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateJobStatus": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ],
     "s3:UpdateObjectEncryption": [
       "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256",
       "s3:ExistingObjectTag/<key>"
     ],
     "s3:UpdateStorageLensGroup": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:TlsVersion",
+      "s3:authType",
+      "s3:signatureAge",
+      "s3:signatureversion",
+      "s3:x-amz-content-sha256"
     ]
   }
 }

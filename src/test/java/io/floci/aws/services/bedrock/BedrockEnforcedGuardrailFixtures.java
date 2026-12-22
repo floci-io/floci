@@ -1,10 +1,14 @@
 package io.floci.aws.services.bedrock;
 
 import io.floci.aws.services.bedrock.model.Guardrail;
+import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.bedrock.model.CreateGuardrailResponse;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordConfig;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordPolicyConfig;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+
+import java.util.UUID;
 
 final class BedrockEnforcedGuardrailFixtures {
 
@@ -13,6 +17,24 @@ final class BedrockEnforcedGuardrailFixtures {
             .wordsConfig(GuardrailWordConfig.builder().text("blocked").build()).build();
 
     private BedrockEnforcedGuardrailFixtures() {
+    }
+
+    /** A guardrail with {@link #MINIMAL_WORD_POLICY} under a fresh name. */
+    static CreateGuardrailResponse createGuardrail(BedrockClient client) {
+        return createGuardrail(client, "guardrail-" + UUID.randomUUID());
+    }
+
+    static CreateGuardrailResponse createGuardrail(BedrockClient client, String name) {
+        return client.createGuardrail(r -> r.name(name)
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(MINIMAL_WORD_POLICY));
+    }
+
+    /** A resource policy letting {@code account}'s root apply the guardrail. */
+    static String applyGuardrailPolicy(String account, String guardrailArn) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},\
+                "Action":"bedrock:ApplyGuardrail","Resource":"%s"}]}""".formatted(account, guardrailArn);
     }
 
     static Guardrail publish(BedrockService service, String region, ObjectNode request) {

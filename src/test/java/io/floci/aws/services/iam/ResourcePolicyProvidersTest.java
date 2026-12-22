@@ -109,6 +109,17 @@ class ResourcePolicyProvidersTest {
                 .policyDocument());
     }
 
+    @Test
+    void aResourceIsInTheRegionItsArnNamesElseInTheOneAProviderKeepsForIt() {
+        String key = "arn:aws:kms:us-west-2:" + ACCOUNT + ":key/k";
+        when(kms.resourceRegion("s3", "arn:aws:s3:::bucket/key")).thenReturn("eu-west-1");
+
+        assertEquals("us-west-2", ResourcePolicyProviders.resourceRegion(providers, "kms", key));
+        assertEquals("eu-west-1", ResourcePolicyProviders.resourceRegion(providers, "s3", "arn:aws:s3:::bucket/key"));
+        assertNull(ResourcePolicyProviders.resourceRegion(providers, "s3", "*"));
+        verify(kms, never()).resourceRegion("kms", key);
+    }
+
     private ResourcePolicyDecision granted(ResourcePolicyDecision decision, String resource) {
         return ResourcePolicyProviders.withGrants(providers, evaluator, decision, SESSION, "kms:Decrypt", resource,
                 Map.of(), null);

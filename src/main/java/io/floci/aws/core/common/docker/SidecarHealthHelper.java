@@ -5,6 +5,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.util.function.BooleanSupplier;
 
 /**
  * A single HTTP GET health probe, and a bounded poll built on it, shared by every sidecar manager
@@ -44,9 +45,17 @@ public final class SidecarHealthHelper {
      * {@value #HEALTH_POLL_MAX_MS} ms have passed, in which case this throws.
      */
     public static void waitForHealth(String baseUrl, String healthPath) {
+        waitForHealth(baseUrl, () -> probeHealth(baseUrl, healthPath));
+    }
+
+    /**
+     * {@link #waitForHealth(String, String)} with {@code probe} as the check, for a sidecar whose health only an
+     * authenticated request can tell.
+     */
+    public static void waitForHealth(String baseUrl, BooleanSupplier probe) {
         long deadline = System.currentTimeMillis() + HEALTH_POLL_MAX_MS;
         while (System.currentTimeMillis() < deadline) {
-            if (probeHealth(baseUrl, healthPath)) {
+            if (probe.getAsBoolean()) {
                 return;
             }
             try {

@@ -1,12 +1,15 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -14,7 +17,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -180,6 +185,16 @@ public final class EnforcementFixtures {
         return arn;
     }
 
+    /**
+     * The ARN of the KMS key {@code keyId} names (a key ID, key ARN, alias name or alias ARN), as DescribeKey answers.
+     *
+     * @param authorization a KMS-scoped header for the account and Region the key belongs to
+     */
+    public static String kmsKeyArn(int port, String authorization, String keyId) {
+        return kms(port, authorization, "DescribeKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId)
+                .toString()).extract().jsonPath().getString("KeyMetadata.Arn");
+    }
+
     private static ValidatableResponse kms(int port, String authorization, String action, String body) {
         return given().port(port)
                 .header("Authorization", authorization)
@@ -260,6 +275,36 @@ public final class EnforcementFixtures {
         String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
         return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
                 credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
+    }
+
+    /** As above, assumed by the root of the role's own account. */
+    public static SignedSession assumeRoleForSigning(int port, String roleArn, String sessionName) {
+        return assumeRoleForSigning(port, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName);
+    }
+
+    /**
+     * A GET of {@code path} on an API Gateway execute endpoint, signed for {@code execute-api} in {@code region} by
+     * {@code session} for real, with its session token.
+     */
+    public static ValidatableResponse executeApiGet(int port, String path, SignedSession session, String region)
+            throws Exception {
+        return given().headers(executeApiHeaders("localhost:" + port, path, session, region)).when().get(path).then();
+    }
+
+    /** As above, on the execute-api host {@code host}, which the request names in its {@code Host} header. */
+    public static ValidatableResponse executeApiGetOnHost(String host, String path, SignedSession session,
+                                                          String region) throws Exception {
+        return given().headers(executeApiHeaders(host, path, session, region)).header("Host", host)
+                .when().get(path).then();
+    }
+
+    /** The headers a GET of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
+    private static Map<String, String> executeApiHeaders(String host, String path, SignedSession session,
+                                                         String region) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
+                host, null, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
+        headers.put("X-Amz-Security-Token", session.sessionToken());
+        return headers;
     }
 
     /**
@@ -531,6 +576,45 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces a queue's access policy.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static void setQueuePolicy(int port, String authorization, String queueUrl, String policy) {
+        query(port, authorization, "SetQueueAttributes", "QueueUrl", queueUrl,
+                "Attribute.1.Name", "Policy", "Attribute.1.Value", policy).statusCode(200);
+    }
+
+    /**
+     * A queue policy that lets SNS send {@code topicArn}'s notifications, which AWS requires of every queue a topic
+     * delivers to, and IAM enforcement checks.
+     */
+    public static String snsDeliveryPolicy(String topicArn) {
+        return queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", topicArn));
+    }
+
+    /**
+     * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
+     * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
+     */
+    public static String queueSendPolicy(String principal, String condition) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"*\"" + (condition == null ? "" : ",\"Condition\":" + condition) + "}");
+    }
+
+    /** A policy Condition block in which {@code operator} tests {@code key} against {@code value}. */
+    public static String condition(String operator, String key, String value) {
+        return "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
+    }
+
+    /** The ARN of the queue {@code queueUrl} names in {@code region}: its path ends with the account and the name. */
+    public static String queueArn(String region, String queueUrl) {
+        String[] path = URI.create(queueUrl).getPath().split("/");
+        return AwsArnUtils.Arn.of("sqs", region, path[path.length - 2], path[path.length - 1]).toString();
+    }
+
+    /**
      * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
      * body, or an empty string when none arrives.
      *
@@ -560,7 +644,7 @@ public final class EnforcementFixtures {
     }
 
     /** A Query-protocol request: the action and its parameters as form fields. */
-    private static ValidatableResponse query(int port, String authorization, String action,
+    public static ValidatableResponse query(int port, String authorization, String action,
                                              String... params) {
         RequestSpecification request = given().port(port)
                 .contentType("application/x-www-form-urlencoded")
@@ -570,6 +654,16 @@ public final class EnforcementFixtures {
             request = request.formParam(params[i], params[i + 1]);
         }
         return request.when().post("/").then();
+    }
+
+    /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
+    public static String uniqueName(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
+    public static String policyOf(String statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
     }
 
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */

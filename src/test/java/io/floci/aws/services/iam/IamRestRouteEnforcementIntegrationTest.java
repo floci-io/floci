@@ -2327,6 +2327,29 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:GetView");
     }
 
+    /**
+     * BatchGetView needs resource-explorer-2:GetView on each view it names, as its API reference's minimum permissions
+     * say ("Resource: the ARN of each view you want to retrieve"), beside its own action on {@code *}.
+     */
+    @Test
+    void batchGetViewIsCheckedAsGetViewOnEachViewItNames() {
+        String service = "resource-explorer-2";
+        String view = adminOf(service).body("{\"ViewName\":\"route-batch-" + suffix() + "\"}").post("/CreateView")
+                .then().statusCode(200).extract().path("View.ViewArn");
+        cleanup.register(() -> adminOf(service).body("{\"ViewArn\":\"" + view + "\"}").post("/DeleteView"));
+        String other = "arn:aws:resource-explorer-2:us-east-1:" + ACCOUNT + ":view/other/1";
+        String user = user("route-re2-batch");
+
+        policy(user, allow("resource-explorer-2:BatchGetView", "*"));
+        refused(request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}"),
+                "resource-explorer-2:GetView");
+        policy(user, allow("resource-explorer-2:BatchGetView", "*") + "," + allow("resource-explorer-2:GetView", view));
+        request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}")
+                .statusCode(200).body("Views[0].ViewArn", equalTo(view));
+        refused(request(user, service, "POST", "/BatchGetView",
+                "{\"ViewArns\":[\"" + view + "\",\"" + other + "\"]}"), "resource-explorer-2:GetView");
+    }
+
     @Test
     void createsActingOnNoResourceTypeAreCheckedForTheirTagsOnWhatTheyMake() {
         String service = "resource-explorer-2";
@@ -2533,7 +2556,8 @@ class IamRestRouteEnforcementIntegrationTest {
      * resources read: a grant on one cluster lets the caller run a statement against it and not against another, and
      * the secret the request names is no cluster. Floci also runs statements on a DB instance, which AWS's Data API
      * does not serve and gives no resource type: one names no resource the check reads, so it is checked on
-     * {@code *}, and a grant on a cluster does not cover it.
+     * {@code *}, and a grant on a cluster does not cover it. The secret it names needs
+     * {@code secretsmanager:GetSecretValue} as well, which the Data API reads as its caller.
      */
     @Test
     void anRdsDataStatementIsCheckedOnTheClusterItsBodyNames() {
@@ -2550,7 +2574,13 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "rds-data").body(statement.formatted("arn:aws:rds:us-east-1:" + ACCOUNT + ":db:route-db"))
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
-                .body(not(containsString("rds-data:ExecuteStatement")));
+                .body(not(containsString("rds-data:ExecuteStatement")))
+                .body(not(containsString("secretsmanager:GetSecretValue")));
+
+        // The Data API reads the secret the request names as its caller, as the Aurora user guide says.
+        policy(user, allow("rds-data:ExecuteStatement", allowed));
+        refused(as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then(),
+                "secretsmanager:GetSecretValue");
     }
 
     /**
@@ -2833,11 +2863,51 @@ class IamRestRouteEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * A Marketplace change set is checked once for each change, with {@code catalog:ChangeType}, a key AWS types as one
+     * value, holding that change's type: an allow limited to {@code UpdateInformation} does not let a second change of
+     * another type through, and a deny on {@code ReleaseProduct} refuses it wherever it is listed.
+     */
+    @Test
+    void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
+        String user = user("route-marketplace-change-type");
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+        String release = update.replace("UpdateInformation", "ReleaseProduct");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+
+        policy(user, allow("aws-marketplace:StartChangeSet", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"catalog:ChangeType\":\"ReleaseProduct\"}}}");
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(release, update)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+    }
+
+    /** A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given. */
+    private static String changes(String... changes) {
+        return changeSet("", changes);
+    }
+
+    /**
+     * A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given, followed by the
+     * {@code more} members, each led by its comma.
+     */
+    private static String changeSet(String more, String... changes) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]" + more + "}";
+    }
+
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
-        return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"
-                        + "\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},"
-                        + "\"DetailsDocument\":{}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+        return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
     }
 

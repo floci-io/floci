@@ -53,7 +53,7 @@ class MwaaIntegrationTest {
                 .then().statusCode(200)
                 .body("Environment.Name", equalTo(ENV))
                 .body("Environment.Status", equalTo("AVAILABLE"))
-                .body("Environment.AirflowVersion", equalTo("2.10.5"))
+                .body("Environment.AirflowVersion", equalTo("3.3.1"))
                 .body("Environment.WebserverUrl", notNullValue())
                 .body("Environment.NetworkConfiguration.SubnetIds", hasItem("subnet-1"));
     }
@@ -74,6 +74,58 @@ class MwaaIntegrationTest {
                 .when().get("/environments")
                 .then().statusCode(200)
                 .body("Environments", hasItem(ENV));
+    }
+
+    @Test
+    @Order(4)
+    void listEnvironmentsTakesAPageSizeAndAToken() {
+        String second = "mwaa-it-page";
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/" + second)
+                .then().statusCode(200);
+
+        String token = given().queryParam("MaxResults", 1)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments.size()", equalTo(1))
+                .body("NextToken", notNullValue())
+                .extract().path("NextToken");
+        given().queryParam("MaxResults", 25).queryParam("NextToken", token)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments", hasItem(second));
+        for (String size : new String[] {"0", "26", "many"}) {
+            given().queryParam("MaxResults", size)
+                    .when().get("/environments")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().when().delete("/environments/" + second).then().statusCode(200);
+    }
+
+    @Test
+    @Order(4)
+    void aRequestThatBreaksTheModelsConstraintsIsRefused() {
+        String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
+                createBody("\"MaxWorkers\":\"ten\"")};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().put("/environments/mwaa-it-invalid")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/1-starts-with-a-digit")
+                .then().statusCode(400)
+                .body("message", containsString("'name'"));
+        given().contentType(JSON).body("{\"Schedulers\":6}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("'schedulers'"));
+        given().contentType(JSON)
+                .when().get("/environments/mwaa-it-invalid")
+                .then().statusCode(404);
     }
 
     @Test
@@ -148,6 +200,40 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void invokeRestApiValidatesItsInputAndNeedsAnAirflow() {
+        String valid = "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":{\"paused\":false}}";
+        String[] invalid = {"{\"Method\":\"GET\"}", "{\"Path\":\"/dags\"}", "{\"Path\":\"\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/" + "d".repeat(64) + "\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"HEAD\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":[1]}"};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().post("/restapi/" + ENV)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().contentType(JSON).body("{\"Method\":\"HEAD\"}")
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(400)
+                .body("message", equalTo("2 validation errors detected: Value null at 'path' failed to satisfy "
+                        + "constraint: Member must not be null; Value 'HEAD' at 'method' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [GET, PUT, POST, PATCH, DELETE]"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/mwaa-it-missing")
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", containsString("mock mode"));
+    }
+
+    @Test
     @Order(9)
     void deleteEnvironment() {
         given().contentType(JSON)
@@ -162,8 +248,8 @@ class MwaaIntegrationTest {
     @Test
     @Order(10)
     void everySupportedAirflowVersionRoundTrips() {
-        String[] versions = {"2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1", "2.9.3", "2.9.2", "2.8.4", "2.8.1",
-                "2.7.2"};
+        String[] versions = {"3.3.1", "3.2.1", "3.0.6", "2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1",
+                "2.9.3", "2.9.2", "2.8.4", "2.8.1", "2.7.2"};
         for (String version : versions) {
             String name = "mwaa-it-v" + version.replace(".", "");
             given().contentType(JSON)

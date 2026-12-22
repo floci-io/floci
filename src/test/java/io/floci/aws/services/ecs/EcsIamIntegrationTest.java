@@ -143,6 +143,37 @@ class EcsIamIntegrationTest {
         call(user, "RegisterTaskDefinition", privileged(family, false)).statusCode(200);
     }
 
+    /**
+     * {@code ecs:privileged} is a key AWS types as one value, so each container definition is checked with its own
+     * {@code privileged}: a deny on privileged containers refuses a task definition whose privileged container is not
+     * the first, and an allow limited to unprivileged containers does not let one through after another.
+     */
+    @Test
+    void eachContainerIsCheckedWithItsOwnPrivileged() {
+        String denying = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"true\"}}}]}");
+        denied(call(denying, "RegisterTaskDefinition", containers(family(), false, true)),
+                "ecs:RegisterTaskDefinition");
+        denied(call(denying, "RegisterTaskDefinition", containers(family(), true, false)),
+                "ecs:RegisterTaskDefinition");
+        call(denying, "RegisterTaskDefinition", containers(family(), false, false)).statusCode(200);
+
+        String allowing = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"false\"}}}]}");
+        denied(call(allowing, "RegisterTaskDefinition", containers(family(), false, true)),
+                "ecs:RegisterTaskDefinition");
+        call(allowing, "RegisterTaskDefinition", containers(family(), false, false)).statusCode(200);
+    }
+
+    private static Map<String, Object> containers(String family, boolean first, boolean second) {
+        return Map.of("family", family, "containerDefinitions", List.of(
+                Map.of("name", "first", "image", "floci-test/runner:latest", "memory", 128, "privileged", first),
+                Map.of("name", "second", "image", "floci-test/runner:latest", "memory", 128, "privileged", second)));
+    }
+
     private static Map<String, Object> privileged(String family, Object privileged) {
         return Map.of("family", family, "containerDefinitions", List.of(Map.of("name", "runner",
                 "image", "floci-test/runner:latest", "memory", 128, "privileged", privileged)));

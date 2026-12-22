@@ -1,0 +1,230 @@
+package io.floci.aws.services.bedrockruntime;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.model.Guardrail;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Answers {@code ApplyGuardrail} against the guardrails the Bedrock control plane stores. Only custom words, regexes
+ * and the PII entities whose format can be checked are evaluated; see {@code docs/services/bedrock-runtime.md}.
+ */
+@ApplicationScoped
+public class ApplyGuardrailService {
+
+    private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+    private static final String VALIDATION = "ValidationException";
+    private static final String MISSING = "The guardrail identifier or version provided in the request does not exist.";
+    private static final String NO_GROUNDING_SOURCE = "The provided request does not contain the grounding source. "
+            + "Grounding source, query and content to guard are required for Guardrails contextual grounding policy "
+            + "evaluation.";
+    private static final Set<String> NOT_GUARDED = Set.of("grounding_source", "query");
+    private static final int CHARACTERS_PER_UNIT = 1000;
+    private static final long REGEX_BUDGET_NANOS = 1_000_000_000L;
+
+    private final BedrockService bedrockService;
+
+    @Inject
+    public ApplyGuardrailService(BedrockService bedrockService) {
+        this.bedrockService = bedrockService;
+    }
+
+    /**
+     * Refuses what ApplyGuardrail would refuse by its path alone, a misshapen guardrail or a version that does not
+     * exist, and, when the guardrail checks grounding, an evaluation that will carry no grounding source.
+     */
+    public void requireGuardrail(String region, String identifier, String version, boolean groundingSource) {
+        ApplyGuardrailRequestShapes.checkPath(region, identifier, version);
+        Guardrail guardrail = guardrail(region, identifier, version);
+        if (!groundingSource && configured(guardrail.getContextualGroundingPolicy(), "filters")) {
+            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        }
+    }
+
+    /** Answers {@code request}, an {@code ApplyGuardrail} body, with the {@code ApplyGuardrail} response body. */
+    public ObjectNode apply(String region, String identifier, String version, JsonNode request) {
+        long started = System.nanoTime();
+        ApplyGuardrailRequestShapes.check(region, identifier, version, request);
+        Guardrail guardrail = guardrail(region, identifier, version);
+        String source = request.path("source").stringValue();
+        if ("OUTPUT".equals(source) && configured(guardrail.getContextualGroundingPolicy(), "filters")
+                && !hasGroundingSource(request.path("content"))) {
+            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        }
+        boolean full = "FULL".equals(request.path("outputScope").stringValue(null));
+
+        ObjectNode assessment = JSON.objectNode();
+        List<String> guarded = new ArrayList<>();
+        int total = 0;
+        List<String> masked = new ArrayList<>();
+        GuardrailTextMatcher matcher = new GuardrailTextMatcher(guardrail.getWordPolicy(),
+                guardrail.getSensitiveInformationPolicy(), source, full, started + REGEX_BUDGET_NANOS);
+        for (JsonNode block : request.path("content")) {
+            String text = block.path("text").path("text").stringValue(null);
+            if (text == null) {
+                continue;
+            }
+            total += characters(text);
+            if (!guardedBlock(block.path("text").path("qualifiers"))) {
+                continue;
+            }
+            guarded.add(text);
+            masked.add(matcher.match(text));
+        }
+        matcher.report(assessment);
+        if (full) {
+            reportTopics(guardrail.getTopicPolicy(), source, assessment);
+        }
+        boolean blocked = matcher.blocked();
+        boolean anonymized = matcher.anonymized();
+
+        ObjectNode usage = usage(guardrail, guarded, matcher);
+        ObjectNode coverage = JSON.objectNode();
+        int guardedCharacters = guarded.stream().mapToInt(ApplyGuardrailService::characters).sum();
+        coverage.putObject("textCharacters").put("guarded", guardedCharacters).put("total", total);
+
+        ObjectNode response = JSON.objectNode();
+        response.set("usage", usage);
+        response.put("action", blocked || anonymized ? "GUARDRAIL_INTERVENED" : "NONE");
+        ArrayNode outputs = JSON.arrayNode();
+        if (blocked) {
+            String message = "INPUT".equals(source)
+                    ? guardrail.getBlockedInputMessaging() : guardrail.getBlockedOutputsMessaging();
+            response.put("actionReason", "Guardrail blocked.").put("blockedResponse", message);
+            outputs.addObject().put("text", message);
+        } else if (anonymized) {
+            response.put("actionReason", "Guardrail masked.");
+            masked.forEach(text -> outputs.addObject().put("text", text));
+        } else {
+            response.put("actionReason", "No action.");
+        }
+        response.set("outputs", outputs);
+        response.set("output", outputs.deepCopy());
+        ObjectNode metrics = assessment.putObject("invocationMetrics")
+                .put("guardrailProcessingLatency", (System.nanoTime() - started) / 1_000_000);
+        metrics.set("usage", usage.deepCopy());
+        metrics.set("guardrailCoverage", coverage.deepCopy());
+        ObjectNode details = assessment.putObject("appliedGuardrailDetails")
+                .put("guardrailId", guardrail.getGuardrailId()).put("guardrailVersion", version)
+                .put("guardrailArn", guardrail.getGuardrailArn());
+        details.putArray("guardrailOrigin").add("REQUEST");
+        details.put("guardrailOwnership", "SELF");
+        response.putArray("assessments").add(assessment);
+        response.set("guardrailCoverage", coverage);
+        return response;
+    }
+
+    private Guardrail guardrail(String region, String identifier, String version) {
+        if (AwsArnUtils.looksLikeArn(identifier)) {
+            AwsArnUtils.parseOrThrow(identifier, () -> new AwsException(VALIDATION, MISSING, 400));
+        }
+        if ("ENFORCED".equals(version)) {
+            throw new AwsException(VALIDATION, MISSING, 400);
+        }
+        Guardrail guardrail;
+        try {
+            guardrail = bedrockService.getGuardrail(identifier, version, region);
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw new AwsException(VALIDATION, MISSING, 400);
+            }
+            throw e;
+        }
+        if (AwsArnUtils.looksLikeArn(identifier) && !identifier.equals(guardrail.getGuardrailArn())) {
+            throw new AwsException(VALIDATION, MISSING, 400);
+        }
+        return guardrail;
+    }
+
+    /** A block with no qualifier, or qualified {@code guard_content}, is guarded; grounding sources and queries are not. */
+    static boolean guardedBlock(JsonNode qualifiers) {
+        if (!qualifiers.isArray() || qualifiers.isEmpty()) {
+            return true;
+        }
+        for (JsonNode qualifier : qualifiers) {
+            if (!NOT_GUARDED.contains(qualifier.stringValue(""))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The {@code grounding_source} and {@code query} qualifiers among {@code qualifiers}. */
+    static ArrayNode groundingQualifiers(JsonNode qualifiers) {
+        ArrayNode grounding = JSON.arrayNode();
+        for (JsonNode qualifier : qualifiers) {
+            if (NOT_GUARDED.contains(qualifier.stringValue(""))) {
+                grounding.add(qualifier.stringValue());
+            }
+        }
+        return grounding;
+    }
+
+    /** Whether a text block is qualified {@code grounding_source}, the text a grounding check scores against. */
+    private static boolean hasGroundingSource(JsonNode content) {
+        for (JsonNode block : content) {
+            for (JsonNode qualifier : block.path("text").path("qualifiers")) {
+                if ("grounding_source".equals(qualifier.stringValue(""))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int characters(String text) {
+        return text.codePointCount(0, text.length());
+    }
+
+    /**
+     * One unit per started 1,000 guarded characters for each policy configured, for PII entities only when one applies
+     * to the source, and for regexes only once one matched.
+     */
+    private static ObjectNode usage(Guardrail guardrail, List<String> guarded, GuardrailTextMatcher matcher) {
+        int units = guarded.stream().mapToInt(text -> (characters(text) + CHARACTERS_PER_UNIT - 1) / CHARACTERS_PER_UNIT)
+                .sum();
+        JsonNode words = guardrail.getWordPolicy();
+        return JSON.objectNode()
+                .put("topicPolicyUnits", configured(guardrail.getTopicPolicy(), "topics") ? units : 0)
+                .put("contentPolicyUnits", configured(guardrail.getContentPolicy(), "filters") ? units : 0)
+                .put("wordPolicyUnits",
+                        configured(words, "words") || configured(words, "managedWordLists") ? units : 0)
+                .put("sensitiveInformationPolicyUnits", matcher.piiApplies() ? units : 0)
+                .put("sensitiveInformationPolicyFreeUnits", matcher.regexDetected() ? units : 0)
+                .put("contextualGroundingPolicyUnits", 0)
+                .put("contentPolicyImageUnits", 0)
+                .put("automatedReasoningPolicyUnits", 0)
+                .put("automatedReasoningPolicies", 0);
+    }
+
+    /** Topics are not evaluated, so under {@code FULL} each one enabled for {@code source} is reported not detected. */
+    private static void reportTopics(JsonNode topicPolicy, String source, ObjectNode assessment) {
+        String enabled = "INPUT".equals(source) ? "inputEnabled" : "outputEnabled";
+        ArrayNode topics = JSON.arrayNode();
+        for (JsonNode topic : topicPolicy == null ? JSON.arrayNode() : topicPolicy.path("topics")) {
+            String name = topic.path("name").stringValue(null);
+            if (name != null && topic.path(enabled).asBoolean(true)) {
+                topics.addObject().put("name", name)
+                        .put("type", topic.path("type").stringValue("DENY")).put("action", "NONE")
+                        .put("detected", false);
+            }
+        }
+        if (!topics.isEmpty()) {
+            assessment.putObject("topicPolicy").set("topics", topics);
+        }
+    }
+
+    private static boolean configured(JsonNode policy, String member) {
+        return policy != null && policy.path(member).isArray() && !policy.path(member).isEmpty();
+    }
+}

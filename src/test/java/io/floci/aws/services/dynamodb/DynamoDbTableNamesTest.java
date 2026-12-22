@@ -102,7 +102,7 @@ class DynamoDbTableNamesTest {
             "arn:x, false"
     })
     void isTableArnNeedsATableInTheRequestRegion(String value, boolean expected) {
-        assertEquals(expected, DynamoDbTableNames.isTableArn(value, "eu-west-2"));
+        assertEquals(expected, DynamoDbTableNames.isTableArn(value, "eu-west-2", "aws"));
     }
 
     @Test
@@ -334,9 +334,9 @@ class DynamoDbTableNamesTest {
     void requireTableCallArnLetsNamesAndTheCallersOwnArnPass() {
         for (String input : List.of("Orders", "ab", "", "ARN:aws:dynamodb:us-west-2:111111111111:table",
                 "arn", OWN_TABLE)) {
-            DynamoDbTableNames.requireTableCallArn(input, REGION, CALLER);
+            DynamoDbTableNames.requireTableCallArn(input, REGION, "aws", CALLER);
         }
-        DynamoDbTableNames.requireTableCallArn(null, REGION, CALLER);
+        DynamoDbTableNames.requireTableCallArn(null, REGION, "aws", CALLER);
     }
 
     @ParameterizedTest
@@ -408,7 +408,7 @@ class DynamoDbTableNamesTest {
         String member = "transactItems.2.member.conditionCheck.tableName";
         String input = "arn:aws:dynamodb:us-west-2:000000000000:table/Orders";
         assertEquals("Value '" + input + "' at '" + member + "' failed to satisfy constraint: Invalid AWS region",
-                DynamoDbTableNames.itemCallArnViolation(input, REGION, member));
+                DynamoDbTableNames.itemCallArnViolation(input, REGION, "aws", member));
     }
 
     @ParameterizedTest
@@ -422,7 +422,7 @@ class DynamoDbTableNamesTest {
             """)
     void tableCallArnViolationWordsAFormatFaultAtTheMember(String input, String fault) {
         assertEquals("Value '" + input + "' at 'key.member' failed to satisfy constraint: " + ARN_FORMAT_CONSTRAINT,
-                DynamoDbTableNames.tableCallArnViolation(input, REGION, "key.member"), fault);
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "aws", "key.member"), fault);
     }
 
     @ParameterizedTest
@@ -435,7 +435,7 @@ class DynamoDbTableNamesTest {
             """)
     void tableCallArnViolationDoesNotNameTheMemberOfAWrongSegment(String input, String segment) {
         assertEquals("Invalid " + segment + " in '" + input + "'",
-                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "aws", "tableName"));
     }
 
     @Test
@@ -443,7 +443,7 @@ class DynamoDbTableNamesTest {
         String input = "arn:aws:dynamodb:us-east-1:000000000000:table/ab";
         assertEquals("Value '" + input + "' at 'tableName' failed to satisfy constraint: "
                 + "Table name of ARN must have length greater than or equal to 3",
-                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "aws", "tableName"));
     }
 
     @ParameterizedTest
@@ -451,7 +451,7 @@ class DynamoDbTableNamesTest {
     @ValueSource(strings = {OWN_TABLE, "arn:aws:dynamodb:us-east-1:12345:table/Orders",
             "arn:aws:dynamodb:us-east-1:111111111111:table/Orders", "ab", "Orders"})
     void tableCallArnViolationIgnoresTheAccountAndShortNames(String input) {
-        assertNull(DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+        assertNull(DynamoDbTableNames.tableCallArnViolation(input, REGION, "aws", "tableName"));
     }
 
     @ParameterizedTest
@@ -475,13 +475,13 @@ class DynamoDbTableNamesTest {
     }
 
     private static String itemCallViolation(String input) {
-        String violation = DynamoDbTableNames.itemCallArnViolation(input, REGION, "tableName");
+        String violation = DynamoDbTableNames.itemCallArnViolation(input, REGION, "aws", "tableName");
         return violation == null ? null : "1 validation error detected: " + violation;
     }
 
     private static void assertRefused(String input, String code, String message) {
         AwsException ex = assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireTableCallArn(input, REGION, CALLER));
+                () -> DynamoDbTableNames.requireTableCallArn(input, REGION, "aws", CALLER));
         assertEquals(code, ex.getErrorCode());
         assertEquals(message, ex.getMessage());
     }
@@ -586,7 +586,7 @@ class DynamoDbTableNamesTest {
                 + "' at 'tableName' failed to satisfy constraint: Table name of ARN must " + rule;
         assertEquals(expected, assertThrows(AwsException.class, () -> DynamoDbTableNames.resolve(arn)).getMessage());
         assertEquals(expected, assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2")).getMessage());
+                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2", "aws")).getMessage());
     }
 
     @Test
@@ -594,7 +594,7 @@ class DynamoDbTableNamesTest {
         String arn = "arn:aws:dynamodb:eu-west-2:123456789012:table/" + "😀".repeat(128);
         assertEquals("1 validation error detected: Value '" + arn + "' at 'tableName' failed to satisfy constraint: "
                 + "Table name of ARN must have length less than or equal to 255", assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2")).getMessage());
+                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2", "aws")).getMessage());
     }
 
     static String nameErrors(String name, String problems) {

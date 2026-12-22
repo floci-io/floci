@@ -22,12 +22,26 @@ public final class ApiGatewayRequests {
     public static String createRestApi(String name, String... stages) {
         String apiId = createRestApi(name);
         for (String stage : stages) {
-            given()
-                    .contentType("application/json")
-                    .body("{\"stageName\":\"" + stage + "\"}")
-                    .when().post("/restapis/" + apiId + "/deployments")
-                    .then().statusCode(201);
+            deploy(apiId, stage);
         }
         return apiId;
+    }
+
+    /** Returns the id of the REST API's root resource, {@code /}. */
+    public static String rootResourceId(String apiId) {
+        return given()
+                .when().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200)
+                .extract().path("item.find { it.path == '/' }.id");
+    }
+
+    /** Deploys the REST API to the stage {@code stageName}, created if needed, and returns the deployment id. */
+    public static String deploy(String apiId, String stageName) {
+        return given()
+                .contentType("application/json")
+                .body("{\"stageName\":\"" + stageName + "\"}")
+                .when().post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201)
+                .extract().path("id");
     }
 }

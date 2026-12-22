@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -1530,6 +1531,42 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void updateStackReconcilesAMixedCaseDbSubnetGroupNameAgainstItsLowerCasePhysicalId() {
+        // RDS stores the name in lower case, so the prior physical id is "my-subnet-group" while the
+        // template keeps naming the group "My-Subnet-Group".
+        when(rdsService.getDbSubnetGroup("my-subnet-group", "us-east-1")).thenReturn(mock(DbSubnetGroup.class));
+        DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
+        when(reconciled.getDbSubnetGroupName()).thenReturn("my-subnet-group");
+        when(rdsService.modifyDbSubnetGroup(eq("my-subnet-group"), anyList(), eq("us-east-1")))
+                .thenReturn(reconciled);
+
+        StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"My-Subnet-Group","DBSubnetGroupDescription":"db subnets",
+                 "SubnetIds":["subnet-a","subnet-b"]}
+                """, "my-subnet-group");
+
+        assertEquals("my-subnet-group", r.getPhysicalId());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService).modifyDbSubnetGroup("my-subnet-group", List.of("subnet-a", "subnet-b"), "us-east-1");
+    }
+
+    @Test
+    void updateStackReconcilesADbSubnetGroupWhoseStoredPhysicalIdKeepsTheCaseAnOlderBuildWrote() {
+        when(rdsService.getDbSubnetGroup("cfnmixed", "us-east-1")).thenReturn(mock(DbSubnetGroup.class));
+        DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
+        when(reconciled.getDbSubnetGroupName()).thenReturn("cfnmixed");
+        when(rdsService.modifyDbSubnetGroup(eq("cfnmixed"), anyList(), eq("us-east-1"))).thenReturn(reconciled);
+
+        StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupDescription":"db subnets","SubnetIds":["subnet-a","subnet-b"]}
+                """, "CfnMixed");
+
+        assertEquals("cfnmixed", r.getPhysicalId());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
+    }
+
+    @Test
     void updateStackNoOpsExistingDbParameterGroupInsteadOfRecreating() {
         // DBParameterGroupName/Family/Description are all immutable on real AWS, so an unchanged
         // re-apply must no-op rather than hit createDbParameterGroup's DBParameterGroupAlreadyExists.
@@ -2538,6 +2575,207 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(), List.of(before));
         assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    /**
+     * A cluster record of an update that kept the cluster, saved with the roles that update itself
+     * added and removed (not a before-snapshot to diff against).
+     */
+    private StackResource clusterAfterUpdate(String rolesAdded, String rolesRemoved) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Cluster");
+        r.setResourceType("AWS::RDS::DBCluster");
+        r.setPhysicalId("cluster");
+        r.getAttributes().put(IN_PLACE_ATTR, "{\"region\":\"us-east-1\",\"cluster\":true,"
+                + "\"otherChanges\":false,\"httpEndpoint\":false,\"vpcSecurityGroups\":[],"
+                + "\"min\":null,\"max\":null,\"autoPause\":null,\"rolesAdded\":" + rolesAdded
+                + ",\"rolesRemoved\":" + rolesRemoved + "}");
+        when(rdsService.getDbCluster("cluster", "us-east-1")).thenReturn(new DbCluster());
+        return r;
+    }
+
+    @Test
+    void aRoleTheRollbackCannotPutBackFailsItAndKeepsTheRecordForARetry() {
+        // the update removed arn:role/a; the rollback restores it
+        StackResource r = clusterAfterUpdate("[]", "[{\"RoleArn\":\"arn:role/a\"}]");
+        when(rdsService.addRoleToDbCluster("us-east-1", "cluster", "arn:role/a", null))
+                .thenThrow(new AwsException("InvalidDBClusterStateFault", "not available", 400));
+
+        assertFalse(provisioner.rollbackUpdate(r));
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retry has the record to work from");
+
+        doReturn(null).when(rdsService).addRoleToDbCluster("us-east-1", "cluster", "arn:role/a", null);
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aRoleAssociatedOutsideTheUpdateIsLeftAloneOnRollback() {
+        // the update added arn:role/a; a third party also associated arn:role/outside, which this
+        // update never touched and the rollback must not remove
+        StackResource r = clusterAfterUpdate("[{\"RoleArn\":\"arn:role/a\"}]", "[]");
+        DbCluster withBoth = new DbCluster();
+        withBoth.setAssociatedRoles(List.of(new DbRoleAssociation("arn:role/a", null),
+                new DbRoleAssociation("arn:role/outside", null)));
+        when(rdsService.getDbCluster("cluster", "us-east-1")).thenReturn(withBoth);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).removeRoleFromDbCluster("us-east-1", "cluster", "arn:role/a", null);
+        verify(rdsService, never()).removeRoleFromDbCluster("us-east-1", "cluster", "arn:role/outside", null);
+    }
+
+    /**
+     * An UpdateStack of cluster {@code mycluster} from {@code previous} to {@code current}, the cluster
+     * on file being {@code onFile} at the update; the update's own call is not what these tests read.
+     */
+    private StackResource updateClusterInPlace(DbCluster onFile, String previous, String current) {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any()))
+                .thenReturn(reconciled);
+        StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
+                "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props(previous), null, null, engine());
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        return r;
+    }
+
+    @Test
+    void aRollbackPutsBackWhatThePreviousTemplateDeclaredNotWhatAnOperatorChangedOutsideTheStack() {
+        DbCluster drifted = mock(DbCluster.class);
+        when(drifted.getMasterPassword()).thenReturn("operator-changed");
+        when(drifted.isDeletionProtection()).thenReturn(true);
+        StackResource r = updateClusterInPlace(drifted,
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"MasterUserPassword\":\"declared\",\"DeletionProtection\":false}",
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"MasterUserPassword\":\"rotated\",\"DeletionProtection\":false}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), isNull(), any(), any(), any(),
+                eq("us-east-1"));
+        verify(rdsService).setDeletionProtection("us-east-1", "mycluster", false);
+    }
+
+    @Test
+    void aRollbackWhoseRestoredBackupWindowOverlapsTheMaintenanceWindowTheUpdateSetPutsThatBackToo() {
+        DbCluster before = mock(DbCluster.class);
+        when(before.getPreferredBackupWindow()).thenReturn("03:00-04:00");
+        when(before.getPreferredMaintenanceWindow()).thenReturn("mon:05:00-mon:06:00");
+        StackResource r = updateClusterInPlace(before,
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"PreferredBackupWindow\":\"03:00-04:00\"}",
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"PreferredBackupWindow\":\"05:00-06:00\","
+                        + "\"PreferredMaintenanceWindow\":\"mon:03:00-mon:04:00\"}");
+        DbCluster after = new DbCluster();
+        after.setPreferredBackupWindow("05:00-06:00");
+        after.setPreferredMaintenanceWindow("mon:03:00-mon:04:00");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(after);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", List.of(),
+                "03:00-04:00", "mon:05:00-mon:06:00");
+    }
+
+    private static final String CLUSTER_BASE = "\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\"";
+
+    @Test
+    void aRollbackPutsBackTheDataApiTheUpdatedTemplateLeftOutNotWhatTheClusterHadDriftedTo() {
+        DbCluster drifted = mock(DbCluster.class);
+        when(drifted.isHttpEndpointEnabled()).thenReturn(true);
+        DbCluster enabledNow = mock(DbCluster.class);
+        when(enabledNow.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.setHttpEndpoint("us-east-1", "mycluster", true)).thenReturn(enabledNow);
+        StackResource r = updateClusterInPlace(drifted, "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"EnableHttpEndpoint\":true}");
+        DbCluster enabled = new DbCluster();
+        enabled.setHttpEndpointEnabled(true);
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(enabled);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setHttpEndpoint("us-east-1", "mycluster", false);
+    }
+
+    @Test
+    void aPasswordSecretThatLostItsKeyDoesNotBlockAnUpdateToANewPassword() {
+        SecretVersion version = mock(SecretVersion.class);
+        when(version.getSecretString()).thenReturn("{\"other\":\"x\"}");
+        when(secretsManagerService.getSecretValue(any(), any(), any(), any())).thenReturn(version);
+
+        updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"{{resolve:secretsmanager:old:SecretString:password}}\"}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\"}");
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("rotated"), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateThatFailsOnARoleAttachedByHandPutsTheSettingsBackAtOnce() {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any()))
+                .thenReturn(reconciled);
+        when(rdsService.addRoleToDbCluster("us-east-1", "mycluster", "arn:role/a", null))
+                .thenThrow(new AwsException("DBClusterRoleAlreadyExists", "attached", 400));
+
+        StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster",
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
+                        + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aFailedUpdateWhoseOwnRestoreFailsLeavesTheRecordForContinueUpdateRollback() {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any()))
+                .thenReturn(reconciled)
+                .thenThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400));
+        when(rdsService.addRoleToDbCluster("us-east-1", "mycluster", "arn:role/a", null))
+                .thenThrow(new AwsException("DBClusterRoleAlreadyExists", "attached", 400));
+
+        StackResource attempted = provisioner.provision("Cluster", "AWS::RDS::DBCluster",
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
+                        + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+
+        assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        StackResource previous = new StackResource();
+        previous.setResourceType("AWS::RDS::DBCluster");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertEquals(attempted.getAttributes().get(IN_PLACE_ATTR), previous.getAttributes().get(IN_PLACE_ATTR));
+        assertTrue(previous.getAttributes().get(IN_PLACE_ATTR).contains("\"declared\""));
+    }
+
+    @Test
+    void aClusterRecordFromBeforeItsSettingsWereKeptRestoresOnlyTheGroups() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Cluster");
+        r.setResourceType("AWS::RDS::DBCluster");
+        r.setPhysicalId("cluster");
+        r.getAttributes().put(IN_PLACE_ATTR, "{\"region\":\"us-east-1\",\"cluster\":true,"
+                + "\"otherChanges\":true,\"vpcSecurityGroups\":[\"sg-1\"]}");
+
+        assertFalse(provisioner.rollbackUpdate(r), "the settings that record never held stay changed");
+
+        verify(rdsService).setDbClusterRequestSettings("cluster", "us-east-1", List.of("sg-1"), null, null);
+        verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
+        verify(rdsService, never()).setHttpEndpoint(any(), any(), anyBoolean());
     }
 
     @Test

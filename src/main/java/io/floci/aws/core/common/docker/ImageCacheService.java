@@ -69,6 +69,15 @@ public class ImageCacheService implements ImageProvider {
     }
 
     @Override
+    public boolean needsPull(String imageUri) {
+        if (isImageId(imageUri)) {
+            return false;
+        }
+        ImageKey imageKey = new ImageKey(imageUri, daemonPlatform());
+        return validResolvedImage(imageKey) == null && cachedImage(imageKey) == null;
+    }
+
+    @Override
     public String ensureImageExists(String imageUri, String platform) {
         if (isImageId(imageUri)) {
             return existingImageId(imageUri);

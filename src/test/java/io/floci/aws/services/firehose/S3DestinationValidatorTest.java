@@ -827,4 +827,43 @@ class S3DestinationValidatorTest {
                 withLogging("", ""), "extendedS3DestinationConfiguration"));
     }
 
+
+    private static S3Destination withRetryDuration(int durationInSeconds) {
+        DeliveryStreamDescription.RetryOptions retry = new DeliveryStreamDescription.RetryOptions();
+        retry.setDurationInSeconds(durationInSeconds);
+        DeliveryStreamDescription.DynamicPartitioningConfiguration partitioning =
+                new DeliveryStreamDescription.DynamicPartitioningConfiguration();
+        partitioning.setEnabled(true);
+        partitioning.setRetryOptions(retry);
+        S3Destination config = new S3Destination();
+        config.setDynamicPartitioningConfiguration(partitioning);
+        return config;
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 7200})
+    void aRetryDurationWithinItsRangeIsAccepted(int durationInSeconds) {
+        assertDoesNotThrow(() -> S3DestinationValidator.validateWireShape(
+                withRetryDuration(durationInSeconds), "extendedS3DestinationConfiguration"));
+    }
+
+    @Test
+    void aRetryDurationBelowZeroFailsItsRange() {
+        AwsException error = assertThrows(AwsException.class, () -> S3DestinationValidator.validateWireShape(
+                withRetryDuration(-1), "extendedS3DestinationConfiguration"));
+
+        assertEquals("1 validation error detected: Value at 'extendedS3DestinationConfiguration"
+                + ".dynamicPartitioningConfiguration.retryOptions.durationInSeconds' failed to satisfy constraint:"
+                + " Member must have value greater than or equal to 0", error.getMessage());
+    }
+
+    @Test
+    void aRetryDurationAbove7200FailsItsRange() {
+        AwsException error = assertThrows(AwsException.class, () -> S3DestinationValidator.validateWireShape(
+                withRetryDuration(7201), "extendedS3DestinationUpdate"));
+
+        assertEquals("1 validation error detected: Value at 'extendedS3DestinationUpdate"
+                + ".dynamicPartitioningConfiguration.retryOptions.durationInSeconds' failed to satisfy constraint:"
+                + " Member must have value less than or equal to 7200", error.getMessage());
+    }
 }

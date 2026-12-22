@@ -1,9 +1,14 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
+import software.amazon.awssdk.services.lambda.model.InvocationType;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +63,33 @@ class LambdaInvokeQualifierIntegrationTest {
         given().contentType("application/json").body("{}")
         .when().post("/2015-03-31/functions/" + fn + "/versions")
         .then().statusCode(201).body("Version", equalTo(expectedVersion));
+    }
+
+    @Test
+    void functionPrefixWithoutAccountSelectsTheNamedFunctionAndItsAlias() throws Exception {
+        try (LambdaClient client = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_EAST_1)) {
+            String name = createFunction("v1");
+            try {
+                publishVersion(name, "1");
+                client.createAlias(r -> r.functionName(name).name("live").functionVersion("1"));
+                String reference = "function:" + name;
+                assertTarget(client, reference, null, name, "$LATEST");
+                assertTarget(client, reference, "live", name, "1");
+                assertTarget(client, reference + ":live", null, name, "1");
+            } finally {
+                client.deleteFunction(r -> r.functionName(name));
+            }
+        }
+    }
+
+    private static void assertTarget(LambdaClient client, String reference, String qualifier,
+                                     String name, String version) {
+        assertEquals(version, client.invoke(r -> r.functionName(reference).qualifier(qualifier)
+                .invocationType(InvocationType.DRY_RUN)).executedVersion());
+        FunctionConfiguration config = client.getFunction(r -> r.functionName(reference)
+                .qualifier(qualifier)).configuration();
+        assertEquals(name, config.functionName());
+        assertEquals(version, config.version());
     }
 
     @Test

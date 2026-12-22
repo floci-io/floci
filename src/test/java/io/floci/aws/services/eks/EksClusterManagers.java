@@ -164,6 +164,23 @@ final class EksClusterManagers {
                 archiveRetryBackoffMillis, new Ec2ImageCatalog(), EksTestEndpoints.dockerHostEndpoint());
     }
 
+    /** As the factory above with a metadata server; with the block storage driver's credentials store. */
+    static EksClusterManager create(ContainerBuilder containerBuilder,
+                                    ContainerLifecycleManager lifecycleManager,
+                                    ContainerDetector containerDetector,
+                                    PortAllocator portAllocator,
+                                    DockerHostResolver dockerHostResolver,
+                                    EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config,
+                                    RegionResolver regionResolver,
+                                    Ec2MetadataServer metadataServer,
+                                    EksBlockStorageCredentials blockStorageCredentials) {
+        return new EksClusterManager(containerBuilder, lifecycleManager, containerDetector, portAllocator,
+                dockerHostResolver, ecrRegistryManager, config, regionResolver, metadataServer,
+                null, null, null, null, RetryingTarCopier.DEFAULT_BACKOFF_MS, new Ec2ImageCatalog(),
+                EksTestEndpoints.dockerHostEndpoint(), blockStorageCredentials, null);
+    }
+
     /**
      * A spied cluster manager on mocks whose cluster starts in the container {@code containerId}, with the mocks a
      * test stubs further: the EKS config has the default image, the API server port range, no Docker network, host

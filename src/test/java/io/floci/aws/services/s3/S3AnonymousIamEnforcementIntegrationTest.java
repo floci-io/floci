@@ -286,6 +286,26 @@ class S3AnonymousIamEnforcementIntegrationTest {
      * hundred, of the objects or of their versions, and not one asking for five. A bearer token is no SigV4
      * credential, so a listing carrying one is anonymous to S3 and carries the same keys.
      */
+    /**
+     * A request S3 reads as anonymous, sending a token of another scheme in its Authorization header, was signed in no
+     * way the signing keys hold, so a grant to header- or query-string-signed requests serves it nothing.
+     */
+    @Test
+    void anAnonymousRequestCarriesNoWayOfSigning() {
+        String bucket = bucketHoldingAnObject();
+        given().header("Authorization", ROOT).when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                  "Condition":{"StringEquals":{"s3:authType":["REST-HEADER","REST-QUERY-STRING"]}}}]}"""
+                .formatted(bucket));
+
+        given().header("Authorization", "Bearer not-an-aws-credential").when().get("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
+    }
+
     @Test
     void anAnonymousListingCarriesTheKeysItsQueryStringNames() {
         String bucket = bucketHoldingAnObject();

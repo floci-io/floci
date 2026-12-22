@@ -6,18 +6,23 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * The resource types whose own policy must allow a request, which identity policies cannot grant without it within
- * the account either, the types whose grants allow their grantees, and the permissions a type's policy does not give:
+ * the account either, the types whose grants allow their grantees, the permissions a type's policy does not give, the
+ * services whose resources take no resource-based policy and the actions a service's policy alone gives:
  * {@code aws/resource-policy-requirements.json}, which {@code tools/aws/fetch_resource_policy_requirements.py} vendors
  * from the AWS pages saying so ("Unless the key policy explicitly allows it, you cannot use IAM policies to allow
- * access to a KMS key") and nothing else writes. Each names its type as the Service Reference does, and an ARN is of it
- * when it matches that type's ARN format in the IAM request resources table.
+ * access to a KMS key", "Systems Manager doesn't support resource-based policies") and nothing else writes. Each names
+ * its type as the Service Reference does, and an ARN is of it when it matches that type's ARN format in the IAM request
+ * resources table; a service is named by its namespace, and an ARN is of it when it names that service.
  */
 public final class ResourcePolicyRequirements {
 
@@ -36,8 +41,13 @@ public final class ResourcePolicyRequirements {
     record NotEffective(String action, Type type) {
     }
 
-    /** What the vendored file says, by section. */
-    record Table(List<Type> required, List<Type> granted, List<NotEffective> notEffective) {
+    /**
+     * What the vendored file says, by section: {@code unsupported} the namespaces whose resources take no
+     * resource-based policy, {@code givenOnly} each namespace whose resource-based policy gives only the actions it
+     * maps to, lowercased.
+     */
+    record Table(List<Type> required, List<Type> granted, List<NotEffective> notEffective, Set<String> unsupported,
+                 Map<String, Set<String>> givenOnly) {
     }
 
     private static final class Holder {
@@ -84,7 +94,42 @@ public final class ResourcePolicyRequirements {
         }
         String lowered = action.toLowerCase(Locale.ROOT);
         return Holder.TABLE.notEffective().stream()
-                .noneMatch(permission -> permission.action().equals(lowered) && permission.type().names(resourceArn));
+                .noneMatch(permission -> permission.action().equals(lowered) && permission.type().names(resourceArn))
+                && !outsideWhatItsPolicyGives(Holder.TABLE, lowered, resourceArn);
+    }
+
+    /**
+     * Whether no resource-based policy can give {@code action} on the resource {@code resourceArn} names: its service's
+     * resources take none ("Systems Manager doesn't support resource-based policies"), or its service's policy gives
+     * only the actions its page lists and not this one, as an Organizations delegation policy gives no
+     * {@code organizations:AcceptHandshake}. Such a request on another account's resource has no resource-based policy
+     * to be judged by in that account, its service sharing the resource by its own means.
+     */
+    public static boolean givenByNoPolicy(String action, String resourceArn) {
+        return givenByNoPolicy(Holder.TABLE, action, resourceArn);
+    }
+
+    static boolean givenByNoPolicy(Table table, String action, String resourceArn) {
+        String namespace = namespaceOf(resourceArn);
+        if (namespace == null || action == null) {
+            return false;
+        }
+        return table.unsupported().contains(namespace)
+                || outsideWhatItsPolicyGives(table, action.toLowerCase(Locale.ROOT), resourceArn);
+    }
+
+    private static boolean outsideWhatItsPolicyGives(Table table, String loweredAction, String resourceArn) {
+        String namespace = namespaceOf(resourceArn);
+        Set<String> given = namespace == null ? null : table.givenOnly().get(namespace);
+        return given != null && !given.contains(loweredAction);
+    }
+
+    private static String namespaceOf(String resourceArn) {
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return null;
+        }
+        String service = AwsArnUtils.parse(resourceArn).service();
+        return service.isEmpty() ? null : service;
     }
 
     static Table parse(InputStream in, Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats)
@@ -104,8 +149,40 @@ public final class ResourcePolicyRequirements {
             notEffective.add(new NotEffective(action.toLowerCase(Locale.ROOT),
                     type(permission, formats, "says a policy does not give " + action + " on")));
         }
+        Set<String> unsupported = new HashSet<>();
+        for (JsonNode service : root.path("unsupported")) {
+            unsupported.add(namespace(service, formats, "takes no resource-based policy in"));
+        }
+        Map<String, Set<String>> givenOnly = new HashMap<>();
+        for (JsonNode service : root.path("givenOnly")) {
+            String namespace = namespace(service, formats, "lists the only actions the policy gives of");
+            Set<String> actions = new HashSet<>();
+            for (JsonNode action : service.path("actions")) {
+                String name = JsonNodes.asText(action, "");
+                if (!name.toLowerCase(Locale.ROOT).startsWith(namespace + ":")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " lists " + name + " as an action the policy of "
+                            + namespace + " gives");
+                }
+                actions.add(name.toLowerCase(Locale.ROOT));
+            }
+            if (actions.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " lists no action the policy of " + namespace
+                        + " gives");
+            }
+            givenOnly.put(namespace, Set.copyOf(actions));
+        }
         return new Table(required, types(root.path("grants"), formats, "lets the grants allow on"),
-                List.copyOf(notEffective));
+                List.copyOf(notEffective), Set.copyOf(unsupported), Map.copyOf(givenOnly));
+    }
+
+    private static String namespace(JsonNode entry, Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats,
+                                    String says) {
+        String namespace = JsonNodes.asText(entry.path("namespace"), "");
+        if (!formats.containsKey(namespace)) {
+            throw new IllegalStateException(RESOURCE_NAME + " " + says + " " + namespace
+                    + ", which the IAM request resources table gives no ARN format of");
+        }
+        return namespace;
     }
 
     private static List<Type> types(JsonNode section,

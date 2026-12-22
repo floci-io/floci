@@ -94,6 +94,10 @@ public class MskCluster {
     @JsonProperty("containerId")
     private String containerId;
 
+    // The container of the node exporter open monitoring runs beside the broker, removed with it
+    @JsonProperty("nodeExporterContainerId")
+    private String nodeExporterContainerId;
+
     // Owning account, used by putCluster to write back to the right account partition
     @JsonProperty("accountId")
     private String accountId;
@@ -188,6 +192,11 @@ public class MskCluster {
 
     public String getContainerId() { return containerId; }
     public void setContainerId(String containerId) { this.containerId = containerId; }
+
+    public String getNodeExporterContainerId() { return nodeExporterContainerId; }
+    public void setNodeExporterContainerId(String nodeExporterContainerId) {
+        this.nodeExporterContainerId = nodeExporterContainerId;
+    }
 
     public String getAccountId() { return accountId; }
     public void setAccountId(String accountId) { this.accountId = accountId; }

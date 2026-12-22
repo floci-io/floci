@@ -57,6 +57,8 @@ import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.memorydb.MemoryDbStartupHook;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.services.msk.MskRuntimeStartupHook;
+import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.MwaaStartupHook;
 import io.floci.aws.services.neptune.NeptuneService;
@@ -211,6 +213,8 @@ class EmulatorLifecycleTest {
     @Mock private OpenSearchService openSearchService;
     @Mock private EmulatorConfig.OpenSearchServiceConfig openSearchServiceConfig;
     @Mock private MwaaService mwaaService;
+    @Mock private MskService mskService;
+    @Mock private EmulatorConfig.MskServiceConfig mskServiceConfig;
     @Mock private DocDbService docDbService;
     @Mock private EmulatorConfig.DocDbServiceConfig docDbServiceConfig;
     @Mock private EmulatorConfig.MwaaServiceConfig mwaaServiceConfig;
@@ -311,6 +315,8 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(openSearchServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(servicesConfig.mwaa()).thenReturn(mwaaServiceConfig);
         Mockito.lenient().when(mwaaServiceConfig.enabled()).thenReturn(false);
+        Mockito.lenient().when(servicesConfig.msk()).thenReturn(mskServiceConfig);
+        Mockito.lenient().when(mskServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(servicesConfig.docdb()).thenReturn(docDbServiceConfig);
         Mockito.lenient().when(servicesConfig.neptune()).thenReturn(neptuneServiceConfig);
         Mockito.lenient().when(neptuneServiceConfig.enabled()).thenReturn(false);
@@ -584,6 +590,7 @@ class EmulatorLifecycleTest {
             "ELB",
             "ECS",
             "CodeArtifact",
+            "MSK",
             "EC2 metadata server",
             "ECS task-role credentials server",
             "start completed",
@@ -636,7 +643,8 @@ class EmulatorLifecycleTest {
                 new ElbV2StartupHook(config, elbV2Service),
                 new ElbClassicStartupHook(config, elbClassicService),
                 new EcsStartupHook(config, ecsService),
-                new CodeArtifactStartupHook(config, codeArtifactService));
+                new CodeArtifactStartupHook(config, codeArtifactService),
+                new MskRuntimeStartupHook(config, mskService));
     }
 
     /** The services behind the startup hooks. */
@@ -644,7 +652,7 @@ class EmulatorLifecycleTest {
         return new Object[] {memoryDbService, timestreamInfluxDbService, elastiCacheService,
                 elastiCacheMemcachedService, sageMakerService, amazonMqService, kinesisAnalyticsService,
                 openSearchService, mwaaService, docDbService, neptuneService, elbV2Service, elbClassicService,
-                ecsService, codeArtifactService};
+                ecsService, codeArtifactService, mskService};
     }
 
     /** Turns on every service with a startup step, so every step of {@link #STARTUP_ORDER} has work to do. */
@@ -660,6 +668,7 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(kinesisAnalyticsServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(openSearchServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(mwaaServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(mskServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(docDbServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(neptuneServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(elbv2ServiceConfig.enabled()).thenReturn(true);
@@ -737,6 +746,8 @@ class EmulatorLifecycleTest {
         Mockito.lenient().doAnswer(record(calls, "ELB")).when(elbClassicService).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "ECS")).when(ecsService).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "CodeArtifact")).when(codeArtifactService).seedRootPackageGroups();
+        Mockito.lenient().when(mskService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "MSK", restoreResult));
         Mockito.lenient().when(ec2MetadataServer.start()).thenAnswer(recordReturning(calls,
                 "EC2 metadata server", CompletableFuture.<Void>completedFuture(null)));
         Mockito.lenient().when(ecsTaskRoleCredentialsServer.start()).thenAnswer(recordReturning(calls,
@@ -797,7 +808,7 @@ class EmulatorLifecycleTest {
         List<String> expected = new ArrayList<>(STARTUP_ORDER);
         expected.removeAll(List.of("MemoryDB", "Timestream InfluxDB", "ElastiCache", "ElastiCache Memcached",
                 "SageMaker", "Amazon MQ", "Kinesis Analytics", "OpenSearch", "MWAA", "DocumentDB", "Neptune", "ELBv2",
-                "ELB", "ECS", "CodeArtifact",
+                "ELB", "ECS", "CodeArtifact", "MSK",
                 // Off in setUp too, and unrelated to the hooks.
                 "Lambda durable executions", "EC2 metadata server", "ECS task-role credentials server"));
         assertEquals(expected, calls);
@@ -866,7 +877,8 @@ class EmulatorLifecycleTest {
                 "ERROR Failed to restore persisted OpenSearch domains at startup",
                 "ERROR Failed to restore persisted MWAA environments at startup",
                 "ERROR Failed to restore persisted DocumentDB clusters at startup",
-                "ERROR Failed to restore persisted Neptune clusters at startup"), failures);
+                "ERROR Failed to restore persisted Neptune clusters at startup",
+                "ERROR Failed to restore persisted MSK clusters at startup"), failures);
     }
 
     private void stubStorageConfig() {

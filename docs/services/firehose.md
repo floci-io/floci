@@ -3,7 +3,7 @@
 **Protocol:** JSON 1.1
 **Endpoint:** `http://localhost:4566/`
 
-Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to S3.
+Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to S3, Redshift and HTTP endpoints.
 
 ## Supported Actions
 
@@ -27,18 +27,18 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
 ## How it works
 
 1. **Buffering**: Incoming records are buffered in memory.
-2. **Automatic Flush**: A buffer is delivered to S3 when either trigger of the stream's `BufferingHints` fires first, mirroring AWS's buffered delivery:
+2. **Automatic Flush**: Floci sends a buffer to its destination when either trigger of the stream's `BufferingHints` fires first, mirroring AWS's buffered delivery:
     - the buffered records reach `SizeInMBs` (default 5 MiB), or
     - `IntervalInSeconds` (default 300 s) has elapsed since the first buffered record. A background flusher checks this every `floci.services.firehose.tick-interval-seconds` (default 1 s).
 
     An emulator-only record-count trigger is also available for local dev: set `floci.services.firehose.flush-record-count` (env: `FLOCI_SERVICES_FIREHOSE_FLUSH_RECORD_COUNT`) to flush after that many buffered records — `1` gives LocalStack-style record-at-a-time delivery. Disabled by default (`0`) so delivery timing matches real AWS.
 
-    Buffers are also flushed on shutdown, so pending records are not lost. Deleting a delivery stream discards its pending records without flushing, matching real AWS.
-3. **Format**: Buffered records are concatenated as bytes and delivered to the bucket configured in the S3 destination (`floci-firehose-results` if the stream has no destination configuration). The object is then compressed according to the destination's `CompressionFormat` and always stored with `Content-Type: application/octet-stream`, as AWS does.
+    Floci also attempts a final flush on shutdown. Deleting a delivery stream discards its pending records without flushing, matching real AWS.
+3. **S3 format**: Buffered records are concatenated as bytes and delivered to the bucket configured in the S3 destination (`floci-firehose-results` if the stream has no destination configuration). The object is then compressed according to the destination's `CompressionFormat` and always stored with `Content-Type: application/octet-stream`, as AWS does.
 
     Known deviations from AWS in the delivery path:
 
-    - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator — three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record.
+    - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator. Three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record. The newline also breaks binary records, such as a processor that gzips each record into one member of a multi-member gzip object. Set `floci.services.firehose.append-record-newline` (env: `FLOCI_SERVICES_FIREHOSE_APPEND_RECORD_NEWLINE`) to `false` to concatenate records verbatim, as AWS does.
     - **Optional destination.** Floci accepts a delivery stream with no destination configuration at all, and one whose destination omits `BucketARN` or `RoleARN`; with no destination it delivers to `floci-firehose-results`. AWS requires exactly one complete destination: it answers `InvalidArgumentException` ("Exactly one destination configuration is supported for a Firehose") when none is given, and `ValidationException` ("Member must not be null") for a destination missing `bucketARN` or `roleARN`. The default bucket is a local-development convenience with no AWS equivalent.
 
 ## Compression
@@ -111,6 +111,18 @@ Two behaviors invert what the conversion block above does, both probed rather th
 - Neither `NumberOfRetries` nor the existence of the function a `LambdaArn` names is checked at configuration time, as on AWS. At delivery an ARN naming nothing fails as `Lambda.FunctionError`, and a `NumberOfRetries` above 100 is capped, a bound AWS does not impose so that one flush cannot occupy the flusher indefinitely.
 - A null entry in `Processors` or `Parameters`, which a raw JSON client can send, is ignored rather than reported; real AWS answers `InternalFailure` there, a fault of its own not worth reproducing.
 
+## Dynamic partitioning
+
+`DynamicPartitioningConfiguration` on the extended S3 destination is stored, returned and replaced whole by `UpdateDestination`, from the API and from CloudFormation. With `Enabled: true` and a Lambda processor, each `Ok` record's `metadata.partitionKeys` resolve the `Prefix`'s `!{partitionKeyFromLambda:<key>}` expressions, and a flushed buffer is written as one object per resolved partition prefix. Records whose keys differ only in members the prefix doesn't use share an object.
+
+### Known deviations from AWS
+
+- **Buffering is per stream, not per partition.** AWS buffers each partition separately, so `BufferingHints` apply to every partition on its own, and a quiet partition is delivered on its own interval. Floci buffers the stream as a whole and splits the buffer into partitions when it flushes, so every partition in a buffer is delivered at once, and an object can hold fewer records than the size hint would give on AWS. The 500 active partitions limit is not enforced.
+- `!{partitionKeyFromQuery:...}` is not evaluated (it needs a jq engine), and a `!{partitionKeyFromLambda:...}` key the function did not return as a string is kept literally in the key rather than sending the record to the error output.
+- The create-time rules AWS applies to a partitioned stream are not enforced: a `Prefix` using partition keys, an `ErrorOutputPrefix`, a `BufferingHints.SizeInMBs` of at least 64, and no change of `Enabled` after creation.
+- `RetryOptions` is stored and echoed only. If writing one partition fails, the whole buffer is retried, so partitions already written are delivered again.
+- Partitioning applies to plain S3 delivery only, not to format-converting streams.
+
 ## Logging options
 
 `CloudWatchLoggingOptions` on the S3 and extended S3 destinations is stored and returned on both `S3DestinationDescription` and `ExtendedS3DestinationDescription`. A destination that never set it reads `{"Enabled": false}`, and an omitted `Enabled` reads `false`, as on AWS. `UpdateDestination` merges it a member at a time, so an update carrying only `{"Enabled": false}` keeps the stored log group and stream. `LogGroupName` and `LogStreamName` are validated against AWS's length and pattern constraints. With `Enabled` true both names are required, on the merged result for `UpdateDestination`, and a missing or empty one is refused with AWS's `InvalidArgumentException`, the group before the stream. Neither Floci nor AWS checks that the log group exists. Floci writes no delivery error logs to it.
@@ -125,7 +137,32 @@ Delivered objects are named `<evaluated prefix><streamName>-<versionId>-<yyyy-MM
 - `CustomTimeZone` is honored for all timestamps; absent or invalid time zones fall back to UTC.
 - `<file extension>` comes from the `CompressionFormat` table above, unless the destination sets `FileExtension`, which **replaces** it rather than being appended to it (`GZIP` plus `FileExtension: .custom.log` yields a key ending in `.custom.log`, with a gzip body and `Content-Encoding: gzip` regardless). The empty string means "not specified" and brings the compression extension back. `FileExtension` must match `^(|\.[0-9a-z!\-_.*'()]+)$` and be at most 128 characters, or the request is rejected with `ValidationException`.
 
-Known deviations from AWS: timestamps are evaluated at flush time instead of the oldest buffered record's arrival time; expressions AWS would reject at create time (unknown namespaces, `!{partitionKeyFromQuery:...}`/`!{partitionKeyFromLambda:...}` dynamic partitioning keys, invalid patterns) are kept literally in the key; `FileExtension` is accepted on the legacy `S3DestinationConfiguration` shape too, where AWS only defines it on the extended one.
+Known deviations from AWS: timestamps are evaluated at flush time instead of the oldest buffered record's arrival time; expressions AWS would reject at create time (unknown namespaces, `!{partitionKeyFromQuery:...}` and unresolved `!{partitionKeyFromLambda:...}` dynamic partitioning keys, invalid patterns) are kept literally in the key; `FileExtension` is accepted on the legacy `S3DestinationConfiguration` shape too, where AWS only defines it on the extended one.
+
+## HTTP endpoint destination
+
+`CreateDeliveryStream` accepts `HttpEndpointDestinationConfiguration` and `UpdateDestination` accepts
+`HttpEndpointDestinationUpdate`. `DescribeDeliveryStream` returns `HttpEndpointDestinationDescription`, which
+never includes `AccessKey`. An update replaces the members it names and keeps the rest.
+
+Each flush sends one HTTPS POST to the configured path and query. Automatic delivery runs
+separately for each HTTP stream so a slow receiver does not delay other streams. The
+[AWS request format](https://docs.aws.amazon.com/firehose/latest/dev/httpdeliveryrequestresponse.html)
+keeps each record separate and encodes its bytes in Base64. Floci sends the stream ARN, request ID,
+protocol version, and any configured access key and common attributes in headers. Set
+`RequestConfiguration.ContentEncoding` to `GZIP` to compress the JSON body.
+
+The receiver must return HTTP 200 with an uncompressed `application/json` body, a content length
+of at most 1 MiB, the same `requestId` and an integer `timestamp` in milliseconds. Floci does not
+follow redirects. HTTP 413 permanently rejects the batch. Other failures leave the records in memory
+for the next flush. The request ID stays the same until new records join the batch.
+
+For a local receiver, use a certificate for its host and set `FLOCI_TLS_EXTRA_CA_PATH` to the PEM file
+of its issuing CA if needed. Floci accepts custom HTTPS ports. AWS requires port 443.
+
+Floci does not implement the AWS retry schedule or S3 backup for HTTP destinations. It keeps records
+buffered if Lambda processing or Secrets Manager credentials are enabled. You cannot change the
+destination type with `UpdateDestination`.
 
 ## Redshift destination
 

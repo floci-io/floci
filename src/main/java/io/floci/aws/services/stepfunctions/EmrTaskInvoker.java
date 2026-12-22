@@ -124,14 +124,17 @@ public class EmrTaskInvoker {
      * Best effort, for a {@code .sync} Task that ends before its job does: Step Functions "will make a
      * best-effort attempt to cancel the task", and addStep's IAM policy grants it CancelSteps. A cluster
      * is left running, since "Step Functions does not terminate an Amazon EMR cluster automatically if
-     * execution is stopped."
+     * execution is stopped." A CancelSteps {@code cancels} refuses is not made, and the step runs on.
      */
-    void abandon(Job job, String region) {
+    void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
         if (!"addStep".equals(job.api())) {
             return;
         }
         ObjectNode request = clusterRequest(job.clusterId());
         request.putArray("StepIds").add(job.stepId());
+        if (!cancels.allows("CancelSteps", request)) {
+            return;
+        }
         try {
             call("CancelSteps", request, region);
         } catch (AslExecutor.FailStateException e) {
@@ -164,12 +167,22 @@ public class EmrTaskInvoker {
         if (!request.path("Step").isObject()) {
             throw refused("The field Step is required.");
         }
+        String stepId = JsonNodes.asText(call("AddJobFlowSteps", addStepRequest(request, clusterId), region)
+                .path("StepIds").path(0));
+        return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
+    }
+
+    /**
+     * The {@code AddJobFlowSteps} request an {@code addStep} task sends: its input, whose {@code ClusterId} is the
+     * {@code JobFlowId} and whose {@code Step} is the one entry of {@code Steps}, the rest, such as the
+     * {@code ExecutionRoleArn} the step runs as, as the task gives it.
+     */
+    static ObjectNode addStepRequest(JsonNode request, String clusterId) {
         ObjectNode add = (ObjectNode) request.deepCopy();
         add.remove(List.of("ClusterId", "Step"));
         add.put("JobFlowId", clusterId);
         add.putArray("Steps").add(request.get("Step"));
-        String stepId = JsonNodes.asText(call("AddJobFlowSteps", add, region).path("StepIds").path(0));
-        return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
+        return add;
     }
 
     private Job cancelStep(JsonNode request, String clusterId, String region) {

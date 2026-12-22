@@ -32,7 +32,7 @@ public class DsqlDatabases {
     public record Backend(String host, int port, String database, String superuser, String superuserPassword,
                           RoleNames roleNames, BackendCredentials credentials) {
         public String jdbcUrl() {
-            return "jdbc:postgresql://" + host + ":" + port + "/" + database;
+            return JdbcConnections.postgresUrl(host, port, database, null);
         }
 
         /** Never shows the password, which a logged route would otherwise carry. */

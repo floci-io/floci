@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
@@ -163,8 +164,8 @@ class Ec2MetadataBindAddressesTest {
         IllegalStateException unreachable = new IllegalStateException("Docker is unreachable");
         when(networks.resolveContainerAddresses()).thenThrow(unreachable);
 
-        Ec2MetadataBindAddresses.NetworksUnreadable failed = assertThrows(
-                Ec2MetadataBindAddresses.NetworksUnreadable.class, addresses("[::1]")::resolve);
+        NetworksUnreadable failed = assertThrows(
+                NetworksUnreadable.class, addresses("[::1]")::resolve);
 
         assertEquals(List.of("::1"), failed.addresses());
         assertSame(unreachable, failed.getCause());

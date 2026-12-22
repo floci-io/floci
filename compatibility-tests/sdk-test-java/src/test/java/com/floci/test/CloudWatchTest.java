@@ -243,7 +243,8 @@ class CloudWatchTest {
         assertThatThrownBy(() -> cloudWatchClient.putMetricData(request -> request
                 .namespace(namespace)
                 .entityMetricData(entityMetricData -> entityMetricData
-                        .metricData(MetricDatum.builder().value(1.0).build()))))
+                        .metricData(MetricDatum.builder().value(1.0).build()))
+                .strictEntityValidation(false)))
                 .isInstanceOf(MissingRequiredParameterException.class)
                 .satisfies(e -> assertThat(((MissingRequiredParameterException) e).awsErrorDetails().errorCode())
                         .isEqualTo("MissingParameter"));
@@ -292,6 +293,40 @@ class CloudWatchTest {
                     .endDate(Instant.parse("2026-10-26T16:21:49.500Z"))))
                     .isInstanceOf(InvalidParameterValueException.class)
                     .hasMessageContaining("must be before end date");
+        } finally {
+            cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
+        }
+    }
+
+    @Test
+    @DisplayName("SetAlarmState ALARM is visible in DescribeAlarms and records one StateUpdate")
+    void testSetAlarmStateAlarmRecordsStateUpdate() {
+        // Action dispatch is not observable through the SDK, so this asserts the state and history only.
+        String alarmName = "java-forced-" + System.currentTimeMillis();
+        cloudWatchClient.putMetricAlarm(request -> request
+                .alarmName(alarmName)
+                .metricName("Depth")
+                .namespace("JavaTestForced")
+                .statistic(Statistic.MAXIMUM)
+                .period(60)
+                .evaluationPeriods(1)
+                .threshold(1.0)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData("ignore"));
+        try {
+            for (int i = 0; i < 2; i++) {
+                cloudWatchClient.setAlarmState(request -> request
+                        .alarmName(alarmName).stateValue(StateValue.ALARM).stateReason("manual"));
+            }
+
+            assertThat(cloudWatchClient.describeAlarms(request -> request.alarmNames(alarmName))
+                    .metricAlarms()).singleElement()
+                    .extracting(a -> a.stateValue()).isEqualTo(StateValue.ALARM);
+            assertThat(cloudWatchClient.describeAlarmHistory(request -> request
+                    .alarmName(alarmName).historyItemType(HistoryItemType.STATE_UPDATE)).alarmHistoryItems())
+                    .extracting(AlarmHistoryItem::historySummary)
+                    .filteredOn("Alarm updated from INSUFFICIENT_DATA to ALARM"::equals)
+                    .hasSize(1);
         } finally {
             cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
         }

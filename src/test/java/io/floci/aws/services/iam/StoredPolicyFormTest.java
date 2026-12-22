@@ -14,6 +14,7 @@ import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -134,6 +135,18 @@ class StoredPolicyFormTest {
         ObjectNode node = mapper.createObjectNode().put("a", 1);
 
         assertThat(StoredPolicyForm.compact(mapper, node), equalTo("{\"a\":1}"));
+    }
+
+    @Test
+    void principalTypesAreTheOnesThePolicyGrammarGives() {
+        assertThat(StoredPolicyForm.principalTypes(), containsInAnyOrder("AWS", "Federated", "Service", "CanonicalUser"));
+    }
+
+    @Test
+    void principalTypesFileWithoutTypesIsRefused() {
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.principalTypes(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.principalTypes(
+                mapper.readTree("{\"principalTypes\":[\"AWS\",1]}")));
     }
 
     private static List<String> names(ObjectNode node) {

@@ -167,6 +167,7 @@ floci:
       table-updating-ms: 0
       gsi-allocation-ms: 0
       gsi-backfill-ms: 0
+      ttl-change-interval-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native
@@ -325,6 +326,8 @@ floci:
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
+      xks:
+        allowed-private-proxy-hosts: []
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -432,6 +435,8 @@ floci:
       enabled: true
     bedrock-runtime:
       enabled: true
+      guardrails:
+        enabled: false
     eks:
       enabled: true
       mock: true
@@ -637,6 +642,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      endpoint-strategy: floci
     lakeformation:
       enabled: true
     resource-groups:

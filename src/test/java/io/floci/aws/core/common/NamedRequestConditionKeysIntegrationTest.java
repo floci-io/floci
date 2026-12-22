@@ -8,6 +8,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.kms.model.OriginType;
+import software.amazon.awssdk.services.kms.model.Tag;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -486,6 +488,115 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * {@code codebuild:environment.privilegedMode} carries no value for a number, as IAM reads no boolean from one, so
+     * CodeBuild refuses the number before it reads it as {@code true}: a {@code Bool} deny on privileged projects is
+     * never passed by {@code "privilegedMode": 1}. Text names a boolean in any case, as IAM reads it, so
+     * {@code "fAlsE"} creates an unprivileged project.
+     */
+    @Test
+    void aCodeBuildPrivilegedModeDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"Bool\":{\"codebuild:environment.privilegedMode\":\"true\"}}");
+
+        privilegedProject(user, "true").statusCode(400).body(containsString("AccessDenied"));
+        privilegedProject(user, "1").statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+        JsonPath created = privilegedProject(user, "\"fAlsE\"").statusCode(200).extract().jsonPath();
+        String name = created.getString("project.name");
+        try {
+            assertFalse(created.getBoolean("project.environment.privilegedMode"));
+        } finally {
+            json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                    .statusCode(200);
+        }
+    }
+
+    /** A CodeBuild CreateProject request whose environment's {@code privilegedMode} is {@code value}, as JSON. */
+    private ValidatableResponse privilegedProject(UserCredentials user, String value) {
+        return json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(), ("{\"name\":\"named-keys-%s\","
+                + "\"source\":{\"type\":\"NO_SOURCE\",\"buildspec\":\"version: 0.2\"},"
+                + "\"artifacts\":{\"type\":\"NO_ARTIFACTS\"},\"environment\":{\"type\":\"LINUX_CONTAINER\","
+                + "\"image\":\"aws/codebuild/standard:7.0\",\"computeType\":\"BUILD_GENERAL1_SMALL\","
+                + "\"privilegedMode\":%s},\"serviceRole\":\"arn:aws:iam::%s:role/named-keys\"}")
+                .formatted(suffix(), value, ACCOUNT));
+    }
+
+    /**
+     * A number names no boolean, so IAM gives it no {@code ssm:Overwrite} and Parameter Store refuses it before reading
+     * it, where reading it as true would overwrite past a deny on true. {@code "TRUE"} is true to both.
+     */
+    @Test
+    void aParameterStoreOverwriteDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("ssm:PutParameter", "{\"Bool\":{\"ssm:Overwrite\":\"true\"}}");
+        String name = "/named-keys/" + suffix();
+        String put = "{\"Name\":\"" + name + "\",\"Type\":\"String\",\"Value\":\"v\",\"Overwrite\":%s}";
+
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("false")).statusCode(200);
+        cleanup.register(() -> json("ssm", "AmazonSSM.DeleteParameter", ACCOUNT, "{\"Name\":\"" + name + "\"}"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("true")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("\"TRUE\"")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("1")).statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+        json("ssm", "AmazonSSM.GetParameter", ACCOUNT, "{\"Name\":\"" + name + "\"}").statusCode(200)
+                .body(containsString("\"Version\":1"));
+        json("ssm", "AmazonSSM.PutParameter", ACCOUNT, put.formatted("\"TRUE\"")).statusCode(200)
+                .body(containsString("\"Version\":2"));
+    }
+
+    /**
+     * A number names no boolean, so IAM gives it no {@code secretsmanager:ForceDeleteWithoutRecovery} and Secrets
+     * Manager refuses it before reading it, where reading it as true would delete past a deny on true.
+     */
+    @Test
+    void aSecretsManagerForceDeleteDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("secretsmanager:DeleteSecret",
+                "{\"Bool\":{\"secretsmanager:ForceDeleteWithoutRecovery\":\"true\"}}");
+        String name = "named-keys-" + suffix();
+        String delete = "{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":%s}";
+        json("secretsmanager", "secretsmanager.CreateSecret", ACCOUNT,
+                "{\"Name\":\"" + name + "\",\"SecretString\":\"s\"}").statusCode(200);
+        cleanup.register(() -> json("secretsmanager", "secretsmanager.DeleteSecret", ACCOUNT,
+                delete.formatted("true")));
+
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("true"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("\"TRUE\""))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("1"))
+                .statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+        json("secretsmanager", "secretsmanager.DescribeSecret", ACCOUNT, "{\"SecretId\":\"" + name + "\"}")
+                .statusCode(200).body(not(containsString("DeletedDate")));
+        json("secretsmanager", "secretsmanager.DeleteSecret", ACCOUNT, delete.formatted("\"TRUE\""))
+                .statusCode(200);
+        json("secretsmanager", "secretsmanager.DescribeSecret", ACCOUNT, "{\"SecretId\":\"" + name + "\"}")
+                .statusCode(400).body(containsString("ResourceNotFoundException"));
+    }
+
+    /**
+     * A number names no boolean, so IAM gives it no {@code memorydb:TLSEnabled} and MemoryDB refuses it before
+     * reading it, where reading it as true would create a cluster past a deny on true.
+     */
+    @Test
+    void aMemoryDbTlsDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("memorydb:CreateCluster", "{\"Bool\":{\"memorydb:TLSEnabled\":\"true\"}}");
+        String create = "{\"ClusterName\":\"named-keys-" + suffix() + "\",\"NodeType\":\"db.t4g.small\","
+                + "\"ACLName\":\"open-access\",\"TLSEnabled\":%s}";
+
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), create.formatted("true"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), create.formatted("1"))
+                .statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+    }
+
+    /**
      * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
      * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
      * sensitive."
@@ -875,6 +986,42 @@ class NamedRequestConditionKeysIntegrationTest {
                 denied(() -> caller.describeKey(r -> r.keyId(bySpec)));
             } finally {
                 aliases.forEach(made -> admin.deleteAlias(r -> r.aliasName(made)));
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /**
+     * A key policy gives {@code aws:ResourceTag/tag-key} no value: the KMS developer guide says it "is supported only
+     * in IAM policies. It isn't supported in key policies", so a key policy denying the caller on the key's tag leaves
+     * the request to its identity policies, while an identity policy denying it on the same tag refuses it.
+     */
+    @Test
+    void aKmsKeyPolicyReadsNoResourceTag() {
+        String name = "named-keys-" + suffix();
+        String authorization = auth(ACCOUNT, "iam");
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""");
+        String onTag = "{\"StringEquals\":{\"aws:ResourceTag/team\":\"finance\"}}";
+        UserCredentials identityDenied = deniedWhen("kms:DescribeKey", onTag);
+        String keyPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                {"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"kms:DescribeKey",
+                "Resource":"*","Condition":%s}]}""".formatted(ACCOUNT, ACCOUNT, name, onTag);
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = kms(user);
+             KmsClient identityCaller = kms(identityDenied)) {
+            try {
+                String tagged = admin.createKey(r -> r.policy(keyPolicy)
+                        .tags(Tag.builder().tagKey("team").tagValue("finance").build())).keyMetadata().keyId();
+                created.add(tagged);
+
+                caller.describeKey(r -> r.keyId(tagged));
+                denied(() -> identityCaller.describeKey(r -> r.keyId(tagged)));
+            } finally {
                 scheduleDeletion(admin, created);
             }
         }

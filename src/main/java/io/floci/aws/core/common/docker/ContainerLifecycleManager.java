@@ -1926,6 +1926,24 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * Whether starting a container from the image first downloads it, which can outlast the request that starts it.
+     * False when the daemon cannot say, as the start itself then reports what is wrong.
+     */
+    public boolean needsImagePull(String image) {
+        try {
+            return imageProvider.needsPull(image);
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not look up image {0}: {1}", image, e.getMessage());
+            return false;
+        }
+    }
+
+    /** Downloads the image unless the daemon has it. */
+    public void pullImage(String image) {
+        imageProvider.ensureImageExists(image);
+    }
+
+    /**
      * Whether the Docker daemon answers a ping, which is how a missing daemon is told apart from a
      * container that failed for its own reasons. The one probe the container-backed services share.
      */
@@ -2131,6 +2149,8 @@ public class ContainerLifecycleManager {
         // Memory limit
         if (spec.hasMemoryLimit()) {
             hostConfig.withMemory(spec.memoryBytes());
+        } else {
+            ContainerStorageHelper.applyServiceMemory(config, spec.labels(), hostConfig);
         }
         if (linux.memorySwapBytes() != null) {
             hostConfig.withMemorySwap(linux.memorySwapBytes());
@@ -2391,6 +2411,15 @@ public class ContainerLifecycleManager {
                     "Container " + inspect.getId() + " has no reachable address for port " + containerPort);
         }
         return new EndpointInfo(host, containerPort);
+    }
+
+    /**
+     * Whether a port published on loopback only ({@link ContainerBuilder.Builder#withLoopbackPortBinding}) is out of
+     * Floci's reach: Floci runs natively and its Docker daemon is reached over SSH, so the port is bound on the remote
+     * host's loopback, where no connection from Floci's host arrives.
+     */
+    public boolean loopbackPortsOutOfReach() {
+        return !containerDetector.isRunningInContainer() && sshEndpoint.isRemote();
     }
 
     /**

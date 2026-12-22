@@ -24,8 +24,6 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -151,7 +149,8 @@ public class AwsServiceRouter {
      * @param requestBody the JSON request body
      * @param region      the AWS region
      * @param caller      who the integration calls the service as, which Step Functions checks on the customer
-     *                    managed key of the data it reads or writes
+     *                    managed key of the data it reads or writes, and Parameter Store on the key a SecureString
+     *                    value it decrypts is encrypted under and the secret a reference names
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -167,7 +166,9 @@ public class AwsServiceRouter {
                 case "sqs" -> sqsHandler.handle(action, requestBody, region);
                 case "sns" -> snsHandler.handle(action, requestBody, region);
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);
-                case "ssm" -> ssmHandler.handle(action, requestBody, region, null, null);
+                case "ssm" -> caller.roleArn() == null
+                        ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
+                        : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
                 case "logs" -> logsHandler.handle(action, requestBody, region);
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
@@ -226,20 +227,6 @@ public class AwsServiceRouter {
             throw new AwsException("InternalError",
                     e.getMessage() != null ? e.getMessage() : "Service invocation failed", 500);
         }
-    }
-
-    /**
-     * A query-protocol request's parameters as the JSON request the IAM tables read: each parameter a member holding
-     * its first value, as the service reads one.
-     */
-    public static ObjectNode queryRequestMembers(MultivaluedMap<String, String> params) {
-        ObjectNode members = JsonNodeFactory.instance.objectNode();
-        params.forEach((member, values) -> {
-            if (!values.isEmpty()) {
-                members.put(member, values.getFirst());
-            }
-        });
-        return members;
     }
 
     /**
