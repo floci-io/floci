@@ -73,6 +73,14 @@ If configured, the script is fetched from S3 at environment-creation time and in
 - A fixed set of Floci-managed environment variables (the Fernet key, the database connection string, the executor setting, and the AWS-SDK-redirection variables described below) are snapshotted before the script runs and restored immediately after, so a script that touches one of these — intentionally or not — can't break the environment. This mirrors real MWAA's "reserved environment variables" behavior.
 - A script that fails (non-zero exit, or fails to inject at all) fails `CreateEnvironment` outright, matching real MWAA gating environment creation on startup-script success.
 
+### Plugins (`PluginsS3Path`)
+
+`plugins.zip` is fetched from S3 when the environment is created and unpacked into `/usr/local/airflow/plugins`, Airflow's plugins folder, before the startup script and `requirements.txt` run. Both can use what is in it, for example `--find-links /usr/local/airflow/plugins` for Python wheels, and files keep the permissions the archive holds. A file that is not in S3 or is not a zip archive fails the environment's creation. When Floci starts the containers again and the file is gone from S3, the environment comes back without its plugins.
+
+### S3 object versions
+
+`PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. A `RequirementsS3ObjectVersion` changed with `UpdateEnvironment` is installed by the next DAG sync. A changed plugins file, or startup script version, is used the next time the containers start. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes `PluginsS3Path` drops the plugins version.
+
 ### AWS SDK calls from DAG code
 
 The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, placeholder credentials, region) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
@@ -118,7 +126,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 
 ## DAG and requirements sync
 
-Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` prefix in the bucket referenced by `SourceBucketArn` and copies any changed files into the container's `/usr/local/airflow/dags`, Airflow's DAG folder on Amazon MWAA too, reusing Floci's existing in-process S3 emulation rather than any new AWS-facing surface. `RequirementsS3Path`, if set, is fetched at creation and installed inside the container after the startup script and before Airflow starts, so a DAG can import its packages from the first parse. A `requirements.txt` with no `--constraint` (or `-c`) line, of its own or in a file it includes with `-r`, is installed under the constraints Apache Airflow publishes for the environment's version, as on AWS. The later images hold that file; for an earlier version, such as 2.7.2, `pip` downloads it from GitHub, so without access to GitHub add a `--constraint` line of your own. If that first install fails, the first DAG-sync pass logs pip's exit code and installs the file again. After that it is installed again whenever its content changes. Every install stops after 15 minutes, and reinstalls run in the background, one at a time per environment, so a slow one never holds up the DAG sync. A broken DAG file or a failing `pip install` is logged but never fails the environment, matching real MWAA behavior.
+Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` prefix in the bucket referenced by `SourceBucketArn` and copies any changed files into the container's `/usr/local/airflow/dags`, Airflow's DAG folder on Amazon MWAA too, reusing Floci's existing in-process S3 emulation rather than any new AWS-facing surface. `RequirementsS3Path`, if set, is fetched at creation and installed inside the container after the startup script and before Airflow starts, so a DAG can import its packages from the first parse. A `requirements.txt` with no `--constraint` (or `-c`) line, of its own or in a file it includes with `-r`, is installed under the constraints Apache Airflow publishes for the environment's version, as on AWS. The later images hold that file; for an earlier version, such as 2.7.2, `pip` downloads it from GitHub, so without access to GitHub add a `--constraint` line of your own. If that first install fails, the first DAG-sync pass logs pip's exit code and installs the file again. After that it is installed again whenever its content changes, unless `RequirementsS3ObjectVersion` pins it. Every install stops after 15 minutes, and reinstalls run in the background, one at a time per environment, so a slow one never holds up the DAG sync. A broken DAG file or a failing `pip install` is logged but never fails the environment, matching real MWAA behavior.
 
 ## Restarts
 
@@ -224,11 +232,10 @@ mwaa.deleteEnvironment(r -> r.name("my-environment"));
 
 The following are current, known gaps:
 
-- `PluginsS3Path` is accepted and stored on the environment but not fetched or applied: real MWAA's `plugins.zip` mechanism for shipping custom binaries has no equivalent here yet.
 - `UpdateEnvironment` supports metadata-only fields (tags, description, logging-config toggles). Changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path`, or `StartupScriptS3Path` requires deleting and recreating the environment. These would require recreating the running container, which is out of scope for an in-place update today.
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration`, `Teams` and the `*S3ObjectVersion` members are accepted but neither stored nor returned; files are always read at their latest S3 version.
+- `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
 - `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
 - DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
