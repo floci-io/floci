@@ -89,6 +89,7 @@ class DynamoDbGsiSortKeyRestartTest {
         handler.handle("CreateTable", createTableWithGsiSortKeyRequest(), REGION);
         ObjectNode plainTable = mapper.createObjectNode();
         plainTable.put("TableName", "plain-table");
+        plainTable.put("BillingMode", "PAY_PER_REQUEST");
         plainTable.putArray("KeySchema").addObject().put("AttributeName", "id").put("KeyType", "HASH");
         plainTable.putArray("AttributeDefinitions").addObject()
                 .put("AttributeName", "id").put("AttributeType", "S");

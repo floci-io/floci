@@ -240,8 +240,12 @@ public class NativeDynamoDbJsonHandler {
         Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
         requireKnownTableClass(request);
         throwValidationErrors(createTableViolations(request));
+        requireMember(request, "KeySchema", "keySchema");
+        requireMember(request, "AttributeDefinitions", "attributeDefinitions");
         NativeDynamoDbTableService.requireNoThroughputOnDemand(textOrNull(request, "BillingMode"),
-                !request.path("ProvisionedThroughput").isMissingNode());
+                request.hasNonNull("ProvisionedThroughput"));
+        NativeDynamoDbTableService.requireThroughputWhenProvisioned(textOrNull(request, "BillingMode"),
+                request.hasNonNull("ProvisionedThroughput"));
         requireSupportedSseSpecification(request);
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus(), policyDocument, tags);
@@ -281,7 +285,7 @@ public class NativeDynamoDbJsonHandler {
 
         JsonNode pt = request.path("ProvisionedThroughput");
         Throughput throughput = null;
-        if (!pt.isMissingNode()) {
+        if (!pt.isMissingNode() && !pt.isNull()) {
             throughput = new Throughput(
                     JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5), JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
         }
@@ -2194,6 +2198,20 @@ public class NativeDynamoDbJsonHandler {
         String tableName = JsonNodes.asText(request.path("TableName"));
         requireKnownTableClass(request);
         throwValidationErrors(updateTableViolations(request));
+        Throughput throughput = null;
+        if (request.hasNonNull("ProvisionedThroughput")) {
+            throughput = parseThroughput(request.get("ProvisionedThroughput"));
+        }
+        String billingModeCheck = textOrNull(request, "BillingMode");
+        if ("PROVISIONED".equals(billingModeCheck) && throughput == null) {
+            throw invalidParameterValues("ProvisionedThroughput must be specified when BillingMode is PROVISIONED");
+        }
+        if ("PAY_PER_REQUEST".equals(billingModeCheck) && throughput != null) {
+            throw invalidParameterValues(
+                    "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
+        }
+        requireSupportedSseSpecification(request);
+
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
         List<String> addRegions = new ArrayList<>();
         List<String> removeRegions = new ArrayList<>();
@@ -2220,18 +2238,6 @@ public class NativeDynamoDbJsonHandler {
                 }
             }
         }
-        JsonNode pt = request.path("ProvisionedThroughput");
-        Throughput throughput = null;
-        if (!pt.isMissingNode()) {
-            throughput = parseThroughput(pt);
-        }
-
-        String billingModeCheck = request.has("BillingMode") ? JsonNodes.asText(request.get("BillingMode")) : null;
-        if ("PAY_PER_REQUEST".equals(billingModeCheck) && !pt.isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST", 400);
-        }
-        requireSupportedSseSpecification(request);
 
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
@@ -2887,6 +2893,12 @@ public class NativeDynamoDbJsonHandler {
             throw invalidParameterValues(keyGiven
                     ? "KMSMasterKeyId is only supported for KMS encryption type"
                     : "SSEType AES256 is not supported");
+        }
+    }
+
+    private static void requireMember(JsonNode request, String member, String path) {
+        if (!request.hasNonNull(member)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
         }
     }
 

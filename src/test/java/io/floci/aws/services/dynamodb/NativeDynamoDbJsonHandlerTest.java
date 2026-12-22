@@ -1564,6 +1564,9 @@ class NativeDynamoDbJsonHandlerTest {
             {"KeySchema":[{"AttributeName":"","KeyType":"BOGUS"}]} | 2 validation errors detected: Value '' at 'keySchema.1.member.attributeName' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'BOGUS' at 'keySchema.1.member.keyType' failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]
             {"AttributeDefinitions":[{"AttributeName":"","AttributeType":"X"}]} | 2 validation errors detected: Value 'X' at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must satisfy enum value set: [B, N, S]; Value '' at 'attributeDefinitions.1.member.attributeName' failed to satisfy constraint: Member must have length greater than or equal to 1
             {"LocalSecondaryIndexes":[{"IndexName":"l1","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"Projection":{},"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0}}]} | 1 validation error detected: Value 'l1' at 'localSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"KeySchema":null} | 1 validation error detected: Value null at 'keySchema' failed to satisfy constraint: Member must not be null
+            {"AttributeDefinitions":null} | 1 validation error detected: Value null at 'attributeDefinitions' failed to satisfy constraint: Member must not be null
+            {"BillingMode":"BOGUS","KeySchema":null,"AttributeDefinitions":null,"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"BOGUS"}} | 4 validation errors detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value '0' at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value 'BOGUS' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]
             """)
     void createTableListsItsConstraintErrorsInOrder(String members, String message) {
         ObjectNode request = (ObjectNode) json("""
@@ -1606,7 +1609,8 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
-            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":"PROVISIONED","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: ProvisionedThroughput must be specified when BillingMode is PROVISIONED
             """)
     void updateTableOrdersUnsupportedSseAmongItsOtherFaults(String members, String message) {
         assertUpdateTableRefusedBeforeTheTableLookup(members, message);
@@ -1729,6 +1733,67 @@ class NativeDynamoDbJsonHandlerTest {
                 """));
         assertEquals("One or more parameter values were invalid: Neither ReadCapacityUnits nor "
                 + "WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST", ex.getMessage());
+    }
+
+    @Test
+    void createTableReportsAMissingKeySchemaAlone() {
+        AwsException ex = expectValidationException("CreateTable", json("""
+                {"TableName":"Tbl"}
+                """));
+
+        assertEquals(SmithyValidationErrors.message(List.of(SmithyValidationErrors.notNull("keySchema"))), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"BillingMode\":null}",
+            "{\"BillingMode\":\"PROVISIONED\"}",
+            "{\"ProvisionedThroughput\":null}",
+            "{\"BillingMode\":null,\"ProvisionedThroughput\":null}",
+            "{\"OnDemandThroughput\":{\"MaxReadRequestUnits\":1,\"MaxWriteRequestUnits\":1}}",
+            "{\"AttributeDefinitions\":[{\"AttributeName\":\"pk\",\"AttributeType\":\"S\"},"
+                    + "{\"AttributeName\":\"unused\",\"AttributeType\":\"S\"}]}",
+            "{\"StreamSpecification\":{\"StreamEnabled\":false,\"StreamViewType\":\"KEYS_ONLY\"}}",
+            "{\"GlobalSecondaryIndexes\":[],\"LocalSecondaryIndexes\":[]}"
+    })
+    void createTableRequiresThroughputForAProvisionedTable(String members) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals("One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits must both "
+                + "be specified when BillingMode is PROVISIONED",
+                expectValidationException("CreateTable", request).getMessage());
+        assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
+    }
+
+    @Test
+    void createTableIgnoresANullThroughputOnDemand() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":null,
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """), "eu-west-1");
+
+        assertEquals("PAY_PER_REQUEST", service.describeTable("Tbl", "eu-west-1").getBillingMode());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"BillingMode":"PROVISIONED"} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PROVISIONED","ProvisionedThroughput":null} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PROVISIONED","ReplicaUpdates":[{"Create":{"RegionName":"nowhere"}}]} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            """)
+    void updateTableChecksThroughputAgainstBillingModeBeforeTheTable(String members, String problem) {
+        ObjectNode request = (ObjectNode) json("{\"TableName\":\"absent\"}");
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals("One or more parameter values were invalid: " + problem,
+                expectValidationException("UpdateTable", request).getMessage());
     }
 
     @Test

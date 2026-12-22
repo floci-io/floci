@@ -37,7 +37,8 @@ class DynamoDbFilterExpressionIntegrationTest {
                 {
                     "TableName": "%s",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}]
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """.formatted(TABLE_NAME))
         .when().post("/").then().statusCode(200);
@@ -260,7 +261,8 @@ class DynamoDbFilterExpressionIntegrationTest {
                     "AttributeDefinitions": [
                         {"AttributeName": "pk", "AttributeType": "S"},
                         {"AttributeName": "sk", "AttributeType": "S"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """.formatted(tbl))
         .when().post("/").then().statusCode(200);
@@ -315,7 +317,8 @@ class DynamoDbFilterExpressionIntegrationTest {
                     "AttributeDefinitions": [
                         {"AttributeName": "pk", "AttributeType": "S"},
                         {"AttributeName": "sk", "AttributeType": "S"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """.formatted(tbl))
         .when().post("/").then().statusCode(200);
