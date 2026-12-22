@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
@@ -18,6 +19,8 @@ import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.KeyCertOptions;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -45,7 +48,9 @@ import java.util.regex.Pattern;
  * <p>{@code POST /aws_mwaa/login} is intercepted too. A valid {@code CreateWebLoginToken} token in
  * its {@code token} form field signs in to Airflow's own login form as the environment's admin, and
  * the response hands back Airflow's {@code session} cookie with a redirect to {@code /home}, the
- * cookie Amazon MWAA's REST API guide has clients send to {@code /api/v1}.
+ * cookie Amazon MWAA's REST API guide has clients send to {@code /api/v1}. On Airflow 3 the same guide moves the
+ * login to {@code POST /pluginsv2/aws_mwaa/login}, answered with {@code 200} and Airflow's API token in the
+ * {@code _token} cookie, which clients send to {@code /api/v2} as a bearer token.
  */
 public class MwaaWebProxy {
 
@@ -53,6 +58,10 @@ public class MwaaWebProxy {
     private static final String CLI_PATH = "/aws_mwaa/cli";
     private static final String LOGIN_PATH = "/aws_mwaa/login";
     private static final String AIRFLOW_LOGIN_PATH = "/login/";
+    private static final String LOGIN_PATH_V3 = "/pluginsv2/aws_mwaa/login";
+    private static final String AIRFLOW_TOKEN_PATH = "/auth/token";
+    private static final String TOKEN_COOKIE = "_token";
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern CSRF_TOKEN_INPUT = Pattern.compile("<input[^>]*name=\"csrf_token\"[^>]*>");
     private static final Pattern VALUE_ATTRIBUTE = Pattern.compile("value=\"([^\"]*)\"");
     // CLI execs get their own small pool, shared by name across environments, so a burst of
@@ -68,6 +77,7 @@ public class MwaaWebProxy {
     private final CliExecutor cliExecutor;
     private final TokenValidator webTokenValidator;
     private final AirflowAccount airflowAccount;
+    private final boolean airflow3;
     private final WorkerExecutor cliWorkers;
 
     private HttpServer server;
@@ -84,6 +94,7 @@ public class MwaaWebProxy {
         this.cliExecutor = cliExecutor;
         this.webTokenValidator = webTokenValidator;
         this.airflowAccount = airflowAccount;
+        this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
 
@@ -137,7 +148,7 @@ public class MwaaWebProxy {
     private void handleRequest(HttpServerRequest req) {
         if (req.method() == HttpMethod.POST && CLI_PATH.equals(req.path())) {
             handleCli(req);
-        } else if (req.method() == HttpMethod.POST && LOGIN_PATH.equals(req.path())) {
+        } else if (req.method() == HttpMethod.POST && (airflow3 ? LOGIN_PATH_V3 : LOGIN_PATH).equals(req.path())) {
             handleLogin(req);
         } else {
             forward(req);
@@ -183,18 +194,24 @@ public class MwaaWebProxy {
                         .end("{\"message\":\"Missing, invalid or expired web login token\"}");
                 return;
             }
-            signInToAirflow()
-                    .onSuccess(cookies -> {
+            Future<Void> signIn = airflow3
+                    ? airflowToken().compose(airflowToken -> req.response()
+                            .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
+                            .end())
+                    : signInToAirflow().compose(cookies -> {
                         HttpServerResponse response = req.response().setStatusCode(302).putHeader("Location", "/home");
                         cookies.forEach(cookie -> response.headers().add("Set-Cookie", cookie));
-                        response.end();
-                    })
-                    .onFailure(e -> {
-                        LOG.warnv("MWAA web login failed for environment {0}: {1}", environmentName, e.getMessage());
-                        req.response().setStatusCode(502)
-                                .putHeader("Content-Type", "application/json")
-                                .end("{\"message\":\"" + escapeJson(e.getMessage()) + "\"}");
+                        return response.end();
                     });
+            signIn.onFailure(e -> {
+                LOG.warnv("MWAA web login failed for environment {0}: {1}", environmentName, e.getMessage());
+                if (req.response().headWritten()) {
+                    return;
+                }
+                req.response().setStatusCode(502)
+                        .putHeader("Content-Type", "application/json")
+                        .end("{\"message\":\"" + escapeJson(e.getMessage()) + "\"}");
+            });
         });
     }
 
@@ -217,6 +234,34 @@ public class MwaaWebProxy {
                             return post.send(loginForm(csrfToken(body.toString(StandardCharsets.UTF_8)), airflowAccount));
                         })))
                 .compose(response -> response.body().compose(ignored -> signedInCookies(response)));
+    }
+
+    /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
+    private Future<String> airflowToken() {
+        ObjectNode credentials = JSON.createObjectNode()
+                .put("username", airflowAccount.username())
+                .put("password", airflowAccount.password());
+        return client.request(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
+                .compose(request -> request.putHeader("Content-Type", "application/json")
+                        .send(Buffer.buffer(credentials.toString())))
+                .compose(response -> response.body().compose(body -> {
+                    String token = response.statusCode() == 201
+                            ? JSON.readTree(body.getBytes()).path("access_token").asString("") : "";
+                    return token.isEmpty()
+                            ? Future.failedFuture("Airflow did not accept the environment's admin sign-in (HTTP "
+                                    + response.statusCode() + ")")
+                            : Future.succeededFuture(token);
+                }));
+    }
+
+    /**
+     * The cookie Airflow 3's own sign-in sets. From 3.1 its UI leaves the cookie to the server, so scripts cannot
+     * read it; the 3.0 UI reads the token from it.
+     */
+    private String tokenCookie(String token, boolean secure) {
+        return TOKEN_COOKIE + "=" + token + "; Path=/"
+                + (MwaaEnvironmentManager.isAtLeast(airflowAccount.airflowVersion(), 3, 1) ? "; HttpOnly" : "")
+                + (secure ? "; Secure" : "");
     }
 
     private RequestOptions backendRequest(HttpMethod method, String uri) {
@@ -313,8 +358,8 @@ public class MwaaWebProxy {
         boolean isValid(String environmentName, String token);
     }
 
-    /** The Airflow web UI account a valid web login token signs in as. */
-    public record AirflowAccount(String username, String password) {
+    /** The Airflow web UI account a valid web login token signs in as, on an Airflow of {@code airflowVersion}. */
+    public record AirflowAccount(String username, String password, String airflowVersion) {
     }
 
     @FunctionalInterface
