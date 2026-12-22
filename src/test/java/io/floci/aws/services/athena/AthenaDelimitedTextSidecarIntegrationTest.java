@@ -202,6 +202,30 @@ class AthenaDelimitedTextSidecarIntegrationTest {
         return table;
     }
 
+    /** LazySimpleSerDe reads a quote as text, so a JSON document in a column keeps every one of its quotes. */
+    @Test
+    void quotesInDelimitedTextAreKept() {
+        glue.put("documents/dt=2026-11-16/part-00000.tsv", "1\t{\"code\":\"\",\"x\":\"y\"}\n2\t\"\n");
+        glue.add(tsvTable("documents", "documents"));
+        register("documents", "2026-11-16", null);
+
+        assertEquals(List.of(Map.of("id", "1", "name", "{\"code\":\"\",\"x\":\"y\"}"), Map.of("id", "2", "name", "\"")),
+                glue.query("SELECT id, name FROM " + glue.view("documents") + " ORDER BY id"));
+    }
+
+    /** {@code ESCAPED BY} keeps a delimiter in a field that nothing quotes. */
+    @Test
+    void anEscapedDelimiterStaysInItsField() {
+        glue.put("escaped/dt=2026-11-16/part-00000.tsv", "1\ta\\\tb\n2\tx\\\\y\n");
+        Table table = tsvTable("escaped", "escaped");
+        table.getStorageDescriptor().getSerdeInfo().setParameters(Map.of("field.delim", "\t", "escape.delim", "\\"));
+        glue.add(table);
+        register("escaped", "2026-11-16", null);
+
+        assertEquals(List.of(Map.of("id", "1", "name", "a\tb"), Map.of("id", "2", "name", "x\\y")),
+                glue.query("SELECT id, name FROM " + glue.view("escaped") + " ORDER BY id"));
+    }
+
     /** Files whose names start with an underscore or a dot are hidden, at any depth, and alone leave a table empty. */
     @Test
     void hiddenFilesAreNotRead() {
