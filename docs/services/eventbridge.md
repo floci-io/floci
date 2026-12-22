@@ -232,7 +232,8 @@ aws events create-event-bus \
 
 ## Event Bus Targets
 
-A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id.
+A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, a bus of another account needs a target role that
+both the role's policies and the bus's policy allow `events:PutEvents` (see [Target Roles](#target-roles)).
 
 ```bash
 aws events put-targets \
@@ -251,7 +252,8 @@ A matching rule can start an unqualified Step Functions state machine ARN. The t
 full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
 the state machine from the account and region in its ARN.
 
-State machine aliases and versions are not supported as EventBridge targets.
+State machine aliases and versions are not supported as EventBridge targets. With IAM enforcement on, the
+target needs a role allowed `states:StartExecution` (see [Target Roles](#target-roles)).
 
 ## AppSync Targets
 
@@ -384,11 +386,22 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, [AppSync targets](#appsync-targets) and
-[Redshift Data API targets](#redshift-data-api-targets) check the role's existence,
-trust and permissions, including source-rule conditions. With enforcement off,
-these checks are skipped. Other target types store the role as
+With IAM enforcement on, [AppSync targets](#appsync-targets),
+[Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines and
+event buses of another account check the role's existence, trust and permissions, including source-rule
+conditions. With enforcement off, these checks are skipped. Other target types store the role as
 configuration without assuming it or enforcing its IAM policies.
+
+For a Kinesis stream, a state machine and another account's event bus, the target needs a `RoleArn` of the
+rule's account that trusts `events.amazonaws.com` for the rule, and the request EventBridge sends has to be one
+the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExecution` on the state machine, or
+`events:PutEvents` on the bus, which the bus's policy has to allow too, as the user guide says ("EventBridge now
+requires all new cross account event bus targets to add IAM roles"). A delivery that is not allowed delivers
+nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's dead-letter queue.
+The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
+and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
+yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is
+refused.
 
 ## API Destination Targets
 
