@@ -480,7 +480,9 @@ Malformed or unrecognized effort values produce a
 For `Converse` and `ConverseStream`, the proxy forwards `guardContent.text.text`
 as ordinary text in messages and system prompts, even without `guardrailConfig`.
 With a guardrail, the [input check](#guardrails-on-converse-and-conversestream) runs first. The proxy receives
-the masked text if the guardrail masks it.
+the masked text if the guardrail masks it. The proxy skips `cachePoint` markers
+in system prompts and messages. It forwards the surrounding text without
+requesting prompt caching.
 
 The proxy accepts text and guarded text in system prompts. Messages can also
 contain inline images, tool calls and tool results. If a block cannot be

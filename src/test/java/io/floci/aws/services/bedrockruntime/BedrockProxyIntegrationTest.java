@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -333,6 +334,25 @@ class BedrockProxyIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void cachePointsLeaveSystemAndMessageTextIntact(boolean stream) {
+        List<SystemContentBlock> system = List.of(SystemContentBlock.fromText("Keep it brief."),
+                SystemContentBlock.fromCachePoint(cache -> cache.type("default")));
+        Message message = Message.builder().role("user").content(ContentBlock.fromText("Compare"),
+                ContentBlock.fromCachePoint(cache -> cache.type("default")),
+                ContentBlock.fromGuardContent(guard -> guard.text(t -> t.text("the two forecasts")))).build();
+
+        sendPrompt(stream, system, message);
+
+        JsonNode sent = objectMapper.readTree(received.get().body());
+        assertEquals(stream, sent.path("stream").asBoolean());
+        assertEquals(objectMapper.readTree("""
+                [{"role":"system","content":"Keep it brief."},
+                 {"role":"user","content":"Compare\\nthe two forecasts"}]
+                """), sent.path("messages"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void documentsFailBeforeCallingProxy(boolean stream) {
         ContentBlock document = ContentBlock.builder().document(d -> d.name("Brief").format("txt")
                 .source(source -> source.bytes(SdkBytes.fromUtf8String("Tide tables")))).build();
@@ -350,6 +370,7 @@ class BedrockProxyIntegrationTest {
         "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}",
         "{\"guardContent\":{\"text\":{\"text\":42}}}",
         "{\"guardContent\":{\"text\":{\"text\":\"keep\"},\"image\":{}}}",
+        "{\"cachePoint\":{\"type\":\"default\"},\"document\":{}}",
         "{\"text\":\"keep\",\"document\":{}}"
     })
     void unsupportedOrAmbiguousBlocksNeverReachProxy(String block) {
@@ -372,6 +393,13 @@ class BedrockProxyIntegrationTest {
     }
 
     private void sendPrompt(boolean stream, ContentBlock block) {
+        SystemContentBlock system = SystemContentBlock.builder()
+                .guardContent(guard -> guard.text(t -> t.text("Use short sentences."))).build();
+        Message message = Message.builder().role("user").content(ContentBlock.fromText("Explain"), block).build();
+        sendPrompt(stream, List.of(system), message);
+    }
+
+    private void sendPrompt(boolean stream, List<SystemContentBlock> system, Message message) {
         nextResponseBody.set(stream ? """
                 data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}
 
@@ -380,9 +408,6 @@ class BedrockProxyIntegrationTest {
                 """ : """
                 {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}
                 """);
-        SystemContentBlock system = SystemContentBlock.builder()
-                .guardContent(guard -> guard.text(t -> t.text("Use short sentences."))).build();
-        Message message = Message.builder().role("user").content(ContentBlock.fromText("Explain"), block).build();
         try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
                 "test", Region.US_EAST_1)) {
             if (stream) {

@@ -49,6 +49,9 @@ final class BedrockOpenAiTranslator {
         if (system.isArray()) {
             for (JsonNode block : system) {
                 requireSingleMember(block);
+                if (block.has("cachePoint")) {
+                    continue;
+                }
                 openAiMessages.addObject().put("role", "system").put("content", promptText(block));
             }
         }
@@ -213,6 +216,9 @@ final class BedrockOpenAiTranslator {
         if (content.isArray()) {
             for (JsonNode block : content) {
                 requireSingleMember(block);
+                if (block.has("cachePoint")) {
+                    continue;
+                }
                 if (block.has("toolResult")) {
                     JsonNode toolResult = block.path("toolResult");
                     ObjectNode toolMsg = openAiMessages.addObject();
