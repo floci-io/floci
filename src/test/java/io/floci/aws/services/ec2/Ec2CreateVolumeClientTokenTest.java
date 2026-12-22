@@ -7,6 +7,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -110,12 +111,54 @@ class Ec2CreateVolumeClientTokenTest {
      */
     @Test
     void aRetryWithoutASizeMatchesAVolumeStoredWhenItsSizeWasSentAs8() {
-        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, null, List.of(),
+        String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, snapshot, List.of(),
                 TOKEN).getVolumeId();
 
         assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
-                "VolumeType", "gp3", "ClientToken", TOKEN)));
-        assertEquals(List.of(stored), describedVolumeIds());
+                "VolumeType", "gp3", "SnapshotId", snapshot, "ClientToken", TOKEN)));
+        assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds());
+    }
+
+    /** A size below 1 GiB is refused without a snapshot, and a negative one with one too, as AWS refuses them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "0  | gp3 | false | The volume size is invalid for gp3 volumes: 0 GiB. gp3 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "0  |     | false | The volume size is invalid for gp2 volumes: 0 GiB. gp2 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "-1 | gp3 | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
+            "-1 | gp3 | true  | Value (-1) for parameter size is invalid. Value must be a positive integer."})
+    void aVolumeSizeBelowOneGibIsRefused(String size, String volumeType, boolean fromSnapshot, String message) {
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "Size", size, "DryRun", "true"));
+        if (volumeType != null) {
+            params.addAll(List.of("VolumeType", volumeType));
+        }
+        if (fromSnapshot) {
+            // A snapshot the Region does not hold: the size is checked before the snapshot is looked up.
+            params.addAll(List.of("SnapshotId", "snap-0123456789abcdef0"));
+        }
+
+        assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
+    }
+
+    /** With a snapshot, a size of 0 counts as unset: the volume takes the snapshot's size (measured). */
+    @Test
+    void aVolumeFromASnapshotWithASizeOfZeroTakesTheSnapshotsSize() {
+        String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+
+        String volume = ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot, "Size", "0");
+
+        assertEquals("3", XmlParser.extractFirst(volume, "size", null));
+    }
+
+    /** A volume needs a size or a snapshot: AWS refuses a request with neither, a dry run too, and makes none. */
+    @ParameterizedTest
+    @ValueSource(strings = {"false", "true"})
+    void aVolumeWithNeitherASizeNorASnapshotIsRefused(String dryRun) {
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", "gp3",
+                "DryRun", dryRun), "MissingParameter", "The request must contain the parameter size/snapshot");
+        assertEquals(List.of(), describedVolumeIds());
     }
 
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */
