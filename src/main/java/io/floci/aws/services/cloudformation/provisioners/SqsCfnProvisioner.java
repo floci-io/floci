@@ -85,7 +85,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if ("AWS::SQS::Queue".equals(resourceType)) {
-            sqsService.deleteQueue(physicalId, region);
+            CfnDeletes.safeDelete("SQS queue", physicalId, () -> sqsService.deleteQueue(physicalId, region),
+                    MISSING_QUEUE_CODES.toArray(String[]::new));
         }
         // AWS::SQS::QueuePolicy's physical id does not name its queues; see delete(StackResource, String).
     }
