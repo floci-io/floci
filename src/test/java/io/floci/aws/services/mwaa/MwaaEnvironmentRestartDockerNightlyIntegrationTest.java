@@ -137,6 +137,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         given().contentType(JSON)
                 .body("""
                         {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                         "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
                         """.formatted(name, airflowVersion, refreshOption))

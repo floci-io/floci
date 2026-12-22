@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -80,8 +82,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private static final Set<String> MISSING_OBJECT_ERRORS = Set.of("NoSuchKey", "NoSuchBucket");
     private static final int REQUIREMENTS_INSTALL_THREADS = 2;
 
-    /** Amazon MWAA's web login token "expires after 60 seconds" (Apache Airflow REST API guide). */
-    static final Duration WEB_LOGIN_TOKEN_LIFETIME = Duration.ofSeconds(60);
+    /** Amazon MWAA's web login and CLI tokens are "valid for 60 seconds" (user guide). */
+    static final Duration TOKEN_LIFETIME = Duration.ofSeconds(60);
+
+    /** The most names a ListEnvironments page holds, {@code MaxResults}'s maximum, and the page without one. */
+    private static final int MAX_LIST_RESULTS = 25;
 
     /** {@code RestApiPath}'s length and {@code RestApiMethod}'s values in the service model. */
     private static final int MAX_REST_API_PATH_LENGTH = 64;
@@ -107,8 +112,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final ScheduledExecutorService readinessPoller = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService dagSyncPoller = Executors.newSingleThreadScheduledExecutor();
 
-    /** Opaque CLI tokens minted by CreateCliToken, per environment. In-memory only — not persisted. */
-    private final Map<String, Set<String>> cliTokensByEnvironment = new ConcurrentHashMap<>();
+    /** CreateCliToken tokens and the instant each one expires, per environment. In-memory only. */
+    private final Map<String, Map<String, Instant>> cliTokensByEnvironment = new ConcurrentHashMap<>();
 
     /** CreateWebLoginToken tokens and the instant each one expires, per environment. In-memory only. */
     private final Map<String, Map<String, Instant>> webTokensByEnvironment = new ConcurrentHashMap<>();
@@ -632,9 +637,6 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     public Environment createEnvironment(String name, CreateEnvironmentRequest request) {
-        if (name == null || name.isBlank()) {
-            throw new AwsException("ValidationException", "Environment name is required", 400);
-        }
         String accountId = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
         if (getStoredEnvironment(accountId, region, name).isPresent()) {
@@ -646,7 +648,6 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
 
         String version = resolveAirflowVersion(request.getAirflowVersion());
-        validateAirflowConfigurationOptions(request.getAirflowConfigurationOptions());
 
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
 
@@ -672,7 +673,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 ? request.getWebserverAccessMode() : "PUBLIC_ONLY");
         environment.setMaxWorkers(request.getMaxWorkers() != null ? request.getMaxWorkers() : 10);
         environment.setMinWorkers(request.getMinWorkers() != null ? request.getMinWorkers() : 1);
-        environment.setSchedulers(request.getSchedulers() != null ? request.getSchedulers() : 2);
+        environment.setSchedulers(request.getSchedulers() != null
+                ? request.getSchedulers() : defaultSchedulers(environment.getEnvironmentClass()));
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
         if (config.services().mwaa().mock()) {
@@ -770,7 +772,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                         "No environment found for name: " + name, 404));
     }
 
-    public List<String> listEnvironments() {
+    /** One page of the names, in name order. */
+    public PaginatedResult<String> listEnvironments(Integer maxResults, String nextToken) {
+        return Pagination.paginate(listEnvironments(), name -> name,
+                maxResults != null ? maxResults : MAX_LIST_RESULTS, nextToken,
+                "mwaa:ListEnvironments:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
+                token -> new AwsException("ValidationException", "Invalid NextToken.", 400));
+    }
+
+    List<String> listEnvironments() {
         String accountId = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
         if (storage instanceof AccountAwareStorageBackend<Environment> aware) {
@@ -898,12 +908,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     public Map<String, Object> createWebLoginToken(String name) {
         Environment environment = getEnvironment(name);
-        String token = generateToken();
-        Map<String, Instant> tokens = webTokensByEnvironment.computeIfAbsent(environmentIdentity(environment),
-                k -> new ConcurrentHashMap<>());
-        Instant now = clock.instant();
-        tokens.values().removeIf(expiresAt -> !now.isBefore(expiresAt));
-        tokens.put(token, now.plus(WEB_LOGIN_TOKEN_LIFETIME));
+        String token = mintToken(webTokensByEnvironment, environment);
         return Map.of(
                 "WebToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()),
@@ -916,6 +921,17 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return tokens != null && isUnexpired(tokens, token);
     }
 
+    /** A new token for the environment, kept until it expires; the expired ones go. */
+    private String mintToken(Map<String, Map<String, Instant>> tokensByEnvironment, Environment environment) {
+        String token = generateToken();
+        Map<String, Instant> tokens = tokensByEnvironment.computeIfAbsent(environmentIdentity(environment),
+                k -> new ConcurrentHashMap<>());
+        Instant now = clock.instant();
+        tokens.values().removeIf(expiresAt -> !now.isBefore(expiresAt));
+        tokens.put(token, now.plus(TOKEN_LIFETIME));
+        return token;
+    }
+
     private boolean isUnexpired(Map<String, Instant> tokens, String token) {
         Instant expiresAt = tokens.get(token);
         return expiresAt != null && clock.instant().isBefore(expiresAt);
@@ -923,16 +939,20 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     public Map<String, Object> createCliToken(String name) {
         Environment environment = getEnvironment(name);
-        String token = generateToken();
-        cliTokensByEnvironment.computeIfAbsent(environmentIdentity(environment), k -> ConcurrentHashMap.newKeySet()).add(token);
+        String token = mintToken(cliTokensByEnvironment, environment);
         return Map.of(
                 "CliToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()));
     }
 
     boolean isValidCliToken(String environmentIdentity, String token) {
-        Set<String> tokens = cliTokensByEnvironment.get(environmentIdentity);
-        return tokens != null && tokens.contains(token);
+        Map<String, Instant> tokens = cliTokensByEnvironment.get(environmentIdentity);
+        return tokens != null && isUnexpired(tokens, token);
+    }
+
+    /** "Defaults to 2 for all environment sizes except mw1.micro, which defaults to 1" (CreateEnvironment). */
+    private static int defaultSchedulers(String environmentClass) {
+        return "mw1.micro".equals(environmentClass) ? 1 : 2;
     }
 
     /**
@@ -1021,47 +1041,6 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     private static int[] versionNumbers(String version) {
         return Arrays.stream(version.split("\\.")).mapToInt(Integer::parseInt).toArray();
-    }
-
-    // CreateEnvironment's botocore model caps AirflowConfigurationOptions to these key/value
-    // shapes, matched below.
-    private static final Pattern AIRFLOW_CONFIGURATION_OPTION_KEY_PATTERN =
-            Pattern.compile("[a-z]+([a-z0-9._]*[a-z0-9_]+)?");
-    private static final Pattern AIRFLOW_CONFIGURATION_OPTION_VALUE_PATTERN = Pattern.compile("[ -~]+");
-    private static final int MAX_AIRFLOW_CONFIGURATION_OPTION_KEY_LENGTH = 64;
-    private static final int MAX_AIRFLOW_CONFIGURATION_OPTION_VALUE_LENGTH = 65536;
-
-    /**
-     * The AWS SDKs enforce {@code AirflowConfigurationOptions}' key/value shape client-side, but
-     * Floci is also reachable via raw HTTP or CLI {@code --cli-input-json}, which bypasses that,
-     * and this map now genuinely flows into the Airflow container's environment
-     * ({@link MwaaEnvironmentManager#airflowConfigurationOptionsEnv}) rather than being inert, so
-     * an oversized or malformed entry is worth rejecting here rather than passing through to
-     * Docker container creation.
-     */
-    private void validateAirflowConfigurationOptions(Map<String, String> options) {
-        if (options == null) {
-            return;
-        }
-        for (Map.Entry<String, String> entry : options.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || key.length() > MAX_AIRFLOW_CONFIGURATION_OPTION_KEY_LENGTH
-                    || !AIRFLOW_CONFIGURATION_OPTION_KEY_PATTERN.matcher(key).matches()) {
-                throw new AwsException("ValidationException",
-                        "Invalid AirflowConfigurationOptions key '" + key + "': must be 1-"
-                                + MAX_AIRFLOW_CONFIGURATION_OPTION_KEY_LENGTH
-                                + " characters matching " + AIRFLOW_CONFIGURATION_OPTION_KEY_PATTERN.pattern(),
-                        400);
-            }
-            String value = entry.getValue();
-            if (value == null || value.length() > MAX_AIRFLOW_CONFIGURATION_OPTION_VALUE_LENGTH
-                    || !AIRFLOW_CONFIGURATION_OPTION_VALUE_PATTERN.matcher(value).matches()) {
-                throw new AwsException("ValidationException",
-                        "Invalid AirflowConfigurationOptions value for key '" + key + "': must be 1-"
-                                + MAX_AIRFLOW_CONFIGURATION_OPTION_VALUE_LENGTH + " printable ASCII characters",
-                        400);
-            }
-        }
     }
 
     private String buildWebserverUrl(int proxyPort) {
