@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -28,7 +29,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class S3AccessPointService implements Resettable {
+public class S3AccessPointService implements Resettable, AccountPurgeable {
 
     private static final Pattern ACCESS_POINT_NAME = Pattern.compile("[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])");
     private static final int MAX_LIST_RESULTS = 1000;
@@ -97,7 +98,8 @@ public class S3AccessPointService implements Resettable {
                 String storeKey = key(region, name);
                 if (accessPointStore.getForAccount(accountId, storeKey).isPresent()) {
                     throw new AwsException("AccessPointAlreadyOwnedByYou",
-                            "An access point with the specified name already exists.", 409);
+                            "Your previous request to create the named accesspoint succeeded and you already own it.",
+                            409);
                 }
 
                 Optional<String> bucketRegionOpt = s3Service.findBucketRegionForAccount(
@@ -204,17 +206,15 @@ public class S3AccessPointService implements Resettable {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (parsed.region().isBlank() || !AccountResolver.isAccountId(parsed.accountId())
-                || !parsed.resource().startsWith("accesspoint/")) {
+        if (parsed.region().isBlank() || !AccountResolver.isAccountId(parsed.accountId())) {
             return Optional.empty();
         }
-        String rest = parsed.resource().substring("accesspoint/".length());
-        int slash = rest.indexOf('/');
-        String name = slash >= 0 ? rest.substring(0, slash) : rest;
-        if (name.isEmpty()) {
+        String name = parsed.resourceId();
+        if (name.isEmpty() || !parsed.resource().equals("accesspoint/" + name)) {
             return Optional.empty();
         }
-        return accessPointStore.getForAccount(parsed.accountId(), key(parsed.region(), name));
+        return accessPointStore.getForAccount(parsed.accountId(), key(parsed.region(), name))
+                .filter(ap -> parsed.partition().equals(ap.getPartition()));
     }
 
     public boolean hasAccessPointsForBucket(String bucketAccountId, String bucketName) {
@@ -284,22 +284,7 @@ public class S3AccessPointService implements Resettable {
     }
 
     boolean isPolicyPublic(S3AccessPoint accessPoint, String policy) {
-        return S3PublicAccessEvaluator.accessPointPolicyIsPublic(
-                objectMapper, policy, "VPC".equals(accessPoint.getNetworkOrigin()));
-    }
-
-    /**
-     * Whether {@code RestrictPublicBuckets} withholds this access point's public policy from
-     * {@code callerAccountId} (any anonymous or cross-account caller).
-     */
-    boolean isPolicyRestrictedForCaller(S3AccessPoint accessPoint, String callerAccountId) {
-        if (accessPoint == null || accessPoint.getAccountId().equals(callerAccountId)) {
-            return false;
-        }
-        String policy = accessPoint.getPolicy();
-        return policy != null && !policy.isBlank()
-                && effectivePublicAccessBlock(accessPoint).restrictPublicBuckets()
-                && isPolicyPublic(accessPoint, policy);
+        return S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy);
     }
 
     S3BlockPublicAccessSettings effectivePublicAccessBlock(S3AccessPoint accessPoint) {
@@ -352,7 +337,12 @@ public class S3AccessPointService implements Resettable {
 
     private static AwsException noSuchAccessPoint() {
         return new AwsException("NoSuchAccessPoint",
-                "The specified access point does not exist.", 404);
+                "The specified accesspoint does not exist", 404);
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        aliasIndex.values().removeIf(target -> accountId.equals(target.accountId()));
     }
 
     @Override

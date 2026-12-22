@@ -30,6 +30,7 @@ class S3AccessPointServiceTest {
 
     private S3Service s3Service;
     private Instance<RequestContext> ctxInstance;
+    private AccountAwareStorageBackend<S3AccessPoint> store;
     private S3AccessPointService service;
 
     @BeforeEach
@@ -47,7 +48,7 @@ class S3AccessPointServiceTest {
         when(ctxInstance.isResolvable()).thenReturn(true);
         when(ctxInstance.get()).thenReturn(requestContext);
 
-        AccountAwareStorageBackend<S3AccessPoint> store = new AccountAwareStorageBackend<>(
+        store = new AccountAwareStorageBackend<>(
                 new InMemoryStorage<>(), ctxInstance, ACCOUNT);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         service = new S3AccessPointService(store, s3Service, regionResolver, new ObjectMapper());
@@ -77,6 +78,9 @@ class S3AccessPointServiceTest {
         assertEquals(created.arn(), service.get("my-ap", ACCOUNT, REGION).arn());
         assertTrue(service.findByAlias(created.getAlias()).isPresent());
         assertTrue(service.findByArn(created.arn()).isPresent());
+        assertTrue(service.findByArn(created.arn() + "/object/foo").isEmpty());
+        assertTrue(service.findByArn(created.arn() + "/").isEmpty());
+        assertTrue(service.findByArn("arn:aws:s3:us-east-1:" + ACCOUNT + ":accesspoint:my-ap").isEmpty());
         assertTrue(service.hasAccessPointsForBucket(ACCOUNT, "my-bucket"));
 
         service.create("vpc-ap", "other-bucket", ACCOUNT, null, "vpc-12345678", null);
@@ -213,6 +217,8 @@ class S3AccessPointServiceTest {
         assertEquals("arn:aws-us-gov:s3:custom-region-1:" + ACCOUNT + ":accesspoint/gov-ap/object/a/b.txt",
                 ap.objectArn("a/b.txt"));
         assertTrue(customService.findByArn(ap.arn()).isPresent());
+        assertTrue(customService.findByArn(
+                "arn:aws:s3:custom-region-1:" + ACCOUNT + ":accesspoint/gov-ap").isEmpty());
     }
 
     @Test
@@ -226,23 +232,53 @@ class S3AccessPointServiceTest {
         assertEquals(ACCOUNT, crossAccountAp.getAccountId());
         assertEquals(bucketAccount, crossAccountAp.getBucketAccountId());
 
-        // Internet AP policy conditioned only on s3:DataAccessPointArn is still public and blocked by BlockPublicPolicy
-        String selfConditionedPolicy = """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
-                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/cross-ap/object/*",
-                   "Condition":{"ArnLike":{"s3:DataAccessPointArn":"arn:aws:s3:us-east-1:000000000000:accesspoint/*"}}}]}""";
-        AwsException blocked = assertThrows(AwsException.class,
-                () -> service.putPolicy("cross-ap", ACCOUNT, REGION, selfConditionedPolicy));
-        assertEquals("AccessDenied", blocked.getErrorCode());
+        // VPC-origin access points record NetworkOrigin=VPC and VpcId
+        S3AccessPoint vpcAp = service.create("vpc-pub-ap", "my-bucket", ACCOUNT, null, "vpc-11223344", null);
+        assertEquals("VPC", vpcAp.getNetworkOrigin());
+        assertEquals("vpc-11223344", vpcAp.getVpcId());
+    }
 
-        // VPC-origin AP policies are never public, even with Principal: "*" and BlockPublicPolicy=true
-        service.create("vpc-pub-ap", "my-bucket", ACCOUNT, null, "vpc-11223344", null);
-        String wildcardPolicy = """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
-                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/vpc-pub-ap/object/*"}]}""";
-        service.putPolicy("vpc-pub-ap", ACCOUNT, REGION, wildcardPolicy);
-        assertFalse(service.isPolicyPublic("vpc-pub-ap", ACCOUNT, REGION));
+    @Test
+    void accessPointRawKeyPreservesAccessPointMarkerInsideObjectKey() {
+        String encodedArnPath = "/arn%3Aaws%3As3%3Aus-east-1%3A123456789012%3Aaccesspoint%2Fmy-ap"
+                + "/docs/:accesspoint/x/report.txt";
+        assertEquals("docs/:accesspoint/x/report.txt",
+                S3ObjectKeys.fromRawPath(encodedArnPath, "/my-bucket/docs/:accesspoint/x/report.txt", "my-bucket"));
+
+        String rawArnPath = "/arn:aws:s3:us-east-1:123456789012:accesspoint/my-ap//leading-slash.txt";
+        assertEquals("/leading-slash.txt",
+                S3ObjectKeys.fromRawPath(rawArnPath, "/my-bucket/leading-slash.txt", "my-bucket"));
+
+        String encodedAliasPath = "/my-ap-abc123-%733alias/docs/my-bucket/report.txt";
+        assertEquals("docs/my-bucket/report.txt",
+                S3ObjectKeys.fromRawPath(encodedAliasPath, "/my-bucket/docs/my-bucket/report.txt", "my-bucket"));
+
+        // Ordinary bucket virtual-host requests with encoded characters keep a -s3alias folder prefix intact
+        assertEquals("folder-s3alias/file name.txt",
+                S3ObjectKeys.fromRawPath(
+                        "/folder-s3alias/file%20name.txt",
+                        "/my-bucket/folder-s3alias/file name.txt",
+                        "my-bucket"));
+        assertEquals("folder-s3alias//sub/file name.txt",
+                S3ObjectKeys.fromRawPath(
+                        "/folder-s3alias//sub%2Ffile%20name.txt",
+                        "/my-bucket/folder-s3alias/sub/file name.txt",
+                        "my-bucket"));
+    }
+
+    @Test
+    void purgeAccountRemovesOnlyClosedAccountsAliases() {
+        String otherAccount = "222222222222";
+        when(s3Service.findBucketRegionForAccount(otherAccount, "other-acct-bucket"))
+                .thenReturn(Optional.of(REGION));
+
+        S3AccessPoint closedAp = service.create("closed-ap", "my-bucket", ACCOUNT, null, null, null);
+        S3AccessPoint keptAp = service.create("kept-ap", "other-acct-bucket", otherAccount, null, null, null);
+
+        service.purgeAccount(ACCOUNT);
+        store.deleteForAccount(ACCOUNT, REGION + "/closed-ap");
+
+        assertTrue(service.findByAlias(closedAp.getAlias()).isEmpty());
+        assertTrue(service.findByAlias(keptAp.getAlias()).isPresent());
     }
 }

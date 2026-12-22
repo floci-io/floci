@@ -1,15 +1,23 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class S3AccessPointIntegrationTest {
@@ -17,7 +25,7 @@ class S3AccessPointIntegrationTest {
     private static final String ACCOUNT = "000000000000";
 
     @Test
-    void fullAccessPointManagementAndDataPlaneRoutingLifecycle() {
+    void fullAccessPointManagementAndDataPlaneRoutingLifecycle() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ap-bucket-" + suffix;
         String apName = "ap-" + suffix;
@@ -73,6 +81,30 @@ class S3AccessPointIntegrationTest {
             String alias = XmlParser.extractFirst(createResponse, "Alias", null);
             String apArn = "arn:aws:s3:us-east-1:" + ACCOUNT + ":accesspoint/" + apName;
 
+            // 2b. VpcConfiguration without a non-blank VpcId is rejected
+            given()
+                    .header("x-amz-account-id", ACCOUNT)
+                    .contentType("application/xml")
+                    .body("<CreateAccessPointRequest><Bucket>" + bucket
+                            + "</Bucket><VpcConfiguration/></CreateAccessPointRequest>")
+            .when()
+                    .put("/v20180820/accesspoint/bad-vpc-" + suffix)
+            .then()
+                    .statusCode(400)
+                    .body(containsString("<Code>InvalidRequest</Code>"));
+
+            given()
+                    .header("x-amz-account-id", ACCOUNT)
+                    .contentType("application/xml")
+                    .body("<CreateAccessPointRequest><Bucket>" + bucket
+                            + "</Bucket><VpcConfiguration><VpcId>   </VpcId></VpcConfiguration>"
+                            + "</CreateAccessPointRequest>")
+            .when()
+                    .put("/v20180820/accesspoint/bad-vpc-" + suffix)
+            .then()
+                    .statusCode(400)
+                    .body(containsString("<Code>InvalidRequest</Code>"));
+
             // 3. GetAccessPoint
             given()
                     .header("x-amz-account-id", ACCOUNT)
@@ -85,7 +117,20 @@ class S3AccessPointIntegrationTest {
                     .body(containsString("<NetworkOrigin>VPC</NetworkOrigin>"))
                     .body(containsString("<VpcId>vpc-abc12345</VpcId>"))
                     .body(containsString("<BlockPublicPolicy>false</BlockPublicPolicy>"))
-                    .body(containsString("<Alias>" + alias + "</Alias>"));
+                    .body(containsString("<Alias>" + alias + "</Alias>"))
+                    .body(containsString("<Endpoints>"))
+                    .body(containsString("<key>ipv4</key><value>s3-accesspoint.us-east-1.amazonaws.com</value>"));
+
+            // 3b. Missing access point returns NoSuchAccessPoint with AccessPointName
+            given()
+                    .header("x-amz-account-id", ACCOUNT)
+            .when()
+                    .get("/v20180820/accesspoint/missing-ap-" + suffix)
+            .then()
+                    .statusCode(404)
+                    .body(containsString("<Code>NoSuchAccessPoint</Code>"))
+                    .body(containsString("<Message>The specified accesspoint does not exist</Message>"))
+                    .body(containsString("<AccessPointName>missing-ap-" + suffix + "</AccessPointName>"));
 
             // 4. ListAccessPoints filtered by bucket
             given()
@@ -136,14 +181,14 @@ class S3AccessPointIntegrationTest {
                     .body(containsString("<GetAccessPointPolicyResult"))
                     .body(containsString("s3:GetObject"));
 
-            // VPC-origin access points are never public in AWS
+            // Wildcard principal policy is classified as public under the bucket policy rules
             given()
                     .header("x-amz-account-id", ACCOUNT)
             .when()
                     .get("/v20180820/accesspoint/" + apName + "/policyStatus")
             .then()
                     .statusCode(200)
-                    .body(containsString("<IsPublic>false</IsPublic>"));
+                    .body(containsString("<IsPublic>true</IsPublic>"));
 
             given()
                     .header("x-amz-account-id", ACCOUNT)
@@ -351,6 +396,52 @@ class S3AccessPointIntegrationTest {
             .then()
                     .statusCode(200);
 
+            // 8e. Unsupported ?abac bucket subresource is rejected; slash-only object key "/" works on vhost AP
+            String apVhost = apName + "-" + ACCOUNT + ".s3-accesspoint.us-east-1.localhost";
+            given()
+                    .header("Host", apVhost)
+            .when()
+                    .get("/?abac")
+            .then()
+                    .statusCode(400)
+                    .body(containsString("<Code>InvalidRequest</Code>"));
+
+            RawResponse putSlash = sendRaw("PUT", "///", apVhost, "slash-only-value");
+            assertEquals(200, putSlash.status(), "PUT /// failed: " + putSlash.raw());
+
+            RawResponse getSlash = sendRaw("GET", "///", apVhost, "");
+            assertEquals(200, getSlash.status(), "GET /// failed: " + getSlash.raw());
+            assertEquals("slash-only-value", getSlash.body());
+
+            RawResponse deleteSlash = sendRaw("DELETE", "///", apVhost, "");
+            assertEquals(204, deleteSlash.status(), "DELETE /// failed: " + deleteSlash.raw());
+
+            // 8f. Path-style alias slash-only key "/" routes as an object, not a bucket operation
+            RawResponse putPathSlash = sendRaw("PUT", "/" + alias + "//", "localhost", "path-slash-value");
+            assertEquals(200, putPathSlash.status(), "PUT /alias// failed: " + putPathSlash.raw());
+
+            RawResponse getPathSlash = sendRaw("GET", "/" + alias + "//", "localhost", "");
+            assertEquals(200, getPathSlash.status(), "GET /alias// failed: " + getPathSlash.raw());
+            assertEquals("path-slash-value", getPathSlash.body());
+
+            RawResponse deletePathSlash = sendRaw("DELETE", "/" + alias + "//", "localhost", "");
+            assertEquals(204, deletePathSlash.status(), "DELETE /alias// failed: " + deletePathSlash.raw());
+
+            // 8g. CopyObject with encoded AP ARN and ":accesspoint/" inside the source object key
+            String trickyKey = "docs/:accesspoint/x/report.txt";
+            given().body("tricky-copy-body").when().put("/" + bucket + "/" + trickyKey).then().statusCode(200);
+            String encodedArnForCopy = "arn%3Aaws%3As3%3Aus-east-1%3A" + ACCOUNT + "%3Aaccesspoint%2F" + apName;
+            given()
+                    .header("x-amz-copy-source", "/" + encodedArnForCopy + "/object/" + trickyKey)
+            .when()
+                    .put("/" + bucket + "/copied-tricky.txt")
+            .then()
+                    .statusCode(200);
+            given().when().get("/" + bucket + "/copied-tricky.txt")
+                    .then().statusCode(200).body(equalTo("tricky-copy-body"));
+            given().when().delete("/" + bucket + "/" + trickyKey).then().statusCode(204);
+            given().when().delete("/" + bucket + "/copied-tricky.txt").then().statusCode(204);
+
             String encodedArn = "arn%3Aaws%3As3%3Aus-east-1%3A" + ACCOUNT + "%3Aaccesspoint%2F" + apName;
             given()
                     .urlEncodingEnabled(false)
@@ -430,5 +521,141 @@ class S3AccessPointIntegrationTest {
             given().header("x-amz-account-id", ACCOUNT).when().delete("/v20180820/accesspoint/" + apName);
             given().when().delete("/" + bucket);
         }
+    }
+
+    @Test
+    void crossAccountAccessPointRouteUsesBucketAccountId() {
+        String accountA = "111111111111";
+        String accountB = "222222222222";
+        String authA = "AWS4-HMAC-SHA256 Credential=" + accountA
+                + "/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=00";
+        String authB = "AWS4-HMAC-SHA256 Credential=" + accountB
+                + "/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=00";
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "shared-ap-" + suffix;
+        String apName = "xacct-" + suffix;
+        String apHost = apName + "-" + accountA + ".s3-accesspoint.us-east-1.localhost";
+        String apArn = "arn:aws:s3:us-east-1:" + accountA + ":accesspoint/" + apName;
+
+        try {
+            // Both accounts create a bucket with the exact same name under per-account bucket namespace
+            given().header("Authorization", authA).when().put("/" + bucket).then().statusCode(200);
+            given().header("Authorization", authB).when().put("/" + bucket).then().statusCode(200);
+
+            given().header("Authorization", authA).body("from-account-a")
+                    .when().put("/" + bucket + "/note.txt").then().statusCode(200);
+            given().header("Authorization", authB).body("from-account-b")
+                    .when().put("/" + bucket + "/note.txt").then().statusCode(200);
+
+            // Account A creates an access point backed by Account A's bucket
+            String createResponse = given()
+                    .header("Authorization", authA)
+                    .header("x-amz-account-id", accountA)
+                    .contentType("application/xml")
+                    .body("<CreateAccessPointRequest><Bucket>" + bucket + "</Bucket></CreateAccessPointRequest>")
+            .when()
+                    .put("/v20180820/accesspoint/" + apName)
+            .then()
+                    .statusCode(200)
+                    .extract().asString();
+            String alias = XmlParser.extractFirst(createResponse, "Alias", null);
+
+            // Account B reads via Account A's access point (vhost, alias, path-style ARN) -> reaches Account A's bucket
+            given().header("Authorization", authB).header("Host", apHost)
+                    .when().get("/note.txt")
+                    .then().statusCode(200).body(equalTo("from-account-a"));
+
+            given().header("Authorization", authB).header("Host", alias + ".s3.us-east-1.localhost")
+                    .when().get("/note.txt")
+                    .then().statusCode(200).body(equalTo("from-account-a"));
+
+            given().header("Authorization", authB)
+                    .when().get("/" + apArn + "/note.txt")
+                    .then().statusCode(200).body(equalTo("from-account-a"));
+
+            // Account B reads bucket ACL via Account A's access point -> names Account A as owner
+            given().header("Authorization", authB).header("Host", apHost)
+                    .when().get("/?acl")
+                    .then().statusCode(200)
+                    .body(containsString("<ID>" + AwsCanonicalUserId.forAccount(accountA) + "</ID>"))
+                    .body(not(containsString("<ID>" + AwsCanonicalUserId.forAccount(accountB) + "</ID>")));
+
+            // Account B writes via Account A's access point -> lands in Account A's bucket, not Account B's
+            given().header("Authorization", authB).header("Host", apHost).body("written-by-b")
+                    .when().put("/from-b.txt")
+                    .then().statusCode(200);
+
+            given().header("Authorization", authA)
+                    .when().get("/" + bucket + "/from-b.txt")
+                    .then().statusCode(200).body(equalTo("written-by-b"));
+
+            given().header("Authorization", authB)
+                    .when().get("/" + bucket + "/from-b.txt")
+                    .then().statusCode(404);
+
+            // Account B lists via Account A's access point -> lists Account A's objects
+            given().header("Authorization", authB).header("Host", apHost).queryParam("list-type", "2")
+                    .when().get("/")
+                    .then().statusCode(200)
+                    .body(containsString("<Key>note.txt</Key>"))
+                    .body(containsString("<Key>from-b.txt</Key>"));
+
+            // Account B copies from Account A's access point into Account B's same-named bucket
+            given().header("Authorization", authB)
+                    .header("x-amz-copy-source", "/" + apArn + "/object/note.txt")
+                    .when().put("/" + bucket + "/copied-from-a.txt")
+                    .then().statusCode(200);
+
+            given().header("Authorization", authB)
+                    .when().get("/" + bucket + "/copied-from-a.txt")
+                    .then().statusCode(200).body(equalTo("from-account-a"));
+
+            // Account B deletes via Account A's access point -> deletes from Account A's bucket
+            given().header("Authorization", authB).header("Host", apHost)
+                    .when().delete("/from-b.txt")
+                    .then().statusCode(204);
+
+            given().header("Authorization", authA)
+                    .when().get("/" + bucket + "/from-b.txt")
+                    .then().statusCode(404);
+
+            // Account B's own same-named bucket object is untouched
+            given().header("Authorization", authB)
+                    .when().get("/" + bucket + "/note.txt")
+                    .then().statusCode(200).body(equalTo("from-account-b"));
+        } finally {
+            given().header("Authorization", authA).when().delete("/" + bucket + "/note.txt");
+            given().header("Authorization", authA).when().delete("/" + bucket + "/from-b.txt");
+            given().header("Authorization", authA).header("x-amz-account-id", accountA)
+                    .when().delete("/v20180820/accesspoint/" + apName);
+            given().header("Authorization", authA).when().delete("/" + bucket);
+            given().header("Authorization", authB).when().delete("/" + bucket + "/note.txt");
+            given().header("Authorization", authB).when().delete("/" + bucket + "/copied-from-a.txt");
+            given().header("Authorization", authB).when().delete("/" + bucket);
+        }
+    }
+
+    private static RawResponse sendRaw(String method, String target, String host, String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String head = method + " " + target + " HTTP/1.1\r\n"
+                + "Host: " + host + ":" + RestAssured.port + "\r\n"
+                + "Connection: close\r\n"
+                + "Content-Length: " + bytes.length + "\r\n\r\n";
+        try (Socket socket = new Socket("localhost", RestAssured.port)) {
+            OutputStream out = socket.getOutputStream();
+            out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+            out.write(bytes);
+            out.flush();
+            InputStream in = socket.getInputStream();
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            in.transferTo(buffer);
+            String raw = buffer.toString(StandardCharsets.UTF_8);
+            int status = Integer.parseInt(raw.substring(9, 12));
+            int bodyStart = raw.indexOf("\r\n\r\n");
+            return new RawResponse(status, bodyStart >= 0 ? raw.substring(bodyStart + 4) : "", raw);
+        }
+    }
+
+    private record RawResponse(int status, String body, String raw) {
     }
 }

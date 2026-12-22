@@ -20,6 +20,8 @@ import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
 import io.floci.aws.services.cognito.CognitoCustomDomainFilter;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.docker.ContainerDetector;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -27,6 +29,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
@@ -53,6 +56,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     private final Instance<S3Service> s3ServiceInstance;
     private final Instance<S3AccessPointService> accessPointServiceInstance;
     private final RequestContext requestState;
+    private final CurrentVertxRequest currentVertxRequest;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -93,7 +97,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     public S3VirtualHostFilter(EmulatorConfig config, ContainerDetector containerDetector,
                                Instance<S3Service> s3ServiceInstance,
                                Instance<S3AccessPointService> accessPointServiceInstance,
-                               RequestContext requestState) {
+                               RequestContext requestState,
+                               CurrentVertxRequest currentVertxRequest) {
         this.baseHostname = config.hostname()
                 .orElseGet(() -> containerDetector.isRunningInContainer()
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
@@ -102,6 +107,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     S3VirtualHostFilter() {
@@ -114,6 +120,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.s3ServiceInstance = null;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
+        this.currentVertxRequest = null;
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
@@ -122,6 +129,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
+        this.currentVertxRequest = null;
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance,
@@ -132,6 +140,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
+        this.currentVertxRequest = null;
     }
 
     /**
@@ -218,7 +227,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
         // Access point alias used in bucket-style virtual host:
         // <alias>.s3.<region>.<endpoint> or <alias>.<endpoint>
-        String accessPointArn = null;
+        S3AccessPoint routedAccessPoint = null;
         if (bucket.endsWith("-s3alias")) {
             S3AccessPointService apService = S3AccessPointLookup.resolveService(accessPointServiceInstance);
             if (apService != null) {
@@ -231,8 +240,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                     abortUnsupportedAccessPointOperation(requestContext);
                     return;
                 }
-                bucket = ap.get().getBucket();
-                accessPointArn = ap.get().arn();
+                routedAccessPoint = ap.get();
+                bucket = routedAccessPoint.getBucket();
             }
         }
 
@@ -245,8 +254,9 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
         requestState.setS3VirtualHostBucket(bucket);
-        if (accessPointArn != null) {
-            requestState.setS3AccessPointArn(accessPointArn);
+        if (routedAccessPoint != null) {
+            requestState.setS3AccessPointRoute(
+                    routedAccessPoint.arn(), routedAccessPoint.getBucket(), routedAccessPoint.getBucketAccountId());
         }
         RequestUriRewrite.apply(requestContext, newUri);
     }
@@ -299,7 +309,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         URI newUri = UriBuilder.fromUri(uri).replacePath(newPath).build();
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
         requestState.setS3VirtualHostBucket(ap.getBucket());
-        requestState.setS3AccessPointArn(ap.arn());
+        requestState.setS3AccessPointRoute(ap.arn(), ap.getBucket(), ap.getBucketAccountId());
         RequestUriRewrite.apply(requestContext, newUri);
     }
 
@@ -365,33 +375,38 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             abortUnsupportedAccessPointOperation(requestContext);
             return;
         }
-        String newPath = "/" + ap.getBucket() + (remainder.isEmpty() ? "/" : remainder);
+        String slashOnlyKey = (remainder.isEmpty() || "/".equals(remainder))
+                ? slashOnlyPathStyleAccessPointKey() : null;
+        String newPath = slashOnlyKey != null
+                ? "/" + ap.getBucket() + "/" + "%2F".repeat(slashOnlyKey.length())
+                : "/" + ap.getBucket() + (remainder.isEmpty() ? "/" : remainder);
         URI newUri = UriBuilder.fromUri(uri).replacePath(newPath).build();
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
-        requestState.setS3AccessPointArn(ap.arn());
+        requestState.setS3AccessPointRoute(ap.arn(), ap.getBucket(), ap.getBucketAccountId());
         RequestUriRewrite.apply(requestContext, newUri);
     }
 
     private static final Set<String> UNSUPPORTED_ACCESS_POINT_SUBRESOURCES = Set.of(
-            "accelerate", "acl", "analytics", "cors", "encryption", "intelligent-tiering",
-            "inventory", "legal-hold", "lifecycle", "location", "logging",
-            "metadataConfiguration", "metadataTable", "metrics", "notification",
-            "object-lock", "ownershipControls", "policy", "policyStatus",
+            "abac", "accelerate", "analytics", "encryption", "intelligent-tiering",
+            "inventory", "legal-hold", "lifecycle", "logging",
+            "metadataConfiguration", "metadataTable", "metrics",
+            "object-lock", "ownershipControls", "policyStatus",
             "publicAccessBlock", "replication", "requestPayment", "tagging",
             "versioning", "website");
 
-    private static boolean isSupportedAccessPointOperation(
+    private boolean isSupportedAccessPointOperation(
             ContainerRequestContext requestContext, URI uri, String remainder) {
-        if (remainder != null && !remainder.isEmpty() && !"/".equals(remainder)) {
+        if ((remainder != null && !remainder.isEmpty() && !"/".equals(remainder))
+                || hasSlashOnlyObjectKey()) {
             return true;
         }
         String method = requestContext.getMethod();
         if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)
                 || "OPTIONS".equalsIgnoreCase(method)) {
-            return !hasQueryParam(uri.getRawQuery(), UNSUPPORTED_ACCESS_POINT_SUBRESOURCES);
+            return !hasQueryParam(requestContext, uri.getRawQuery(), UNSUPPORTED_ACCESS_POINT_SUBRESOURCES);
         }
         if ("POST".equalsIgnoreCase(method)) {
-            if (hasQueryParam(uri.getRawQuery(), Set.of("delete"))) {
+            if (hasQueryParam(requestContext, uri.getRawQuery(), Set.of("delete"))) {
                 return true;
             }
             MediaType contentType = requestContext.getMediaType();
@@ -401,18 +416,65 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         return false;
     }
 
-    private static boolean hasQueryParam(String rawQuery, Set<String> names) {
+    private boolean hasSlashOnlyObjectKey() {
+        String sentPath = currentSentPath();
+        return sentPath != null && sentPath.startsWith("/") && sentPath.endsWith("//");
+    }
+
+    private String slashOnlyPathStyleAccessPointKey() {
+        String sentPath = currentSentPath();
+        if (sentPath == null || !sentPath.startsWith("/") || !sentPath.endsWith("//")) {
+            return null;
+        }
+        String rawKey = S3ObjectKeys.extractAccessPointRawKey(sentPath);
+        if (rawKey == null || rawKey.isEmpty() || !rawKey.chars().allMatch(c -> c == '/')) {
+            return null;
+        }
+        return rawKey;
+    }
+
+    private String currentSentPath() {
+        if (currentVertxRequest == null) {
+            return null;
+        }
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        return routingContext == null || routingContext.request() == null
+                ? null : routingContext.request().path();
+    }
+
+    private static boolean hasQueryParam(ContainerRequestContext requestContext, String rawQuery, Set<String> names) {
+        MultivaluedMap<String, String> params = ResteasyRequests.queryParameters(requestContext);
+        if (params != null && !params.isEmpty()) {
+            for (String key : params.keySet()) {
+                if (names.contains(key)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         if (rawQuery == null || rawQuery.isEmpty()) {
             return false;
         }
         for (String pair : rawQuery.split("&")) {
             int eq = pair.indexOf('=');
             String key = eq < 0 ? pair : pair.substring(0, eq);
-            if (names.contains(key)) {
+            if (names.contains(urlDecodeQueryName(key))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static String urlDecodeQueryName(String name) {
+        if (name.indexOf('%') < 0 && name.indexOf('+') < 0) {
+            return name;
+        }
+        try {
+            return URLDecoder.decode(name, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ignored) {
+            // Malformed percent-encoding in a query name; leave it as-is for downstream handling.
+            return name;
+        }
     }
 
     private static void abortUnsupportedAccessPointOperation(ContainerRequestContext requestContext) {

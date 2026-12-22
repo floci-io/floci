@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
@@ -151,7 +152,16 @@ public class S3ControlController {
             }
             String bucket = XmlParser.extractFirst(body, "Bucket", null);
             String bucketAccountId = XmlParser.extractFirst(body, "BucketAccountId", null);
-            String vpcId = XmlParser.extractFirst(body, "VpcId", null);
+            XmlParser.XmlElement vpcConfig = XmlParser.extractElementTree(body, "VpcConfiguration");
+            String vpcId = null;
+            if (vpcConfig != null) {
+                XmlParser.XmlElement vpcIdElement = vpcConfig.child("VpcId");
+                vpcId = vpcIdElement != null ? vpcIdElement.text() : null;
+                if (vpcId == null || vpcId.isBlank()) {
+                    throw new AwsException("InvalidRequest",
+                            "VpcId must be specified when VpcConfiguration is provided.", 400);
+                }
+            }
             String publicAccessBlockXml = hasPublicAccessBlockElement(body)
                     ? canonicalPublicAccessBlockXml(body) : null;
 
@@ -207,13 +217,31 @@ public class S3ControlController {
                 xml.elem("CreationDate", accessPoint.getCreationDate().toString());
             }
             xml.elem("Alias", accessPoint.getAlias())
-                    .elem("AccessPointArn", accessPoint.arn())
-                    .elem("BucketAccountId", accessPoint.getBucketAccountId())
+                    .elem("AccessPointArn", accessPoint.arn());
+            appendAccessPointEndpoints(xml, accessPoint.getRegion());
+            xml.elem("BucketAccountId", accessPoint.getBucketAccountId())
                     .end("GetAccessPointResult");
             return Response.ok(xml.build()).build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
+    }
+
+    private static void appendAccessPointEndpoints(XmlBuilder xml, String region) {
+        String dnsSuffix = AwsRegions.dnsSuffixFor(region);
+        xml.start("Endpoints");
+        appendEndpointEntry(xml, "ipv4", "s3-accesspoint." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "fips", "s3-accesspoint-fips." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "fips_dualstack", "s3-accesspoint-fips.dualstack." + region + "." + dnsSuffix);
+        appendEndpointEntry(xml, "dualstack", "s3-accesspoint.dualstack." + region + "." + dnsSuffix);
+        xml.end("Endpoints");
+    }
+
+    private static void appendEndpointEntry(XmlBuilder xml, String key, String value) {
+        xml.start("entry")
+                .elem("key", key)
+                .elem("value", value)
+                .end("entry");
     }
 
     /**
@@ -232,7 +260,7 @@ public class S3ControlController {
             accessPointService.delete(name, accountId, null);
             return Response.ok().build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
     }
 
@@ -259,7 +287,7 @@ public class S3ControlController {
             accessPointService.putPolicy(name, accountId, null, policy);
             return Response.ok().build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
     }
 
@@ -285,7 +313,7 @@ public class S3ControlController {
                     .build();
             return Response.ok(xml).build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
     }
 
@@ -305,7 +333,7 @@ public class S3ControlController {
             accessPointService.deletePolicy(name, accountId, null);
             return Response.ok().build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
     }
 
@@ -333,7 +361,7 @@ public class S3ControlController {
                     .build();
             return Response.ok(xml).build();
         } catch (AwsException e) {
-            return xmlErrorResponse(e);
+            return xmlErrorResponse(e, name);
         }
     }
 
@@ -597,24 +625,31 @@ public class S3ControlController {
     }
 
     private Response xmlErrorResponse(AwsException e) {
+        return xmlErrorResponse(e, null);
+    }
+
+    private Response xmlErrorResponse(AwsException e, String accessPointName) {
         String requestId = AwsRequestIds.current();
-        String xml = new XmlBuilder()
+        XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
                 .start("Error")
                 .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage())
-                .elem("RequestId", requestId)
+                .elem("Message", e.getMessage());
+        if ("NoSuchAccessPoint".equals(e.getErrorCode())
+                && accessPointName != null && !accessPointName.isBlank()) {
+            xml.elem("AccessPointName", accessPointName);
+        }
+        xml.elem("RequestId", requestId)
                 .end("Error")
                 .elem("RequestId", requestId)
-                .end("ErrorResponse")
-                .build();
+                .end("ErrorResponse");
         return Response.status(e.getHttpStatus())
                 .type(MediaType.APPLICATION_XML)
                 .header(AMZ_REQUEST_ID, requestId)
                 .header(AMZN_REQUEST_ID, requestId)
                 .header(AMZ_ID_2, requestId)
-                .entity(xml)
+                .entity(xml.build())
                 .build();
     }
 }

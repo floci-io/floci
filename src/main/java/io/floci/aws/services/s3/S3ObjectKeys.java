@@ -1,5 +1,7 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsArnUtils;
+
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -56,7 +58,7 @@ public final class S3ObjectKeys {
      * or {@code /<access-point-arn>/[object/]<key>}) without searching inside the key for the
      * resolved bucket name, preserving leading and repeated slashes.
      */
-    private static String extractAccessPointRawKey(String rawPath) {
+    static String extractAccessPointRawKey(String rawPath) {
         if (rawPath == null || rawPath.length() < 2 || rawPath.charAt(0) != '/') {
             return null;
         }
@@ -64,38 +66,28 @@ public final class S3ObjectKeys {
         if (firstSlash < 0) {
             return null;
         }
-        String firstSegment = rawPath.substring(1, firstSlash);
-        if (firstSegment.endsWith("-s3alias")) {
+        String decodedFirst;
+        try {
+            decodedFirst = decodePath(rawPath.substring(1, firstSlash));
+        } catch (IllegalArgumentException ignored) {
+            // Malformed percent-escape in the first segment; let fromRawPath reject or fall back.
+            return null;
+        }
+        if (decodedFirst.toLowerCase(Locale.ROOT).endsWith("-s3alias")) {
             return rawPath.substring(firstSlash + 1);
         }
-        String lower = rawPath.toLowerCase(Locale.ROOT);
-        if (!lower.startsWith("/arn:") && !lower.startsWith("/arn%3a")) {
-            return null;
+        if (AwsArnUtils.isArnFor(decodedFirst, "s3", "accesspoint")) {
+            return rawPath.substring(firstSlash + 1);
         }
-        String marker = ":accesspoint/";
-        int markerIdx = lower.indexOf(marker);
-        int afterMarker;
-        if (markerIdx >= 0) {
-            afterMarker = markerIdx + marker.length();
-        } else {
-            String encodedMarker = "%3aaccesspoint%2f";
-            markerIdx = lower.indexOf(encodedMarker);
-            if (markerIdx >= 0) {
-                afterMarker = markerIdx + encodedMarker.length();
-            } else {
-                String mixedMarker = ":accesspoint%2f";
-                markerIdx = lower.indexOf(mixedMarker);
-                if (markerIdx < 0) {
-                    return null;
-                }
-                afterMarker = markerIdx + mixedMarker.length();
+        if (AwsArnUtils.isArnFor(decodedFirst, "s3")
+                && "accesspoint".equals(AwsArnUtils.parse(decodedFirst).resource())) {
+            int keySlash = rawPath.indexOf('/', firstSlash + 1);
+            if (keySlash < 0) {
+                return null;
             }
+            return rawPath.substring(keySlash + 1);
         }
-        int keySlash = rawPath.indexOf('/', afterMarker);
-        if (keySlash < 0) {
-            return null;
-        }
-        return rawPath.substring(keySlash + 1);
+        return null;
     }
 
     /**
@@ -150,7 +142,27 @@ public final class S3ObjectKeys {
         if (requestUriPath == null || requestUriPath.equals(rawPath)) {
             return false;
         }
-        return requestUriPath.equals("/" + bucket + rawPath)
-                || requestUriPath.equals("/" + bucket + rawPath.replaceAll("/{2,}", "/"));
+        if (matchesVirtualHostedPath(rawPath, requestUriPath, bucket)) {
+            return true;
+        }
+        if (rawPath.indexOf('%') < 0 && rawPath.indexOf('+') < 0) {
+            return false;
+        }
+        String decodedRawPath;
+        try {
+            decodedRawPath = decodePath(rawPath);
+        } catch (IllegalArgumentException ignored) {
+            // Malformed percent-escape cannot match a decoded request URI path.
+            return false;
+        }
+        if (requestUriPath.equals(decodedRawPath)) {
+            return false;
+        }
+        return matchesVirtualHostedPath(decodedRawPath, requestUriPath, bucket);
+    }
+
+    private static boolean matchesVirtualHostedPath(String candidatePath, String requestUriPath, String bucket) {
+        return requestUriPath.equals("/" + bucket + candidatePath)
+                || requestUriPath.equals("/" + bucket + candidatePath.replaceAll("/{2,}", "/"));
     }
 }
