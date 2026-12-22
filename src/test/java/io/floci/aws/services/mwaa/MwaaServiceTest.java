@@ -1079,6 +1079,55 @@ class MwaaServiceTest {
         }
 
         @Test
+        void createAnswersWhileTheImagesAreDownloaded() throws Exception {
+            CountDownLatch downloaded = new CountDownLatch(1);
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doAnswer(invocation -> {
+                assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
+                return null;
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+
+            Environment created = realModeService.createEnvironment("pulled-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATING, created.getStatus());
+            assertThrows(AwsException.class, () -> realModeService.createEnvironment("pulled-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags")));
+            downloaded.countDown();
+            verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
+                    any(), any());
+            verify(environmentManager).prepareNewEnvironment(any());
+        }
+
+        @Test
+        void createWhoseImageCannotBeDownloadedFails() {
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("no such image"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+
+            realModeService.createEnvironment("unpulled-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("unpulled-env").getStatus() == EnvironmentStatus.CREATE_FAILED);
+            verify(environmentManager, Mockito.timeout(10_000)).stopEnvironment(any());
+        }
+
+        @Test
+        void createWhoseLeftoversCannotBeRemovedFailsBeforeTheImagesAreDownloaded() {
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("volume in use"))
+                    .when(environmentManager).prepareNewEnvironment(any());
+
+            Environment created = realModeService.createEnvironment("leftover-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, created.getStatus());
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("leftover-env").getStatus());
+            verify(environmentManager).stopEnvironment(any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+        }
+
+        @Test
         void anAvailableEnvironmentWhoseContainersDoNotComeBackIsUnavailable() {
             Environment stored = storedEnvironment("lost-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);

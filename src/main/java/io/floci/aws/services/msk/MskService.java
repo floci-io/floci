@@ -298,9 +298,7 @@ public class MskService implements ResourceProvider, Resettable {
             cluster.getCurrentBrokerSoftwareInfo().setConfigurationRevision(configurationInfo.getRevision());
         }
 
-        startBroker(cluster);
-
-        storage.put(clusterArn, cluster);
+        startNewCluster(cluster);
         return cluster;
     }
 
@@ -340,6 +338,44 @@ public class MskService implements ResourceProvider, Resettable {
             merged.setRebalancing(request.getProvisioned().getRebalancing());
         }
         return createCluster(merged);
+    }
+
+    /**
+     * Stores a new cluster and starts its broker. When an image it runs has to be downloaded first the start goes on
+     * in the background, as the download can outlast the caller's timeout, whose retry would then find the name taken.
+     * The lock is not held during the download, so the cluster can be deleted meanwhile. One whose broker does not
+     * start then is {@code FAILED}.
+     */
+    private void startNewCluster(MskCluster cluster) {
+        String clusterArn = cluster.getClusterArn();
+        if (config.services().msk().mock() || !redpandaManager.needsImagePull(cluster)) {
+            startBroker(cluster);
+            storage.put(clusterArn, cluster);
+            return;
+        }
+        restoringClusters.add(clusterArn);
+        storage.put(clusterArn, cluster);
+        CompletableFuture.runAsync(() -> {
+            try {
+                redpandaManager.pullImages(cluster);
+                RequestScopes.runAs(cluster.getAccountId(), cluster.getResourceRegion(),
+                        () -> restoreCluster(clusterArn));
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Could not start the broker of MSK cluster {0}", cluster.getClusterName());
+                failCluster(clusterArn);
+            } finally {
+                restoringClusters.remove(clusterArn);
+            }
+        }, Thread::startVirtualThread);
+    }
+
+    private void failCluster(String clusterArn) {
+        synchronized (clusterLocks.lockFor(clusterArn)) {
+            storedCluster(clusterArn).ifPresent(cluster -> {
+                cluster.setState(ClusterState.FAILED);
+                putCluster(cluster);
+            });
+        }
     }
 
     private void startBroker(MskCluster cluster) {
@@ -517,9 +553,7 @@ public class MskService implements ResourceProvider, Resettable {
         cluster.setZookeeperConnectString(null);
         cluster.setCurrentBrokerSoftwareInfo(null);
 
-        startBroker(cluster);
-
-        storage.put(clusterArn, cluster);
+        startNewCluster(cluster);
         return cluster;
     }
 

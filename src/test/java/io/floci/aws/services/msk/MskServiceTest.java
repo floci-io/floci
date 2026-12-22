@@ -44,17 +44,21 @@ import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
 
@@ -1438,5 +1442,58 @@ class MskServiceTest {
         request.setBrokerNodeGroupInfo(nodeGroup);
         request.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
         return request;
+    }
+
+    @Test
+    void createAnswersWhileTheBrokerImageIsDownloadedAndADeleteMeanwhileStartsNoBroker() throws Exception {
+        CountDownLatch downloaded = new CountDownLatch(1);
+        CompletableFuture<Thread> background = new CompletableFuture<>();
+        MskCluster cluster = createWhileImageIsDownloaded("pulled", () -> {
+            background.complete(Thread.currentThread());
+            assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
+        });
+
+        assertEquals(ClusterState.CREATING, cluster.getState());
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
+        mskService.checkReadiness(cluster);
+        assertEquals(ClusterState.CREATING, cluster.getState(), "nothing runs for it yet");
+        mskService.deleteCluster(cluster.getClusterArn());
+        downloaded.countDown();
+
+        assertTrue(background.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10)), "the start never ended");
+        assertTrue(mskService.listClusters().isEmpty());
+        Mockito.verify(redpandaManager, Mockito.never()).tryStartContainer(Mockito.any());
+    }
+
+    @Test
+    void createStartsTheBrokerOnceItsImageIsDownloaded() {
+        MskCluster cluster = createWhileImageIsDownloaded("pulled-ready", () -> { });
+
+        Mockito.verify(redpandaManager, Mockito.timeout(10_000)).tryStartContainer(cluster);
+    }
+
+    @Test
+    void createWhoseBrokerImageCannotBeDownloadedFails() {
+        MskCluster cluster = createWhileImageIsDownloaded("unpulled", () -> {
+            throw new IllegalStateException("no such image");
+        });
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> mskService.describeCluster(cluster.getClusterArn())
+                .getState() == ClusterState.FAILED);
+    }
+
+    private interface Download {
+        void run() throws Exception;
+    }
+
+    private MskCluster createWhileImageIsDownloaded(String name, Download download) {
+        when(config.services().msk().mock()).thenReturn(false);
+        when(redpandaManager.needsImagePull(Mockito.any())).thenReturn(true);
+        Mockito.doReturn(true).when(redpandaManager).tryStartContainer(Mockito.any());
+        Mockito.doAnswer(invocation -> {
+            download.run();
+            return null;
+        }).when(redpandaManager).pullImages(Mockito.any());
+        return mskService.createCluster(name);
     }
 }
