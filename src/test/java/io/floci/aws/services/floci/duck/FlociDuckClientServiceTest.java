@@ -254,15 +254,14 @@ class FlociDuckClientServiceTest {
     }
 
     @Test
-    void aBucketOutsideTheDefaultRegionGetsASecretSignedForItsRegion() {
+    void aBucketOutsideTheCallersRegionGetsASecretSignedForItsRegion() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
-        when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.hostname()).thenReturn(Optional.of("floci.internal"));
         when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("127.0.0.1"));
         Map<String, String> regions = Map.of("eu-data", "eu-west-1", "us-data", "us-east-1");
-        FlociDuckClient client = new FlociDuckClient(mock(FlociDuckManager.class), config,
+        FlociDuckClient client = new FlociDuckClient(mock(FlociDuckManager.class), () -> "us-east-1",
                 new ContainerReachableEndpoint(config, mock(DockerHostResolver.class), embeddedDnsServer, null, 4566),
                 JacksonConfig.jsonMapper(), bucket -> Optional.ofNullable(regions.get(bucket)));
 

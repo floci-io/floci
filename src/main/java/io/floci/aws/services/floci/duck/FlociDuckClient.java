@@ -2,6 +2,7 @@ package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -57,36 +59,37 @@ public class FlociDuckClient {
     public static final List<String> COPY_STATEMENT = List.of("COPY");
 
     private final FlociDuckManager duckManager;
-    private final EmulatorConfig config;
     private final ContainerReachableEndpoint containerEndpoint;
     private final ObjectMapper mapper;
     private final HttpClient httpClient;
+    private final Supplier<String> callerRegion;
     private final Function<String, Optional<String>> bucketRegions;
 
     @Inject
     public FlociDuckClient(FlociDuckManager duckManager,
-                           EmulatorConfig config,
+                           RegionResolver regionResolver,
                            ContainerReachableEndpoint containerEndpoint,
                            ObjectMapper mapper,
                            Instance<S3Service> s3Service) {
         // Looked up per call: S3 Select, a part of S3, uses this client.
-        this(duckManager, config, containerEndpoint, mapper, bucket -> s3Service.get().findBucketRegion(bucket));
+        this(duckManager, regionResolver::getRegion, containerEndpoint, mapper,
+                bucket -> s3Service.get().findBucketRegion(bucket));
     }
 
     FlociDuckClient(FlociDuckManager duckManager,
                     EmulatorConfig config,
                     ContainerReachableEndpoint containerEndpoint,
                     ObjectMapper mapper) {
-        this(duckManager, config, containerEndpoint, mapper, bucket -> Optional.empty());
+        this(duckManager, config::defaultRegion, containerEndpoint, mapper, bucket -> Optional.empty());
     }
 
     FlociDuckClient(FlociDuckManager duckManager,
-                    EmulatorConfig config,
+                    Supplier<String> callerRegion,
                     ContainerReachableEndpoint containerEndpoint,
                     ObjectMapper mapper,
                     Function<String, Optional<String>> bucketRegions) {
         this.duckManager = duckManager;
-        this.config = config;
+        this.callerRegion = callerRegion;
         this.containerEndpoint = containerEndpoint;
         this.mapper = mapper;
         this.httpClient = HttpClient.newHttpClient();
@@ -228,9 +231,11 @@ public class FlociDuckClient {
 
     /**
      * S3 answers a bucket only in its own Region, and DuckDB signs every request for its one {@code s3_region}: it
-     * re-signs a read that gets 301 PermanentRedirect but not a write. Each bucket the statement names in another
-     * Region than the default therefore gets a secret scoped to it and signed for its Region, with the request's
-     * credentials; DuckDB picks the secret whose scope matches a path and the {@code s3_*} settings for the rest.
+     * re-signs a read that gets 301 PermanentRedirect but not a write. {@code s3_region} is the caller's Region, the
+     * one an S3 Tables table's bucket is in, which DuckDB learns from the catalog and no statement names. Each bucket
+     * the statement does name in another Region gets a secret scoped to it and signed for its Region, with the
+     * request's credentials; DuckDB picks the secret whose scope matches a path and the {@code s3_*} settings for the
+     * rest.
      * The secrets are temporary, and floci-duck runs every request in a DuckDB instance of its own, so no other
      * request, of this account or another, can see or use them, even one running at the same time
      * ({@code FlociDuckBucketRegionSidecarIntegrationTest} holds the pinned image to that).
@@ -246,10 +251,11 @@ public class FlociDuckClient {
         }
         StringBuilder secrets = new StringBuilder();
         URI endpoint = URI.create(containerEndpoint.baseUrl());
+        String signingRegion = callerRegion.get();
         int index = 0;
         for (String bucket : buckets) {
             Optional<String> region = bucketRegions.apply(bucket);
-            if (region.isEmpty() || region.get().equals(config.defaultRegion())) {
+            if (region.isEmpty() || region.get().equals(signingRegion)) {
                 continue;
             }
             secrets.append("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_").append(index++).append(" (TYPE s3")
@@ -285,7 +291,7 @@ public class FlociDuckClient {
             body.put("setup_sql", setupDdl);
         }
         body.put("s3_endpoint", containerEndpoint.baseUrl());
-        body.put("s3_region", config.defaultRegion());
+        body.put("s3_region", callerRegion.get());
         // A 12-digit access key flows through AccountResolver and selects the
         // matching account partition for any S3 read/write the SQL performs.
         // Anything else falls back to the configured default account.
