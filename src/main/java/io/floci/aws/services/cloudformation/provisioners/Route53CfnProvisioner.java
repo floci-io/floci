@@ -96,6 +96,16 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public JsonNode attributeValue(String resourceType, String attributeName, String value) {
+        if (HOSTED_ZONE.equals(resourceType) && "NameServers".equals(attributeName)) {
+            // Stack state stores assigned DNS names as comma-separated text.
+            List<String> nameServers = value.isEmpty() ? List.of() : List.of(value.split(","));
+            return MAPPER.valueToTree(nameServers);
+        }
+        return CfnResourceProvisioner.super.attributeValue(resourceType, attributeName, value);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         switch (resource.getResourceType()) {
             case "AWS::Route53::HostedZone" -> provisionHostedZone(resource, props, ctx);
