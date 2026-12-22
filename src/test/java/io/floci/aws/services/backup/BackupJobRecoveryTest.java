@@ -26,6 +26,7 @@ import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -602,6 +603,46 @@ class BackupJobRecoveryTest {
             assertJobIds(List.of(), listJobs(fixture, null, null, Instant.ofEpochSecond(base + 3600), null));
             assertJobIds(List.of(), listJobs(fixture, null, null, null, Instant.ofEpochSecond(base - 7200)));
             assertJobIds(onlyFinished, listJobs(fixture, Instant.ofEpochSecond(base - 3600), null, null, finishedAt));
+        }
+    }
+
+    /**
+     * A window narrower than the list and a page smaller than the window, walked to its end with the bound
+     * kept on every request. The bound has to be applied before the page is cut, so the walk yields each job
+     * inside the window exactly once and never reaches the job the window excludes.
+     */
+    @Test
+    void aBoundedListPagesThroughTheWindowItWasGiven() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            long base = Instant.now().getEpochSecond();
+            List<String> inside = new ArrayList<>();
+            String excluded = null;
+            for (int ageHours = 2; ageHours >= 0; ageHours--) {
+                BackupJob job = fixture.startRunning();
+                job.setCreationDate(base - ageHours * 3600L);
+                fixture.jobs.put(job.getBackupJobId(), job);
+                if (ageHours == 2) {
+                    excluded = job.getBackupJobId();
+                } else {
+                    inside.add(job.getBackupJobId());
+                }
+            }
+
+            List<String> listed = new ArrayList<>();
+            String token = null;
+            int pages = 0;
+            do {
+                PaginatedResult<BackupJob> page = fixture.service.listBackupJobs(VAULT, null, null, null,
+                        Instant.ofEpochSecond(base - 3600), null, null, null, 1, token);
+                page.items().stream().map(BackupJob::getBackupJobId).forEach(listed::add);
+                token = page.nextToken();
+                pages++;
+            } while (token != null && pages < 4);
+
+            assertNull(token, "the last page of a bounded listing carries no token");
+            assertEquals(inside.size(), pages, "one page per job the window holds");
+            assertEquals(inside.stream().sorted().toList(), listed.stream().sorted().toList());
+            assertFalse(listed.contains(excluded), "the job older than the window never appears");
         }
     }
 
