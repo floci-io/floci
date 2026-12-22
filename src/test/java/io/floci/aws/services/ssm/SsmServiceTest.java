@@ -235,12 +235,25 @@ class SsmServiceTest {
     }
 
     @Test
-    void putParameterCountsTheValueLimitInCharacters() {
+    void putParameterCountsTheValueLimitInUtf8Bytes() {
         String region = "eu-west-1";
-        ssmService.putParameter("/limit/ok", "\u00e9".repeat(4096), "String", null, false, region);
+        ssmService.putParameter("/limit/ok", "\u00e9".repeat(2048), "String", null, false, region);
         AwsException ex = assertThrows(AwsException.class, () ->
-                ssmService.putParameter("/limit/over", "\u00e9".repeat(4097), "String", null, false, region));
+                ssmService.putParameter("/limit/over", "\u00e9".repeat(2049), "String", null, false, region));
         assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    @Test
+    void putParameterWithoutTierTakesTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        ssmService.putParameter("/limit/default-adv", "a".repeat(5000), "String", null, false, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/default-adv", region).getTier());
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-adv-over", "a".repeat(8193), "String", null, false, region));
+        ssmService.resetServiceSetting("/ssm/parameter-store/default-parameter-tier", region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-std", "a".repeat(5000), "String", null, false, region));
     }
 
     @Test

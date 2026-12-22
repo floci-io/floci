@@ -98,6 +98,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -125,7 +126,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      */
     private static final Map<String, String> SERVICE_SETTING_DEFAULTS = Map.of(
             "/ssm/documents/console/public-sharing-permission", "Enable",
-            "/ssm/parameter-store/default-parameter-tier", "Standard",
+            DEFAULT_PARAMETER_TIER_SETTING, "Standard",
             "/ssm/parameter-store/high-throughput-enabled", "false",
             "/ssm/managed-instance/activation-tier", "standard",
             "/ssm/managed-instance/default-ec2-instance-management-role", "$None"
@@ -435,6 +436,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             parameter.setPolicies(existing != null ? existing.getPolicies() : null);
         } else {
             parameter.setPolicies(policies.isEmpty() ? null : List.copyOf(policies));
+        }
+        if (tier == null && existing == null) {
+            // UpdateServiceSetting stores any text, so only a tier name counts as the account's default.
+            String accountDefault = getServiceSetting(DEFAULT_PARAMETER_TIER_SETTING, region).getSettingValue();
+            tier = PARAMETER_TIERS.contains(accountDefault) ? accountDefault : null;
         }
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
@@ -966,7 +972,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static void rejectValueOverTierLimit(String tier, String value) {
         boolean advanced = "Advanced".equals(tier);
         int limit = advanced ? ADVANCED_TIER_MAX_VALUE_LENGTH : STANDARD_TIER_MAX_VALUE_LENGTH;
-        if (value.codePointCount(0, value.length()) > limit) {
+        if (utf8Length(value) > limit) {
             throw new AwsException("ValidationException", advanced
                     ? "The specified parameter value is too large. Advanced-tier parameters support a maximum"
                             + " parameter value of " + limit + " characters."

@@ -2152,14 +2152,8 @@ class SsmIntegrationTest {
     }
 
     private ValidatableResponse putSizedValue(String name, String extra, int length) {
-        return given()
-            .header("X-Amz-Target", "AmazonSSM.PutParameter")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
-                    + "\", \"Type\": \"String\"" + extra + " }")
-        .when()
-            .post("/")
-        .then();
+        return ssm("PutParameter", "{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
+                + "\", \"Type\": \"String\"" + extra + " }");
     }
 
     @Test
