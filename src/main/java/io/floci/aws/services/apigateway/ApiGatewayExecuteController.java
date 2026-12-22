@@ -1783,19 +1783,12 @@ public class ApiGatewayExecuteController {
         putMultiValueQueryStringParameters(event, uriInfo);
 
         // pathParameters come from the matcher, which ran on the normalized path, so the greedy
-        // value has no trailing slash on real AWS even when event.path keeps one. A value keeps the
-        // caller's encoding only when its raw capture decodes to it: an encoded slash before a literal
-        // segment shifts the raw captures away from the route's.
+        // value has no trailing slash on real AWS even when event.path keeps one. They are read off the
+        // received path when it matches the resource too: an encoded slash before a literal segment
+        // shifts the received segments away from the resource's.
         ObjectNode pathParams = event.putObject("pathParameters");
-        Map<String, String> params = requestPathParams(resourcePath, path);
-        if (asReceived) {
-            Map<String, String> receivedParams = requestPathParams(resourcePath, rawPath);
-            params.replaceAll((name, value) -> {
-                String received = receivedParams.get(name);
-                return PathTemplateResolver.pathValueDecodesTo(received, value) ? received : value;
-            });
-        }
-        params.forEach(pathParams::put);
+        boolean receivedMatches = asReceived && receivedPathMatches(resourcePath, rawPath);
+        requestPathParams(resourcePath, receivedMatches ? rawPath : path).forEach(pathParams::put);
 
         Map<String, String> stageVars = stage != null ? stage.getVariables() : null;
         putStageVariables(event, stageVars);
@@ -5042,6 +5035,18 @@ public class ApiGatewayExecuteController {
             }
         }
         return !greedy || !String.join("/", Arrays.copyOfRange(rParts, fixed.length, rParts.length)).isEmpty();
+    }
+
+    /**
+     * True when the path as the caller encoded it, split only at the slashes it sent, matches
+     * {@code resourcePath} too ({@link #pathMatches}), each segment compared decoded. An encoded slash
+     * before a literal segment moves that literal out of place.
+     */
+    private static boolean receivedPathMatches(String resourcePath, String rawPath) {
+        String[] segments = Arrays.stream(rawPath.split("/", -1))
+                .map(PathTemplateResolver::decodePathValue)
+                .toArray(String[]::new);
+        return pathMatches(resourcePath, segments);
     }
 
     private static int compareSpecificity(ApiGatewayResource a, ApiGatewayResource b) {
