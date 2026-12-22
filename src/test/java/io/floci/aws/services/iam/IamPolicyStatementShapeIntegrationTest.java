@@ -6,11 +6,12 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import static io.floci.aws.services.iam.IamWordingRequests.expectError;
+import static io.floci.aws.services.iam.IamWordingRequests.iam;
+import static io.floci.aws.services.iam.IamWordingRequests.unique;
 import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.TRUST_POLICY;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -20,10 +21,6 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 class IamPolicyStatementShapeIntegrationTest {
 
-    private static final String IAM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20261112/us-east-1/iam/aws4_request";
-    private static final String CODE = "ErrorResponse.Error.Code";
-    private static final String MESSAGE = "ErrorResponse.Error.Message";
     private static final String SYNTAX = "Syntax errors in policy.";
 
     private static final String STATEMENT_IS_A_STRING = "{\"Version\":\"2012-10-17\",\"Statement\":\"nope\"}";
@@ -36,18 +33,8 @@ class IamPolicyStatementShapeIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    private static RequestSpecification iam(String action) {
-        return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + System.nanoTime();
-    }
-
     private static void expectMalformed(RequestSpecification request, String sentence) {
-        request.when().post("/").then().statusCode(400)
-                .body(CODE, equalTo("MalformedPolicyDocument"))
-                .body(MESSAGE, equalTo(sentence));
+        expectError(request, 400, "MalformedPolicyDocument", sentence);
     }
 
     private static void expectOk(RequestSpecification request) {

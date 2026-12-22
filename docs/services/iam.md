@@ -653,10 +653,10 @@ statement must contain resources.`. A `Statement` that is a string, a number or 
 statement object or a list of them, is the syntax case rather than a missing element, for an inline
 policy as much as a managed one; an empty list is refused the same way, but only on a managed
 policy, since an inline one with no statements is accepted. `Effect` is the one element the two
-validators still word differently, and only for a case variant: a string neither spells, such as
-`"Maybe"`, answers `Syntax errors in policy.` on both, while `"allow"` or `"deny"` answers that same
-sentence on a managed policy but keeps answering `The policy failed legacy parsing` on an inline
-write.
+validators still word differently, for a case variant and for a value that is no string: a string
+neither spells, such as `"Maybe"`, answers `Syntax errors in policy.` on both, while `"allow"`,
+`"deny"` or `true` answers that same sentence on a managed policy but keeps answering
+`The policy failed legacy parsing` on an inline write.
 
 An action is prefaced when it carries a service namespace before a colon, whatever the name after it
 spells: `s3:*` and `iam:*AccessKey*` are the reference's own examples, and the bare `*`, which
