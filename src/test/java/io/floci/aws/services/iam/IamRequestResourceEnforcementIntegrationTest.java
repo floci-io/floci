@@ -53,6 +53,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -395,6 +396,70 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(createAlias(user.accessKeyId(), version), "states:CreateStateMachineAlias");
         user.policy(allowOn("states:CreateStateMachineAlias", arn));
         createAlias(user.accessKeyId(), version).statusCode(200);
+    }
+
+    /**
+     * Publishing a version through CreateStateMachine's or UpdateStateMachine's {@code publish} also needs
+     * {@code states:PublishStateMachineVersion}, as the developer guide says; a request not publishing, or setting it
+     * to false, does not.
+     */
+    @Test
+    void publishingThroughACreateOrAnUpdateNeedsPublishStateMachineVersion() {
+        String name = "res-publish-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-role",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"lambda:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("res-publish");
+        String allowed = allowOn("states:CreateStateMachine", "*") + "," + allowOn("states:UpdateStateMachine", "*")
+                + "," + allowOn("iam:PassRole", role);
+        user.policy(allowed);
+        refusedJson(writeStateMachine(user, "CreateStateMachine",
+                "\"name\":\"" + name + "\",\"roleArn\":\"" + role + "\"", true), "states:PublishStateMachineVersion");
+        String arn = writeStateMachine(user, "CreateStateMachine",
+                "\"name\":\"" + name + "\",\"roleArn\":\"" + role + "\"", false).statusCode(200)
+                .extract().path("stateMachineArn");
+        cleanup.register(() -> admin("states").header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + arn + "\"}").post("/"));
+        refusedJson(writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", true),
+                "states:PublishStateMachineVersion");
+        writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", false).statusCode(200);
+
+        user.policy(allowed + "," + allowOn("states:PublishStateMachineVersion", arn));
+        writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", true).statusCode(200)
+                .body("stateMachineVersionArn", startsWith(arn + ":"));
+    }
+
+    /**
+     * {@code states:StateMachineQualifier} holds the version number or alias name a state machine's ARN ends in, as
+     * the developer guide's example denies DescribeStateMachine with an alias {@code PROD} or the version {@code 1}
+     * and not with the state machine's own ARN; and, writing an alias, its name and every version it routes to, so a
+     * grant listing the name alone does not allow it.
+     */
+    @Test
+    void aQualifierConditionHoldsTheVersionOrAliasARequestNames() {
+        String arn = createStateMachine("res-qualifier-" + suffix());
+        String version = publishVersion(arn);
+        String number = version.substring(version.lastIndexOf(':') + 1);
+        User user = user("res-qualifier");
+        user.policy(allowOn("states:DescribeStateMachine", arn) + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"states:DescribeStateMachine\",\"Resource\":\"" + arn + "\",\"Condition\":{"
+                + "\"ForAnyValue:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\",\"" + number + "\"]}}}");
+        refusedJson(describeStateMachine(user, version), "states:DescribeStateMachine");
+        describeStateMachine(user, arn).statusCode(200);
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"states:CreateStateMachineAlias\",\"Resource\":\"" + arn
+                + "\",\"Condition\":{\"ForAllValues:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\"]}}}");
+        refusedJson(createAlias(user.accessKeyId(), version), "states:CreateStateMachineAlias");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"states:CreateStateMachineAlias\",\"Resource\":\"" + arn
+                + "\",\"Condition\":{\"ForAllValues:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\",\""
+                + number + "\"]}}}");
+        String alias = createAlias(user.accessKeyId(), version).statusCode(200).extract().path("stateMachineAliasArn");
+
+        user.policy(allowOn("states:DescribeStateMachine", arn) + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"states:DescribeStateMachine\",\"Resource\":\"" + arn + "\",\"Condition\":{"
+                + "\"ForAnyValue:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\"]}}}");
+        refusedJson(describeStateMachine(user, alias), "states:DescribeStateMachine");
+        describeStateMachine(user, version).statusCode(200);
     }
 
     /** {@code SetRulePriorities} is checked on the rules its priorities name. */
@@ -5633,6 +5698,12 @@ class IamRequestResourceEnforcementIntegrationTest {
         return admin("states").header("X-Amz-Target", "AWSStepFunctions.PublishStateMachineVersion")
                 .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + arn + "\"}")
                 .post("/").then().statusCode(200).extract().path("stateMachineVersionArn");
+    }
+
+    /** A CreateStateMachine or UpdateStateMachine with the members given, the Pass definition and {@code publish}. */
+    private static ValidatableResponse writeStateMachine(User user, String operation, String members, boolean publish) {
+        return user.json("states", "AWSStepFunctions." + operation, "1.0").body("{" + members + ",\"definition\":\""
+                + PASS + "\",\"publish\":" + publish + "}").post("/").then();
     }
 
     /** An alias {@code PROD} routing every execution to the version. */

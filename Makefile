@@ -941,6 +941,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3tables_required_permissions.py \
 	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
 	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
+	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
+	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/s3-post-object-permissions.json tools/aws/fetch_s3_post_object_permissions.py \
 	tools/aws/test_fetch_s3_post_object_permissions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/test_fetch_eks_conditions.py \
@@ -1092,6 +1094,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
+	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
+	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \

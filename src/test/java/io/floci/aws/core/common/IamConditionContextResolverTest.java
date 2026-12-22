@@ -319,6 +319,31 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A key holding a qualifier takes the version number or alias name each ARN its request names ends in, nothing for
+     * an unqualified ARN or a map run's, and, for a request writing an alias, the alias's name as it is.
+     */
+    @Test
+    void aQualifierKeyTakesTheVersionOrAliasTheRequestNames() {
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"stateMachineArn\":\"" + machine + ":7\"}"));
+        assertEquals(Map.of("states:StateMachineQualifier", List.of("7")),
+                resolver.resolve("states", "states:DescribeStateMachine", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"stateMachineArn\":\"" + machine + "\"}"));
+        assertNull(resolver.resolve("states", "states:DescribeStateMachine", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"mapRunArn\":\"arn:aws:states:us-east-1:111122223333:mapRun:orders/run:0123\"}"));
+        assertNull(resolver.resolve("states", "states:ListExecutions", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"name\":\"PROD\","
+                + "\"routingConfiguration\":[{\"stateMachineVersionArn\":\"" + machine + ":1\",\"weight\":60},"
+                + "{\"stateMachineVersionArn\":\"" + machine + ":2\",\"weight\":40}]}"));
+        assertEquals(Map.of("states:StateMachineQualifier", List.of("1", "2", "PROD")),
+                resolver.resolve("states", "states:CreateStateMachineAlias", request));
+    }
+
+    /**
      * A key holding a name takes it from an alias name or an alias ARN, and nothing from a key ID, a key ARN or another
      * service's ARN; a key holding the names of some members takes those its request has, not the others its member
      * holds nor one that is a JSON null, which KMS reads as no constraint; and a key the request gives no value for

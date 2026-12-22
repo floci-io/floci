@@ -2302,6 +2302,36 @@
     "sso:UpdateInstance": [
       "sso:VpceAccessRequired"
     ],
+    "states:CreateStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DeleteStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DeleteStateMachineVersion": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DescribeStateMachine": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DescribeStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:ListExecutions": [
+      "states:StateMachineQualifier"
+    ],
+    "states:ListStateMachineAliases": [
+      "states:StateMachineQualifier"
+    ],
+    "states:StartExecution": [
+      "states:StateMachineQualifier"
+    ],
+    "states:StartSyncExecution": [
+      "states:StateMachineQualifier"
+    ],
+    "states:UpdateStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
     "sts:AssumeRole": [
       "sts:ExternalId",
       "sts:RoleSessionName",
@@ -3995,6 +4025,9 @@
     ],
     "sso:VpceAccessRequired": [
       "Bool"
+    ],
+    "states:StateMachineQualifier": [
+      "ArrayOfString"
     ],
     "sts:DurationSeconds": [
       "Numeric"
@@ -8766,6 +8799,59 @@
         "NetworkConfiguration.VpceAccessRequired"
       ]
     },
+    "states:CreateStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "routingConfiguration.*.stateMachineVersionArn",
+        "name"
+      ]
+    },
+    "states:DeleteStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "stateMachineAliasArn"
+      ]
+    },
+    "states:DeleteStateMachineVersion": {
+      "states:StateMachineQualifier": [
+        "stateMachineVersionArn"
+      ]
+    },
+    "states:DescribeStateMachine": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:DescribeStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "stateMachineAliasArn"
+      ]
+    },
+    "states:ListExecutions": {
+      "states:StateMachineQualifier": [
+        "mapRunArn",
+        "stateMachineArn"
+      ]
+    },
+    "states:ListStateMachineAliases": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:StartExecution": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:StartSyncExecution": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:UpdateStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "routingConfiguration.*.stateMachineVersionArn",
+        "stateMachineAliasArn"
+      ]
+    },
     "sts:AssumeRole": {
       "sts:ExternalId": [
         "ExternalId"
@@ -10906,6 +10992,39 @@
     "sso:UpdateInstance": {
       "NetworkConfiguration.VpceAccessRequired": "Boolean"
     },
+    "states:CreateStateMachineAlias": {
+      "name": "CharacterRestrictedName",
+      "routingConfiguration.*.stateMachineVersionArn": "Arn"
+    },
+    "states:DeleteStateMachineAlias": {
+      "stateMachineAliasArn": "Arn"
+    },
+    "states:DeleteStateMachineVersion": {
+      "stateMachineVersionArn": "LongArn"
+    },
+    "states:DescribeStateMachine": {
+      "stateMachineArn": "Arn"
+    },
+    "states:DescribeStateMachineAlias": {
+      "stateMachineAliasArn": "Arn"
+    },
+    "states:ListExecutions": {
+      "mapRunArn": "LongArn",
+      "stateMachineArn": "Arn"
+    },
+    "states:ListStateMachineAliases": {
+      "stateMachineArn": "Arn"
+    },
+    "states:StartExecution": {
+      "stateMachineArn": "Arn"
+    },
+    "states:StartSyncExecution": {
+      "stateMachineArn": "Arn"
+    },
+    "states:UpdateStateMachineAlias": {
+      "routingConfiguration.*.stateMachineVersionArn": "Arn",
+      "stateMachineAliasArn": "Arn"
+    },
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
@@ -12998,6 +13117,39 @@
     "sso:UpdateInstance": {
       "NetworkConfiguration.VpceAccessRequired": "boolean"
     },
+    "states:CreateStateMachineAlias": {
+      "name": "string",
+      "routingConfiguration.*.stateMachineVersionArn": "string"
+    },
+    "states:DeleteStateMachineAlias": {
+      "stateMachineAliasArn": "string"
+    },
+    "states:DeleteStateMachineVersion": {
+      "stateMachineVersionArn": "string"
+    },
+    "states:DescribeStateMachine": {
+      "stateMachineArn": "string"
+    },
+    "states:DescribeStateMachineAlias": {
+      "stateMachineAliasArn": "string"
+    },
+    "states:ListExecutions": {
+      "mapRunArn": "string",
+      "stateMachineArn": "string"
+    },
+    "states:ListStateMachineAliases": {
+      "stateMachineArn": "string"
+    },
+    "states:StartExecution": {
+      "stateMachineArn": "string"
+    },
+    "states:StartSyncExecution": {
+      "stateMachineArn": "string"
+    },
+    "states:UpdateStateMachineAlias": {
+      "routingConfiguration.*.stateMachineVersionArn": "string",
+      "stateMachineAliasArn": "string"
+    },
     "sts:AssumeRole": {
       "ExternalId": "string",
       "RoleSessionName": "string",
@@ -13590,6 +13742,16 @@
     "ssm:StartChangeRequestExecution": "json",
     "ssm:UpdateResourceDataSync": "json",
     "sso:UpdateInstance": "json",
+    "states:CreateStateMachineAlias": "json",
+    "states:DeleteStateMachineAlias": "json",
+    "states:DeleteStateMachineVersion": "json",
+    "states:DescribeStateMachine": "json",
+    "states:DescribeStateMachineAlias": "json",
+    "states:ListExecutions": "json",
+    "states:ListStateMachineAliases": "json",
+    "states:StartExecution": "json",
+    "states:StartSyncExecution": "json",
+    "states:UpdateStateMachineAlias": "json",
     "sts:AssumeRole": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
@@ -13653,6 +13815,16 @@
   },
   "namePrefixes": {
     "kms:RequestAlias": "alias/"
+  },
+  "qualifiers": {
+    "states:StateMachineQualifier": {
+      "type": "statemachine",
+      "names": {
+        "states:CreateStateMachineAlias": [
+          "name"
+        ]
+      }
+    }
   },
   "sameResourceKeys": {
     "kms:ReEncryptFrom": [

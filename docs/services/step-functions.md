@@ -78,6 +78,29 @@ return `InvalidToken` before IAM resource evaluation. Resource lookup
 does not consume the token. The caller must own the token before its resource
 is used for IAM evaluation, including for recent completed tokens.
 
+## Versions and aliases under IAM enforcement
+
+With IAM enforcement on, Step Functions checks a version or an alias on its state machine's ARN, so a grant or a deny
+on the state machine holds for each of its versions and aliases. "A qualifier refers to a version number or an alias
+name", and a policy narrows a grant to some of them with `states:StateMachineQualifier`, on the ten operations the
+developer guide lists for it: `DescribeStateMachine`, `StartExecution` and `StartSyncExecution`, `ListExecutions`,
+`ListStateMachineAliases`, `DeleteStateMachineVersion`, and the four alias operations. The key holds the version number
+or alias name that the ARN a request names ends in (`PROD` for `...:stateMachine:myStateMachine:PROD`), and nothing for
+the state machine's own ARN. Writing an alias, it holds the alias's name and every version its `routingConfiguration`
+routes to, so a `ForAllValues` grant has to list both.
+
+The key, its operations and what it holds are the `qualifiers` section and the `states` entries of
+`aws/request-condition-keys.json`, generated from `tools/aws/sources/stepfunctions-version-permissions.json`, which
+`tools/aws/fetch_stepfunctions_version_permissions.py` reads from the developer guide's
+[version and alias permissions](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html) page and
+the AWS evaluation suite's check of the alias operations.
+
+"If you use the `publish` parameter of the CreateStateMachine and UpdateStateMachine API actions to publish a new state
+machine version, you also need the `ALLOW` permission on the PublishStateMachineVersion API action": a create or an
+update setting `publish` to true also needs `states:PublishStateMachineVersion` on the state machine, and one leaving
+it out or setting it to false does not. These are the `states` entries of the `companions` section of
+`aws/iam-authorized-actions.json`, generated from the same vendored file.
+
 ## Task credentials
 
 A Lambda or AWS service task whose `Credentials` name a role makes its calls as that role, in the

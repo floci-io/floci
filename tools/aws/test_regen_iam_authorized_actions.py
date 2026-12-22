@@ -1081,6 +1081,60 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
     assert r.validate(document, []) == []
 
 
+# botocore's model of Step Functions' client, whose name is not the namespace's: CreateStateMachine's `publish` is a
+# boolean, its `versionDescription` a string.
+STEPFUNCTIONS_MODEL = {"operations": {"CreateStateMachine": {"input": {"shape": "CreateStateMachineInput"}}},
+                       "shapes": {"CreateStateMachineInput": {"type": "structure", "members": {
+                           "name": {"shape": "Name"}, "publish": {"shape": "Publish"},
+                           "versionDescription": {"shape": "VersionDescription"}}},
+                           "Name": {"type": "string"}, "Publish": {"type": "boolean"},
+                           "VersionDescription": {"type": "string"}}}
+
+
+def stepfunctions_reference() -> dict:
+    """Step Functions' reference document, its operation listed for the SDK client botocore names `stepfunctions`."""
+    states = service("states", {"CreateStateMachine": ["states:CreateStateMachine",
+                                                       "states:PublishStateMachineVersion"]},
+                     ["CreateStateMachine", "PublishStateMachineVersion", "DescribeStateMachine"])
+    states["Operations"][0]["SDK"] = [{"Name": "stepfunctions"}]
+    return states
+
+
+def test_a_boolean_member_a_clause_names_asks_for_its_action_by_being_true():
+    # "If you use the publish parameter of the CreateStateMachine ... API actions to publish a new state machine
+    # version, you also need the ALLOW permission on the PublishStateMachineVersion API action": the request's members
+    # are those of botocore's client the reference lists the operation for, `publish` a boolean there.
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"},
+        {"action": "states:DescribeStateMachine", "member": "versionDescription"}]}]}
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found == {"states": {"CreateStateMachine": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish", "values": ["true"],
+         "callerPolicyWhenChained": False},
+        # A member that is no boolean is needed by being sent, as before.
+        {"action": "states:DescribeStateMachine", "member": "versionDescription", "callerPolicyWhenChained": False}]}}
+    # A clause giving the values keeps them.
+    source["required"][0]["permissions"][0]["values"] = ["false"]
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found["states"]["CreateStateMachine"][0]["values"] == ["false"]
+
+
+def test_a_member_no_sdk_client_of_the_operation_models_gives_no_companion():
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"}]}]}
+    assert r._required_permission_companions([stepfunctions_reference()], source, models={"stepfunctions": {
+        "operations": {}, "shapes": {}}}) == {}
+
+
+def test_the_vendored_table_needs_publishing_a_version_where_a_create_or_an_update_publishes_one():
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["states"]
+    for operation in ("CreateStateMachine", "UpdateStateMachine"):
+        assert companions[operation] == [{"action": "states:PublishStateMachineVersion", "member": "publish",
+                                          "values": ["true"], "callerPolicyWhenChained": False}]
+
+
 @pytest.mark.parametrize("types", ["Table", [], ["Table", "Table"], ["Table", 1], [""]])
 def test_required_companion_refuses_malformed_resource_types(types):
     document = anchored()

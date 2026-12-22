@@ -1062,6 +1062,20 @@ public final class RequestResources {
         return formats != null && formats.keySet().containsAll(types);
     }
 
+    /**
+     * The qualifier {@code value} gives a resource of {@code type} of {@code namespace} that the table checks without
+     * one: what an ARN of one of the type's narrower formats adds past the type's own, a state machine's version number
+     * or alias name. Null for an ARN of the type itself, an ARN of no narrower format, or no ARN.
+     */
+    public static String qualifier(String namespace, String type, String value) {
+        RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of()).get(type);
+        if (format == null || format.narrower().stream().noneMatch(narrower -> isOfType(namespace, narrower, value))) {
+            return null;
+        }
+        return format.qualifier(value);
+    }
+
     /** Whether the table holds the operation as one with no resource of its own, which is checked on {@code *}. */
     public static boolean actsOnNoResource(String operation) {
         return reads(operation) && !hasIndividualTargets(operation)
