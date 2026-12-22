@@ -36,6 +36,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.InvalidConfigurationRequestException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ProtocolEnum;
@@ -56,6 +57,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -161,19 +163,24 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                 String lbArn = lb.loadBalancerArn();
                 cleanup.addFirst(() -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(lbArn)));
                 elb.registerTargets(r -> r.targetGroupArn(tg).targets(t -> t.id("127.0.0.1")));
-                elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS).port(443)
-                        .certificates(c -> c.certificateArn(arn))
-                        .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)));
-
-                String pending = elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
-                        .port(8443).defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)))
+                String listener = elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
+                        .port(443).certificates(c -> c.certificateArn(arn))
+                        .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)))
                         .listeners().getFirst().listenerArn();
-                elb.modifyListener(r -> r.listenerArn(pending).certificates(c -> c.certificateArn(arn)));
+
+                InvalidConfigurationRequestException failure = assertThrows(InvalidConfigurationRequestException.class,
+                        () -> elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
+                                .port(8443).defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg))));
+                assertEquals(400, failure.statusCode());
+                assertEquals("You must provide exactly one certificate.", failure.awsErrorDetails().errorMessage());
 
                 String network = vpcNetworkManager.networkNameFor(ACCOUNT, REGION, subnet.vpcId()).orElseThrow();
                 String client = start(containers, network, "tail", "-f", "/dev/null");
                 String address = addresses(lb.dnsName()).getFirst();
                 for (int port : List.of(443, 8443)) {
+                    if (port == 8443) {
+                        elb.modifyListener(r -> r.listenerArn(listener).port(port));
+                    }
                     String destination = "OPENSSL:" + address + ":" + port
                             + ",verify=1,cafile=/tmp/ca.pem,commonname=" + host + ",connect-timeout=3";
                     ContainerExec.Result result = ContainerExec.run(dockerClient, client, new String[]{"sh", "-c",
