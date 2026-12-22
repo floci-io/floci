@@ -1589,10 +1589,30 @@ class NativeDynamoDbJsonHandlerTest {
             {"SSESpecification":{"Enabled":false,"KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId can not be specified if Enabled is false
             {"SSESpecification":{"Enabled":false,"SSEType":"BOGUS"}} | 1 validation error detected: Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]
             {"BillingMode":"BOGUS","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | 1 validation error detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
+            """)
+    void createAndUpdateTableRefuseUnknownTableClassAndUnsupportedSse(String members, String message) {
+        assertCreateTableRefused(members, message);
+        assertUpdateTableRefusedBeforeTheTableLookup(members, message);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
             {"AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"x","AttributeType":"S"}],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
             """)
-    void createTableRefusesUnknownTableClassAndUnsupportedSse(String members, String message) {
+    void createTableOrdersUnsupportedSseAmongItsOtherFaults(String members, String message) {
+        assertCreateTableRefused(members, message);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            """)
+    void updateTableOrdersUnsupportedSseAmongItsOtherFaults(String members, String message) {
+        assertUpdateTableRefusedBeforeTheTableLookup(members, message);
+    }
+
+    private void assertCreateTableRefused(String members, String message) {
         ObjectNode request = (ObjectNode) json("""
                 {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
                  "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
@@ -1603,23 +1623,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
     }
 
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
-            {"TableClass":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
-            {"TableClass":""} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
-            {"TableClass":"standard"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
-            {"TableClass":"BOGUS","BillingMode":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
-            {"SSESpecification":{"Enabled":false,"SSEType":"KMS"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
-            {"SSESpecification":{"Enabled":false,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
-            {"SSESpecification":{"Enabled":true,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId is only supported for KMS encryption type
-            {"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
-            {"SSESpecification":{"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
-            {"SSESpecification":{"Enabled":false,"KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId can not be specified if Enabled is false
-            {"SSESpecification":{"Enabled":false,"SSEType":"BOGUS"}} | 1 validation error detected: Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]
-            {"BillingMode":"BOGUS","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | 1 validation error detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
-            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
-            """)
-    void updateTableRefusesUnknownTableClassAndUnsupportedSseBeforeTheTableLookup(String members, String message) {
+    private void assertUpdateTableRefusedBeforeTheTableLookup(String members, String message) {
         ObjectNode request = (ObjectNode) json("{\"TableName\":\"Absent\"}");
         request.setAll((ObjectNode) json(members));
 
