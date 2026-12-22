@@ -249,8 +249,22 @@ class SsmServiceTest {
         ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
         ssmService.putParameter("/limit/default-adv", "a".repeat(5000), "String", null, false, region);
         assertEquals("Advanced", ssmService.getParameter("/limit/default-adv", region).getTier());
-        assertThrows(AwsException.class, () ->
+    }
+
+    @Test
+    void putParameterWithoutTierKeepsTheAdvancedLimitOfTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.putParameter("/limit/default-adv-over", "a".repeat(8193), "String", null, false, region));
+        assertEquals("The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                + " parameter value of 8192 characters.", ex.getMessage());
+    }
+
+    @Test
+    void putParameterWithoutTierIsStandardOnceTheDefaultTierSettingIsReset() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
         ssmService.resetServiceSetting("/ssm/parameter-store/default-parameter-tier", region);
         assertThrows(AwsException.class, () ->
                 ssmService.putParameter("/limit/default-std", "a".repeat(5000), "String", null, false, region));
