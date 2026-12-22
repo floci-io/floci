@@ -246,6 +246,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final String DOCUMENTATION_PREFIX = "203.0.113.";
     private static final Set<String> VALID_VOLUME_TYPES =
             Set.of("standard", "io1", "io2", "gp2", "sc1", "st1", "gp3");
+    /**
+     * Each volume type's size range in GiB, as CreateVolume enforces it (measured by dry run, a volume from a snapshot
+     * included); the API reference gives the same ranges.
+     */
+    private static final Map<String, VolumeSizeRange> VOLUME_SIZE_RANGES_GIB = Map.of(
+            "gp2", new VolumeSizeRange(1, 16384), "gp3", new VolumeSizeRange(1, 65536),
+            "io1", new VolumeSizeRange(4, 16384), "io2", new VolumeSizeRange(4, 65536),
+            "st1", new VolumeSizeRange(125, 16384), "sc1", new VolumeSizeRange(125, 16384),
+            "standard", new VolumeSizeRange(1, 1024));
     /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
     private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
@@ -1717,6 +1726,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** A volume attached to an instance as a block device, at {@code device}. */
+    /** A volume type's smallest and largest size in GiB. */
+    private record VolumeSizeRange(int min, int max) {}
+
     private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
     }
 
@@ -19688,9 +19700,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
             // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
             // makes a volume, so a retry still gets the first one after the snapshot is deleted.
-            Snapshot source = isSet(snapshotId) ? requireVolumeSnapshot(region, snapshotId, encrypted) : null;
-            int volumeSize = source == null || source.getVolumeSize() == null ? size
-                    : Math.max(size, source.getVolumeSize());
+            Snapshot source = isSet(snapshotId)
+                    ? requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size) : null;
+            int volumeSize = volumeSizeFrom(source, size);
             Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
                     asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
             // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
@@ -19721,6 +19733,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Snapshot source = requireSnapshot(region, snapshotId, "Snapshot does not exist");
         refuseUnencrypted(source, encrypted);
         return source;
+    }
+
+    /**
+     * As above, and refused when the volume made from it would fall outside {@code volumeType}'s size range: the range
+     * applies to the size the volume gets, the snapshot's when {@code size} is smaller or unset (measured: an st1
+     * volume from an 8 GiB snapshot with no size is refused for its 8 GiB, an io1 one asking 3 GiB is not).
+     */
+    public Snapshot requireVolumeSnapshot(String region, String snapshotId, Boolean encrypted, String volumeType,
+                                          int size) {
+        Snapshot source = requireVolumeSnapshot(region, snapshotId, encrypted);
+        int volumeSize = volumeSizeFrom(source, size);
+        // 0 only for a snapshot recorded without a size, whose volume gets the default size.
+        if (volumeSize > 0) {
+            requireVolumeSizeInRange(volumeType, volumeSize);
+        }
+        return source;
+    }
+
+    /** The size of a volume asking {@code size} GiB, made from {@code source} if not null: at least the snapshot's. */
+    private static int volumeSizeFrom(Snapshot source, int size) {
+        return source == null || source.getVolumeSize() == null ? size : Math.max(size, source.getVolumeSize());
+    }
+
+    /**
+     * Refuses a volume of {@code size} GiB outside {@code volumeType}'s range with CreateVolume's messages (measured),
+     * the type being gp2 when the request names none. An unknown type is left to the volume type check.
+     */
+    public static void requireVolumeSizeInRange(String volumeType, int size) {
+        String type = volumeType != null ? volumeType : "gp2";
+        VolumeSizeRange range = VOLUME_SIZE_RANGES_GIB.get(type);
+        if (range == null) {
+            return;
+        }
+        if (size < range.min()) {
+            throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: "
+                    + size + " GiB. " + type + " volumes must be at least " + range.min()
+                    + " GiB in size. Please specify a volume size above the minimum limit.", 400);
+        }
+        if (size > range.max()) {
+            throw new AwsException("InvalidParameterValue", "Volume of " + size + "GiB is too large for volume type "
+                    + type + "; maximum is " + range.max() + "GiB", 400);
+        }
     }
 
     /** A volume from an encrypted snapshot asked to be unencrypted is refused, as AWS refuses it. */

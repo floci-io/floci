@@ -7594,8 +7594,8 @@ public class Ec2QueryHandler {
 
     /**
      * CreateVolume's size checks, each measured: a negative size is refused, a snapshot or not, before the snapshot is
-     * looked up; without a snapshot a volume needs a size, and at least 1 GiB (the message names the volume type,
-     * gp2 when the request names none); with one, 0 counts as unset.
+     * looked up; without a snapshot a volume needs a size, within its volume type's range (gp2 when the request names
+     * none); with one, 0 counts as unset, and the range is checked once the snapshot's size is known.
      */
     private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType) {
         if (size < 0) {
@@ -7608,12 +7608,7 @@ public class Ec2QueryHandler {
         if (sizeStr == null) {
             throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
         }
-        if (size == 0) {
-            String type = volumeType != null ? volumeType : "gp2";
-            throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: 0 GiB. "
-                    + type + " volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
-                    400);
-        }
+        Ec2Service.requireVolumeSizeInRange(volumeType, size);
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
@@ -7643,9 +7638,9 @@ public class Ec2QueryHandler {
         requireVolumeSize(sizeStr, size, snapshotId, volumeType);
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
-            // A dry run naming a snapshot the Region does not hold keeps the real call's error (measured); the real
-            // call checks it once a ClientToken retry is ruled out.
-            service.requireVolumeSnapshot(region, snapshotId, encrypted);
+            // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
+            // keeps the real call's error (measured); the real call checks them once a ClientToken retry is ruled out.
+            service.requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size);
         }
         // Answered once the parameters and tags are read, everything a real create checks, so a
         // dry run stores no volume and creates no backing file.
