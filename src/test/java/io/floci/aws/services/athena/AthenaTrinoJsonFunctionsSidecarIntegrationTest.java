@@ -16,6 +16,8 @@ import static io.floci.aws.services.athena.TrinoSidecarQueries.rows;
 import static io.floci.aws.services.athena.TrinoSidecarQueries.types;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The Trino JSON functions Athena queries call, answered by the real floci-duck sidecar through
@@ -123,5 +125,26 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                         + "CAST(json_parse('[1]') AS ARRAY<JSON>) AS a");
 
         assertEquals(List.of("json", "varchar", "bigint", "bigint", "array"), types);
+    }
+
+    @Test
+    void cardinalityCountsTheElementsOfAnArrayAndTheEntriesOfAMap() {
+        Map<String, Object> row = row(duck, "SELECT cardinality(ARRAY[1, 2, 3]) AS arr, "
+                + "cardinality(CAST(json_parse('[]') AS ARRAY(varchar))) AS empty_arr, "
+                + "cardinality(CAST(NULL AS ARRAY(varchar))) AS null_arr, "
+                + "cardinality(MAP(ARRAY['a', 'b'], ARRAY[1, 2])) AS entries, "
+                + "cardinality(ARRAY[ARRAY[1, 2], ARRAY[3]]) AS nested, cardinality(NULL) AS untyped");
+
+        assertEquals(3, ((Number) row.get("arr")).intValue());
+        assertEquals(0, ((Number) row.get("empty_arr")).intValue());
+        assertNull(row.get("null_arr"));
+        assertEquals(2, ((Number) row.get("entries")).intValue());
+        assertEquals(2, ((Number) row.get("nested")).intValue());
+        assertNull(row.get("untyped"));
+        for (String value : List.of("42", "'text'", "ROW(1, 2)", "json_parse('[1]')")) {
+            RuntimeException refused = assertThrows(RuntimeException.class,
+                    () -> row(duck, "SELECT cardinality(" + value + ") AS n"), value);
+            assertTrue(refused.getMessage().contains("for function cardinality"), refused.getMessage());
+        }
     }
 }
