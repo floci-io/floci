@@ -203,6 +203,28 @@ public class EksAddonService {
                 prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).isPresent();
     }
 
+    /**
+     * Moves a stored add-on from {@code from} to {@code to}: an add-on whose work in the node is still going on is
+     * CREATING, and ACTIVE once that work is over. Nothing happens, and nothing is returned, for an add-on that is gone
+     * or no longer in {@code from}, as when it was deleted meanwhile. Reads and writes in the cluster's account.
+     */
+    public synchronized Optional<Addon> transition(Cluster cluster, String addonName, String from, String to) {
+        String accountId = AwsArnUtils.parse(cluster.getArn()).accountId();
+        String storageKey = prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT);
+        Optional<StoredAddon> stored = AccountAwareStorageBackend.getInAccount(storage, accountId, storageKey);
+        if (stored.isEmpty() || !from.equals(stored.get().addon().status())) {
+            return Optional.empty();
+        }
+        Addon current = stored.get().addon();
+        Addon moved = new Addon(current.addonArn(), current.addonName(), current.addonVersion(), current.clusterName(),
+                to, current.health(), current.createdAt(), EpochSeconds.fromInstant(Instant.now()),
+                current.serviceAccountRoleArn(), current.configurationValues(), current.tags(),
+                current.podIdentityAssociations(), current.owner(), current.publisher());
+        AccountAwareStorageBackend.putInAccount(storage, accountId, storageKey,
+                new StoredAddon(moved, stored.get().clientRequestToken()));
+        return Optional.of(moved);
+    }
+
     public AddonNamesPage list(Cluster cluster, Integer maxResults, String nextToken) {
         requireActiveCluster(cluster);
         String p = prefix(cluster);
@@ -291,7 +313,8 @@ public class EksAddonService {
                 current.addonName(),
                 newVersion,
                 current.clusterName(),
-                "ACTIVE",
+                // an update does not finish the work a create started in the node
+                "CREATING".equals(current.status()) ? "CREATING" : "ACTIVE",
                 current.health(),
                 current.createdAt(),
                 now,

@@ -265,6 +265,15 @@ public class EksClusterManager
             # EKS Auto Mode load balancing is off for this cluster.
             # k3s deletes the IngressClassParams kind an earlier version of this file created.
             """;
+    static final String VPC_CNI_MANIFEST_FILE = "floci-eks-vpc-cni.yaml";
+    static final String VPC_CNI_MANIFEST_TAR_ENTRY = "server/manifests/" + VPC_CNI_MANIFEST_FILE;
+    // The manifest while the cluster has no vpc-cni add-on: no objects, so k3s deletes the ENIConfig kind it held before.
+    static final String VPC_CNI_MANIFEST_REMOVED = """
+            # The cluster has no vpc-cni add-on.
+            # k3s deletes the ENIConfig kind an earlier version of this file created.
+            """;
+    static final String VPC_CNI_ADDON = "vpc-cni";
+    static final String VPC_CNI_KIND_CRD = "eniconfigs.crd.k8s.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String ENDPOINT_MODE_NETWORK = "network";
     public static final String DEFAULT_POD_CIDR = "10.42.0.0/16";
 
@@ -432,6 +441,9 @@ public class EksClusterManager
             return instance.getInstanceId();
         }
     }
+    private final StripedLocks vpcCniLocks = new StripedLocks(256);
+    /** By cluster: the vpc-cni add-on is stored but copying its manifest into the node failed, so it is tried again. */
+    private final Set<String> vpcCniCopyFailed = ConcurrentHashMap.newKeySet();
     private final StripedLocks joinLocks = new StripedLocks(256);
     /**
      * By cluster: its control plane taint is decided and written under one lock, so two node group changes can't
@@ -1514,6 +1526,7 @@ public class EksClusterManager
         applyBlockStorage(containerId, cluster);
         applyCompute(containerId, cluster);
         applyLoadBalancing(containerId, cluster);
+        applyVpcCni(containerId, cluster);
         if (signingKeyFiles != null) {
             copySigningKeysIntoContainer(containerId, signingKeyFiles, cluster.getName());
         }
@@ -1692,6 +1705,7 @@ public class EksClusterManager
         applyBlockStorage(info.containerId(), cluster);
         applyCompute(info.containerId(), cluster);
         applyLoadBalancing(info.containerId(), cluster);
+        applyVpcCni(info.containerId(), cluster);
         applyComputeLabel(cluster, info.containerId());
         markRunning(cluster);
         registerPublicEndpointRoute();
@@ -4150,17 +4164,31 @@ public class EksClusterManager
      */
     private void applyAutoModeManifest(String containerId, Cluster cluster, boolean enabled, String fileName,
                                        String tarEntry, Supplier<String> manifest, String removed, String what) {
+        applyClusterManifest(containerId, cluster, enabled, "auto-mode", fileName, tarEntry, manifest, removed,
+                "Auto Mode " + what);
+    }
+
+    /**
+     * Installs a manifest into the node while it is {@code enabled}, or, if it was installed before, replaces it with
+     * {@code removed}. {@code directory} is the cluster's local folder of the copy ({@code auto-mode} or
+     * {@code addons}). Returns whether the manifest was installed.
+     */
+    private boolean applyClusterManifest(String containerId, Cluster cluster, boolean enabled, String directory,
+                                         String fileName, String tarEntry, Supplier<String> manifest, String removed,
+                                         String what) {
         try {
-            if (!enabled && !Files.exists(localClusterFile(cluster, "auto-mode", fileName))) {
-                return;
+            if (!enabled && !Files.exists(localClusterFile(cluster, directory, fileName))) {
+                return false;
             }
-            installManifest(containerId, cluster, "auto-mode", fileName, tarEntry, enabled ? manifest.get() : removed);
+            installManifest(containerId, cluster, directory, fileName, tarEntry, enabled ? manifest.get() : removed);
             if (enabled) {
-                LOG.infov("Installed the EKS Auto Mode {0} for cluster {1}", what, cluster.getName());
+                LOG.infov("Installed the EKS {0} for cluster {1}", what, cluster.getName());
             }
+            return enabled;
         } catch (Exception e) {
-            LOG.warnv("EKS cluster {0} gets no Auto Mode {1}: could not install {2} into the k3s container: {3}",
-                    cluster.getName(), what, fileName, e.getMessage());
+            LOG.warnv(e, "EKS cluster {0} gets no {1}: could not install {2} into the k3s container",
+                    cluster.getName(), what, fileName);
+            return false;
         }
     }
 
@@ -4175,6 +4203,97 @@ public class EksClusterManager
         applyAutoModeManifest(containerId, cluster, enabled, LOAD_BALANCING_MANIFEST_FILE,
                 LOAD_BALANCING_MANIFEST_TAR_ENTRY, this::loadBalancingManifest, LOAD_BALANCING_MANIFEST_REMOVED,
                 "IngressClassParams kind");
+    }
+
+    /**
+     * CreateAddon stored, or DeleteAddon without {@code preserve} removed, the {@code vpc-cni} add-on of
+     * {@code cluster}: the ENIConfig kind its custom networking reads is installed while the add-on is stored. A
+     * cluster without a node, as when EKS is mocked, is left alone. True while the add-on is stored in a cluster with
+     * a node: the kind is then on its way, so the add-on is not ready yet, also when the copy failed or the node is
+     * still starting, which gets the manifest as it starts (its launch and adoption read the store).
+     */
+    public boolean vpcCniChanged(Cluster cluster) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        // The manifest is only copied, which needs no answer from the node's API; serving the kind does, and
+        // DescribeAddon asks for it once the API has answered. Terraform sends this add-on seconds after CreateCluster.
+        applyVpcCni(containerId, cluster);
+        return vpcCniStored(cluster);
+    }
+
+    private boolean vpcCniStored(Cluster cluster) {
+        EksAddonService addons = addonService();
+        try {
+            return addons != null && addons.isInstalled(cluster, VPC_CNI_ADDON);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the {0} add-on of EKS cluster {1}: {2}", VPC_CNI_ADDON, cluster.getName(),
+                    e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Whether the node's API serves the ENIConfig kind, which k3s does a few seconds after the manifest was copied.
+     * False while it does not, and when the node cannot be asked, as the kind is not served then either. A node that
+     * started again, as after its container exited, is not executed in before its API server has answered.
+     */
+    public boolean vpcCniKindServed(Cluster cluster) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null || !guestReachable(containerId)) {
+            return false;
+        }
+        if (vpcCniCopyFailed.contains(clusterResourceName(cluster))) {
+            // The copy of the manifest failed, and a node that keeps running is not started again to copy it
+            applyVpcCni(containerId, cluster);
+        }
+        try {
+            return execInContainerForResult(containerId, new String[]{"kubectl", "wait",
+                    "--for=condition=established", "--timeout=2s", "crd/" + VPC_CNI_KIND_CRD}, 10).exitCode() == 0;
+        } catch (RuntimeException e) {
+            LOG.debugv("EKS cluster {0}: could not ask the node for the ENIConfig kind: {1}", cluster.getName(),
+                    e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Installs the ENIConfig kind while the cluster has the {@code vpc-cni} add-on, as the add-on's manifest does, and
+     * removes it once the add-on is gone; a cluster that never had it is left alone. A store that can't be read leaves
+     * the node as it is.
+     */
+    boolean applyVpcCni(String containerId, Cluster cluster) {
+        EksAddonService addons = addonService();
+        if (addons == null) {
+            return false;
+        }
+        // The store is read under the cluster's lock: of a CreateAddon and a DeleteAddon racing, or of either and a
+        // node start, the later waits for the earlier's copy and then reads the store, so the node ends as the store does.
+        synchronized (vpcCniLocks.lockFor(clusterResourceName(cluster))) {
+            boolean installed;
+            try {
+                installed = addons.isInstalled(cluster, VPC_CNI_ADDON);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving its ENIConfig kind as it is: {2}",
+                        VPC_CNI_ADDON, cluster.getName(), e.getMessage());
+                return false;
+            }
+            boolean copied = applyClusterManifest(containerId, cluster, installed, "addons", VPC_CNI_MANIFEST_FILE,
+                    VPC_CNI_MANIFEST_TAR_ENTRY, this::vpcCniManifest, VPC_CNI_MANIFEST_REMOVED,
+                    "ENIConfig kind of the vpc-cni add-on");
+            if (installed && !copied) {
+                vpcCniCopyFailed.add(clusterResourceName(cluster));
+            } else {
+                vpcCniCopyFailed.remove(clusterResourceName(cluster));
+            }
+            return copied;
+        }
+    }
+
+    /** The ENIConfig kind the vpc-cni add-on installs. */
+    String vpcCniManifest() {
+        return resource(EksClusterManager.class.getResourceAsStream("/eks/vpc-cni-crds.yaml"), "/eks/vpc-cni-crds.yaml");
     }
 
     /** The IngressClassParams kind EKS Auto Mode load balancing installs. */

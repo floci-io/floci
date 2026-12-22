@@ -1,0 +1,24 @@
+# The VPC CNI add-on on a Floci cluster: the ENIConfig kind its custom networking reads, as the add-on's manifest
+# installs it. Floci starts no aws-node, so a pod's address does not follow an ENIConfig; the objects are kept as given.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: eniconfigs.crd.k8s.amazonaws.com
+  labels:
+    app.kubernetes.io/managed-by: floci
+spec:
+  group: crd.k8s.amazonaws.com
+  scope: Cluster
+  preserveUnknownFields: false
+  names:
+    plural: eniconfigs
+    singular: eniconfig
+    kind: ENIConfig
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
