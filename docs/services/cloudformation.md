@@ -1249,6 +1249,8 @@ an `AWS::Include` snippet. A parameter with the same name does not satisfy the d
 A base path mapping can set its `Stage` property to `!Ref MyApi.Stage` for an
 explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
 lets CloudFormation create the stage before the mapping.
+`!Ref MyApi.Deployment` likewise refers to the generated `AWS::ApiGateway::Deployment`, as in
+[SAM](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html).
 
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping

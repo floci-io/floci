@@ -164,6 +164,7 @@ class SamTransformProcessor {
                     String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
                             expandedResources, apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
+                    generatedReferences.put(logicalId + ".Deployment", logicalId + "Deployment");
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {

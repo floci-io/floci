@@ -20,6 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
@@ -328,6 +329,26 @@ class ApiGatewayDomainCfnIntegrationTest {
     }
 
     @Test
+    void stageReferencingTheGeneratedSamDeploymentIsCreated() throws Exception {
+        String stack = "sam-deployment-ref-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(SAM_API_TEMPLATE.formatted(domain));
+        ObjectNode canary = template.withObject("/Resources/Canary");
+        canary.put("Type", "AWS::ApiGateway::Stage");
+        ObjectNode properties = canary.putObject("Properties");
+        properties.putObject("RestApiId").put("Ref", "SamApi");
+        properties.put("StageName", "canary");
+        properties.putObject("DeploymentId").put("Ref", "SamApi.Deployment");
+
+        assertSamStageMapping(stack, domain, template.toString(), apiId -> {
+            String generated = given().when().get("/restapis/" + apiId + "/stages/staging").then().statusCode(200)
+                    .extract().path("deploymentId");
+            given().when().get("/restapis/" + apiId + "/stages/canary").then().statusCode(200)
+                    .body("deploymentId", equalTo(generated));
+        });
+    }
+
+    @Test
     void basePathMappingToAMissingStageRollsBack() throws Exception {
         String stack = "sam-stage-missing-" + UUID.randomUUID();
         String domain = stack + ".example.com";
@@ -377,6 +398,11 @@ class ApiGatewayDomainCfnIntegrationTest {
     }
 
     private static void assertSamStageMapping(String stack, String domain, String template) throws Exception {
+        assertSamStageMapping(stack, domain, template, apiId -> { });
+    }
+
+    private static void assertSamStageMapping(String stack, String domain, String template,
+                                              Consumer<String> checkApi) throws Exception {
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
              AutoCloseable cleanup = createSamStack(cfn, stack, template)) {
             String stacks = describeStacks(stack, "CREATE_COMPLETE");
@@ -384,6 +410,7 @@ class ApiGatewayDomainCfnIntegrationTest {
             getMapping(domain, "v1").statusCode(200)
                     .body("restApiId", equalTo(apiId))
                     .body("stage", equalTo("staging"));
+            checkApi.accept(apiId);
         }
         getDomain(domain).statusCode(404);
     }

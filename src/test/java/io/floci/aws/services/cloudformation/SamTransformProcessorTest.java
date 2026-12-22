@@ -1462,6 +1462,38 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void apiStageAndDeploymentReferencesResolveToTheGeneratedResources() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "MyApi": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "gamma"}},
+                "Mapping": {
+                  "Type": "AWS::ApiGateway::BasePathMapping",
+                  "Properties": {"DomainName": "api.example.com", "RestApiId": {"Ref": "MyApi"},
+                                 "Stage": {"Ref": "MyApi.Stage"}}
+                },
+                "Canary": {
+                  "Type": "AWS::ApiGateway::Stage",
+                  "Properties": {"RestApiId": {"Ref": "MyApi"}, "StageName": "canary",
+                                 "DeploymentId": {"Ref": "MyApi.Deployment"}}
+                }
+              },
+              "Outputs": {"DeploymentId": {"Value": {"Ref": "MyApi.Deployment"}}}
+            }
+            """);
+
+        JsonNode expanded = processor.expandSamTemplate(template);
+        JsonNode resources = expanded.path("Resources");
+
+        assertEquals("MyApiStage", resources.path("Mapping").path("Properties").path("Stage").path("Ref").asString());
+        assertEquals("MyApiDeployment",
+                resources.path("Canary").path("Properties").path("DeploymentId").path("Ref").asString());
+        assertEquals("MyApiDeployment", expanded.path("Outputs").path("DeploymentId").path("Value").path("Ref").asString());
+        assertEquals("AWS::ApiGateway::Deployment", resources.path("MyApiDeployment").path("Type").asString());
+    }
+
+    @Test
     void apiStageDependencyKeepsAnExplicitlyDeclaredTarget() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
