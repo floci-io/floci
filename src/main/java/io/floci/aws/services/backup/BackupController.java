@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.QueryTimestamps;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
@@ -495,10 +496,10 @@ public class BackupController {
                                     @QueryParam("maxResults") String maxResults,
                                     @QueryParam("nextToken") String nextToken) {
         PaginatedResult<BackupJob> page = service.listBackupJobs(byVaultName, byState, byResourceArn, byResourceType,
-                BackupService.parseInstant("createdAfter", createdAfter),
-                BackupService.parseInstant("createdBefore", createdBefore),
-                BackupService.parseInstant("completeAfter", completeAfter),
-                BackupService.parseInstant("completeBefore", completeBefore),
+                QueryTimestamps.parse("InvalidParameterValueException", "createdAfter", createdAfter),
+                QueryTimestamps.parse("InvalidParameterValueException", "createdBefore", createdBefore),
+                QueryTimestamps.parse("InvalidParameterValueException", "completeAfter", completeAfter),
+                QueryTimestamps.parse("InvalidParameterValueException", "completeBefore", completeBefore),
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("BackupJobs");

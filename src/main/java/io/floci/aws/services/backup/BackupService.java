@@ -33,9 +33,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
@@ -879,26 +877,6 @@ public class BackupService {
     /** Whether an instant falls inside a range whose bounds both include their own endpoint. */
     private static boolean withinRange(Instant value, Instant after, Instant before) {
         return (after == null || !value.isBefore(after)) && (before == null || !value.isAfter(before));
-    }
-
-    /**
-     * A time bound as the query string carries it. AWS asks for the completion bounds as Unix seconds
-     * and leaves the creation bounds unqualified, while an SDK sends either as ISO 8601, so both forms
-     * are accepted here.
-     */
-    static Instant parseInstant(String member, String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return OffsetDateTime.parse(value).toInstant();
-        } catch (DateTimeParseException notIso) {
-            try {
-                return Instant.ofEpochSecond(Long.parseLong(value));
-            } catch (NumberFormatException notEpoch) {
-                throw new AwsException("InvalidParameterValueException", member + " must be a timestamp.", 400);
-            }
-        }
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
