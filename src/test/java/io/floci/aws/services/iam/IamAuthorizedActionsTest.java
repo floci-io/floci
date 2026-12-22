@@ -558,6 +558,20 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The read a copy needs on its source, as the S3 user guide's table gives it: "Required if you want to copy an
+     * object from the source bucket without specifying versionId in the request", and the version's counterpart.
+     */
+    @Test
+    void theFileGivesTheReadACopyNeedsOnItsSource() {
+        for (String operation : List.of("CopyObject", "UploadPartCopy")) {
+            IamAuthorizedActions.CopySource source = IamAuthorizedActions.copySource("s3", operation).orElseThrow();
+            assertEquals("s3:GetObject", source.forVersion(null));
+            assertEquals("s3:GetObjectVersion", source.forVersion("3HL4kqtJlcpXroDTDmJ"));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.copySource("s3", "PutObject"));
+    }
+
+    /**
      * The headers setting what each action the user guide marks conditionally required for an object creation
      * governs: PutObjectAcl's page sets an ACL "explicitly with the x-amz-grant-read, ... headers" as well as with
      * {@code x-amz-acl}, and PutObjectRetention's and PutObjectLegalHold's bodies carry what the creation's Object Lock

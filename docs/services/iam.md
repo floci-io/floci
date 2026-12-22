@@ -3440,8 +3440,10 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Attributes:** `GetObjectAttributes` needs `s3:GetObject` and `s3:GetObjectAttributes`, as its
   API reference says.
 - **Copying:** `CopyObject` and `UploadPartCopy` also need `s3:GetObject` on the source object, or
-  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as their API references say. It
-  is checked against the request's credential, a presigned URL's included. A `CopyObject` under the `COPY`
+  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as the S3 user guide's permissions table gives
+  them ("Required if you want to copy an object from the source bucket without specifying versionId in the
+  request"), which the generated IAM table holds for each copy. It is checked against the request's credential, a
+  presigned URL's included. A `CopyObject` under the `COPY`
   annotation directive, which one naming none is under ("If this header isn't specified, COPY is the default
   behavior."), also needs `s3:GetObjectAnnotation` on the source and `s3:PutObjectAnnotation` on the destination,
   as its API reference says, when the source has annotations to carry over. Each read of the source, its data and

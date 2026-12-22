@@ -958,7 +958,7 @@ SMITHY_REQUIRED = REPO_ROOT / "tools/aws/sources/smithy-required-actions.json"
 # namespace one (the bearer token a request authenticates with).
 OPERATION_SECTIONS = ("authorizedActions", "spellings", "versioned", "companions", "perEntry", "preconditions",
                       "returnedOnlyIf", "conditionallyRequired", "governanceBypass", "missingObject", "settingHeaders",
-                      "forwarded", "neededOn")
+                      "forwarded", "neededOn", "copySource")
 NAMESPACE_SECTIONS = ("authTokens", "bearerTokens", "packageEndpoints")
 # The ARN format the guide gives a namespace's resources, the path naming one after its empty account.
 RESOURCE_PATH_FORMAT_RE = re.compile(r"arn:aws:(?P<namespace>[a-z0-9-]+):\{region}::\{resource-path-specifier}")

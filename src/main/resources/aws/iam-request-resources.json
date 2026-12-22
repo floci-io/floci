@@ -10745,8 +10745,6 @@
     "route53:GetHostedZoneChangeBatch": {"route53:ListResourceRecordSets": "listed"},
     "route53:ListResourceRecordSetChanges": {"route53:GetHostedZoneChangeBatch": "listed", "route53:ListResourceRecordSets": "listed"},
     "route53resolver:GetFirewallRuleGroup": {"route53resolver:AssociateFirewallRuleGroupWithService": "listed"},
-    "s3:CopyObject": {"s3:GetObjectVersion": "listed"},
-    "s3:UploadPartCopy": {"s3:GetObject": "listed", "s3:GetObjectVersion": "listed"},
     "s3tables:CreateTableBucket": {"s3tables:PutTableBucketPolicy": "listed"},
     "sagemaker:BatchWriteRecord": {"sagemaker:PutRecord": "listed"},
     "sagemaker:CompleteRollout": {"sagemaker:CallWithBearerToken": "listed"},

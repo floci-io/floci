@@ -6222,6 +6222,18 @@ def test_an_action_the_minimum_permissions_need_on_each_arn_is_checked_on_each_t
                                        {**known, "svc:GetView": ["index"]}, authorized, views_model())
 
 
+def test_a_copy_s_source_reads_the_authorized_actions_table_gives_are_not_listed_unread():
+    # The copySource section gives a copy's source reads, without a version ID and with one: both are checked.
+    documents = [{"Name": "s3", "Operations": [{"Name": "UploadPartCopy", "AuthorizedActions": [
+        {"Name": name, "Service": "s3"} for name in ("PutObject", "GetObject", "GetObjectVersion", "Other")]}]}]
+    operations = {"s3:UploadPartCopy": {"action": "s3:PutObject"}}
+    table = {"copySource": {"s3": {"UploadPartCopy": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}}
+    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}) == {
+        "s3:UploadPartCopy": {"s3:Other": "listed"}}
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["unreadActions"]
+    assert "s3:CopyObject" not in vendored and "s3:UploadPartCopy" not in vendored
+
+
 def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_is_listed_unread():
     documents = [{"Name": "svc", "Operations": [
         {"Name": "Create", "AuthorizedActions": [{"Name": name, "Service": service} for service, name in (

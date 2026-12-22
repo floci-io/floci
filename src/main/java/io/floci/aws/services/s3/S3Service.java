@@ -1555,53 +1555,80 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     public void authorizeListBucket(String bucketName, RequestAuthorization authorization) {
-        authorizeBucketRead(bucketName, "s3:ListBucket", authorization);
+        authorizeBucketRead(bucketName, S3ObjectActions.forOperation("ListObjectsV2"), authorization);
     }
 
     public void authorizeGetObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
-        authorizeReadOfObject(bucketName, key, versionId, IamAuthorizedActions.actionFor("s3", "GetObject"),
+        authorizeReadOfObject("GetObject", bucketName, key, versionId, S3ObjectActions.forOperation("GetObject"),
                 authorization);
     }
 
     /**
      * Authorizes the read of the object a request setting a precondition compares against, as {@code action}, the one
-     * the S3 user guide names for it ({@link IamAuthorizedActions#preconditions}), answered as
-     * {@link #authorizeGetObject} answers its own.
+     * the S3 user guide names for it ({@link IamAuthorizedActions#preconditions}). A missing object is told apart by
+     * no other action, as the IAM table gives none for the request.
      */
     public void authorizePreconditionRead(String bucketName, String key, String action,
                                           RequestAuthorization authorization) {
-        authorizeReadOfObject(bucketName, key, null, action, authorization);
+        authorizeReadOfObject(null, bucketName, key, null, action, authorization);
     }
 
-    private void authorizeReadOfObject(String bucketName, String key, String versionId, String action,
-                                       RequestAuthorization authorization) {
-        if (checksAccess(authorization) && versionId == null && isUnsignedRequest(authorization)
+    /**
+     * Authorizes the read of a copy's source as {@code action}, the one the IAM table gives the copy
+     * ({@link IamAuthorizedActions#copySource}). A missing source is told apart by no other action, as the IAM table
+     * gives none for a copy.
+     */
+    public void authorizeCopySourceRead(String bucketName, String key, String versionId, String action,
+                                        RequestAuthorization authorization) {
+        authorizeReadOfObject(null, bucketName, key, versionId, action, authorization);
+    }
+
+    /**
+     * Authorizes a read of an object as {@code action}. An unsigned read by {@code operation}, null for a read the
+     * request makes by none of its own, of a key that does not exist is checked instead as the action the IAM table
+     * gives that operation for telling a missing object apart ({@link IamAuthorizedActions#missingObject}), where it
+     * gives one.
+     */
+    private void authorizeReadOfObject(String operation, String bucketName, String key, String versionId,
+                                       String action, RequestAuthorization authorization) {
+        String listing = missingObjectAction(operation);
+        if (listing != null && checksAccess(authorization) && versionId == null && isUnsignedRequest(authorization)
                 && !readableObjectExists(bucketName, key)) {
-            authorizeMissingObjectRead(bucketName, authorization);
+            authorizeBucketRead(bucketName, listing, authorization);
             return;
         }
         authorizeObjectRead(bucketName, key, versionId, action, authorization);
     }
 
     /**
-     * Authorizes a read of an object's data or metadata: GetObject, HeadObject, GetObjectAttributes and
-     * SelectObjectContent. A key that does not exist, or whose current version is a delete marker, is
-     * answered {@code NoSuchKey} only when the caller may also list the bucket, and {@code AccessDenied}
-     * otherwise, signed or not, as AWS answers those four. A signed caller needs the read itself first.
-     * A version a request names is not covered. Other reads of an object, such as the one a conditional
-     * write makes, go through {@link #authorizeGetObject}, as AWS answers them {@code NoSuchKey} either way.
+     * The action the IAM table gives a read by {@code operation} of a missing object to be told apart by, null for
+     * none or for a read by no operation.
      */
-    public void authorizeObjectDataRead(String bucketName, String key, String versionId,
+    private static String missingObjectAction(String operation) {
+        return operation == null ? null : IamAuthorizedActions.missingObject("s3", operation).orElse(null);
+    }
+
+    /**
+     * Authorizes a read of an object's data or metadata by {@code operation}, as the action the IAM table gives it. A
+     * key that does not exist, or whose current version is a delete marker, is answered {@code NoSuchKey} only when
+     * the caller may also take the action the table gives the operation for telling a missing object apart
+     * ({@link IamAuthorizedActions#missingObject}), {@code s3:ListBucket} on the bucket for GetObject, HeadObject,
+     * GetObjectAttributes and SelectObjectContent, and {@code AccessDenied} otherwise, signed or not. A signed caller
+     * needs the read itself first. A version a request names is not covered.
+     */
+    public void authorizeObjectDataRead(String operation, String bucketName, String key, String versionId,
                                         RequestAuthorization authorization) {
+        String action = S3ObjectActions.forOperation(operation);
         if (checksAccess(authorization) && versionId == null && !isUnsignedRequest(authorization)) {
             // The read first, which refuses an unknown key before the bucket's existence is told.
-            authorizeObjectRead(bucketName, key, null, "s3:GetObject", authorization);
-            if (!readableObjectExists(bucketName, key)) {
-                authorizeMissingObjectRead(bucketName, authorization);
+            authorizeObjectRead(bucketName, key, null, action, authorization);
+            String listing = missingObjectAction(operation);
+            if (listing != null && !readableObjectExists(bucketName, key)) {
+                authorizeBucketRead(bucketName, listing, authorization);
             }
             return;
         }
-        authorizeGetObject(bucketName, key, versionId, authorization);
+        authorizeReadOfObject(operation, bucketName, key, versionId, action, authorization);
     }
 
     /** Whether {@code key} has no current version in the bucket, or only a delete marker. */
@@ -1653,8 +1680,8 @@ public class S3Service implements Resettable, ResourceProvider {
      * instead of failing on the absent key.
      */
     public void authorizeSignedListBucket(String accessKeyId, String sessionToken, String bucketName, String prefix) {
-        authorizeBucketRead(bucketName, "s3:ListBucket", RequestAuthorization.internal(accessKeyId, sessionToken),
-                S3ConditionKeys.listing(prefix));
+        authorizeBucketRead(bucketName, S3ObjectActions.forOperation("ListObjectsV2"),
+                RequestAuthorization.internal(accessKeyId, sessionToken), S3ConditionKeys.listing(prefix));
     }
 
     /** Authorize a signed {@code s3:DeleteObject}; see {@link #authorizeSignedGetObject}. */
@@ -1702,7 +1729,7 @@ public class S3Service implements Resettable, ResourceProvider {
         RequestAuthorization authorization = parsed.signed()
                 ? RequestAuthorization.internal(parsed.accessKeyId(), parsed.sessionToken())
                 : parsed;
-        authorizeObjectDataRead(bucketName, key, null, authorization);
+        authorizeObjectDataRead("GetObject", bucketName, key, null, authorization);
     }
 
     /**
@@ -1723,18 +1750,19 @@ public class S3Service implements Resettable, ResourceProvider {
         Bucket bucket = ownedBucket.value();
         String resourceArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
         S3PublicAccessEvaluator.PublicAccessDecision decision = cloudFrontPolicyDecision(ownedBucket, principal,
-                sourceArn, "s3:GetObject", resourceArn);
+                sourceArn, S3ObjectActions.forOperation("GetObject"), resourceArn);
         if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
                 || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                         && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         // S3 answers a key that does not exist, or whose current version is a delete marker, with
-        // NoSuchKey only when the requester may also list the bucket, and with AccessDenied otherwise.
-        if (!readableObjectExists(bucketName, key)) {
+        // NoSuchKey only when the requester may also take the action the IAM table gives GetObject for telling a
+        // missing object apart, s3:ListBucket on the bucket, and with AccessDenied otherwise.
+        String listing = missingObjectAction("GetObject");
+        if (listing != null && !readableObjectExists(bucketName, key)) {
             S3PublicAccessEvaluator.PublicAccessDecision listDecision = cloudFrontPolicyDecision(ownedBucket,
-                    principal, sourceArn, "s3:ListBucket", S3ResourceArns.bucket(bucketPartition(bucketName),
-                            bucketName));
+                    principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
             boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                     || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
                     || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
@@ -1840,7 +1868,7 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     void authorizePutObject(String bucketName, String key, RequestAuthorization authorization) {
-        authorizeObjectWrite(bucketName, key, "s3:PutObject", authorization);
+        authorizeObjectWrite(bucketName, key, S3ObjectActions.forOperation("PutObject"), authorization);
     }
 
     void authorizeDeleteObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
@@ -2341,10 +2369,6 @@ public class S3Service implements Resettable, ResourceProvider {
         return resolveObject(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
                 .isPresent();
-    }
-
-    private void authorizeMissingObjectRead(String bucketName, RequestAuthorization authorization) {
-        authorizeListBucket(bucketName, authorization);
     }
 
     private static boolean isObjectDataReadAction(String action) {
@@ -6720,13 +6744,13 @@ public class S3Service implements Resettable, ResourceProvider {
      * {@code reading} reads its keys where S3 reads the upload's KMS key: the request condition key table's reading
      * of them ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String, String)}).
      */
-    void authorizeMultipartWrite(String bucket, String key, String uploadId, RequestAuthorization authorization,
-                                 KmsKeyConditionsReading reading) {
+    void authorizeMultipartWrite(String operation, String bucket, String key, String uploadId,
+                                 RequestAuthorization authorization, KmsKeyConditionsReading reading) {
         if (!checksAccess(authorization)) {
             return;
         }
         authorizeSignedRequest(authorization);
-        authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization,
+        authorizeObjectWrite(bucket, key, null, S3ObjectActions.forOperation(operation), authorization,
                 multipartEncryptionConditions(bucket, key, uploadId, reading));
     }
 
@@ -7006,7 +7030,8 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
         return new AwsException("AccessDenied", AccessDeniedMessages.notAuthorized(caller.callerArn(),
-                "s3:PutBucketPolicy", "\"" + bucketArn + "\"", PUBLIC_POLICY_BLOCKED), 403,
+                S3ObjectActions.forOperation("PutBucketPolicy"), "\"" + bucketArn + "\"",
+                PUBLIC_POLICY_BLOCKED), 403,
                 Map.of("Resource", "/" + bucketName));
     }
 

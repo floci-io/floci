@@ -127,7 +127,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
-                 Map<String, List<SettingHeaders>> settingHeaders,
+                 Map<String, CopySource> copySource, Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
@@ -978,6 +978,26 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a copy by {@code operation} under {@code namespace} needs to read its source, as the S3 user guide's
+     * "Required permissions for Amazon S3 API operations" table gives it: "Required if you want to copy an object from
+     * the source bucket without specifying versionId in the request", and "Required if you want to copy a specific
+     * version of an object from the source bucket by specifying versionId in the request". Empty for an operation the
+     * table gives no such read.
+     */
+    public static Optional<CopySource> copySource(String namespace, String operation) {
+        return Optional.ofNullable(Holder.TABLE.copySource().get(namespace + ":" + operation));
+    }
+
+    /** The action a copy needs on its source's current version, and the one it needs on a version it names. */
+    public record CopySource(String without, String with) {
+
+        /** The action a copy naming {@code versionId} of its source, null for none, needs on the source. */
+        public String forVersion(String versionId) {
+            return versionId == null ? without : with;
+        }
+    }
+
+    /**
      * An action the S3 user guide marks conditionally required for an operation, with the request headers that set what
      * it governs where no member its row names reads them: the ways the action's own operation's page in the S3 API
      * reference sets access permissions ("Specify access permissions explicitly with the x-amz-grant-read, ...
@@ -1388,7 +1408,7 @@ public final class IamAuthorizedActions {
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
-                settingHeaders(document.path("settingHeaders")),
+                copySource(document.path("copySource")), settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -1779,6 +1799,15 @@ public final class IamAuthorizedActions {
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(entries));
         }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, CopySource> copySource(JsonNode namespaces) {
+        Map<String, CopySource> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation ->
+                found.put(namespace.getKey() + ":" + operation.getKey(), new CopySource(
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("without")),
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("with"))))));
         return Map.copyOf(found);
     }
 

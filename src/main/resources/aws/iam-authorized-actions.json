@@ -3911,7 +3911,20 @@
     "s3": {
       "GetObject": "s3:ListBucket",
       "GetObjectAttributes": "s3:ListBucket",
-      "HeadObject": "s3:ListBucket"
+      "HeadObject": "s3:ListBucket",
+      "SelectObjectContent": "s3:ListBucket"
+    }
+  },
+  "copySource": {
+    "s3": {
+      "CopyObject": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      },
+      "UploadPartCopy": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      }
     }
   },
   "settingHeaders": {
