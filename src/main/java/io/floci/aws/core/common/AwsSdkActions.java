@@ -18,7 +18,7 @@ public final class AwsSdkActions {
             "aws/eventbridgev2-universal-targets.json", "EventBridge V2 universal target index",
             input -> index(JacksonConfig.jsonMapper().readTree(input).path("services")));
     private static final Set<String> READS = Set.of("dynamodb:query", "dynamodb:scan",
-            "dynamodb:batchGetItem", "dynamodb:transactGetItems", "sqs:receiveMessage", "cloudtrail:lookupEvents",
+            "dynamodb:transactGetItems", "sqs:receiveMessage", "cloudtrail:lookupEvents",
             "cloudformation:validateTemplate", "servicecatalog:searchProducts", "bedrockruntime:invokeModel");
 
     private AwsSdkActions() {
@@ -32,7 +32,7 @@ public final class AwsSdkActions {
     /** Whether the action only reads, which neither service accepts as a target. */
     public static boolean isRead(String service, String action) {
         return action.startsWith("get") || action.startsWith("list") || action.startsWith("describe")
-                || READS.contains(service + ":" + action);
+                || action.startsWith("batchGet") || READS.contains(service + ":" + action);
     }
 
     private static Map<String, Map<String, List<String>>> index(JsonNode services) {
