@@ -328,7 +328,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /** The constraints the model puts on an AutoScalingSettingsUpdate. */
-    private static void settingsViolations(JsonNode update, String path, List<String> violations) {
+    static void settingsViolations(JsonNode update, String path, List<String> violations) {
         if (!update.isObject()) {
             return;
         }

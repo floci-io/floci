@@ -265,6 +265,18 @@ class DynamoDbGlobalTableIntegrationTest {
     }
 
     @Test
+    void aBadAutoScalingSettingIsReportedUnderTheSettingsMemberName() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate\":{\"MinimumUnits\":0}}")
+            .then().statusCode(400)
+            .body("__type", containsString("ValidationException"))
+            .body("message", containsString(
+                    "globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate.minimumUnits"));
+    }
+
+    @Test
     void aReplicaReadCapacityAboveTheTableQuotaIsRefused() {
         String name = provisionedGlobalTable();
 

@@ -242,7 +242,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
                 new DynamoDbResourcePolicies.Target(tableName, null), region);
         Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(createTableViolations(request));
         requireMember(request, "KeySchema", "keySchema");
         requireMember(request, "AttributeDefinitions", "attributeDefinitions");
@@ -2235,7 +2235,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleUpdateTable(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
@@ -2910,8 +2910,7 @@ public class NativeDynamoDbJsonHandler {
         return violations;
     }
 
-    private static void requireKnownTableClass(JsonNode request) {
-        String tableClass = textOrNull(request, "TableClass");
+    static void requireKnownTableClass(String tableClass) {
         if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
             throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
                     + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);

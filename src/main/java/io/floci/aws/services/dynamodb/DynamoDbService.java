@@ -6627,7 +6627,7 @@ public class DynamoDbService {
         }
     }
 
-    private static void requireNotCreatingOrDeleting(TableDefinition table) {
+    static void requireNotCreatingOrDeleting(TableDefinition table) {
         if ("CREATING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
                     RESOURCE_IN_USE + "Table is being created: "

@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,7 +28,6 @@ import java.util.Set;
 final class DynamoDbGlobalTableSettings {
 
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
-    private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
 
     private final DynamoDbReplicaAutoScalingService autoScaling;
     private final ObjectMapper objectMapper;
@@ -87,10 +87,8 @@ final class DynamoDbGlobalTableSettings {
 
     /** Refuses a replica or index the global table does not have, and settings a replica could not be given. */
     void validate(JsonNode request, TableDefinition table) {
-        if ("CREATING".equals(table.getTableStatus()) || "DELETING".equals(table.getTableStatus())) {
-            throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Table: " + table.getTableName(), 400);
-        }
+        requireValidAutoScalingSettings(request);
+        DynamoDbService.requireNotCreatingOrDeleting(table);
         boolean onDemand = PAY_PER_REQUEST.equals(billingModeAfter(request, table));
         requireUsableCapacity(request.path("GlobalTableProvisionedWriteCapacityUnits"),
                 "globalTableProvisionedWriteCapacityUnits", onDemand);
@@ -110,7 +108,8 @@ final class DynamoDbGlobalTableSettings {
             if (read.isNumber()) {
                 DynamoDbCapacityQuotas.requireWithinTableQuota(read.asLong(), null, region);
             }
-            requireKnownTableClass(replica.path("ReplicaTableClass"));
+            NativeDynamoDbJsonHandler.requireKnownTableClass(
+                    JsonNodes.asText(replica.path("ReplicaTableClass"), null));
             for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
                 requireIndex(table, index);
                 JsonNode indexRead = index.path("ProvisionedReadCapacityUnits");
@@ -311,11 +310,35 @@ final class DynamoDbGlobalTableSettings {
         }
     }
 
-    private static void requireKnownTableClass(JsonNode tableClass) {
-        if (!tableClass.isMissingNode() && !tableClass.isNull()
-                && !TABLE_CLASSES.contains(tableClass.asString(""))) {
-            throw new AwsException("ValidationException",
-                    "ReplicaTableClass must be one of " + TABLE_CLASSES, 400);
+    /** The model constraints on each AutoScalingSettingsUpdate, reported under this operation's member names. */
+    private static void requireValidAutoScalingSettings(JsonNode request) {
+        List<String> violations = new ArrayList<>();
+        DynamoDbReplicaAutoScalingService.settingsViolations(
+                request.path("GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate"),
+                "globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate", violations);
+        int position = 0;
+        for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
+            DynamoDbReplicaAutoScalingService.settingsViolations(
+                    index.path("ProvisionedWriteCapacityAutoScalingSettingsUpdate"),
+                    "globalTableGlobalSecondaryIndexSettingsUpdate." + ++position
+                            + ".member.provisionedWriteCapacityAutoScalingSettingsUpdate", violations);
+        }
+        position = 0;
+        for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
+            String path = "replicaSettingsUpdate." + ++position + ".member";
+            DynamoDbReplicaAutoScalingService.settingsViolations(
+                    replica.path("ReplicaProvisionedReadCapacityAutoScalingSettingsUpdate"),
+                    path + ".replicaProvisionedReadCapacityAutoScalingSettingsUpdate", violations);
+            int indexPosition = 0;
+            for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
+                DynamoDbReplicaAutoScalingService.settingsViolations(
+                        index.path("ProvisionedReadCapacityAutoScalingSettingsUpdate"),
+                        path + ".replicaGlobalSecondaryIndexSettingsUpdate." + ++indexPosition
+                                + ".member.provisionedReadCapacityAutoScalingSettingsUpdate", violations);
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
     }
 
