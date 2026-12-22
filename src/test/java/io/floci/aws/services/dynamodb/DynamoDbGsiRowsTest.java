@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -224,6 +225,58 @@ class DynamoDbGsiRowsTest {
         assertEquals(0, loaded.query("Blobs", null, group, "g = :g", null, null, null, INDEX, null, null, REGION)
                 .items().size());
         assertEquals(0, loaded.scan("Blobs", null, null, null, null, null, null, INDEX, REGION).items().size());
+    }
+
+    @Test
+    void keysWithTheSameHashDoNotHideEachOther() {
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
+        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        new DynamoDbService(tables, resolver).createTable("Blobs", List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("g", "B"),
+                        new AttributeDefinition("b", "B")), 5L, 5L,
+                List.of(new GlobalSecondaryIndex(INDEX,
+                        List.of(new KeySchemaElement("g", "HASH"), new KeySchemaElement("b", "RANGE")),
+                        null, "ALL", List.of())), REGION);
+        Map<String, JsonNode> stored = new HashMap<>();
+        // "!!!" is hashed by its text, which is what "ISEh" decodes to. Six rows of each value tie on a hash.
+        for (String group : List.of("!!!", "ISEh")) {
+            for (String sortKey : List.of("AAAA", "!!!", "ISEh", "ZZZZ")) {
+                for (int i = 0; i < 6; i++) {
+                    ObjectNode item = mapper.createObjectNode();
+                    String id = group + sortKey + i;
+                    item.putObject("id").put("S", id);
+                    item.putObject("g").put("B", group);
+                    item.putObject("b").put("B", sortKey);
+                    stored.put(id, item);
+                }
+            }
+        }
+        InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        items.put(REGION + "::Blobs", stored);
+        DynamoDbService loaded = new DynamoDbService(tables, items, resolver);
+        JsonNode values = mapper.readTree("{\":g\": {\"B\": \"ISEh\"}, \":b\": {\"B\": \"ISEh\"}}");
+
+        for (boolean forward : List.of(true, false)) {
+            // Without a limit, because a start key has to be base64.
+            assertEquals(24, count(loaded, "g = :g", values, forward, null));
+            for (Integer limit : Arrays.asList(null, 1, 5)) {
+                assertEquals(6, count(loaded, "g = :g AND b = :b", values, forward, limit));
+            }
+        }
+        assertEquals(48, loaded.scan("Blobs", null, null, null, null, null, null, INDEX, REGION).items().size());
+    }
+
+    private static int count(DynamoDbService service, String condition, JsonNode values, boolean forward,
+                             Integer limit) {
+        int count = 0;
+        JsonNode cursor = null;
+        do {
+            DynamoDbService.QueryResult page = service.query("Blobs", null, values, condition, null, limit, forward,
+                    INDEX, cursor, null, REGION);
+            count += page.items().size();
+            cursor = page.lastEvaluatedKey();
+        } while (cursor != null);
+        return count;
     }
 
     @Test

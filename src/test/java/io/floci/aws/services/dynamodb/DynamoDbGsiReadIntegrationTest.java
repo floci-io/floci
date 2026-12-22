@@ -41,8 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A global secondary index follows the writes to its table. Each test reads the index before it writes, so the
- * writes reach an index that is already in use.
+ * A global secondary index follows the writes to its table. A test about writes reads the index first, so that they
+ * reach an index that is already in use. The others let their first read build it.
  */
 @QuarkusTest
 class DynamoDbGsiReadIntegrationTest {
@@ -60,8 +60,11 @@ class DynamoDbGsiReadIntegrationTest {
 
     @AfterEach
     void deleteTable() {
-        client.deleteTable(r -> r.tableName(table));
-        client.close();
+        try {
+            client.deleteTable(r -> r.tableName(table));
+        } finally {
+            client.close();
+        }
     }
 
     @Test

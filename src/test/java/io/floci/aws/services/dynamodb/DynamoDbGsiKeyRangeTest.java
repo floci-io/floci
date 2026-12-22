@@ -167,20 +167,21 @@ class DynamoDbGsiKeyRangeTest {
         }
         JsonNode values = mapper.readTree("""
                 {":v": {"N": "1500"}, ":w": {"N": "1510"}, ":gap": {"N": "1500.5"}}""");
-        String hash = DynamoDbKeyHash.hex(item("g", "any", value("N", "0")), List.of("g"));
+        ObjectNode partitionKey = mapper.createObjectNode().set("g", value("S", "g")).asObject();
+        String hash = DynamoDbKeyHash.hex(partitionKey, List.of("g"));
         ExpressionEvaluator.Expr parsed = ExpressionEvaluator.parse(condition);
         for (boolean direction : List.of(true, false)) {
             DynamoDbAccessPathValidator.KeyBound bound = DynamoDbAccessPathValidator.keyConditionStart(
                     condition, null, values, "r", direction);
-            ObjectNode sortKey = mapper.createObjectNode();
+            ObjectNode start = partitionKey.deepCopy();
             if (bound != null) {
-                sortKey.set("r", bound.value());
+                start.set("r", bound.value());
             }
             AtomicInteger evaluated = new AtomicInteger();
             DynamoDbGsiRows.Page page = rows.read(
-                    DynamoDbGsiRows.Row.position(hash, sortKey, bound == null ? direction
+                    DynamoDbGsiRows.Row.position(hash, start, bound == null ? direction
                             : bound.inclusive() == direction),
-                    DynamoDbGsiRows.Row.position(hash, mapper.createObjectNode(), !direction), direction,
+                    DynamoDbGsiRows.Row.position(hash, partitionKey, !direction), direction,
                     item -> {
                         evaluated.incrementAndGet();
                         return ExpressionEvaluator.evaluate(parsed, item, null, values);

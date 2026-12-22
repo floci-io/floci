@@ -2317,9 +2317,9 @@ public class DynamoDbService {
                     : comparisonAttribute(keyConditions.get(name)));
         }
         String hash = DynamoDbKeyHash.hex(partitionKey, accessPath.partitionKeyNames());
-        DynamoDbGsiRows.Row start = keyRangeStart(hash, accessPath, keyConditions, keyConditionExpression,
+        DynamoDbGsiRows.Row start = keyRangeStart(hash, partitionKey, accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues, forward);
-        DynamoDbGsiRows.Row end = DynamoDbGsiRows.Row.position(hash, JsonNodeFactory.instance.objectNode(), !forward);
+        DynamoDbGsiRows.Row end = DynamoDbGsiRows.Row.position(hash, partitionKey, !forward);
         Predicate<JsonNode> matches =
                 keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
         DynamoDbGsiRows.Page page = readIndex(items, table, accessPath, index -> index.read(
@@ -5607,11 +5607,12 @@ public class DynamoDbService {
     }
 
     /** The position a Query of an index reads from: its first match in read order comes next, if it has any. */
-    private static DynamoDbGsiRows.Row keyRangeStart(String hash, DynamoDbAccessPath accessPath,
+    private static DynamoDbGsiRows.Row keyRangeStart(String hash, ObjectNode partitionKey,
+                                                     DynamoDbAccessPath accessPath,
                                                      JsonNode keyConditions, String keyConditionExpression,
                                                      JsonNode exprAttrNames, JsonNode exprAttrValues,
                                                      boolean forward) {
-        ObjectNode sortKey = JsonNodeFactory.instance.objectNode();
+        ObjectNode key = partitionKey.deepCopy();
         boolean inclusive = true;
         for (String name : accessPath.sortKeyNames()) {
             DynamoDbAccessPathValidator.KeyBound bound = keyConditionExpression != null
@@ -5621,10 +5622,10 @@ public class DynamoDbService {
             if (bound == null) {
                 break;
             }
-            sortKey.set(name, bound.value());
+            key.set(name, bound.value());
             inclusive = bound.inclusive();
         }
-        return DynamoDbGsiRows.Row.position(hash, sortKey, inclusive == forward);
+        return DynamoDbGsiRows.Row.position(hash, key, inclusive == forward);
     }
 
     private static DynamoDbAccessPathValidator.KeyBound legacyKeyConditionStart(JsonNode condition, boolean forward) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
@@ -13,10 +14,12 @@ import java.util.NavigableSet;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
+import java.util.stream.Stream;
 
 /**
- * The rows of one global secondary index in the order DynamoDB reads them: by the hash of the index
- * partition key, then by the order of a Query. {@link DynamoDbTableItems} guards every call with its lock.
+ * The rows of one global secondary index in the order DynamoDB reads them: by the hash of the index partition
+ * key, then by the order of a Query. Partition keys that share a hash stay apart.
+ * {@link DynamoDbTableItems} guards every call with its lock.
  */
 final class DynamoDbGsiRows {
 
@@ -31,12 +34,12 @@ final class DynamoDbGsiRows {
     /**
      * An item of the index, or a position to read from or to, which has no item key. A position lies before
      * (side -1) or after (side 1) every item that has its hash and the key attributes it holds, so one without
-     * any spans the whole partition.
+     * any spans every partition with its hash.
      */
     record Row(String hash, JsonNode item, byte[] tieHash, String itemKey, int side) {
 
-        static Row position(String hash, JsonNode sortKey, boolean before) {
-            return new Row(hash, sortKey, null, null, before ? -1 : 1);
+        static Row position(String hash, JsonNode key, boolean before) {
+            return new Row(hash, key, null, null, before ? -1 : 1);
         }
     }
 
@@ -46,7 +49,7 @@ final class DynamoDbGsiRows {
 
     private final DynamoDbAccessPath accessPath;
     private final List<String> partitionKeyNames;
-    private final List<String> sortKeyNames;
+    private final List<String> indexKeyNames;
     private final List<String> tieKeyNames;
     private final List<String> tableKeyNames;
     private final NavigableSet<Row> rows = new TreeSet<>(this::compare);
@@ -55,7 +58,7 @@ final class DynamoDbGsiRows {
     DynamoDbGsiRows(TableDefinition table, DynamoDbAccessPath accessPath) {
         this.accessPath = accessPath;
         this.partitionKeyNames = accessPath.partitionKeyNames();
-        this.sortKeyNames = accessPath.sortKeyNames();
+        this.indexKeyNames = Stream.concat(partitionKeyNames.stream(), accessPath.sortKeyNames().stream()).toList();
         this.tieKeyNames = DynamoDbKeyHash.indexTieKeyNames(table, accessPath);
         this.tableKeyNames = table.getKeySchema().stream().map(KeySchemaElement::getAttributeName).toList();
     }
@@ -112,7 +115,7 @@ final class DynamoDbGsiRows {
         if (order != 0) {
             return order;
         }
-        for (String name : sortKeyNames) {
+        for (String name : indexKeyNames) {
             JsonNode aValue = a.item().get(name);
             JsonNode bValue = b.item().get(name);
             if (aValue == null || bValue == null) {
@@ -138,14 +141,17 @@ final class DynamoDbGsiRows {
     }
 
     // Earlier versions stored B keys that are not base64, and items without a table key attribute. The order must
-    // hold for them too, or a write fails halfway.
+    // hold for them too, or a write fails halfway. Two such keys can have the same bytes, and a condition tells
+    // them apart by their text.
     private static int compareValues(JsonNode a, JsonNode b) {
         if (a == null || b == null) {
             return Boolean.compare(a != null, b != null);
         }
-        return a.has("B") && b.has("B")
-                ? Arrays.compareUnsigned(DynamoDbKeyHash.bytesOf(a), DynamoDbKeyHash.bytesOf(b))
-                : ExpressionEvaluator.compareAttributeValues(a, b);
+        if (!a.has("B") || !b.has("B")) {
+            return ExpressionEvaluator.compareAttributeValues(a, b);
+        }
+        int order = Arrays.compareUnsigned(DynamoDbKeyHash.bytesOf(a), DynamoDbKeyHash.bytesOf(b));
+        return order != 0 ? order : JsonNodes.asText(a.get("B")).compareTo(JsonNodes.asText(b.get("B")));
     }
 
     /** Orders rows that share every key attribute both hold. The position that holds fewer spans the other row. */
