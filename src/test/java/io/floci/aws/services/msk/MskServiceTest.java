@@ -40,15 +40,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
@@ -60,6 +64,8 @@ class MskServiceTest {
     private StorageFactory storageFactory;
     private EmulatorConfig config;
     private RedpandaManager redpandaManager;
+    private MskBrokerAddresses brokerAddresses;
+    private EmulatorConfig.MskServiceConfig mskConfig;
     private RegionResolver regionResolver;
     // MskService's constructor creates the cluster backend first and the configuration backend
     // second; captured here so tests can seed raw entries directly into the configuration store
@@ -84,7 +90,7 @@ class MskServiceTest {
 
         config = Mockito.mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = Mockito.mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.MskServiceConfig mskConfig = Mockito.mock(EmulatorConfig.MskServiceConfig.class);
+        mskConfig = Mockito.mock(EmulatorConfig.MskServiceConfig.class);
 
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.msk()).thenReturn(mskConfig);
@@ -96,7 +102,8 @@ class MskServiceTest {
         when(regionResolver.getRegion()).thenReturn("us-east-1");
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
-        mskService = new MskService(storageFactory, config, regionResolver, redpandaManager);
+        brokerAddresses = Mockito.mock(MskBrokerAddresses.class);
+        mskService = new MskService(storageFactory, config, regionResolver, redpandaManager, brokerAddresses);
     }
 
     @Test
@@ -1108,5 +1115,134 @@ class MskServiceTest {
         assertEquals("localhost:9092", cluster.getBootstrapBrokers());
         assertEquals(ClusterState.ACTIVE,
                 mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    // ── ListNodes and open monitoring ────────────────────────────────────────────────────
+
+    // Catches: brokers listed without the subnet, name and address a scraper's configuration is written from.
+    @Test
+    void listNodesReportsEachBrokerWithItsSubnetNameAndServedAddress() {
+        MskCluster cluster = mskService.createCluster(monitoredRequest("nodes-cluster", 3,
+                List.of("subnet-aaa", "subnet-bbb")));
+        when(brokerAddresses.address(Mockito.any(), Mockito.eq(2))).thenReturn(Optional.of("10.0.1.21"));
+
+        PaginatedResult<MskService.BrokerNode> page = mskService.listNodes(cluster.getClusterArn(), null, null);
+
+        assertEquals(List.of(1, 2, 3), page.items().stream().map(MskService.BrokerNode::brokerId).toList());
+        assertEquals(List.of("subnet-aaa", "subnet-bbb", "subnet-aaa"),
+                page.items().stream().map(MskService.BrokerNode::clientSubnet).toList());
+        assertEquals(MskBrokerAddresses.brokerHost(cluster, 1), page.items().getFirst().endpoint());
+        assertNull(page.items().getFirst().address(), "a broker not served in its VPC has no address there");
+        assertEquals("10.0.1.21", page.items().get(1).address());
+        assertNull(page.nextToken());
+    }
+
+    // Catches: a page token ordering broker 10 before broker 2, which skips or repeats brokers across pages.
+    @Test
+    void listNodesPagesThroughBrokersInIdOrder() {
+        MskCluster cluster = mskService.createCluster(monitoredRequest("paged-cluster", 12, List.of("subnet-aaa")));
+
+        List<Integer> seen = new ArrayList<>();
+        String token = null;
+        do {
+            PaginatedResult<MskService.BrokerNode> page = mskService.listNodes(cluster.getClusterArn(), 5, token);
+            page.items().forEach(node -> seen.add(node.brokerId()));
+            token = page.nextToken();
+        } while (token != null);
+
+        assertEquals(IntStream.rangeClosed(1, 12).boxed().toList(), seen);
+    }
+
+    // Catches: a serverless cluster listed as having brokers, or a page size the model forbids accepted.
+    @Test
+    void listNodesRefusesAServerlessClusterAndAPageSizeOutOfRange() {
+        CreateClusterV2Request serverlessRequest = new CreateClusterV2Request();
+        serverlessRequest.setClusterName("serverless-nodes");
+        serverlessRequest.setServerless(new Serverless());
+        MskCluster serverless = mskService.createCluster(serverlessRequest);
+        MskCluster provisioned = mskService.createCluster(monitoredRequest("sized-cluster", 1, List.of("subnet-aaa")));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> mskService.listNodes(serverless.getClusterArn(), null, null));
+        assertEquals("BadRequestException", refused.getErrorCode());
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> mskService.listNodes(provisioned.getClusterArn(), 101, null)).getErrorCode());
+    }
+
+    // Catches: open monitoring stored but no node exporter run, its brokers left out of their VPC, or a deleted
+    // cluster's relays outliving its broker.
+    @Test
+    void aClusterWhoseOpenMonitoringRunsTheNodeExporterServesItsBrokersInTheirVpcUntilDeleted() {
+        brokersRun();
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenReturn("exporter-1");
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")));
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+
+        MskCluster cluster = mskService.createCluster(monitoredRequest("monitored", 2, List.of("subnet-aaa")));
+
+        assertEquals("exporter-1", cluster.getNodeExporterContainerId());
+        Mockito.verify(brokerAddresses).serve(cluster, "172.17.0.4");
+        mskService.deleteCluster(cluster.getClusterArn());
+        InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+        order.verify(brokerAddresses).discard(Mockito.any());
+        order.verify(redpandaManager).stopContainer(Mockito.any());
+    }
+
+    // Catches: a reset wiping the clusters' records while their brokers and node exporters keep running, with nothing
+    // left that names their containers.
+    @Test
+    void aResetStopsEveryClustersBrokerAndItsNodeExporterBeforeItsRecordGoes() {
+        mskService.createCluster("mocked");
+        mskService.beforeReset();
+        Mockito.verify(redpandaManager, Mockito.never()).stopContainer(Mockito.any());
+
+        brokersRun();
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenReturn("exporter-1");
+        MskCluster monitored = mskService.createCluster(monitoredRequest("monitored", 1, List.of("subnet-aaa")));
+        MskCluster plain = mskService.createCluster("plain");
+
+        mskService.beforeReset();
+
+        Mockito.verify(redpandaManager).stopContainer(Mockito.argThat(cluster -> cluster != null
+                && monitored.getClusterArn().equals(cluster.getClusterArn())
+                && "exporter-1".equals(cluster.getNodeExporterContainerId())));
+        Mockito.verify(redpandaManager).stopContainer(Mockito.argThat(cluster -> cluster != null
+                && plain.getClusterArn().equals(cluster.getClusterArn())));
+    }
+
+    // Catches: a node exporter started for a cluster that did not ask for one, or a failed one failing the cluster.
+    @Test
+    void aClusterRunsNoNodeExporterUnlessAskedAndOneThatFailsLeavesTheClusterServingKafka() {
+        brokersRun();
+        CreateClusterRequest plain = monitoredRequest("plain", 1, List.of("subnet-aaa"));
+        plain.setOpenMonitoring(null);
+        mskService.createCluster(plain);
+        Mockito.verify(redpandaManager, Mockito.never()).startNodeExporter(Mockito.any());
+
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenThrow(new IllegalStateException("no image"));
+        MskCluster cluster = mskService.createCluster(monitoredRequest("failing", 1, List.of("subnet-aaa")));
+
+        assertNull(cluster.getNodeExporterContainerId());
+        assertNotNull(mskService.describeCluster(cluster.getClusterArn()));
+        Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString());
+    }
+
+    private void brokersRun() {
+        when(mskConfig.mock()).thenReturn(false);
+        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+    }
+
+    private static CreateClusterRequest monitoredRequest(String name, int brokers, List<String> clientSubnets) {
+        CreateClusterRequest request = new CreateClusterRequest();
+        request.setClusterName(name);
+        request.setKafkaVersion("3.6.0");
+        request.setNumberOfBrokerNodes(brokers);
+        BrokerNodeGroupInfo nodeGroup = new BrokerNodeGroupInfo();
+        nodeGroup.setInstanceType("kafka.m5.large");
+        nodeGroup.setClientSubnets(clientSubnets);
+        request.setBrokerNodeGroupInfo(nodeGroup);
+        request.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
+        return request;
     }
 }

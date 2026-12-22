@@ -321,14 +321,23 @@ starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransac
 # AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
 # Prometheus image, or on the configured OpenTelemetry collector image for a CloudWatch destination, against a k3s
 # cluster (pulled below), a managed Kafka exporter on the configured kafka_exporter image against an MSK cluster's
-# Redpanda broker, and an anomaly detector's forest on the configured Random Cut Forest sidecar image.
+# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, and an
+# anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
+# through the Floci it runs, which reads the same configuration.
 starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
-    ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps cortex-image
+    ApsAnomalyDetectorDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image aps cortex-image
 starts ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps rcf-image
-starts ApsScraperDockerNightlyIntegrationTest && configured_image aps scraper-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image aps scraper-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps cloudwatch-collector-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps kafka-exporter-image
-starts ApsScraperDockerNightlyIntegrationTest && configured_image msk default-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image msk default-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image msk node-exporter-image
+starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    && configured_image ec2 socat-image
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.
 starts CodeArtifactMavenDockerIntegrationTest CodeArtifactMavenExternalConnectionDockerIntegrationTest \

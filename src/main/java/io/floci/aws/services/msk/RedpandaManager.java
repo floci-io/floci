@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +51,9 @@ public class RedpandaManager {
     // and advertised with a host-reachable address, for clients outside the Docker network.
     static final int KAFKA_HOST_LISTENER_PORT = 9093;
     static final int ADMIN_PORT = 9644;
+    static final String NODE_EXPORTER_SUFFIX = "-node-exporter";
+    /** The {@link ContainerStorageHelper#COMPONENT_LABEL} of a node exporter, which shares its broker's identity. */
+    static final String NODE_EXPORTER_COMPONENT = "node-exporter";
 
     // Redpanda's Admin API exposes readiness at /v1/status/ready. /ready always returns 404
     private static final String ADMIN_READY_PATH = "/v1/status/ready";
@@ -284,7 +288,38 @@ public class RedpandaManager {
         }
     }
 
+    /**
+     * Starts the cluster's node exporter in its broker's network namespace, where it answers on
+     * {@value MskBrokerAddresses#NODE_EXPORTER_PORT} at the broker's address, as MSK's open monitoring serves it on
+     * each broker; the ID of its container.
+     */
+    public String startNodeExporter(MskCluster cluster) {
+        String name = containerName(cluster) + NODE_EXPORTER_SUFFIX;
+        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, name);
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("msk",
+                cluster.getClusterName(),
+                AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId()),
+                regionResolver.regionOf(cluster.getClusterArn())));
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, NODE_EXPORTER_COMPONENT);
+        ContainerSpec spec = containerBuilder.newContainer(config.services().msk().nodeExporterImage())
+                .withName(name)
+                .withLabels(labels)
+                .withNetworkMode("container:" + cluster.getContainerId())
+                .withCmd(List.of("--web.listen-address=:" + MskBrokerAddresses.NODE_EXPORTER_PORT))
+                .withLogRotation()
+                .build();
+        String containerId = lifecycleManager.createAndStart(spec).containerId();
+        LOG.infov("Node exporter {0} of MSK cluster {1} started on port {2}", containerId, cluster.getClusterName(),
+                String.valueOf(MskBrokerAddresses.NODE_EXPORTER_PORT));
+        return containerId;
+    }
+
     public void stopContainer(MskCluster cluster) {
+        if (cluster.getNodeExporterContainerId() != null) {
+            // It lives in the broker's network namespace, so it goes first.
+            lifecycleManager.stopAndRemove(cluster.getNodeExporterContainerId(), null);
+            cluster.setNodeExporterContainerId(null);
+        }
         if (cluster.getContainerId() == null) {
             return;
         }
