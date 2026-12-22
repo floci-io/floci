@@ -6983,9 +6983,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public void stopManagedContainers() {
-        // A disabled EC2 leaves a previous run's instances as they were stored: the shutdown's teardown creates this
-        // bean too.
-        if (config.services().ec2().mock() || !config.services().ec2().enabled()) {
+        // At shutdown, a disabled EC2 leaves a previous run's instances as they were stored: the shutdown's teardown
+        // creates this bean too. A reset stops them all the same, since it then deletes their records.
+        if (config.services().ec2().mock() || (!config.services().ec2().enabled() && shuttingDown.get())) {
             return;
         }
         for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {

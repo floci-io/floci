@@ -7423,11 +7423,32 @@ class Ec2ServiceTest {
                 new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)), mock(VpcNetworkManager.class));
 
+        service.beginShutdown();
         service.stopManagedContainers();
 
         verify(containerManager, never()).stopForShutdown(any());
         assertEquals(List.of("running"), instanceStore.scanAllAccountEntries(key -> key.endsWith("i-alive")).stream()
                 .map(entry -> entry.value().getState().getName()).toList());
+    }
+
+    @Test
+    void aResetStopsADisabledEc2sRunningInstanceBeforeItsRecordIsDeleted() {
+        // The reset deletes the records next: a container left running would have nothing left to stop it.
+        EmulatorConfig config = mockConfig(false);
+        when(config.services().ec2().enabled()).thenReturn(false);
+        AccountAwareStorageBackend<Instance> instanceStore = AccountAwareStorageBackend.inMemory("000000000000");
+        Instance instance = persistedInstance("i-alive", "10.0.1.10", InstanceState.running());
+        instance.setDockerContainerId("container-alive");
+        instanceStore.put("us-east-1::i-alive", instance);
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(config, containerManager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)), mock(VpcNetworkManager.class));
+
+        service.stopManagedContainers();
+
+        verify(containerManager).stopForShutdown(argThat(stopped -> "i-alive".equals(stopped.getInstanceId())));
     }
 
     @Test
