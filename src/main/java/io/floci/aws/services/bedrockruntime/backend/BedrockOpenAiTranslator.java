@@ -256,6 +256,10 @@ final class BedrockOpenAiTranslator {
     private static String plainText(JsonNode block) {
         JsonNode guarded = GuardContentBlocks.guardedText(block);
         if (guarded.isString()) {
+            JsonNode guardContent = block.path("guardContent");
+            if (block.size() != 1 || guardContent.size() != 1) {
+                throw invalid("The proxy supports only guardContent text blocks.");
+            }
             return JsonNodes.asText(guarded);
         }
         if (block.has("text")) {

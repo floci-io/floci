@@ -389,7 +389,9 @@ class BedrockProxyIntegrationTest {
         "{\"searchResult\":{\"source\":\"https://example.com\",\"title\":\"result\",\"content\":[{\"text\":\"result\"}]}}|searchResult",
         "{\"guardContent\":{}}|guardContent text",
         "{\"guardContent\":{\"text\":{\"text\":1}}}|guardContent text",
-        "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}|guardContent text"
+        "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}|guardContent text",
+        "{\"guardContent\":{\"text\":{\"text\":\"guarded\"},\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}|guardContent text",
+        "{\"guardContent\":{\"text\":{\"text\":\"guarded\"}},\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}|guardContent text"
     })
     void untranslatableMessageBlocksFailBeforeCallingProxy(String blockAndMessage) {
         String block = blockAndMessage.substring(0, blockAndMessage.lastIndexOf('|'));
