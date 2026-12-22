@@ -405,5 +405,33 @@ class DmsEndpointResolverTest {
         @Override
         public void tableCancelled(TableName table) {
         }
+
+        @Override
+        public boolean resumed() {
+            return false;
+        }
+
+        @Override
+        public String cdcStartPosition() {
+            return null;
+        }
+
+        @Override
+        public Double cdcStartTime() {
+            return null;
+        }
+
+        @Override
+        public String cdcStopPosition() {
+            return null;
+        }
+
+        @Override
+        public void tableChanges(TableName table, long inserts, long updates, long deletes) {
+        }
+
+        @Override
+        public void checkpoint(String checkpoint) {
+        }
     }
 }

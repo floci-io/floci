@@ -44,6 +44,30 @@ public interface DmsMigrationRun {
 
     boolean stopRequested();
 
+    /**
+     * Whether this run carries on from an earlier one of the task, which a restart or {@code resume-processing}
+     * starts, rather than starting afresh.
+     */
+    boolean resumed();
+
+    /** The {@code CdcStartPosition} the run starts replicating changes at, or {@code null}. */
+    String cdcStartPosition();
+
+    /** The {@code CdcStartTime} the run starts replicating changes at, in seconds since the epoch, or {@code null}. */
+    Double cdcStartTime();
+
+    /** The {@code CdcStopPosition} the run stops replicating changes at, or {@code null}. */
+    String cdcStopPosition();
+
+    /**
+     * The changes a batch applied to the table, which add to its {@code Inserts}, {@code Updates} and {@code Deletes}
+     * and to the matching {@code Applied} counters. A table the run has not reported before is {@code Table completed}.
+     */
+    void tableChanges(TableName table, long inserts, long updates, long deletes);
+
+    /** Where the source resumes replicating changes after the last batch applied: the task's recovery checkpoint. */
+    void checkpoint(String checkpoint);
+
     /** The table is selected and waits to be loaded: {@code Before load}. */
     void tableQueued(TableName table);
 

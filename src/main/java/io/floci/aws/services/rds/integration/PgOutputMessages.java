@@ -2,6 +2,8 @@ package io.floci.aws.services.rds.integration;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -12,50 +14,61 @@ import java.util.Locale;
  * since the binary option is not asked for. Messages Floci has no use for, such as an origin or a type, are read
  * as {@link Other}.
  */
-final class PgOutputMessages {
+public final class PgOutputMessages {
+
+    /** PostgreSQL counts the microseconds of a commit time from 2000-01-01. */
+    private static final Instant POSTGRES_EPOCH = Instant.parse("2000-01-01T00:00:00Z");
 
     private PgOutputMessages() {}
 
-    sealed interface Message permits Begin, Commit, Relation, Insert, Update, Delete, Truncate, Other {}
+    public sealed interface Message permits Begin, Commit, Relation, Insert, Update, Delete, Truncate, Other {}
 
-    record Begin() implements Message {}
+    public record Begin() implements Message {}
 
-    /** The end of a transaction; {@code endLsn} is where a slot advanced past it resumes. */
-    record Commit(String endLsn) implements Message {}
+    /**
+     * The end of a transaction; {@code endLsn} is where a slot advanced past it resumes, and {@code commitTime} is
+     * when the source committed it.
+     */
+    public record Commit(String endLsn, Instant commitTime) implements Message {
+
+        public Commit(String endLsn) {
+            this(endLsn, Instant.EPOCH);
+        }
+    }
 
     /** A table's schema, name and column names, in the order a tuple carries its values. */
-    record Relation(int relationId, String schema, String table, List<String> columns) implements Message {}
+    public record Relation(int relationId, String schema, String table, List<String> columns) implements Message {}
 
-    record Insert(int relationId, Tuple row) implements Message {}
+    public record Insert(int relationId, Tuple row) implements Message {}
 
     /**
      * An updated row. {@code oldRow} is the old primary key when the key changed, or the whole old row under
      * {@code REPLICA IDENTITY FULL}; it is null otherwise.
      */
-    record Update(int relationId, Tuple oldRow, Tuple row) implements Message {}
+    public record Update(int relationId, Tuple oldRow, Tuple row) implements Message {}
 
     /** A deleted row, given by its old primary key, or by its whole old row under {@code REPLICA IDENTITY FULL}. */
-    record Delete(int relationId, Tuple oldRow) implements Message {}
+    public record Delete(int relationId, Tuple oldRow) implements Message {}
 
-    record Truncate(List<Integer> relationIds) implements Message {}
+    public record Truncate(List<Integer> relationIds) implements Message {}
 
-    record Other(char type) implements Message {}
+    public record Other(char type) implements Message {}
 
     /** A row's values, in the order of its relation's columns. */
-    record Tuple(List<Value> values) {}
+    public record Tuple(List<Value> values) {}
 
     /**
      * One value of a row: SQL NULL, its text, or {@link Kind#UNCHANGED} for a TOASTed value the change did not touch,
      * which PostgreSQL leaves out of an update.
      */
-    record Value(Kind kind, String text) {
-        enum Kind { NULL, UNCHANGED, TEXT }
+    public record Value(Kind kind, String text) {
+        public enum Kind { NULL, UNCHANGED, TEXT }
 
-        static final Value NULL = new Value(Kind.NULL, null);
-        static final Value UNCHANGED = new Value(Kind.UNCHANGED, null);
+        public static final Value NULL = new Value(Kind.NULL, null);
+        public static final Value UNCHANGED = new Value(Kind.UNCHANGED, null);
     }
 
-    static Message decode(byte[] data) {
+    public static Message decode(byte[] data) {
         ByteBuffer in = ByteBuffer.wrap(data);
         char type = (char) in.get();
         return switch (type) {
@@ -63,7 +76,8 @@ final class PgOutputMessages {
             case 'C' -> {
                 in.get();
                 in.getLong();
-                yield new Commit(lsn(in.getLong()));
+                String endLsn = lsn(in.getLong());
+                yield new Commit(endLsn, POSTGRES_EPOCH.plus(in.getLong(), ChronoUnit.MICROS));
             }
             case 'R' -> relation(in);
             case 'I' -> {
@@ -94,7 +108,7 @@ final class PgOutputMessages {
     }
 
     /** An LSN in the {@code X/Y} form PostgreSQL prints and parses. */
-    static String lsn(long value) {
+    public static String lsn(long value) {
         return (Long.toHexString(value >>> 32) + "/" + Long.toHexString(value & 0xFFFFFFFFL)).toUpperCase(Locale.ROOT);
     }
 

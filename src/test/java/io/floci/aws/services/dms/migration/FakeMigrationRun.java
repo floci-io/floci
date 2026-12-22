@@ -22,7 +22,15 @@ final class FakeMigrationRun implements DmsMigrationRun {
     final List<Long> completedRows = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> failed = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> cancelled = Collections.synchronizedList(new ArrayList<>());
+    final List<String> changes = Collections.synchronizedList(new ArrayList<>());
+    final List<String> checkpoints = Collections.synchronizedList(new ArrayList<>());
     volatile boolean stop;
+    boolean resumed;
+    ObjectNode sourceEndpoint = MAPPER.createObjectNode();
+    String cdcStartPosition;
+    Double cdcStartTime;
+    String cdcStopPosition;
+    String migrationType = "full-load";
 
     FakeMigrationRun(TaskSettings settings, Set<TableName> completedBefore) {
         this(settings, completedBefore, TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\","
@@ -53,12 +61,12 @@ final class FakeMigrationRun implements DmsMigrationRun {
 
     @Override
     public String migrationType() {
-        return "full-load";
+        return migrationType;
     }
 
     @Override
     public ObjectNode sourceEndpoint() {
-        return MAPPER.createObjectNode();
+        return sourceEndpoint;
     }
 
     @Override
@@ -123,5 +131,35 @@ final class FakeMigrationRun implements DmsMigrationRun {
     @Override
     public void tableCancelled(TableName table) {
         cancelled.add(table);
+    }
+
+    @Override
+    public boolean resumed() {
+        return resumed;
+    }
+
+    @Override
+    public String cdcStartPosition() {
+        return cdcStartPosition;
+    }
+
+    @Override
+    public Double cdcStartTime() {
+        return cdcStartTime;
+    }
+
+    @Override
+    public String cdcStopPosition() {
+        return cdcStopPosition;
+    }
+
+    @Override
+    public void tableChanges(TableName table, long inserts, long updates, long deletes) {
+        changes.add(table.schema() + "." + table.table() + " +" + inserts + " ~" + updates + " -" + deletes);
+    }
+
+    @Override
+    public void checkpoint(String checkpoint) {
+        checkpoints.add(checkpoint);
     }
 }
