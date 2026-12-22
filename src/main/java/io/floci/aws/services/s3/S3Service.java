@@ -972,17 +972,24 @@ public class S3Service implements Resettable, ResourceProvider {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
 
-        if (loggingConfigurationXml == null || loggingConfigurationXml.isBlank()) {
+        String targetName = XmlParser.extractFirst(loggingConfigurationXml, "TargetBucket", null);
+        if (targetName == null) {
+            if (XmlParser.extractElementTree(loggingConfigurationXml, "LoggingEnabled") != null) {
+                throw new AwsException("MalformedXML",
+                        "The XML you provided was not well-formed or did not validate against our published schema", 400);
+            }
             bucket.setLoggingConfiguration(null);
         } else {
-            String targetBucket = XmlParser.extractFirst(loggingConfigurationXml, "TargetBucket", null);
-            if (targetBucket == null) {
-                bucket.setLoggingConfiguration(null);
-            } else {
-                bucket.setLoggingConfiguration(loggingConfigurationXml);
+            // The bucket store scopes both lookups to the source owner, even with a global namespace.
+            Bucket target = bucketStore.get(targetName).orElseThrow(() -> new AwsException(
+                    "InvalidTargetBucketForLogging", "The target bucket for logging does not exist", 400));
+            if (!Objects.equals(listedBucketRegion(bucket), listedBucketRegion(target))) {
+                throw new AwsException("CrossLocationLoggingProhibited",
+                        "Cross-location logging not allowed. Buckets in one geographic location cannot log information "
+                                + "to a bucket in another location.", 403);
             }
+            bucket.setLoggingConfiguration(loggingConfigurationXml);
         }
-
         bucketStore.put(bucketName, bucket);
     }
 
@@ -3781,6 +3788,7 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.put("lifecycleConfiguration", bucket.getLifecycleConfiguration());
         snapshot.put("transitionDefaultMinimumObjectSize", bucket.getTransitionDefaultMinimumObjectSize());
         snapshot.put("ownershipControlsConfiguration", bucket.getOwnershipControlsConfiguration());
+        snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -3835,6 +3843,9 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setLifecycleConfiguration(lifecycle);
         bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
         bucket.setOwnershipControlsConfiguration(ownership);
+        if (snapshot.has("loggingConfiguration")) {
+            bucket.setLoggingConfiguration(snapshotText(snapshot, "loggingConfiguration"));
+        }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
         restoreObjectLock(snapshot, bucket);
