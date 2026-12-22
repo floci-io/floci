@@ -81,6 +81,8 @@ class Ec2SnapshotDataIntegrationTest {
         when(blockDevices.deleteVolume(anyString())).thenReturn(true);
         when(blockDevices.resizeVolume(anyString(), anyInt())).thenReturn(true);
         when(blockDevices.pinForSnapshot(anyString(), any(), anyString())).thenReturn(true);
+        when(blockDevices.pinForRestore(anyString(), anyString())).thenReturn(true);
+        when(blockDevices.pinForRestores(anyMap())).thenReturn(true);
     }
 
     @Test
@@ -219,7 +221,7 @@ class Ec2SnapshotDataIntegrationTest {
                     ec2Service.deleteVolumeForTest(REGION, volumeId);
                     deleted.set(volumeId);
                 });
-                return null;
+                return true;
             }).when(blockDevices).pinForRestores(anyMap());
             Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
                     .minCount(1).maxCount(1)
@@ -276,7 +278,7 @@ class Ec2SnapshotDataIntegrationTest {
             doAnswer(invocation -> {
                 deleter.start();
                 ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
-                return null;
+                return true;
             }).when(blockDevices).pinForRestore(eq(snapshotId), anyString());
 
             String volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId))
@@ -807,6 +809,72 @@ class Ec2SnapshotDataIntegrationTest {
     }
 
     /**
+     * Where the storage allows no pin, a volume made from a snapshot holds the snapshot's file until its copy has read
+     * it: a DeleteSnapshot while the copy waits its turn leaves the file to the copy, which deletes it once done.
+     */
+    @Test
+    void aVolumeMadeWithoutAPinHoldsItsSnapshotsFileUntilItsCopyReadsIt() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            when(blockDevices.pinForRestore(eq(snapshotId), anyString())).thenReturn(false);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
+                ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
+                verify(blockDevices, never()).deleteSnapshotData(snapshotId);
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            assertEquals("available", describeVolume(ec2, volumeId).stateAsString());
+            InOrder order = inOrder(blockDevices);
+            order.verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+            order.verify(blockDevices).deleteSnapshotData(snapshotId);
+        }
+    }
+
+    /**
+     * As above for a launch volume, whose copy runs when its instance starts; one deleted before then ends its hold, so
+     * the snapshot's file goes with the last of them.
+     */
+    @Test
+    void aLaunchVolumeMadeWithoutAPinHoldsItsSnapshotsFileUntilItsCopyReadsIt() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            when(blockDevices.pinForRestores(anyMap())).thenReturn(false);
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(snapshotId)
+                                    .deleteOnTermination(false)),
+                            m -> m.deviceName("/dev/sdg").ebs(ebs -> ebs.snapshotId(snapshotId)
+                                    .deleteOnTermination(true))))
+                    .instances().getFirst();
+            try {
+                String restoredId = attachedVolume(ec2, instance, "/dev/sdf");
+                String deletedId = attachedVolume(ec2, instance, "/dev/sdg");
+                ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
+                verify(blockDevices, never()).deleteSnapshotData(snapshotId);
+
+                ec2Service.restoreLaunchVolumeDataForTest(lastAccount(), REGION, restoredId);
+                verify(blockDevices, never()).deleteSnapshotData(snapshotId);
+                // Terminating the instance deletes the volume never restored, its DeleteOnTermination set.
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                    InOrder order = inOrder(blockDevices);
+                    order.verify(blockDevices).restoreVolume(snapshotId, restoredId, 1, true);
+                    order.verify(blockDevices).deleteVolume(deletedId);
+                    order.verify(blockDevices).deleteSnapshotData(snapshotId);
+                });
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    /**
      * A launch volume grown while its copy runs is grown once the copy ends. In memory mode its record is the object
      * the copy was started with, so the size it was copied at is what tells.
      */
@@ -974,6 +1042,11 @@ class Ec2SnapshotDataIntegrationTest {
 
     private static String createVolume(Ec2Client ec2, int size) {
         return ec2.createVolume(r -> r.availabilityZone(REGION + "a").size(size)).volumeId();
+    }
+
+    private static String attachedVolume(Ec2Client ec2, Instance instance, String device) {
+        return ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.device").values(device),
+                f -> f.name("attachment.instance-id").values(instance.instanceId()))).volumes().getFirst().volumeId();
     }
 
     private static software.amazon.awssdk.services.ec2.model.Snapshot describeSnapshot(Ec2Client ec2,

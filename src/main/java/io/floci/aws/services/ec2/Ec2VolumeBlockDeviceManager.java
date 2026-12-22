@@ -367,23 +367,30 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     /**
      * Pins snapshot {@code snapshotId}'s data for volume {@code volumeId}, in the call that makes the volume, so a
      * DeleteSnapshot before the copy starts does not take it away: a hard link the copy reads instead. Where the storage
-     * allows no link the copy reads the snapshot itself.
+     * allows no link the copy reads the snapshot itself, which the caller then holds.
+     *
+     * @return whether it pinned the data, or the snapshot has no file; false when the link failed or there is no helper
      */
-    public void pinForRestore(String snapshotId, String volumeId) {
-        pin("volume " + volumeId, "/volumes/" + volumeId + ".raw.src", snapshotFile(snapshotId));
+    public boolean pinForRestore(String snapshotId, String volumeId) {
+        return pin("volume " + volumeId, "/volumes/" + volumeId + ".raw.src", snapshotFile(snapshotId));
     }
 
     /**
      * {@link #pinForRestore} for every volume a launch makes from a snapshot, keyed by volume ID, in one exec: a launch
      * pins under a lock DeleteSnapshot takes, which a call per volume would hold the longer.
+     *
+     * @return whether it pinned them all; false when a link failed or there is no helper
      */
-    public void pinForRestores(Map<String, String> snapshotIdsByVolumeId) {
-        if (!isAvailable() || snapshotIdsByVolumeId.isEmpty()) {
-            return;
+    public boolean pinForRestores(Map<String, String> snapshotIdsByVolumeId) {
+        if (snapshotIdsByVolumeId.isEmpty()) {
+            return true;
+        }
+        if (!isAvailable()) {
+            return false;
         }
         String helperId = ensureHelperContainer();
         if (helperId == null) {
-            return;
+            return false;
         }
         String script = "while [ $# -ge 2 ]; do\n"
                 + "  pin=\"$1\"; src=\"$2\"; shift 2\n"
@@ -401,7 +408,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         if (result.exitCode() != 0) {
             LOG.warnv("Could not pin the data to copy for volumes {0}; their copies read the snapshots themselves: {1}",
                     snapshotIdsByVolumeId.keySet(), result.summary());
+            return false;
         }
+        return true;
     }
 
     /**

@@ -1870,11 +1870,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String snapshotId = AccountAwareStorageBackend.readInAccount(volumes, accountId, storeKey)
                     .map(Volume::getRestoreSnapshotId).orElse(null);
             if (snapshotId == null) {
+                releaseSnapshotFileHold(volumeId);
                 return null;
             }
             // Read once: in memory mode {@code volume} is the stored record, which a ModifyVolume during the copy grows.
             int restoredSize = volume.getSize();
-            boolean restored = volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, restoredSize, true);
+            boolean restored;
+            try {
+                restored = volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, restoredSize, true);
+            } finally {
+                releaseSnapshotFileHold(volumeId);
+            }
             if (!restored && shuttingDown.get()) {
                 // Cut short by the shutdown removing the helper: the volume keeps its snapshot to get after the restart.
                 return null;
@@ -1886,7 +1892,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             withVolumeLock(volumeId, () -> lockedOn(storeKey, () -> {
                 Optional<Volume> current = AccountAwareStorageBackend.readInAccount(volumes, accountId, storeKey);
                 if (current.isEmpty()) {
-                    volumeBlockDeviceManager.deleteVolume(volumeId);
+                    deleteVolumeFile(volumeId);
                     return;
                 }
                 // A ModifyVolume before or during the copy left the file alone. The copy grew its file to the size
@@ -2321,10 +2327,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         awaitEbsDataCopiesCutShort();
-        synchronized (imageRegistryLock) {
-            snapshotFilesBeingRead.clear();
-            snapshotFilesDeletedWhileRead.clear();
-        }
+        snapshotFileHolds.clear();
         seedDefaultRegionIfEnabled();
     }
 
@@ -3323,13 +3326,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * another region shares the layer with its source.
      */
     private final Object imageRegistryLock = new Object();
-    /**
-     * Snapshots whose files a CopySnapshot copies byte by byte, outside {@link #imageRegistryLock}, on storage that
-     * allows no hard link: how many copies read each. A DeleteSnapshot meanwhile leaves the file to the last of them.
-     * Both guarded by {@link #imageRegistryLock}.
-     */
-    private final Map<String, Integer> snapshotFilesBeingRead = new HashMap<>();
-    private final Set<String> snapshotFilesDeletedWhileRead = new HashSet<>();
+    private final SnapshotFileHolds snapshotFileHolds = new SnapshotFileHolds();
 
     /** The volume id AWS reports on a snapshot made by CopySnapshot, which has no source volume. */
     private static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
@@ -6208,8 +6205,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
             }
-            if (!restorePins.isEmpty()) {
-                volumeBlockDeviceManager.pinForRestores(restorePins);
+            if (!restorePins.isEmpty() && !volumeBlockDeviceManager.pinForRestores(restorePins)) {
+                restorePins.forEach(snapshotFileHolds::hold);
             }
         }
         // A volume the launch stored could be deleted, by a TerminateInstances or a forced detach and DeleteVolume,
@@ -6217,7 +6214,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String volumeId : restorePins.keySet()) {
             withVolumeLock(volumeId, () -> {
                 if (volumes.get(key(region, volumeId)).isEmpty()) {
-                    volumeBlockDeviceManager.deleteVolume(volumeId);
+                    deleteVolumeFile(volumeId);
                 }
             });
         }
@@ -13560,12 +13557,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Deletes the data a deleted snapshot held, or a copy into it that was cut short; under {@link #imageRegistryLock}.
-     * A file a CopySnapshot is copying is left to that copy to delete.
+     * A file read without a pin is left to its last reader to delete.
      */
     private void deleteSnapshotData(Snapshot snapshot) {
         if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
-            if (snapshotFilesBeingRead.containsKey(snapshot.getSnapshotId())) {
-                snapshotFilesDeletedWhileRead.add(snapshot.getSnapshotId());
+            if (snapshotFileHolds.deferDelete(snapshot.getSnapshotId())) {
                 return;
             }
             volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
@@ -13761,7 +13757,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 requireSnapshot(sourceRegion, sourceSnapshotId);
                 linked = volumeBlockDeviceManager.linkSnapshotData(source.getSnapshotId(), copy.getSnapshotId());
                 if (!linked) {
-                    snapshotFilesBeingRead.merge(source.getSnapshotId(), 1, Integer::sum);
+                    snapshotFileHolds.hold(copy.getSnapshotId(), source.getSnapshotId());
                 }
             }
             if (!linked && !copySnapshotFileRead(source.getSnapshotId(), copy.getSnapshotId(), size)) {
@@ -13809,14 +13805,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         try {
             return volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size);
         } finally {
-            synchronized (imageRegistryLock) {
-                // Absent after a reset, which deleted every file.
-                Integer readers = snapshotFilesBeingRead.computeIfPresent(sourceId,
-                        (id, count) -> count > 1 ? count - 1 : null);
-                if (readers == null && snapshotFilesDeletedWhileRead.remove(sourceId)) {
-                    volumeBlockDeviceManager.deleteSnapshotData(sourceId);
-                }
-            }
+            releaseSnapshotFileHold(copyId);
+        }
+    }
+
+    /** Ends {@code holder}'s read of a snapshot's file, if any, deleting the file when it was the last of a deleted one. */
+    private void releaseSnapshotFileHold(String holder) {
+        String deleted = snapshotFileHolds.release(holder);
+        if (deleted != null) {
+            volumeBlockDeviceManager.deleteSnapshotData(deleted);
+        }
+    }
+
+    /** Deletes volume {@code volumeId}'s backing file, ending its read of the snapshot it was to be made from, if any. */
+    private boolean deleteVolumeFile(String volumeId) {
+        try {
+            return volumeBlockDeviceManager.deleteVolume(volumeId);
+        } finally {
+            releaseSnapshotFileHold(volumeId);
         }
     }
 
@@ -20296,8 +20302,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vol.setRestoreSnapshotId(snapshotId);
         }
         volumes.put(key(region, volumeId), vol);
-        if (restores) {
-            volumeBlockDeviceManager.pinForRestore(snapshotId, volumeId);
+        // Where the storage allows no pin, the snapshot's file is held for the volume until its copy reads it.
+        if (restores && !volumeBlockDeviceManager.pinForRestore(snapshotId, volumeId)) {
+            snapshotFileHolds.hold(volumeId, snapshotId);
         }
         return vol;
     }
@@ -20314,8 +20321,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         int size = volume.getSize();
         long epoch = ebsDataCopyEpoch.get();
         trackEbsDataCopy(accountId, region, volumeId, runEbsDataCopy(() -> {
-            boolean restored = copiedWithoutThrowing("volume " + volumeId,
-                    () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
+            boolean restored;
+            try {
+                restored = copiedWithoutThrowing("volume " + volumeId,
+                        () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
+            } finally {
+                releaseSnapshotFileHold(volumeId);
+            }
             if (ebsDataCopyStale(epoch)) {
                 return;
             }
@@ -20329,7 +20341,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         withVolumeLock(volumeId, () -> lockedOn(storeKey, () -> {
             Optional<Volume> stored = volumes.get(storeKey);
             if (stored.isEmpty()) {
-                volumeBlockDeviceManager.deleteVolume(volumeId);
+                deleteVolumeFile(volumeId);
                 return;
             }
             Volume volume = stored.get();
@@ -20596,7 +20608,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
-                if (!volumeBlockDeviceManager.deleteVolume(volumeId)) {
+                if (!deleteVolumeFile(volumeId)) {
                     throw new AwsException("InternalError",
                             "Failed to delete backing storage for volume " + volumeId, 500);
                 }
@@ -22797,7 +22809,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Deletes metadata and tags, plus backing storage for data volumes. Called under the volume's lock. */
     private void deleteVolumeRecord(String region, String storeKey, Volume vol, boolean logicalRoot) {
         if (!logicalRoot && volumeBlockDeviceManager != null) {
-            volumeBlockDeviceManager.deleteVolume(vol.getVolumeId());
+            deleteVolumeFile(vol.getVolumeId());
         }
         volumes.delete(storeKey);
         removeTags(region, vol.getVolumeId());

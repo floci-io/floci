@@ -1010,6 +1010,17 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertFalse(Files.exists(directory.resolve("volumes/snapshots/snap-1.raw.zst.src")));
     }
 
+    /** The restore pins say whether they hold the data, so a caller without one can hold the snapshot's file itself. */
+    @ParameterizedTest
+    @CsvSource({"0, true", "1, false"})
+    void restorePinsSayWhetherTheyPinned(int exitCode, boolean pinned) {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "", "");
+
+        assertEquals(pinned, manager.pinForRestore("snap-1", "vol-1"));
+        assertEquals(pinned, manager.pinForRestores(Map.of("vol-2", "snap-1")));
+        assertTrue(manager.pinForRestores(Map.of()));
+    }
+
     @Test
     void aLaunchPinsTheSnapshotDataOfAllItsVolumesInOneExec(@TempDir Path directory) throws Exception {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
