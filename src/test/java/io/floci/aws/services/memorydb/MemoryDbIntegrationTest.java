@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb;
 
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -53,9 +54,9 @@ class MemoryDbIntegrationTest {
     private static int authPort;
 
     @BeforeAll
-    static void setup() {
+    static void setup() throws InterruptedException {
         RestAssuredJsonUtils.configureAwsContentTypes();
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(),
                 "Docker daemon must be available for MemoryDB integration tests");
     }
 
@@ -280,17 +281,6 @@ class MemoryDbIntegrationTest {
 
     private static Response deleteCluster(String name) {
         return memorydb("DeleteCluster", "{\"ClusterName\":\"" + name + "\"}");
-    }
-
-    private static boolean isDockerAvailable() {
-        try {
-            Process process = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true)
-                    .start();
-            return process.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static Socket openSocket(int port) throws IOException {

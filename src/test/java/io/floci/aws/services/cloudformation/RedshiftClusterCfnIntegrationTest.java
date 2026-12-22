@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -55,19 +56,9 @@ class RedshiftClusterCfnIntegrationTest {
     URI endpoint;
 
     @BeforeAll
-    static void configure() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for this integration test");
+    static void configure() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for this integration test");
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     @AfterEach

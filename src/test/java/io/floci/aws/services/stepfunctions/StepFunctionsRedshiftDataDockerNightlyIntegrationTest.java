@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.redshift.RedshiftService;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -35,8 +36,8 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
     private boolean clusterCreated;
 
     @BeforeAll
-    void createCluster() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for this test");
+    void createCluster() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for this test");
         RestAssuredJsonUtils.configureAwsContentTypes();
         redshift.createCluster(CLUSTER_ID, "dc2.large", "admin", "Secret123");
         clusterCreated = true;
@@ -122,17 +123,6 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition));
         assertEquals("FAILED", result.path("Status").asString());
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process process = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return process.waitFor() == 0;
-        } catch (Exception ignored) {
-            // An unavailable Docker daemon is an expected reason to skip this integration test.
-            return false;
-        }
     }
 
     private static String succeedingOutput(String definition) {

@@ -5,6 +5,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
@@ -67,8 +68,8 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
     private String sharedClusterId;
 
     @BeforeAll
-    void createSharedCluster() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for Redshift interceptor integration tests");
+    void createSharedCluster() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker daemon must be available for Redshift interceptor integration tests");
         sharedClusterId = SHARED_CLUSTER_ID;
         sharedCluster = service.createCluster(SHARED_CLUSTER_ID, "dc2.large", "admin", "Secret123");
     }
@@ -79,18 +80,6 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             service.deleteCluster(sharedClusterId);
             // Drops the automated snapshot dumps taken from the deleted cluster.
             snapshotScheduler.tick(Instant.now());
-        }
-    }
-
-    private static boolean isDockerAvailable() {
-        try {
-            Process process = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true)
-                    .start();
-            int exit = process.waitFor();
-            return exit == 0;
-        } catch (Exception e) {
-            return false;
         }
     }
 
