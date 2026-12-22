@@ -13,7 +13,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -116,13 +118,40 @@ public class EventBridgeTargetAccess {
             if (untrusted.isPresent()) {
                 return untrusted;
             }
+            Map<String, List<String>> forwarded = forwardKeys(operation, ruleArn, targetArn);
             // The handler acts on the ARN's account here: a delivery to another account's target sends to that
             // account's resource, never to the rule's account's resource of the same name.
             return roleAccess.requestRefusalAs(operation, SentRequest.json(request), AwsRegions.partitionFor(region),
                     region, ruleAccount, (check, context) -> namesake(check.resource(), targetArn, ruleAccount)
                             ? Optional.empty()
-                            : roleAccess.refusal(roleArn, check.action(), check.resource(), region, context, request));
+                            : roleAccess.refusal(roleArn, check.action(), check.resource(), region,
+                                    withKeys(context, forwarded), request));
         };
+    }
+
+    /**
+     * The keys a rule's forward of an event to the bus {@code targetArn} carries beside the request's own:
+     * {@code events:eventBusInvocation}, which the EventBridge user guide gives as true "when a rule sends an event to a
+     * target that is an event bus in another account", and as false for a cross-Region target, since "This key is
+     * true only when the rule and the target event bus are in the same Region". None for any other delivery.
+     */
+    static Map<String, List<String>> forwardKeys(String operation, String ruleArn, String targetArn) {
+        if (!"events:PutEvents".equals(operation) || !AwsArnUtils.isArnFor(targetArn, "events")
+                || !AwsArnUtils.isArn(ruleArn)) {
+            return Map.of();
+        }
+        boolean sameRegion = AwsArnUtils.parse(ruleArn).region().equals(AwsArnUtils.parse(targetArn).region());
+        return Map.of("events:eventBusInvocation", List.of(Boolean.toString(sameRegion)));
+    }
+
+    private static Map<String, List<String>> withKeys(Map<String, List<String>> context,
+                                                      Map<String, List<String>> keys) {
+        if (keys.isEmpty()) {
+            return context;
+        }
+        Map<String, List<String>> merged = new HashMap<>(context);
+        merged.putAll(keys);
+        return merged;
     }
 
     /**

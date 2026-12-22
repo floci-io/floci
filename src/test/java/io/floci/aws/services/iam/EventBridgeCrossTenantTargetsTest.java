@@ -153,6 +153,43 @@ class EventBridgeCrossTenantTargetsTest {
         verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
     }
 
+    // Catches: a forward to another account's bus decided without events:eventBusInvocation, which a receiving bus
+    // policy may require.
+    @Test
+    void anotherAccountsBusThatAllowsForwardedEventsOnlyIsSentTo() {
+        busPolicies.put(OTHER_BUS, forwardedEventsPolicy(OTHER_BUS));
+
+        invoker.invokeTarget(target(OTHER_BUS, role("relay", allow("events:PutEvents", OTHER_BUS))), EVENT,
+                "us-east-1", RULE);
+
+        verify(eventBridgeService).putEvents(anyList(), eq("us-east-1"), eq(OTHER));
+    }
+
+    @Test
+    void anotherAccountsBusThatDeniesForwardedEventsIsNotSentTo() {
+        busPolicies.put(OTHER_BUS, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%1$s:root"},"Action":"events:PutEvents","Resource":"%2$s"},
+                 {"Effect":"Deny","Principal":"*","Action":"events:PutEvents","Resource":"%2$s",
+                  "Condition":{"Bool":{"events:eventBusInvocation":"true"}}}]}""".formatted(ACCOUNT, OTHER_BUS));
+
+        refused(target(OTHER_BUS, role("relay", allow("events:PutEvents", OTHER_BUS))));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
+    // Catches: a forward to a bus of another Region taken for an event bus invocation, which the user guide says is
+    // one only "when the rule and the target event bus are in the same Region".
+    @Test
+    void aForwardToABusOfAnotherRegionIsNoEventBusInvocation() {
+        String bus = "arn:aws:events:us-west-2:" + OTHER + ":event-bus/central";
+        busPolicies.put(bus, forwardedEventsPolicy(bus));
+
+        refused(target(bus, role("relay", allow("events:PutEvents", bus))));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
     @Test
     void aStreamIsNotWrittenToWithoutARole() {
         assertTrue(refused(target(STREAM, null)).getMessage().contains("has no RoleArn"));
@@ -285,6 +322,14 @@ class EventBridgeCrossTenantTargetsTest {
         assertEquals("AccessDeniedException", refusal.getErrorCode());
         assertEquals(403, refusal.getHttpStatus());
         return refusal;
+    }
+
+    /** A bus policy that allows only events a rule of the rule's account forwards to it. */
+    private static String forwardedEventsPolicy(String bus) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"events:PutEvents","Resource":"%s",
+                  "Condition":{"Bool":{"events:eventBusInvocation":"true"}}}]}""".formatted(ACCOUNT, bus);
     }
 
     private void allowPutEventsOnTheOtherBus() {

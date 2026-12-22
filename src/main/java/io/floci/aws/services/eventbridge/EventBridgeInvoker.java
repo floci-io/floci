@@ -108,20 +108,6 @@ public class EventBridgeInvoker {
     private final HttpClient httpClient;
     private final Map<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
 
-    public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
-                              BatchService batchService, FirehoseService firehoseService, KinesisService kinesisService,
-                              EventBridgeService eventBridgeService, EcsService ecsService,
-                              EcsJsonHandler ecsJsonHandler, StepFunctionsService stepFunctionsService,
-                              RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
-                              ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
-                              EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
-                              EventBridgeV2Service eventBridgeV2Service) {
-        this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
-                ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, eventBridgeV2Service,
-                EventBridgeTargetAccess.withoutIam(config));
-    }
-
     /** {@code targetAccess} decides the deliveries EventBridge makes through a target's execution role. */
     @Inject
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -148,7 +134,8 @@ public class EventBridgeInvoker {
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, null);
+                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, null,
+                EventBridgeTargetAccess.withoutIam(config));
     }
 
     private static HttpClient apiDestinationClient(SSLContext sslContext) {
