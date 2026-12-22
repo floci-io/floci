@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockruntime;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +13,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +30,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.SidecarContainersProfile.BEDROCK_PROXY_MAPPED_MODEL_ID;
@@ -31,8 +41,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -303,6 +315,82 @@ class BedrockProxyIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("ValidationException"));
             assertNull(received.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void guardedTextReachesProxyWithoutGuardrailConfig(boolean stream) throws IOException {
+        sendPrompt(stream, ContentBlock.builder().guardContent(guard -> guard.text(t -> t.text("the tide"))).build());
+
+        JsonNode sent = objectMapper.readTree(received.get().body());
+        assertEquals(stream, sent.path("stream").asBoolean());
+        assertEquals(objectMapper.readTree("""
+                [{"role":"system","content":"Use short sentences."},
+                 {"role":"user","content":"Explain\\nthe tide"}]
+                """), sent.path("messages"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void documentsFailBeforeCallingProxy(boolean stream) {
+        ContentBlock document = ContentBlock.builder().document(d -> d.name("Brief").format("txt")
+                .source(source -> source.bytes(SdkBytes.fromUtf8String("Tide tables")))).build();
+
+        CompletionException failure = assertThrows(CompletionException.class, () -> sendPrompt(stream, document));
+        ValidationException error = assertInstanceOf(ValidationException.class, failure.getCause());
+        assertEquals(400, error.statusCode());
+        assertEquals("ValidationException", error.awsErrorDetails().errorCode());
+        assertEquals("The proxy does not support this content block.", error.awsErrorDetails().errorMessage());
+        assertNull(received.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}",
+        "{\"guardContent\":{\"text\":{\"text\":42}}}",
+        "{\"guardContent\":{\"text\":{\"text\":\"keep\"},\"image\":{}}}",
+        "{\"text\":\"keep\",\"document\":{}}"
+    })
+    void unsupportedOrAmbiguousBlocksNeverReachProxy(String block) {
+        nextResponseBody.set("{}");
+        for (String operation : new String[]{"converse", "converse-stream"}) {
+            given()
+                .contentType("application/json")
+                .header("Authorization", AUTH_HEADER)
+                .body("""
+                    {"messages":[{"role":"user","content":[{"text":"Read"},%s]}]}
+                    """.formatted(block))
+            .when()
+                .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("The proxy does not support this content block."));
+            assertNull(received.get());
+        }
+    }
+
+    private void sendPrompt(boolean stream, ContentBlock block) {
+        nextResponseBody.set(stream ? """
+                data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """ : """
+                {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}
+                """);
+        SystemContentBlock system = SystemContentBlock.builder()
+                .guardContent(guard -> guard.text(t -> t.text("Use short sentences."))).build();
+        Message message = Message.builder().role("user").content(ContentBlock.fromText("Explain"), block).build();
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                "test", Region.US_EAST_1)) {
+            if (stream) {
+                client.converseStream(r -> r.modelId(BEDROCK_PROXY_MAPPED_MODEL_ID).system(system).messages(message),
+                        ConverseStreamResponseHandler.builder().subscriber(event -> {}).build()).join();
+            } else {
+                client.converse(r -> r.modelId(BEDROCK_PROXY_MAPPED_MODEL_ID).system(system).messages(message)).join();
+            }
         }
     }
 

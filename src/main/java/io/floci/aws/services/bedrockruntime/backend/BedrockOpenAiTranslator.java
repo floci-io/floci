@@ -47,12 +47,8 @@ final class BedrockOpenAiTranslator {
         JsonNode system = bedrockRequest.path("system");
         if (system.isArray()) {
             for (JsonNode block : system) {
-                String text = JsonNodes.asText(block.path("text"), null);
-                if (text != null) {
-                    ObjectNode msg = openAiMessages.addObject();
-                    msg.put("role", "system");
-                    msg.put("content", text);
-                }
+                requireSingleMember(block);
+                openAiMessages.addObject().put("role", "system").put("content", promptText(block));
             }
         }
 
@@ -181,6 +177,25 @@ final class BedrockOpenAiTranslator {
         return target.putObject("function").put("name", name);
     }
 
+    private static void requireSingleMember(JsonNode block) {
+        if (!block.isObject() || block.size() != 1) {
+            throw invalid("The proxy does not support this content block.");
+        }
+    }
+
+    private static String promptText(JsonNode block) {
+        if (block.has("guardContent")) {
+            JsonNode guard = block.path("guardContent");
+            requireSingleMember(guard);
+            block = guard.path("text");
+        }
+        JsonNode text = block.path("text");
+        if (!text.isString()) {
+            throw invalid("The proxy does not support this content block.");
+        }
+        return text.stringValue();
+    }
+
     /**
      * Text-only messages retain string content; messages with images use ordered
      * content parts. Tool uses stay on the message, while tool results become
@@ -196,6 +211,7 @@ final class BedrockOpenAiTranslator {
 
         if (content.isArray()) {
             for (JsonNode block : content) {
+                requireSingleMember(block);
                 if (block.has("toolResult")) {
                     JsonNode toolResult = block.path("toolResult");
                     ObjectNode toolMsg = openAiMessages.addObject();
@@ -217,23 +233,21 @@ final class BedrockOpenAiTranslator {
                     hasImages = true;
                     continue;
                 }
-                String blockText = JsonNodes.asText(block.path("text"), null);
-                if (blockText != null) {
-                    parts.addObject().put("type", "text").put("text", blockText);
-                    if (text.length() > 0) {
-                        text.append('\n');
-                    }
-                    text.append(blockText);
+                String blockText = promptText(block);
+                parts.addObject().put("type", "text").put("text", blockText);
+                if (text.length() > 0) {
+                    text.append('\n');
                 }
+                text.append(blockText);
             }
         }
 
-        if (text.length() > 0 || hasImages || toolCalls != null) {
+        if (!parts.isEmpty() || toolCalls != null) {
             ObjectNode msg = openAiMessages.addObject();
             msg.put("role", role);
             if (hasImages) {
                 msg.set("content", parts);
-            } else if (text.length() > 0) {
+            } else if (!parts.isEmpty()) {
                 msg.put("content", text.toString());
             } else {
                 // OpenAI's spec treats content as optional when tool_calls is present; some
