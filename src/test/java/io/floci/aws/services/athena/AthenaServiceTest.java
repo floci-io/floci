@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -619,5 +620,41 @@ class AthenaServiceTest {
     void engineStatementTypesEndALeadingLineCommentAtACarriageReturn() {
         assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("-- c\rINSERT INTO t VALUES (1)"));
         assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("-- c\rCREATE TABLE t AS SELECT 1 AS a"));
+    }
+
+    @Test
+    void everyStatementReportsWhereItsResultGoes() {
+        ResultConfiguration results = new ResultConfiguration("s3://athena-results/");
+        String select = service.startQueryExecution("SELECT 1", "primary", null, results);
+        String insert = service.startQueryExecution("INSERT INTO t VALUES (1)", "primary", null, results);
+        String ddl = service.startQueryExecution("CREATE DATABASE sales", "primary", null, results);
+
+        assertEquals("s3://athena-results/" + select + ".csv", outputLocation(select));
+        assertEquals("s3://athena-results/" + insert, outputLocation(insert));
+        assertEquals("s3://athena-results/" + ddl + ".txt", outputLocation(ddl));
+    }
+
+    @Test
+    void aStatementThatReturnsNoRowsIsNotRunAsAResultCopyAndHasNoResults() {
+        String id = service.startQueryExecution("INSERT INTO t VALUES (1)", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duckClient).execute(anyString(), any(), isNull(), any(), eq(List.of("INSERT")));
+        assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
+    }
+
+    @Test
+    void ddlLeavesAnEmptyTextFileAtItsOutputLocation() {
+        String id = service.startQueryExecution("CREATE DATABASE sales", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+
+        assertEquals(QueryExecutionState.SUCCEEDED, readQueryState(id));
+        verify(s3Service).putObject(eq("athena-results"), eq(id + ".txt"), eq(new byte[0]), eq("text/plain"), any());
+        assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
+    }
+
+    private String outputLocation(String id) {
+        return service.getQueryExecution(REGION, id).getResultConfiguration().getOutputLocation();
     }
 }

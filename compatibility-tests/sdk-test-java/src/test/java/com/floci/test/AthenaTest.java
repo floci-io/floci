@@ -234,7 +234,8 @@ class AthenaTest {
                 QueryExecution execution = athena.getQueryExecution(r -> r
                         .queryExecutionId(started.queryExecutionId())).queryExecution();
                 assertThat(execution.statementType()).isEqualTo(StatementType.DDL);
-                assertThat(execution.resultConfiguration()).isNull();
+                assertThat(execution.resultConfiguration().outputLocation())
+                        .endsWith("/" + started.queryExecutionId() + ".txt");
 
                 GetQueryResultsResponse results = athena.getQueryResults(r -> r
                         .queryExecutionId(started.queryExecutionId()));
