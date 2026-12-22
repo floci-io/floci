@@ -5,12 +5,13 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
-    "retrieved": "2026-12-19",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, and each ACL permission with the access policy permissions it maps to on a bucket and on an object."
+    "retrieved": "2026-12-22",
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, and each ACL permission with the access policy permissions it maps to on a bucket and on an object."
   },
   "postObject": {
     "permission": "WRITE",
-    "on": "bucket"
+    "on": "bucket",
+    "fields": "PutObject"
   },
   "aclPermissions": {
     "READ": {

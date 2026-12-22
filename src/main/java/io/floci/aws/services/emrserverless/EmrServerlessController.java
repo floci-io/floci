@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.QueryTimestamps;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.ApplicationSummary;
@@ -164,8 +165,8 @@ public class EmrServerlessController {
                                            @QueryParam("maxResults") String maxResults,
                                            @QueryParam("nextToken") String nextToken) {
         PaginatedResult<JobRunSummary> page = jobRuns.listJobRuns(applicationId, states,
-                EmrServerlessJobRunService.parseTimestamp(createdAtAfter, "createdAtAfter"),
-                EmrServerlessJobRunService.parseTimestamp(createdAtBefore, "createdAtBefore"),
+                QueryTimestamps.parse("ValidationException", "createdAtAfter", createdAtAfter),
+                QueryTimestamps.parse("ValidationException", "createdAtBefore", createdAtBefore),
                 mode, Pagination.parseMaxResults(maxResults, "ValidationException"), nextToken);
         ListJobRunsResponse response = new ListJobRunsResponse();
         response.setJobRuns(page.items());
@@ -248,8 +249,8 @@ public class EmrServerlessController {
                                              @QueryParam("maxResults") String maxResults,
                                              @QueryParam("nextToken") String nextToken) {
         PaginatedResult<SessionSummary> page = sessions.listSessions(applicationId, states,
-                EmrServerlessJobRunService.parseTimestamp(createdAtAfter, "createdAtAfter"),
-                EmrServerlessJobRunService.parseTimestamp(createdAtBefore, "createdAtBefore"),
+                QueryTimestamps.parse("ValidationException", "createdAtAfter", createdAtAfter),
+                QueryTimestamps.parse("ValidationException", "createdAtBefore", createdAtBefore),
                 Pagination.parseMaxResults(maxResults, "ValidationException"), nextToken);
         ListSessionsResponse response = new ListSessionsResponse();
         response.setSessions(page.items());

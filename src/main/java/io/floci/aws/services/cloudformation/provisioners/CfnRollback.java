@@ -111,7 +111,7 @@ public final class CfnRollback {
     public static final String SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR = "__FlociSnsPriorInlineSubscriptions";
 
     /**
-     * What an update that adopted an existing SNS topic changed on it: the topic ARN and region, the
+     * What an SNS topic adoption or in-place key update changed: the topic ARN and region, the
      * attributes it wrote with their prior values (null when absent) and the ARNs of the inline
      * subscriptions it created, so a failed stack update can put the topic back. Written and spent
      * by {@code SnsCfnProvisioner}.

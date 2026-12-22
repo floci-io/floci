@@ -50,6 +50,15 @@ public class SsmAssociation {
     @JsonProperty("LastExecutionDate")
     private Instant lastExecutionDate;
 
+    @JsonProperty("LastSuccessfulExecutionDate")
+    private Instant lastSuccessfulExecutionDate;
+
+    @JsonProperty("LastUpdateAssociationDate")
+    private Instant lastUpdateAssociationDate;
+
+    @JsonProperty("ApplyOnlyAtCronInterval")
+    private boolean applyOnlyAtCronInterval;
+
     @JsonProperty("ComplianceSeverity")
     private String complianceSeverity;
 
@@ -196,6 +205,30 @@ public class SsmAssociation {
         this.lastExecutionDate = lastExecutionDate;
     }
 
+    public Instant getLastSuccessfulExecutionDate() {
+        return lastSuccessfulExecutionDate;
+    }
+
+    public void setLastSuccessfulExecutionDate(Instant lastSuccessfulExecutionDate) {
+        this.lastSuccessfulExecutionDate = lastSuccessfulExecutionDate;
+    }
+
+    public Instant getLastUpdateAssociationDate() {
+        return lastUpdateAssociationDate;
+    }
+
+    public void setLastUpdateAssociationDate(Instant lastUpdateAssociationDate) {
+        this.lastUpdateAssociationDate = lastUpdateAssociationDate;
+    }
+
+    public boolean isApplyOnlyAtCronInterval() {
+        return applyOnlyAtCronInterval;
+    }
+
+    public void setApplyOnlyAtCronInterval(boolean applyOnlyAtCronInterval) {
+        this.applyOnlyAtCronInterval = applyOnlyAtCronInterval;
+    }
+
     public String getComplianceSeverity() {
         return complianceSeverity;
     }
@@ -292,11 +325,21 @@ public class SsmAssociation {
         @JsonProperty("DetailedStatus")
         private String detailedStatus;
 
+        @JsonProperty("AssociationStatusAggregatedCount")
+        private Map<String, Integer> associationStatusAggregatedCount;
+
         public AssociationOverview() {}
 
         public AssociationOverview(String status, String detailedStatus) {
+            this(status, detailedStatus, null);
+        }
+
+        public AssociationOverview(String status, String detailedStatus,
+                                   Map<String, Integer> associationStatusAggregatedCount) {
             this.status = status;
             this.detailedStatus = detailedStatus;
+            this.associationStatusAggregatedCount = associationStatusAggregatedCount == null
+                    ? null : new LinkedHashMap<>(associationStatusAggregatedCount);
         }
 
         public String getStatus() {
@@ -313,6 +356,15 @@ public class SsmAssociation {
 
         public void setDetailedStatus(String detailedStatus) {
             this.detailedStatus = detailedStatus;
+        }
+
+        public Map<String, Integer> getAssociationStatusAggregatedCount() {
+            return associationStatusAggregatedCount;
+        }
+
+        public void setAssociationStatusAggregatedCount(Map<String, Integer> associationStatusAggregatedCount) {
+            this.associationStatusAggregatedCount = associationStatusAggregatedCount == null
+                    ? null : new LinkedHashMap<>(associationStatusAggregatedCount);
         }
     }
 

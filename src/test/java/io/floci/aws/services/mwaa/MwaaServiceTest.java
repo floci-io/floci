@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -429,47 +430,13 @@ class MwaaServiceTest {
     }
 
     @Test
-    void createEnvironmentRejectsAnOverlongAirflowConfigurationOptionKey() {
-        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
-        request.setAirflowConfigurationOptions(Map.of("core." + "x".repeat(64), "value"));
+    void aMicroEnvironmentHasOneSchedulerByDefaultAndAnyOtherTwo() {
+        CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
+        micro.setEnvironmentClass("mw1.micro");
 
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.createEnvironment("bad-key-length-env", request));
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("ValidationException", ex.getErrorCode());
-    }
-
-    @Test
-    void createEnvironmentRejectsAnAirflowConfigurationOptionKeyWithInvalidCharacters() {
-        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
-        request.setAirflowConfigurationOptions(Map.of("Core.DagsArePaused", "false"));
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.createEnvironment("bad-key-chars-env", request));
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("ValidationException", ex.getErrorCode());
-    }
-
-    @Test
-    void createEnvironmentRejectsAnOverlongAirflowConfigurationOptionValue() {
-        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
-        request.setAirflowConfigurationOptions(Map.of("core.some_key", "x".repeat(65537)));
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.createEnvironment("bad-value-length-env", request));
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("ValidationException", ex.getErrorCode());
-    }
-
-    @Test
-    void createEnvironmentRejectsANonPrintableAirflowConfigurationOptionValue() {
-        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
-        request.setAirflowConfigurationOptions(Map.of("core.some_key", "line one\nline two"));
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.createEnvironment("bad-value-chars-env", request));
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(1, mwaaService.createEnvironment("micro-env", micro).getSchedulers());
+        assertEquals(2, mwaaService.createEnvironment("small-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags")).getSchedulers());
     }
 
     @Test
@@ -495,6 +462,43 @@ class MwaaServiceTest {
         assertEquals(2, names.size());
         assertTrue(names.contains("env-a"));
         assertTrue(names.contains("env-b"));
+    }
+
+    @Test
+    void listEnvironmentsIsPagedInNameOrder() {
+        for (int i = 26; i >= 1; i--) {
+            mwaaService.createEnvironment("env-%02d".formatted(i), createRequest("arn:aws:s3:::my-bucket", "dags"));
+        }
+
+        PaginatedResult<String> first = mwaaService.listEnvironments(null, null);
+        PaginatedResult<String> last = mwaaService.listEnvironments(null, first.nextToken());
+        AwsException badToken = assertThrows(AwsException.class,
+                () -> mwaaService.listEnvironments(null, "not-a-token"));
+
+        assertEquals(25, first.items().size());
+        assertEquals("env-01", first.items().getFirst());
+        assertEquals(List.of("env-26"), last.items());
+        assertNull(last.nextToken());
+        assertEquals(List.of("env-01", "env-02"), mwaaService.listEnvironments(2, null).items());
+        assertEquals("ValidationException", badToken.getErrorCode());
+    }
+
+    @Test
+    void aListTokenIsRefusedInAnotherAccountOrRegion() {
+        mwaaService.createEnvironment("env-a", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        mwaaService.createEnvironment("env-b", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        String token = mwaaService.listEnvironments(1, null).nextToken();
+
+        currentRegion = "eu-west-1";
+        AwsException otherRegion = assertThrows(AwsException.class, () -> mwaaService.listEnvironments(1, token));
+        currentRegion = "us-east-1";
+        currentAccount = "111111111111";
+        AwsException otherAccount = assertThrows(AwsException.class, () -> mwaaService.listEnvironments(1, token));
+        currentAccount = "000000000000";
+
+        assertEquals("ValidationException", otherRegion.getErrorCode());
+        assertEquals("ValidationException", otherAccount.getErrorCode());
+        assertEquals(List.of("env-b"), mwaaService.listEnvironments(1, token).items());
     }
 
     @Test
@@ -660,6 +664,11 @@ class MwaaServiceTest {
         assertFalse(mwaaService.isValidCliToken(mwaaService.environmentIdentity(
                 mwaaService.getEnvironment("cli-token-env")), "not-a-real-token"));
         assertFalse(mwaaService.isValidCliToken("other-env", token));
+
+        clock.advance(Duration.ofSeconds(60));
+
+        assertFalse(mwaaService.isValidCliToken(mwaaService.environmentIdentity(
+                mwaaService.getEnvironment("cli-token-env")), token));
     }
 
     /** Exercises the real (non-mock) create/delete path — the outer class's {@code mwaaService}
@@ -1067,6 +1076,55 @@ class MwaaServiceTest {
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8705), any(), anyInt(), any(), any(),
                     webTokens.capture(), any());
             assertTrue(webTokens.getValue().isValid(realModeService.environmentIdentity(stored), token));
+        }
+
+        @Test
+        void createAnswersWhileTheImagesAreDownloaded() throws Exception {
+            CountDownLatch downloaded = new CountDownLatch(1);
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doAnswer(invocation -> {
+                assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
+                return null;
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+
+            Environment created = realModeService.createEnvironment("pulled-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATING, created.getStatus());
+            assertThrows(AwsException.class, () -> realModeService.createEnvironment("pulled-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags")));
+            downloaded.countDown();
+            verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
+                    any(), any());
+            verify(environmentManager).prepareNewEnvironment(any());
+        }
+
+        @Test
+        void createWhoseImageCannotBeDownloadedFails() {
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("no such image"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+
+            realModeService.createEnvironment("unpulled-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("unpulled-env").getStatus() == EnvironmentStatus.CREATE_FAILED);
+            verify(environmentManager, Mockito.timeout(10_000)).stopEnvironment(any());
+        }
+
+        @Test
+        void createWhoseLeftoversCannotBeRemovedFailsBeforeTheImagesAreDownloaded() {
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("volume in use"))
+                    .when(environmentManager).prepareNewEnvironment(any());
+
+            Environment created = realModeService.createEnvironment("leftover-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, created.getStatus());
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("leftover-env").getStatus());
+            verify(environmentManager).stopEnvironment(any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
         }
 
         @Test

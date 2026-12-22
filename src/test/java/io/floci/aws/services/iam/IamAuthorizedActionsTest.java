@@ -474,6 +474,17 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * A browser POST upload is served as the operation whose request headers the POST Object page says its form fields
+     * are, so the KMS use S3 makes for a PutObject is checked for it too.
+     */
+    @Test
+    void theFileGivesTheOperationABrowserPostIsServedAs() {
+        assertEquals("s3:PutObject", IamAuthorizedActions.postObjectFields());
+        assertEquals("kms:GenerateDataKey",
+                IamAuthorizedActions.forwarded(IamAuthorizedActions.postObjectFields()).get(0).action());
+    }
+
+    /**
      * The actions a resource's policy must allow a delivering service, as its guide gives the statement: SES's and
      * IAM's topic policies allowing them to publish, SNS's queue policy allowing it to send and Lambda's function
      * policy allowing SNS to invoke.

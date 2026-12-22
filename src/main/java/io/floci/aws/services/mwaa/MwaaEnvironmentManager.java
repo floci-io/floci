@@ -167,13 +167,28 @@ public class MwaaEnvironmentManager {
      */
     public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
                                  byte[] requirementsContent) {
+        prepareNewEnvironment(environment);
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
+    public void prepareNewEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
         newSecrets(environment);
         removeSurvivingContainers(environment);
         for (String volume : allVolumeNames(environment)) {
             lifecycleManager.removeVolumeStrict(volume);
         }
-        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Whether an environment's first start downloads an image. */
+    public boolean needsImagePull(String airflowVersion) {
+        return lifecycleManager.needsImagePull(config.services().mwaa().defaultPostgresImage())
+                || lifecycleManager.needsImagePull(airflowImage(airflowVersion));
+    }
+
+    private static String airflowImage(String airflowVersion) {
+        return "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
     }
 
     /**
@@ -419,7 +434,7 @@ public class MwaaEnvironmentManager {
         lifecycleManager.ensureVolume(dagsVolume);
         lifecycleManager.ensureVolume(logsVolume);
 
-        String image = "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
+        String image = airflowImage(airflowVersion);
         // The environment's own, generated the first time it starts.
         if (environment.getAirflowAdminPassword() == null) {
             environment.setAirflowAdminPassword(generateSecret(24));

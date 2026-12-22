@@ -27,33 +27,10 @@ final class CloudWatchLogsRequestShapes {
             "Logs request shapes", input -> JacksonConfig.jsonMapper().readTree(input));
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
-            new RequestConstraintCheck.Messages() {
+            new RequestConstraintCheck.SmithyMessages() {
                 @Override
-                public AwsException type(String path, String type) {
-                    return violation(path, "Member must be a " + type);
-                }
-
-                @Override
-                public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                    String measure = "integer".equals(type) || "long".equals(type) ? "value" : "length";
-                    return max != null && size.longValue() > max
-                            ? violation(path, "Member must have " + measure + " less than or equal to " + max)
-                            : violation(path, "Member must have " + measure + " greater than or equal to " + min);
-                }
-
-                @Override
-                public AwsException pattern(String path, String pattern) {
-                    return violation(path, "Member must satisfy regular expression pattern: " + pattern);
-                }
-
-                @Override
-                public AwsException enumValue(String path, List<String> values) {
-                    return violation(path, "Member must satisfy enum value set: " + values);
-                }
-
-                @Override
-                public AwsException required(String path) {
-                    return violation(path, "Member must not be null");
+                protected AwsException refuse(String path, String rule) {
+                    return violation(path, rule);
                 }
             });
 

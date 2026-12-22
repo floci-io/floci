@@ -845,13 +845,38 @@ public class BackupService {
 
     public PaginatedResult<BackupJob> listBackupJobs(String byVaultName, String byState,
                                                      String byResourceArn, String byResourceType,
+                                                     Instant createdAfter, Instant createdBefore,
+                                                     Instant completeAfter, Instant completeBefore,
                                                      Integer maxResults, String nextToken) {
-        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType);
+        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType).stream()
+                .filter(job -> withinRange(Instant.ofEpochSecond(job.getCreationDate()), createdAfter, createdBefore))
+                .filter(job -> completesWithinRange(job, completeAfter, completeBefore))
+                .toList();
         String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
                 + regionResolver.getRegion() + ":"
                 + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
-                + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType);
+                + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType)
+                + ":" + filterScope(createdAfter) + ":" + filterScope(createdBefore)
+                + ":" + filterScope(completeAfter) + ":" + filterScope(completeBefore);
         return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
+    }
+
+    /**
+     * Whether a job's completion time falls inside the bounds the request asked for. A job that has
+     * not finished carries no completion time, so a request bounded by completion leaves it out rather
+     * than treating the absence as an instant.
+     */
+    private static boolean completesWithinRange(BackupJob job, Instant completeAfter, Instant completeBefore) {
+        if (completeAfter == null && completeBefore == null) {
+            return true;
+        }
+        return job.getCompletionDate() != null
+                && withinRange(Instant.ofEpochSecond(job.getCompletionDate()), completeAfter, completeBefore);
+    }
+
+    /** Whether an instant falls inside a range whose bounds both include their own endpoint. */
+    private static boolean withinRange(Instant value, Instant after, Instant before) {
+        return (after == null || !value.isBefore(after)) && (before == null || !value.isAfter(before));
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -1189,6 +1214,11 @@ public class BackupService {
     /** A filter's share of a paging token namespace: an absent filter never equals a present one. */
     private static String filterScope(String filter) {
         return filter == null ? "-" : "+" + filter;
+    }
+
+    /** A time bound's share of the same namespace, which two bounds an hour apart must not share. */
+    private static String filterScope(Instant bound) {
+        return bound == null ? "-" : "+" + bound;
     }
 
     private static String inferResourceType(String resourceArn) {

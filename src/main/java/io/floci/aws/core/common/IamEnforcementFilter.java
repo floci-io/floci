@@ -2180,6 +2180,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Records in CloudTrail, under {@code PostObject} in {@code region}, a browser POST upload to {@code resource} that
+     * a check of what S3 asks another service for as its caller refused with {@code refusal}
+     * ({@link #authorizeForwarded}), as {@link #authorizePostObject} records the POST's own refusals: no filter sees
+     * the form's credential, and no response filter records a POST.
+     */
+    public void recordPostObjectDenial(String authorizationHeader, String resource, String region,
+                                       AwsException refusal) {
+        emitS3Denial(accountResolver.extractAccessKeyId(authorizationHeader), "PostObject", Map.of(), null, resource,
+                region, refusal.getMessage());
+    }
+
+    /**
      * The account that owns the credential {@code authorizationHeader} names, read as {@link #authorizeForwarded}
      * reads its caller's: a browser POST's form credential, which no filter reads.
      */

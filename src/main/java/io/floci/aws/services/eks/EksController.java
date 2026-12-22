@@ -417,6 +417,10 @@ public class EksController {
         if (isPodIdentityAgent(addon)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
+            // As on AWS: CREATING until the node serves the ENIConfig kind; DescribeAddon, which clients poll, moves it
+            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING").orElse(addon);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -439,6 +443,9 @@ public class EksController {
                                   @PathParam("addonName") String addonName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         Addon addon = addons.describe(cluster, addonName);
+        if (isVpcCni(addon) && "CREATING".equals(addon.status()) && clusterManager.vpcCniKindServed(cluster)) {
+            addon = addons.transition(cluster, addon.addonName(), "CREATING", "ACTIVE").orElse(addon);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -567,6 +574,9 @@ public class EksController {
         if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && !Boolean.TRUE.equals(preserve)) {
+            clusterManager.vpcCniChanged(cluster);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -652,7 +662,15 @@ public class EksController {
         return Response.ok(Map.of("association", association)).build();
     }
 
+    private static boolean isVpcCni(Addon addon) {
+        return isAddon(addon, EksClusterManager.VPC_CNI_ADDON);
+    }
+
     private static boolean isPodIdentityAgent(Addon addon) {
-        return EksPodIdentityWebhook.POD_IDENTITY_ADDON.equalsIgnoreCase(addon.addonName());
+        return isAddon(addon, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
+    }
+
+    private static boolean isAddon(Addon addon, String name) {
+        return name.equalsIgnoreCase(addon.addonName());
     }
 }

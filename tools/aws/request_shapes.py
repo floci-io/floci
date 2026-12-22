@@ -227,12 +227,16 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
 # every partition it serves.
 COMMERCIAL = "arn:aws:"
 EVERY_PARTITION = "arn:aws[a-z0-9-]*:"
+# MWAA's model takes one further part, which fits `aws-cn` and not `aws-us-gov`.
+ONE_PART_PARTITION = "arn:aws(-[a-z]+)?:"
 
 # The region the model writes in its ARN patterns and on `Region`, which fits the commercial
 # partition's two-part prefix alone, and the one that fits every published region: `us-gov-west-1`
 # has a further part and `eusc-de-east-1` a longer prefix.
 COMMERCIAL_REGION = "[a-z]{2}-[a-z]{1,16}-[0-9]+"
 EVERY_REGION = "[a-z]{2,4}(-[a-z]{1,16})+-[0-9]+"
+# The same region as MWAA's model writes it.
+SHORT_COMMERCIAL_REGION = r"[a-z]{2}-[a-z]+-\d:"
 
 
 def widen_partition_and_region(model: dict) -> dict:
@@ -245,7 +249,10 @@ def widen_partition_and_region(model: dict) -> dict:
     for shape in model["shapes"].values():
         pattern = shape.get("pattern")
         if pattern:
-            shape["pattern"] = pattern.replace(COMMERCIAL, EVERY_PARTITION).replace(COMMERCIAL_REGION, EVERY_REGION)
+            for narrow, every in ((COMMERCIAL, EVERY_PARTITION), (ONE_PART_PARTITION, EVERY_PARTITION),
+                                  (COMMERCIAL_REGION, EVERY_REGION), (SHORT_COMMERCIAL_REGION, EVERY_REGION + ":")):
+                pattern = pattern.replace(narrow, every)
+            shape["pattern"] = pattern
     return model
 
 
