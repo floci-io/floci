@@ -188,6 +188,7 @@ def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_
     (policies(rows=(INVOKE.replace("<p>N/A</p>\n </td>\n ", ""),)), "a row of 2 cells"),
     (policies(rows=(INVOKE.replace("(<b>Permission:", "(<b>Requires:"),)), "in no wording it used"),
     (policies(rows=(INVOKE.replace("Function alias", "Alias"),)), "in no wording it used"),
+    (policies(rows=(INVOKE.replace("<p>Function alias</p>", "Function alias"),)), "text outside its paragraphs"),
 ])
 def test_a_policies_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):

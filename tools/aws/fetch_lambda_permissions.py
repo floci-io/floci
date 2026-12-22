@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Vendor what the AWS Lambda Developer Guide says an operation needs beside its own action into
-tools/aws/sources/lambda-permissions.json, a source of the IAM tables.
+"""Vendor what the AWS Lambda Developer Guide says an operation needs beside its own action, and which version or
+alias a request is checked on, into tools/aws/sources/lambda-permissions.json, a source of the IAM tables.
 
 The Service Reference lists lambda:GetLayerVersion among the actions CreateFunction and UpdateFunctionConfiguration
 are authorized by, and lambda:AssociateRuntimeVersion among PutRuntimeManagementConfig's, without saying what each is
@@ -214,6 +214,10 @@ def read_qualified_resources(page: str) -> list[dict]:
                              f"changed")
         named = [text(paragraph.group("paragraph")) for paragraph in PARAGRAPH_RE.finditer(cells[0])]
         resources = [text(paragraph.group("paragraph")) for paragraph in PARAGRAPH_RE.finditer(cells[1])]
+        # Each cell is its paragraphs: text outside them would be an operation or a resource read as nothing.
+        if [" ".join(named), " ".join(resources)] != [text(cells[0]), text(cells[1])]:
+            raise ValueError(f"{POLICIES_PAGE} has a row of text outside its paragraphs, {text(row.group('row'))!r}: "
+                             f"its layout changed")
         operations = [OPERATION_RE.match(said) for said in named]
         if not named or None in operations or not resources or any(not RESOURCE_RE.match(said) for said in resources):
             raise ValueError(f"{POLICIES_PAGE} has a row naming {named} on {resources}, in no wording it used: its "
