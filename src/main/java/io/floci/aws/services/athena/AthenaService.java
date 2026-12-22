@@ -350,8 +350,10 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
-                        String duckQuery = TrinoSqlCompatibility.translate(
-                                icebergWrite != null ? icebergWrite.query() : statement);
+                        String duckQuery = outputLocation != null
+                                ? withColumnNames(statement, setupDdl, accountId)
+                                : TrinoSqlCompatibility.translate(
+                                        icebergWrite != null ? icebergWrite.query() : statement);
                         if (outputLocation != null) {
                             ensureOutputBucket(outputLocation);
                         }
@@ -1548,6 +1550,23 @@ public class AthenaService {
             try {
                 s3Service.createBucket(bucket, config.defaultRegion());
             } catch (Exception ignored) {}
+        }
+    }
+
+    /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
+    private String withColumnNames(String query, String setupDdl, String accountId) {
+        AthenaColumnNames.Named named = AthenaColumnNames.name(query);
+        String duckQuery = TrinoSqlCompatibility.translate(named.sql());
+        if (!named.placeholders()) {
+            return duckQuery;
+        }
+        try {
+            return AthenaColumnNames.resolve(duckQuery, duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId)
+                    .stream().map(column -> String.valueOf(column.get("column_name"))).toList());
+        } catch (RuntimeException e) {
+            // A query the engine refuses fails when it runs, with the engine's own message.
+            LOG.debugv(e, "Could not describe the columns of {0}; leaving the unnamed ones to the engine", query);
+            return TrinoSqlCompatibility.translate(query);
         }
     }
 
