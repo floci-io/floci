@@ -77,6 +77,58 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(4)
+    void listEnvironmentsTakesAPageSizeAndAToken() {
+        String second = "mwaa-it-page";
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/" + second)
+                .then().statusCode(200);
+
+        String token = given().queryParam("MaxResults", 1)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments.size()", equalTo(1))
+                .body("NextToken", notNullValue())
+                .extract().path("NextToken");
+        given().queryParam("MaxResults", 25).queryParam("NextToken", token)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments", hasItem(second));
+        for (String size : new String[] {"0", "26", "many"}) {
+            given().queryParam("MaxResults", size)
+                    .when().get("/environments")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().when().delete("/environments/" + second).then().statusCode(200);
+    }
+
+    @Test
+    @Order(4)
+    void aRequestThatBreaksTheModelsConstraintsIsRefused() {
+        String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
+                createBody("\"MaxWorkers\":\"ten\"")};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().put("/environments/mwaa-it-invalid")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/1-starts-with-a-digit")
+                .then().statusCode(400)
+                .body("message", containsString("'name'"));
+        given().contentType(JSON).body("{\"Schedulers\":6}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("'schedulers'"));
+        given().contentType(JSON)
+                .when().get("/environments/mwaa-it-invalid")
+                .then().statusCode(404);
+    }
+
+    @Test
     @Order(5)
     void updateEnvironmentAppliesMetadataOnlyChange() {
         given().contentType(JSON)
