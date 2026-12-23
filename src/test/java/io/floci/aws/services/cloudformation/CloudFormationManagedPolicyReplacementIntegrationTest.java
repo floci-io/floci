@@ -84,6 +84,30 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
         assertAttached(updated, replacement);
     }
 
+    /** A policy recreated under the old name has the old ARN and another PolicyId, so the stack does not own it. */
+    @Test
+    void replacementLeavesAPolicyRecreatedUnderTheOldNameInPlace() {
+        String name = "\"ManagedPolicyName\": {\"Fn::Sub\": \"${AWS::StackName}-%s\"},";
+        Stack created = stack.create(rolesTemplate(name.formatted("first"), "s3:GetObject", "Role", ""));
+        String original = policyArn(created);
+        String roleName = CfnStackWaits.output(created, "RoleName");
+        deleteDetached(original);
+        String recreatedId = iam().createPolicy(r -> r.policyName(stack.name() + "-first").policyDocument("""
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sqs:SendMessage", "Resource": "*"}]}
+                """)).policy().policyId();
+        try {
+            iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(original));
+
+            Stack updated = stack.update(rolesTemplate(name.formatted("second"), "s3:GetObject", "Role", ""),
+                    "UPDATE_COMPLETE");
+
+            assertEquals(recreatedId, policy(original).policyId());
+            assertEquals(Set.of(original, policyArn(updated)), Set.copyOf(attachedTo(updated, "RoleName")));
+        } finally {
+            deleteDetached(original);
+        }
+    }
+
     /** The old policy is attached only to a role the new template no longer lists. */
     @Test
     void replacementThatMovesToAnotherRoleDeletesTheOldPolicy() {

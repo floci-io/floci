@@ -16,6 +16,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -55,14 +56,15 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(IamManagedPolicyCfnProvisioner.class);
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /**
-     * The targets of both policies of a replacement, by policy ARN. The replacement cleanup only hands
+     * The PolicyId and targets of both policies of a replacement, by policy ARN. The replacement cleanup only hands
      * back an ARN, and the public attributes describe the live policy.
      */
     private static final String REPLACEMENT_TARGETS_ATTR = "__FlociManagedPolicyReplacementTargets";
-    private static final List<String> TARGET_ATTRIBUTES = List.of(
+    private static final List<String> REPLACEMENT_ATTRIBUTES = List.of("PolicyId",
             "ManagedPolicyRoleTargets", "ManagedPolicyUserTargets", "ManagedPolicyGroupTargets",
             "ManagedPolicyRoleTargetIds", "ManagedPolicyUserTargetIds", "ManagedPolicyGroupTargetIds");
 
@@ -452,7 +454,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static void rememberTargets(StackResource resource, String policyArn) {
         ObjectNode byArn = replacementTargets(resource);
         ObjectNode targets = byArn.putObject(policyArn);
-        for (String key : TARGET_ATTRIBUTES) {
+        for (String key : REPLACEMENT_ATTRIBUTES) {
             String value = resource.getAttributes().get(key);
             if (value != null) {
                 targets.put(key, value);
@@ -471,7 +473,10 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Deletes one policy of a replacement, detaching the targets recorded for that policy. */
+    /**
+     * Deletes one policy of a replacement, detaching the targets recorded for that policy. A policy
+     * recreated under the same ARN has another PolicyId and is left alone, as an update in place does.
+     */
     private void deleteReplaced(StackResource resource, String policyArn) {
         StackResource policy = new StackResource();
         policy.setLogicalId(resource.getLogicalId());
@@ -479,7 +484,23 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         policy.setPhysicalId(policyArn);
         replacementTargets(resource).path(policyArn).properties().forEach(target ->
                 policy.getAttributes().put(target.getKey(), JsonNodes.asText(target.getValue())));
+        String policyId = policy.getAttributes().get("PolicyId");
+        if (policyId != null && !ownsPolicy(policyArn, policyId)) {
+            LOG.debugv("IAM policy {0} is no longer the one the stack created, treating as deleted", policyArn);
+            return;
+        }
         IamManagedPolicyDeletes.detachAndDeletePolicy(iamService, policy);
+    }
+
+    private boolean ownsPolicy(String policyArn, String policyId) {
+        try {
+            return policyId.equals(iamService.getPolicy(policyArn).getPolicyId());
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return false;
+        }
     }
 
     @Override
