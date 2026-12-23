@@ -23,46 +23,10 @@
     "group": "Group",
     "select": "Dimensions",
     "membersByGroup": {
-      "db": [
-        "db.name"
-      ],
       "db.application": [
         "db.application.name"
       ],
-      "db.blocking_object": [
-        "db.blocking_object.id",
-        "db.blocking_object.type",
-        "db.blocking_object.value"
-      ],
-      "db.blocking_session": [
-        "db.blocking_session.id"
-      ],
-      "db.blocking_sql": [
-        "db.blocking_sql.id",
-        "db.blocking_sql.sql"
-      ],
-      "db.host": [
-        "db.host.id",
-        "db.host.name"
-      ],
-      "db.query": [
-        "db.query.db_id",
-        "db.query.id",
-        "db.query.statement",
-        "db.query.tokenized_id"
-      ],
-      "db.query_tokenized": [
-        "db.query.tokenized.db_id",
-        "db.query.tokenized.id",
-        "db.query.tokenized.statement"
-      ],
-      "db.session_type": [
-        "db.session_type.name"
-      ],
       "db.sql": [
-        "db.sql.db_id",
-        "db.sql.id",
-        "db.sql.statement",
         "db.sql.tokenized_id"
       ],
       "db.sql_tokenized": [
@@ -73,18 +37,13 @@
       "db.user": [
         "db.user.id",
         "db.user.name"
-      ],
-      "db.wait_event": [
-        "db.wait_event.name",
-        "db.wait_event.type"
-      ],
-      "db.wait_event_type": [
-        "db.wait_event_type.name"
-      ],
-      "db.wait_state": [
-        "db.wait_state.name"
       ]
-    }
+    },
+    "sampledGroups": [
+      "db.application",
+      "db.sql_tokenized",
+      "db.user"
+    ]
   },
   "reads": {
     "DescribeDimensionKeys": [

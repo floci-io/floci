@@ -37,39 +37,36 @@ def code_items(text: str) -> list[str]:
     return re.findall(r"^\+\s+`([\w.]+)`", text, re.M)
 
 
-def discovery_memberships(page: str) -> dict[str, str]:
-    """Read each dimension's group in the API reference's example response."""
-    sample = re.search(r"(?ms)^#### Sample Response.*?^```[^\n]*\n(.*?)^```", page)
-    if sample is None:
-        raise ValueError("dimension discovery no longer shows a sample response")
-    body = sample[1][sample[1].index("{"):]
-    body = re.sub(r",\s*\n\s*\.\.\.(?=\s*[\]}])", "", body)
-    memberships = {
-        item["Identifier"]: group["Group"]
-        for metric in json.loads(body)["MetricDimensions"]
-        for group in metric["Groups"]
-        for item in group["Dimensions"]
-    }
-    if not memberships:
-        raise ValueError("the dimension discovery example has no group memberships")
+def discovery_memberships(samples: list[str]) -> dict[str, set[str]]:
+    """Read the group next to each identifier in the discovery responses, including policy-filtered items."""
+    memberships: dict[str, set[str]] = {}
+    for sample in samples:
+        body = sample[sample.index("{"):]
+        # The IAM guide shows denied members as commented-out Identifier objects.
+        body = re.sub(r'(?m)^([ \t]*)//[ \t]*(?=\{[ \t]*"Identifier")', r"\1", body)
+        body = re.sub(r"(?m)//[^\n]*$", "", body)
+        body = re.sub(r"(?m)^\s*\.{3,}\s*$", "", body)
+        body = re.sub(r",(?=\s*[\]}])", "", body)
+        for metric in json.loads(body)["MetricDimensions"]:
+            for group in metric["Groups"]:
+                for item in group["Dimensions"]:
+                    memberships.setdefault(group["Group"], set()).add(item["Identifier"])
     return memberships
 
 
-def dimension_memberships(groups: str, dimensions: str, discovery: str) -> dict[str, list[str]]:
-    """Group the API's qualified dimension names, using its discovery example for explicit membership."""
-    names = set(code_items(groups))
-    example = discovery_memberships(discovery)
-    memberships: dict[str, list[str]] = {}
-    for member in sorted(set(code_items(dimensions)) | example.keys()):
-        group = example.get(member, member.rpartition(".")[0])
-        if group not in names and member not in example:
-            # The API spells the DocumentDB digest group db.query_tokenized and its member prefix db.query.tokenized.
-            parent, _, suffix = group.rpartition(".")
-            group = f"{parent}_{suffix}"
-        if group not in names:
-            raise ValueError(f"the API reference gives no known group for {member}")
-        memberships.setdefault(group, []).append(member)
-    return dict(sorted(memberships.items()))
+def dimension_memberships(groups: str, dimensions: str, api: str, policy: str) -> tuple[dict[str, list[str]], list[str]]:
+    sample = re.search(r"(?ms)^#### Sample Response.*?^```[^\n]*\n(.*?)^```", api)
+    guide_samples = re.findall(r"(?ms)^// Response[ \t]*\n(.*?)^```", policy)
+    if sample is None or not guide_samples:
+        raise ValueError("the API reference and IAM guide must both show dimension discovery responses")
+    memberships = discovery_memberships([sample[1], *guide_samples])
+    sampled_groups = sorted(memberships)
+
+    for member, group in re.findall(r"Amazon RDS returns `([\w.]+)` from the `([\w.]+)` dimension group", dimensions):
+        memberships.setdefault(group, set()).add(member)
+    if not sampled_groups or not memberships.keys() <= set(code_items(groups)):
+        raise ValueError("dimension discovery evidence has no members or names an unknown group")
+    return {group: sorted(members) for group, members in sorted(memberships.items())}, sampled_groups
 
 
 def group_paths(pages: dict[str, str], page: str, path: tuple[str, ...] = ()) -> list[dict]:
@@ -124,11 +121,12 @@ def read_pages(pages: dict[str, str]) -> dict:
     paths = {name: group_paths(pages, name) for name in ("DescribeDimensionKeys", "GetResourceMetrics")}
     if not all({entry["type"] for entry in rows} == {"group", "keys"} for rows in paths.values()):
         raise ValueError("the API reference no longer documents grouping and filtering for each read")
+    members_by_group, sampled_groups = dimension_memberships(groups, dimensions, pages[discovery_page], policy)
     return {
         "condition": key[1],
         "arnExample": {"arn": arn[1], "request": example_members},
         "dimensions": {"group": group, "select": select,
-                       "membersByGroup": dimension_memberships(groups, dimensions, pages[discovery_page])},
+                       "membersByGroup": members_by_group, "sampledGroups": sampled_groups},
         "reads": paths,
         "details": {"operation": "GetDimensionKeyDetails", "group": selector,
                     "select": requested, "dimensions": detail_names},

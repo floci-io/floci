@@ -564,6 +564,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
 
+        JsonNode conditionRules = RequestResources.conditionValues(action);
+        if (!conditionRules.isMissingNode()
+                && ConditionValueReaders.hasUnverifiedGroup(conditionRules, PassedRoles.jsonBody(ctx))) {
+            ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx, null,
+                    "Specify Dimensions for a group whose full membership is unavailable"));
+            return;
+        }
+
         Map<String, List<String>> conditionContext = conditionContextResolver.resolve(credentialScope, action, ctx);
         // A request naming several resources is authorized once per resource, as on AWS, so a
         // permitted first target cannot carry later targets that the policy does not allow. A request

@@ -92,8 +92,9 @@ OS counters, per-SQL counters, and lock snapshots are outside the current API su
 With IAM enforcement enabled, grant the desired PI read actions on
 `arn:<partition>:pi:<region>:<account>:metrics/rds/<DbiResourceId>`. Use the
 `pi:Dimensions` condition to control access to `db.sql.statement` through grouping,
-partitioning, filtering, or the details action. `ListAvailableResourceDimensions`
-can limit discovery to dimensions allowed for its requested `AuthorizedActions`.
+partitioning, filtering, or the details action. When Floci evaluates IAM policies,
+explicitly specify `Dimensions` for groups without an AWS discovery example,
+including `db.sql`. `ListAvailableResourceDimensions` can limit discovery to dimensions allowed for its requested `AuthorizedActions`.
 See [Database Insights resource-level permissions](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.access-control.dimensionAccess-policy.html).
 
 ## Supported actions

@@ -14,9 +14,11 @@ def pages():
     return {
         "DimensionGroup": api_fields(
             "Type-DimensionGroup",
-            Group="The name of the dimension group.\n+ `db.query_tokenized`\n+ `db.sql`\n+ `db.user`",
+            Group="The name of the dimension group.\n+ `db.application`\n+ `db.query_tokenized`\n"
+                  "+ `db.sql`\n+ `db.user`",
             Dimensions="If absent, it signifies that all of the dimensions in the group were requested.\n"
-                       "+ `db.query.tokenized.id`\n+ `db.sql.statement`\n+ `db.sql.tokenized_id`\n+ `db.user.name`",
+                       "+ `db.query.tokenized.id`\n+ `db.sql.statement`\n+ `db.sql.tokenized_id` - "
+                       "Amazon RDS returns `db.sql.tokenized_id` from the `db.sql` dimension group.\n+ `db.user.name`",
         ),
         "MetricQuery": api_fields(
             "Type-MetricQuery",
@@ -63,6 +65,15 @@ Use the `Scope` parameter in `ListAvailableResourceDimensions`. Values are as fo
 
 // Request
 {"ServiceType": "RDS", "Identifier": "db-EXAMPLE"}
+// Response
+{"MetricDimensions": [{"Groups": [
+    {"Group": "db.application", "Dimensions": [
+        // Removed by the policy in this example
+        // {"Identifier": "db.application.name"}, // denied
+    ]},
+    ...
+]}]}
+```
 """,
     }
 
@@ -78,13 +89,14 @@ def test_reads_documented_members_for_groups_filters_and_discovery():
     assert documented["arnExample"]["request"] == {"ServiceType": "RDS", "Identifier": "db-EXAMPLE"}
 
 
-def test_combines_dimension_members_from_the_api_reference_and_discovery_example():
+def test_uses_only_explicit_memberships_from_the_discovery_examples_and_api_prose():
     documented = pi.read_pages(pages())
     assert documented["dimensions"]["membersByGroup"] == {
-        "db.query_tokenized": ["db.query.tokenized.id"],
-        "db.sql": ["db.sql.statement", "db.sql.tokenized_id"],
+        "db.application": ["db.application.name"],
+        "db.sql": ["db.sql.tokenized_id"],
         "db.user": ["db.user.id", "db.user.name"],
     }
+    assert documented["dimensions"]["sampledGroups"] == ["db.application", "db.user"]
 
 
 def test_refuses_a_disagreement_between_the_example_policy_and_the_api():

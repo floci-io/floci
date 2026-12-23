@@ -265,7 +265,7 @@ class PiReadIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"pi:ListAvailableResourceDimensions","Resource":"%s"},
                   {"Effect":"Allow","Action":"pi:GetResourceMetrics","Resource":"%s",
-                   "Condition":{"ForAllValues:StringEquals":{"pi:Dimensions":["db.sql.id","db.user.name"]}}}
+                   "Condition":{"ForAllValues:StringEquals":{"pi:Dimensions":["db.sql.id","db.user.name","db.wait_event.name"]}}}
                 ]}
                 """.formatted(arn, arn));
         pi(reader, resource, "ListAvailableResourceDimensions", Map.of("Metrics", List.of("db.load")))
@@ -278,12 +278,14 @@ class PiReadIntegrationTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("StartTime", from.getEpochSecond());
         metrics.put("EndTime", Instant.now().getEpochSecond());
-        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", Map.of("Group", "db.user"))));
-        pi(reader, resource, "GetResourceMetrics", metrics)
-                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg",
-                "GroupBy", Map.of("Group", "db.user", "Dimensions", List.of("db.user.name")))));
-        pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200);
+        for (String group : List.of("db.user", "db.wait_event")) {
+            metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", Map.of("Group", group))));
+            pi(reader, resource, "GetResourceMetrics", metrics)
+                    .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg",
+                    "GroupBy", Map.of("Group", group, "Dimensions", List.of(group + ".name")))));
+            pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200);
+        }
 
         pi(reader, resource, "ListAvailableResourceDimensions", Map.of("Metrics", List.of("db.load"),
                 "AuthorizedActions", List.of("GetResourceMetrics", "DescribeDimensionKeys")))
