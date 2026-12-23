@@ -24,6 +24,7 @@ import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
@@ -1835,7 +1836,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 : RequestAuthorization.unsigned();
         if (requestAuthorization.signed()) {
             String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
-            authorizeSignedBucketPolicy(bucketName, null, action, bucketArn, requestAuthorization, null);
+            authorizeSignedBucketPolicy(bucketName, null, null, action, bucketArn, requestAuthorization, null);
             return;
         }
 
@@ -1921,7 +1922,8 @@ public class S3Service implements Resettable, ResourceProvider {
         requestConditions = withExistingObjectTags(requestConditions, action, bucketName, key, versionId);
         if (requestAuthorization.signed()) {
             String objectArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
-            authorizeSignedBucketPolicy(bucketName, key, action, objectArn, requestAuthorization, requestConditions);
+            authorizeSignedBucketPolicy(bucketName, key, versionId, action, objectArn, requestAuthorization,
+                    requestConditions);
             return;
         }
 
@@ -2032,7 +2034,8 @@ public class S3Service implements Resettable, ResourceProvider {
         requestConditions = withExistingObjectTags(requestConditions, action, bucketName, key, versionId);
 
         if (requestAuthorization.signed()) {
-            authorizeSignedBucketPolicy(bucketName, key, action, resourceArn, requestAuthorization, requestConditions);
+            authorizeSignedBucketPolicy(bucketName, key, versionId, action, resourceArn, requestAuthorization,
+                    requestConditions);
             return;
         }
 
@@ -2109,6 +2112,7 @@ public class S3Service implements Resettable, ResourceProvider {
     private void authorizeSignedBucketPolicy(
             String bucketName,
             String key,
+            String versionId,
             String action,
             String resourceArn,
             RequestAuthorization authorization,
@@ -2149,34 +2153,43 @@ public class S3Service implements Resettable, ResourceProvider {
         }
 
         String policy = bucket.getPolicy();
-        if (policy == null || policy.isBlank()) {
-            if (sameAccountAsOwner) {
+        if (policy != null && !policy.isBlank()) {
+            ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
+                    List.of(policy),
+                    RequestPrincipal.caller(caller),
+                    action,
+                    resourceArn,
+                    context);
+            if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
+                throw accessDeniedException(bucketName, key);
+            }
+            if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
+                    || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
+                if (!sameAccountAsOwner) {
+                    refuseOutsideOwnerAccount(action);
+                }
                 return;
             }
-            throw accessDeniedException(bucketName, key);
         }
-
-        ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
-                List.of(policy),
-                RequestPrincipal.caller(caller),
-                action,
-                resourceArn,
-                context);
-
-        if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
-            throw accessDeniedException(bucketName, key);
-        }
-        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
-            if (!sameAccountAsOwner) {
-                refuseOutsideOwnerAccount(action);
-            }
-            return;
-        }
-        if (sameAccountAsOwner) {
+        if (sameAccountAsOwner || aclGrantsCaller(bucketName, key, versionId, action, resourceArn, principalArn)) {
             return;
         }
         throw accessDeniedException(bucketName, key);
+    }
+
+    /**
+     * Whether the ACL of the bucket or object version a request of another account reaches grants the caller's account
+     * {@code action} ({@link #aclGrantsAccount}), on a resource whose grants allow their grantees as the vendored
+     * resource policy requirements give them ({@link ResourcePolicyRequirements#grantsAllow}): the S3 user guide's ACL
+     * overview says "It defines which AWS accounts or groups are granted access and the type of access", so a grant
+     * decides as a bucket policy naming the account does, and an explicit Deny in the bucket policy, refused before
+     * this, still wins.
+     */
+    private boolean aclGrantsCaller(String bucketName, String key, String versionId, String action, String resourceArn,
+                                    String principalArn) {
+        String callerAccount = extractAccountId(principalArn);
+        return callerAccount != null && ResourcePolicyRequirements.grantsAllow(resourceArn)
+                && aclGrantsAccount(bucketName, key, versionId, action, callerAccount);
     }
 
     /**

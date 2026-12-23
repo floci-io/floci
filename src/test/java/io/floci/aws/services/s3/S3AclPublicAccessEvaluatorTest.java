@@ -142,6 +142,23 @@ class S3AclPublicAccessEvaluatorTest {
                 false));
     }
 
+    /**
+     * Where Block Public Access ignores public ACLs, it ignores a public one whole: a canonical user's grant beside a
+     * grant to either group admits nothing, and one in an ACL with no public grant still admits its account.
+     */
+    @Test
+    void anIgnoredPublicAclGrantsItsCanonicalUsersNothingEither() {
+        String mixed = acl(canonicalUserGrant("account-canonical-id", "READ"),
+                groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ_ACP"));
+
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(mixed, false, "s3:GetObject", "account-canonical-id",
+                false));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(mixed, false, "s3:GetObject", "account-canonical-id",
+                true));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(acl(canonicalUserGrant("account-canonical-id", "READ")),
+                false, "s3:GetObject", "account-canonical-id", false));
+    }
+
     // Block Public Access asks a broader question than grant evaluation does: an ACL counts as
     // public when it grants ANY permission to AllUsers or to AuthenticatedUsers, so a
     // WRITE_ACP grant and an AuthenticatedUsers grant are both public here while neither
