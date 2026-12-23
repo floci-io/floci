@@ -892,6 +892,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
+    monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1122,6 +1123,62 @@ def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_a
          "request": {"SendThing": {"paths": ["Source"]}}}]}))
     with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
+def defaulting(tmp_path, defaults: list[dict]) -> SimpleNamespace:
+    """A source saying SendThing uses what the thing its FromAddress names records by default, with the model of a
+    send naming a set by its SetName and a GetThing answering the thing's SetName."""
+    api = model({"SendThing": {"FromAddress": "String", "SetName": "String"}, "GetThing": {"ThingName": "String"}})
+    api["shapes"]["GetThingOut"] = {"type": "structure", "members": {"SetName": {"shape": "String"}}}
+    api["operations"]["GetThing"]["output"] = {"shape": "GetThingOut"}
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}],
+        "defaults": defaults}))
+    return SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+
+
+DEFAULT = {"operation": "SendThing", "member": "SetName", "type": "set", "action": "svc:SendThing", "client": "svc"}
+SET_FORMATS = {"thing": FORMATS["thing"], "set": "arn:${Partition}:svc:${Region}:${Account}:set/${SetName}"}
+
+
+def test_a_send_leaving_a_member_out_reads_what_its_identity_records_by_default(isolated, tmp_path):
+    # SES's transactional email page: a v2 SendEmail omitting ConfigurationSetName uses the sending identity's default
+    # configuration set, which SES checks permission for; the identity is the one its FromEmailAddress names, whose
+    # default GetEmailIdentity answers as its ConfigurationSetName.
+    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [DEFAULT]),))
+    document = r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)],
+                       "test", tmp_path, "botocore test")
+    resources = document["operations"]["svc:SendThing"]["resources"]
+    assert resources[-1] == {"types": ["set"], "through": "FromAddress", "described": "SetName",
+                             "when": {"SetName": [None]}, "apis": ["json/2020-01-01"]}
+    assert {"type": "set", "fill": {"SetName": "SetName"}, "apis": ["json/2020-01-01"]} in resources
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    document["operations"]["svc:SendThing"]["resources"].pop()
+    assert any(problem.startswith("svc:SendThing: the file has") for problem in r.derive(document, tmp_path))
+
+
+@pytest.mark.parametrize("default", [{**DEFAULT, "member": "TagName"}, {**DEFAULT, "type": "pool"},
+                                     {**DEFAULT, "client": "other"}, {**DEFAULT, "operation": "SendOther"}])
+def test_a_default_read_through_no_member_naming_the_identity_or_of_no_type_acted_on_is_refused(isolated, tmp_path,
+                                                                                                 default):
+    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [default]),))
+    with pytest.raises(ValueError, match="uses its identity's default"):
+        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
+                tmp_path, "botocore test")
+
+
+def test_a_default_no_operation_answers_is_refused(isolated, tmp_path):
+    source = defaulting(tmp_path, [DEFAULT])
+    unanswered = json.loads((tmp_path / "svc/2020-01-01/service-2.json").read_text(encoding="utf-8"))
+    del unanswered["operations"]["GetThing"]["output"]
+    (tmp_path / "svc/2020-01-01/service-2.json").write_text(json.dumps(unanswered), encoding="utf-8")
+    isolated.setattr(r, "DEFAULT_SOURCES", (source,))
+    with pytest.raises(ValueError, match="a member botocore answers with"):
+        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
+                tmp_path, "botocore test")
 
 
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
@@ -6415,12 +6472,16 @@ def test_a_task_its_handle_names_is_read_from_the_description_its_service_answer
         {"svc:CancelMessageMoveTask": ["queue"], "svc:ReceiveMessage": ["queue"]})
 
 
-def test_a_resource_read_from_a_description_names_a_member_holding_an_arn():
+def test_a_resource_read_from_a_description_names_a_member_of_it():
+    # A member holding the resource's ARN (an SQS move task's SourceArn) or naming it (an SES identity's default
+    # ConfigurationSetName): its service answers the ARN either way.
     formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
     resource = {"types": ["queue"], "through": "TaskHandle", "described": "SourceArn"}
-    assert r._resource_problems("svc:CancelMessageMoveTask", resource, {"queue"}, formats) == []
-    for described in ("Source", "Source Arn", 7):
-        assert any("which is no member holding an ARN" in problem for problem in r._resource_problems(
+    for described in ("SourceArn", "QueueName"):
+        assert r._resource_problems("svc:CancelMessageMoveTask", {**resource, "described": described}, {"queue"},
+                                    formats) == [], described
+    for described in ("Source Arn", 7, ""):
+        assert any("which is no member" in problem for problem in r._resource_problems(
             "svc:CancelMessageMoveTask", {**resource, "described": described}, {"queue"}, formats)), described
 
 

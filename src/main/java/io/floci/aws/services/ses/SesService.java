@@ -58,6 +58,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -670,8 +671,10 @@ public class SesService {
         SesRawMessage.Headers headers = parsed.headers();
         SesAddressSyntax.requireRaw(request, raw, parsed.message());
         // AWS accepts the configuration set either as a request field or as the
-        // X-SES-CONFIGURATION-SET header on the message itself; the request field wins.
-        String requestedConfigSet = firstNonBlank(request.configurationSetName(), headers.configurationSet());
+        // X-SES-CONFIGURATION-SET header on the message itself; the request field wins, any but an
+        // empty one, as resolveDefaultConfigurationSet reads it.
+        String requestedConfigSet = request.configurationSetName() == null || request.configurationSetName().isEmpty()
+                ? headers.configurationSet() : request.configurationSetName();
         String effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, source, region);
         configSetService.validateForSending(effectiveConfigSet, region);
         // Message tags work differently: AWS uses only the request field's tags when both are
@@ -694,7 +697,7 @@ public class SesService {
         // sender until the MIME "From" was parsed. Re-resolve from the effective sender now so an
         // email identity's default configuration set still applies to a Raw send without an
         // explicit FromEmailAddress.
-        if (!request.hasSource() && (requestedConfigSet == null || requestedConfigSet.isBlank())) {
+        if (!request.hasSource() && (requestedConfigSet == null || requestedConfigSet.isEmpty())) {
             effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, effectiveSource, region);
             configSetService.validateForSending(effectiveConfigSet, region);
         }
@@ -937,54 +940,76 @@ public class SesService {
     }
 
     /**
-     * Resolves the configuration set a send should use: a non-blank configuration set explicitly
-     * supplied by the caller takes precedence (a blank value is treated as absent); otherwise the
-     * default configuration set associated with the sending identity (set via
+     * Resolves the configuration set a send should use: a configuration set explicitly supplied by
+     * the caller takes precedence, one of whitespace alone included; an empty value is treated as
+     * absent, as the request-resources table reads a send naming none, which IAM checks on the
+     * default; otherwise the default configuration set associated with the sending identity (set via
      * {@code PutEmailIdentityConfigurationSetAttributes}) is used, with the email-address identity
-     * taking precedence over its parent domain. If that default association is stale (its
-     * configuration set was deleted), the send fails with a bad-request error, matching AWS.
+     * taking precedence over its parent domain ({@link #sendingIdentityDefault}). If that default
+     * association is stale (its configuration set was deleted), the send fails with a bad-request
+     * error, matching AWS.
      */
     private String resolveDefaultConfigurationSet(String configurationSetName, String source, String region) {
-        if (configurationSetName != null && !configurationSetName.isBlank()) {
+        if (configurationSetName != null && !configurationSetName.isEmpty()) {
             return configurationSetName;
         }
+        return sendingIdentityDefault(source, identity -> identityService.find(identity, region)
+                        .flatMap(SesIdentityService::defaultConfigurationSetName))
+                .map(name -> requireDefaultConfigurationSet(name, region))
+                .orElse(configurationSetName);
+    }
+
+    /**
+     * The ARN of the configuration set a send from {@code source} naming none uses, in the caller's
+     * account, as {@link #resolveDefaultConfigurationSet} picks it; empty where its raw message
+     * {@code rawMessage} names one in its {@code X-SES-CONFIGURATION-SET} header, which the send
+     * uses in place of the default, as {@link #sendRawEmail} reads it ("Amazon SES only defaults to
+     * the assigned configuration set when no other set is specified at the time of sending"), or
+     * its sending identity has no default. Read in place, as {@link #storedTags} reads, and whether
+     * the set still exists or not, as a send naming a set is checked on that set before SES looks
+     * it up.
+     */
+    public Optional<String> defaultConfigurationSetArn(String source, String rawMessage, String region) {
+        if (rawMessage != null && !rawMessage.isBlank() && !MimeMessages.firstHeaders(rawMessage,
+                List.of(SesRawMessage.HEADER_CONFIGURATION_SET)).isEmpty()) {
+            return Optional.empty();
+        }
+        String accountId = callerAccountId();
+        return sendingIdentityDefault(source,
+                        identity -> identityService.storedConfigurationSetName(identity, region, accountId))
+                .map(name -> AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString());
+    }
+
+    /**
+     * The default configuration set of the identity a send from {@code source} uses, as
+     * {@code recorded} reads each identity's: its email address's, else its domain's, as an
+     * address's default overrides its domain's; empty where neither records one.
+     */
+    private static Optional<String> sendingIdentityDefault(String source,
+                                                           Function<String, Optional<String>> recorded) {
         if (source == null || source.isBlank()) {
-            return configurationSetName;
+            return Optional.empty();
         }
         String email = extractEmailAddress(source);
         if (email.isBlank()) {
-            return configurationSetName;
+            return Optional.empty();
         }
-        String fromEmail = existingDefaultConfigSet(identityService.find(email, region).orElse(null), region);
-        if (fromEmail != null) {
+        Optional<String> fromEmail = recorded.apply(email);
+        int at = email.indexOf('@');
+        if (fromEmail.isPresent() || at < 0 || at == email.length() - 1) {
             return fromEmail;
         }
-        int at = email.indexOf('@');
-        if (at >= 0 && at < email.length() - 1) {
-            String fromDomain = existingDefaultConfigSet(
-                    identityService.find(email.substring(at + 1), region).orElse(null), region);
-            if (fromDomain != null) {
-                return fromDomain;
-            }
-        }
-        return configurationSetName;
+        return recorded.apply(email.substring(at + 1));
     }
 
-    private String existingDefaultConfigSet(Identity identity, String region) {
-        if (identity == null) {
-            return null;
-        }
-        String cs = identity.getConfigurationSetName();
-        if (cs == null || cs.isEmpty()) {
-            return null;
-        }
+    private String requireDefaultConfigurationSet(String name, String region) {
         // AWS: deleting the configuration set that is an identity's default, then sending through
         // that identity, fails with a bad-request error rather than silently sending without it.
-        if (configSetService.find(cs, region).isEmpty()) {
+        if (configSetService.find(name, region).isEmpty()) {
             throw new AwsException("BadRequestException",
-                    "Configuration set <" + cs + "> does not exist.", 400);
+                    "Configuration set <" + name + "> does not exist.", 400);
         }
-        return cs;
+        return name;
     }
 
     // ──────────────────────────── Templates ────────────────────────────

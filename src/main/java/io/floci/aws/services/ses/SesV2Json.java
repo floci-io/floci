@@ -181,6 +181,11 @@ final class SesV2Json {
         }
     }
 
+    /** The raw message a SendEmail body's Raw content carries ({@code Content.Raw.Data}), null for none. */
+    static String rawMessageData(JsonNode request) {
+        return request == null ? null : JsonNodes.asText(request.path("Content").path("Raw").path("Data"), null);
+    }
+
     /** Read an optional string member, rejecting a non-string value the way the AWS deserialization layer does. */
     static String parseOptionString(JsonNode node, String field) {
         if (node.isMissingNode() || node.isNull()) {

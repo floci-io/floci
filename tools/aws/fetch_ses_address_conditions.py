@@ -111,7 +111,7 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/ses-address-condition-keys.json"
 # The keys AWS's emulator of SES reads from a v1 send, with the operations it reads each on and how.
 EMULATOR_SOURCE = REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("rows", "keys", "stated", "identity", "measured")
+FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults")
 
 QUOTED_RE = re.compile(r'"(?P<name>[A-Za-z-]+)" address\b')
 RECIPIENTS_RE = re.compile(r"^Restricts the recipient addresses, which include the (?P<names>.+) addresses\.$")
@@ -128,6 +128,15 @@ V1_MEMBER_RE = re.compile(r'<dt><span class="term">\s*<b>\s*(?P<name>[A-Za-z]+)\
                           r'(?P<said>.*?)</dd>', re.S)
 TYPE_LINK_RE = re.compile(r'Type: <a href="\./API_(?P<type>[A-Za-z]+)\.html">(?P=type)</a> object')
 STATED_RE = re.compile(r"^The (?P<words>[A-Za-z ]+?) is [^.]+\. This is the (?P<key>ses:[A-Za-z]+) condition\.$")
+# The transactional page's sentences on a send leaving a member out: "The function calls the SendEmail operation of the
+# SES API v2. This request omits ConfigurationSetName, so SES uses the sending identity's default configuration set.",
+# and of its policy, "The policy lists the configuration set because SES checks permission for it on every send from
+# your domain, even though your code doesn't name it."
+DEFAULTED_RE = re.compile(r"The function calls the (?P<operation>[A-Za-z]+) operation of the SES API v2\. This request "
+                          r"omits (?P<member>[A-Za-z]+), so SES uses the sending identity's default "
+                          r"(?P<words>[a-z]+(?: [a-z]+)*)\.")
+CHECKED_RE = re.compile(r"The policy lists the (?P<words>[a-z]+(?: [a-z]+)*) because SES checks permission for it on "
+                        r"every send\b[^.]*\.")
 SAMPLE_RE = re.compile(r"\[(?P<operation>[A-Za-z]+)\]\((?P<url>https://docs\.aws\.amazon\.com/ses/latest/"
                        r"APIReference-V2/API_(?P=operation)\.html)\) allows you to specify an email address as the "
                        r"value for the `(?P<member>[A-Za-z]+)` request parameter\.")
@@ -212,10 +221,8 @@ def paired(row: dict, given: dict[str, dict], typed, where: str) -> tuple[list[s
     return [found[0]], {found[0]: addresses[found[0]]["sentence"]}
 
 
-def stated(page: str) -> list[dict]:
-    """Each key the transactional page says a condition of its policy is, with the words of what it restricts, the
-    action its policy grants under it, and the client and member its code sends the value those words name by."""
-    main = body(page, TRANSACTIONAL)
+def _policies(main: str) -> list[dict]:
+    """Each policy the page shows as JSON, its placeholders as the page fills them."""
     granted = []
     for block in re.findall(r'<pre class="programlisting"[^>]*>(.*?)</pre>', main, re.S):
         shown = html.unescape(re.sub(r"<[^>]+>", "", block))
@@ -223,6 +230,11 @@ def stated(page: str) -> list[dict]:
             granted.append(json.loads(shown))
         except json.JSONDecodeError:
             continue
+    return granted
+
+
+def _codes(main: str) -> list[ast.AST]:
+    """Each Python sample the page shows, parsed."""
     codes = []
     for block in re.findall(r'<pre class="programlisting"[^>]*>(?:(?!</pre>).)*?<!--DEBUG: cli \(python\)-->(.*?)</pre>',
                             main, re.S):
@@ -230,6 +242,14 @@ def stated(page: str) -> list[dict]:
             codes.append(ast.parse(html.unescape(re.sub(r"<[^>]+>", "", block))))
         except SyntaxError:
             continue
+    return codes
+
+
+def stated(page: str) -> list[dict]:
+    """Each key the transactional page says a condition of its policy is, with the words of what it restricts, the
+    action its policy grants under it, and the client and member its code sends the value those words name by."""
+    main = body(page, TRANSACTIONAL)
+    granted, codes = _policies(main), _codes(main)
     found = []
     for fragment in re.findall(r"<li\b[^>]*>(.*?)</li>", main, re.S):
         sentence = STATED_RE.match(text(fragment))
@@ -254,6 +274,42 @@ def stated(page: str) -> list[dict]:
                       "method": method, "member": member})
     if not found:
         raise ValueError(f"{TRANSACTIONAL} says no key is a condition of its policy: its wording changed")
+    return found
+
+
+def defaulted(page: str) -> list[dict]:
+    """Each member the transactional page says its send leaves out, so SES uses what the sending identity uses by
+    default, which its policy lists as SES checks permission for it on every send: the operation, the member, the type
+    of the ARN the policy granting the operation's action lists it by, and the client and method its code sends by,
+    passing no such member."""
+    main = body(page, TRANSACTIONAL)
+    said = [text(fragment) for fragment in re.findall(r"<(?:p|li)\b[^>]*>(.*?)</(?:p|li)>", main, re.S)]
+    checked = {match.group("words"): match.group(0) for sentence in said for match in CHECKED_RE.finditer(sentence)}
+    granted, codes = _policies(main), _codes(main)
+    found = []
+    for match in (match for sentence in said for match in DEFAULTED_RE.finditer(sentence)):
+        words, operation, member = match.group("words"), match.group("operation"), match.group("member")
+        kind = "-".join(words.split())
+        action = f"ses:{operation}"
+        listed = {resource.split(":", 5)[5].split("/", 1)[0]
+                  for policy in granted for statement in policy.get("Statement", [])
+                  if statement.get("Action") == action
+                  for resource in ([statement["Resource"]] if isinstance(statement.get("Resource"), str)
+                                   else statement.get("Resource", []))
+                  if resource.count(":") >= 5}
+        method = "".join("_" + letter.lower() if letter.isupper() else letter for letter in operation).lstrip("_")
+        sent = [call for tree in codes for client in [_client(tree)] if client == "sesv2"
+                for call in ast.walk(tree) if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == method and isinstance(call.func.value, ast.Name)]
+        if words not in checked or kind not in listed or not sent \
+                or any(keyword.arg == member for call in sent for keyword in call.keywords):
+            raise ValueError(f"{TRANSACTIONAL} says {operation} uses the identity's default {words}, but its policy "
+                             f"does not list one, it says not that SES checks it, or its code names {member}: its "
+                             f"layout changed")
+        found.append({"operation": operation, "member": member, "type": kind, "action": action, "client": "sesv2",
+                      "method": method, "sentences": [match.group(0), checked[words]]})
+    if not found:
+        raise ValueError(f"{TRANSACTIONAL} says no send uses what its identity uses by default: its wording changed")
     return found
 
 
@@ -370,7 +426,8 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
     if not keys:
         raise ValueError(f"{ACCESS} gives no address key on an API AWS's emulator does not read it on: its wording "
                          f"changed")
-    statements = stated(fetch(TRANSACTIONAL)) + sampled(fetch(SAMPLES))
+    transactional = fetch(TRANSACTIONAL)
+    statements = stated(transactional) + sampled(fetch(SAMPLES))
     for statement in statements:
         operation = statement.get("operation") or "".join(part.title() for part in statement["method"].split("_"))
         read = keys.get((statement["key"], statement["client"]), {}).get("request", {}).get(operation)
@@ -382,6 +439,15 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
     if from_address is None:
         raise ValueError(f"{ACCESS} gives no ses:FromAddress on the SES API v2's SendEmail: its wording changed")
     measured = refusal(fetch(MEASURED), from_address)
+    defaults = defaulted(transactional)
+    for default in defaults:
+        model = models[default["client"]]
+        request = model["shapes"][model["operations"][default["operation"]]["input"]["shape"]]["members"]
+        recorded = [name for name, spec in sorted(model["operations"].items()) if "output" in spec
+                    and default["member"] in model["shapes"][spec["output"]["shape"]].get("members", {})]
+        if default["member"] not in request or not recorded:
+            raise ValueError(f"botocore's {default['client']} model gives {default['operation']} no "
+                             f"{default['member']}, or answers it on no operation: the page or the model changed")
     return {
         "_source": {
             "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE,
@@ -396,14 +462,17 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
                     "address, with what it says of each, read in the form the emulator reads the key in; the "
                     "transactional email page's sentence naming a key a condition of its policy, with the member its "
                     "send gives the value in, and the data perimeter examples' naming the member a key restricts, "
-                    "each copied as it stands; and the identity a published measurement on AWS refuses a v2 "
-                    "SendEmail naming no identity ARN on.",
+                    "each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail "
+                    "naming no identity ARN on; and each member the transactional page's send leaves out, so SES "
+                    "uses the sending identity's default, which it checks permission for, with the type its policy "
+                    "lists that by.",
         },
         "rows": table,
         "keys": sorted(keys.values(), key=lambda entry: (entry["key"], entry["client"])),
         "stated": statements,
         "identity": {"type": measured["type"], "key": "ses:FromAddress"},
         "measured": measured,
+        "defaults": defaults,
     }
 
 

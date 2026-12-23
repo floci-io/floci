@@ -620,7 +620,20 @@ identity names none, so such a send is checked on its From address's identity to
 no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
 measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
 giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
-gives the identity they are checked on. A v1 send carries the developer guide's sending condition keys, each read
+gives the identity they are checked on. A v2 `SendEmail` naming no `ConfigurationSetName` is also checked on the
+configuration set its sending identity uses by default, the address's own, else its domain's, the one the send then
+uses: the developer guide's [transactional email page](https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html)
+grants such a send on that set "because SES checks permission for it on every send". A send from an identity with no
+default is checked on no set, and a default whose set was deleted is still checked before the send is refused. An
+empty `ConfigurationSetName` names no set; one of whitespace alone is a name, which SES's naming rule refuses, so it
+never falls back to the default. A raw
+send whose message names a set in its `X-SES-CONFIGURATION-SET` header, as the guide's
+[page on sending with a configuration set](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-send-email.html)
+lets it, is not checked on the default, which SES
+["only defaults to ... when no other set is specified at the time of sending"](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html);
+a raw send giving no `FromEmailAddress` is checked on no default either, its identity being the one no AWS source
+gives. No AWS source says the same of a v1 send or a v2 `SendBulkEmail`, so those are checked on the set they name
+alone. A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name

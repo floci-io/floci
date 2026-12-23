@@ -130,12 +130,16 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The ARN the caller's thing named by {@code value} in {@code member}, as the table writes the member's path,
-     * records in {@code described}, as botocore names that member of the description an operation answers with of
-     * it (an SQS message move task, by its {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out
-     * of); empty when there is no such thing, it records nothing there, or the member is not one it reads.
+     * The ARN of the resource the caller's thing named by {@code value} in {@code member}, as the table writes the
+     * member's path, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, holding the resource's ARN or naming it (an SQS message move task, by its
+     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of; an SES sending identity, by the
+     * address a send gives: its default {@code ConfigurationSetName}, which a send whose raw message names a set of
+     * its own does not use); empty when there is no such thing, it records nothing there, the request
+     * ({@code request}, its JSON body, null for a form) does not use it, or the member is not one it reads.
      */
-    default Optional<String> described(String member, String value, String described, String region) {
+    default Optional<String> described(String member, String value, String described, JsonNode request,
+                                       String region) {
         return Optional.empty();
     }
 

@@ -44,7 +44,9 @@ V1_MEMBERS = {"BounceSender": 'The address to use in the "From" header of the bo
               "BounceSenderArn": AUTHORIZATION.format("BounceSender"),
               "OriginalMessageId": "The message ID of the message to be bounced."}
 POLICY = {"Version": "2012-10-17", "Statement": [
-    {"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*",
+    {"Effect": "Allow", "Action": "ses:SendEmail",
+     "Resource": ["arn:aws:ses:us-east-1:111122223333:identity/*",
+                  "arn:aws:ses:us-east-1:111122223333:configuration-set/default-example_com"],
      "Condition": {"StringEquals": {"ses:ApiVersion": "2"}, "StringLike": {"ses:FromAddress": "*@example.com"}}}]}
 CODE = '''import os
 
@@ -62,6 +64,10 @@ CONDITIONS = ('<p>This policy grants <code class="code">ses:SendEmail</code> und
               'v2. This is the\n <code class="code">ses:ApiVersion</code> condition.</p></li><li class="listitem"><p>'
               'The From address is at your domain. This is the <code class="code">ses:FromAddress</code> condition.'
               "</p></li></ul></div>")
+DEFAULTED = ('<p>The function calls the <code class="code">SendEmail</code> operation of the SES API\n v2. This '
+             'request omits <code class="code">ConfigurationSetName</code>, so SES uses the\n sending identity\'s '
+             "default configuration set.</p><p>The policy lists the configuration set because SES checks permission "
+             "for it on every send from your domain, even though your code doesn't name it.</p>")
 SAMPLE = ("# Amazon SES v2\n\n## Data perimeter controls\n\nIntro.\n\n## Email sending\n\n"
           "[SendEmail](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html) allows you to "
           "specify an email address as the value for the `Destination` request parameter. Consider implementing "
@@ -89,8 +95,12 @@ MODELS = {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequ
                                  "SendBounce": {"input": {"shape": "SendBounceRequest"}}},
                   "shapes": {"SendEmailRequest": structure("Source"), "SendRawEmailRequest": structure("Source"),
                              "SendBounceRequest": structure(*V1_MEMBERS)}},
-          "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}}},
-                    "shapes": {"SendEmailRequest": structure(*V2_MEMBERS)}}}
+          "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                                   "GetEmailIdentity": {"input": {"shape": "GetEmailIdentityRequest"},
+                                                        "output": {"shape": "GetEmailIdentityResponse"}}},
+                    "shapes": {"SendEmailRequest": structure(*V2_MEMBERS, "ConfigurationSetName"),
+                               "GetEmailIdentityRequest": structure("EmailIdentity"),
+                               "GetEmailIdentityResponse": structure("ConfigurationSetName")}}}
 
 
 @pytest.fixture(autouse=True)
@@ -135,9 +145,10 @@ def send_bounce(members: dict | None = None) -> str:
             f'<h2 id="API_SendBounce_ResponseElements">Response Elements</h2></html>')
 
 
-def transactional(conditions: str = CONDITIONS, code: str = CODE, policy: dict | None = None) -> str:
+def transactional(conditions: str = CONDITIONS, code: str = CODE, policy: dict | None = None,
+                  defaulted: str = DEFAULTED) -> str:
     shown = json.dumps(policy or POLICY)
-    return page(f'{conditions}<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
+    return page(f'{defaulted}{conditions}<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
                 f'<code class="json ">{shown}</code></pre><pre class="programlisting"><div class="code-btn-container">'
                 f'</div><!--DEBUG: cli (python)--><code class="python ">{code}</code></pre>')
 
@@ -191,6 +202,45 @@ def test_the_pages_naming_a_member_a_key_restricts_are_kept_with_it():
     assert stated[0]["action"] == "ses:SendEmail"
     assert stated[1]["sentence"] == ("SendEmail allows you to specify an email address as the value for the "
                                      "`Destination` request parameter.")
+
+
+def test_a_send_leaving_a_member_out_records_the_default_its_identity_uses_by_the_type_its_policy_lists():
+    assert build(pages())["defaults"] == [{
+        "operation": "SendEmail", "member": "ConfigurationSetName", "type": "configuration-set",
+        "action": "ses:SendEmail", "client": "sesv2", "method": "send_email",
+        "sentences": ["The function calls the SendEmail operation of the SES API v2. This request omits "
+                      "ConfigurationSetName, so SES uses the sending identity's default configuration set.",
+                      "The policy lists the configuration set because SES checks permission for it on every send "
+                      "from your domain, even though your code doesn't name it."]}]
+
+
+def test_a_default_the_send_names_its_member_for_is_refused():
+    code = CODE.replace("FromEmailAddress=FROM_ADDRESS,", 'FromEmailAddress=FROM_ADDRESS, ConfigurationSetName="set",')
+    with pytest.raises(ValueError, match="its code names ConfigurationSetName"):
+        build(pages(**{f.TRANSACTIONAL: transactional(code=code)}))
+
+
+def test_a_default_its_policy_lists_no_resource_of_is_refused():
+    policy = {"Version": "2012-10-17", "Statement": [{**POLICY["Statement"][0], "Resource": "*"}]}
+    with pytest.raises(ValueError, match="its policy does not list one"):
+        build(pages(**{f.TRANSACTIONAL: transactional(policy=policy)}))
+
+
+def test_a_default_the_page_says_not_that_ses_checks_is_refused():
+    with pytest.raises(ValueError, match="it says not that SES checks it"):
+        build(pages(**{f.TRANSACTIONAL: transactional(defaulted=DEFAULTED.split("<p>The policy")[0])}))
+
+
+def test_a_page_saying_no_send_uses_a_default_is_refused():
+    with pytest.raises(ValueError, match="says no send uses what its identity uses by default"):
+        build(pages(**{f.TRANSACTIONAL: transactional(defaulted="")}))
+
+
+def test_a_default_no_operation_answers_is_refused():
+    models = {**MODELS, "sesv2": {**MODELS["sesv2"], "operations": {
+        "SendEmail": MODELS["sesv2"]["operations"]["SendEmail"]}}}
+    with pytest.raises(ValueError, match="answers it on no operation"):
+        f.build(pages().__getitem__, models, "botocore test")
 
 
 def test_a_v2_send_naming_no_identity_arn_is_checked_on_the_identity_of_its_from_address():
@@ -314,7 +364,7 @@ def test_read_all_reads_the_reference_page_of_each_api_read_and_of_each_type_its
     assert set(f.read_all(read.__getitem__)) == set(read)
 
 
-def test_stale_compares_what_the_pages_give_now():
+def test_stale_compares_what_the_pages_give_now(monkeypatch):
     read = pages()
     vendored = build(read)
     given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED])
@@ -322,3 +372,10 @@ def test_stale_compares_what_the_pages_give_now():
     reworded = {**read, V2.format("Destination"): destination({**DESTINATION, "CcAddresses": DESTINATION[
         "CcAddresses"].replace("carbon copy", "courtesy copy")})}
     assert f.stale(vendored, *given, fetch=reworded.__getitem__)
+    undefaulted = (read[f.ACCESS], transactional(defaulted=DEFAULTED.replace("ConfigurationSetName", "TenantName")),
+                   read[f.SAMPLES], read[f.MEASURED])
+    models = {**MODELS, "sesv2": {**MODELS["sesv2"], "shapes": {
+        **MODELS["sesv2"]["shapes"], "SendEmailRequest": structure(*V2_MEMBERS, "ConfigurationSetName", "TenantName"),
+        "GetEmailIdentityResponse": structure("ConfigurationSetName", "TenantName")}}}
+    monkeypatch.setattr(f, "botocore_models", lambda: (models, "botocore test"))
+    assert f.stale(vendored, *undefaulted, fetch=read.__getitem__)
