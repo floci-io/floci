@@ -404,7 +404,9 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   `roleConfiguration.targetRoleArn` and discovers with a session of
   `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
   service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
-  which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
+  which `CreateScraper` creates and the user guide's examples show, and which goes with the scraper:
+  AMP "deletes the service-linked role for you" once every collector of the role is deleted, as the
+  guide's service-linked role page says, and each scraper has its own. The sessions are renewed before
   they end and revoked when the collector stops. Each session is one of its role's own account, so a
   scraper writes to another account's workspace or dataset as the user guide's cross-account setups
   have it: as a `targetRoleArn` of that account, while its `sourceRoleArn` is its own account's, as
