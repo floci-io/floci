@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -22,33 +23,19 @@ final class ConditionValueReaders {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         rules.properties().forEach(key -> {
             Set<String> found = new LinkedHashSet<>();
+            boolean incomplete = false;
             for (JsonNode row : key.getValue()) {
-                selectedNodes(row, body).forEach(node -> read(row, node, found));
+                for (JsonNode node : selectedNodes(row, body).toList()) {
+                    incomplete |= read(row, node, found);
+                }
             }
-            if (!found.isEmpty()) {
+            if (incomplete) {
+                conditions.put(key.getKey(), IamPolicyEvaluator.incompleteConditionValues(List.copyOf(found)));
+            } else if (!found.isEmpty()) {
                 conditions.put(key.getKey(), List.copyOf(found));
             }
         });
         return conditions;
-    }
-
-    /** An omitted selector must have a discovery example before IAM can use its group membership. */
-    static boolean hasUnverifiedGroup(JsonNode rules, JsonNode body) {
-        if (body == null) {
-            return false;
-        }
-        return rules.valueStream().flatMap(JsonNode::valueStream)
-                .filter(row -> row.has("sampledGroups"))
-                .anyMatch(row -> {
-                    Set<String> sampled = new LinkedHashSet<>();
-                    row.path("sampledGroups").valueStream().map(JsonNodes::asText).forEach(sampled::add);
-                    String groupMember = JsonNodes.asText(row.path("group"));
-                    String selectMember = JsonNodes.asText(row.path("select"));
-                    return selectedNodes(row, body).anyMatch(node -> {
-                        String group = JsonNodes.asText(node.path(groupMember), "");
-                        return !group.isBlank() && !node.hasNonNull(selectMember) && !sampled.contains(group);
-                    });
-                });
     }
 
     private static Stream<JsonNode> selectedNodes(JsonNode row, JsonNode body) {
@@ -62,10 +49,10 @@ final class ConditionValueReaders {
         return selected;
     }
 
-    private static void read(JsonNode row, JsonNode node, Set<String> found) {
+    private static boolean read(JsonNode row, JsonNode node, Set<String> found) {
         if (row.path("keys").asBoolean(false)) {
             found.addAll(node.propertyNames());
-            return;
+            return false;
         }
         String group = JsonNodes.asText(node.path(JsonNodes.asText(row.path("group"))), "");
         JsonNode values = node.path(JsonNodes.asText(row.path("select")));
@@ -78,11 +65,14 @@ final class ConditionValueReaders {
             } else {
                 aliases.valueStream().map(JsonNodes::asText).forEach(found::add);
             }
-        } else {
-            JsonNode defaults = RequestResources.conditionValueGroup(JsonNodes.asText(row.path("groups")), group);
-            (values.isArray() ? values : defaults).valueStream().filter(JsonNode::isString)
-                    .map(JsonNodes::asText).forEach(found::add);
+            return false;
         }
+        JsonNode defaults = RequestResources.conditionValueGroup(JsonNodes.asText(row.path("groups")), group);
+        (values.isArray() ? values : defaults).valueStream().filter(JsonNode::isString)
+                .map(JsonNodes::asText).forEach(found::add);
+        JsonNode sampledGroups = row.path("sampledGroups");
+        return !group.isBlank() && (values.isMissingNode() || values.isNull()) && sampledGroups.isArray()
+                && sampledGroups.valueStream().map(JsonNodes::asText).noneMatch(group::equals);
     }
 
     /** A selected action that lists its own choices can expose those values alone during discovery. */

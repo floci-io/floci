@@ -599,6 +599,28 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void incompleteValuesPreserveUnconditionalGrantsAndPotentialDenials() {
+        String deny = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"dynamodb:GetItem","Resource":"*",
+                   "Condition":{"ForAnyValue:StringLike":{"dynamodb:LeadingKeys":"USER_bob*"},
+                                "StringEquals":{"aws:RequestedRegion":"us-east-1"}}}
+                ]}""";
+        List<String> values = IamPolicyEvaluator.incompleteConditionValues(List.of());
+        Map<String, List<String>> unresolved = Map.of("dynamodb:LeadingKeys", values,
+                "aws:RequestedRegion", List.of("us-east-1"));
+        Map<String, List<String>> outsideDeny = Map.of("dynamodb:LeadingKeys", values,
+                "aws:RequestedRegion", List.of("eu-west-1"));
+
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(LEADING_KEYS_FOR_ALL)),
+                List.of(), "dynamodb:GetItem", "*", unresolved));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL, deny)),
+                List.of(), "dynamodb:GetItem", "*", unresolved));
+        assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL, deny)),
+                List.of(), "dynamodb:GetItem", "*", outsideDeny));
+    }
+
+    @Test
     void forAllValuesMatchesWhenTheKeyIsAbsent() {
         assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(
                 List.of(LEADING_KEYS_FOR_ALL), "dynamodb:GetItem", "*", Map.of()));

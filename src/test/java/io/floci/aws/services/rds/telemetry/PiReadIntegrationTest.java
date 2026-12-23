@@ -290,6 +290,18 @@ class PiReadIntegrationTest {
         pi(reader, resource, "ListAvailableResourceDimensions", Map.of("Metrics", List.of("db.load"),
                 "AuthorizedActions", List.of("GetResourceMetrics", "DescribeDimensionKeys")))
                 .statusCode(200).body("MetricDimensions[0].Groups", equalTo(List.of()));
+
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "pi-access", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"pi:*","Resource":"%s"}]}
+                """.formatted(arn));
+        Map<String, String> waitGroup = Map.of("Group", "db.wait_event");
+        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", waitGroup)));
+        pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200)
+                .body("MetricList[0].Key.Dimensions.'db.wait_event.name'", equalTo("Lock:advisory"));
+        describe.remove("Filter");
+        describe.put("GroupBy", waitGroup);
+        pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(200)
+                .body("Keys[0].Dimensions.'db.wait_event.name'", equalTo("Lock:advisory"));
     }
 
     private String createInstance() {
