@@ -13,7 +13,8 @@ import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerHandle.PostgresSuperuser;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
-import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
+import io.floci.aws.services.rds.telemetry.PostgresPlans.LogId;
+import io.floci.aws.services.rds.telemetry.PostgresPlans.LogTail;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -124,16 +125,17 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
 
     void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant now, long startedIn) {
         try {
-            PlanCursor cursor = planCursors.get(target.runtimeId());
-            Instant after = cursor != null && cursor.backend() == backend && cursor.target().equals(target)
-                    ? cursor.timestamp() : now;
-            CapturedSample captured = sample(target, backend, after);
+            PlanCursor previous = planCursors.get(target.runtimeId());
+            PlanCursor cursor = previous != null && previous.backend() == backend && previous.target().equals(target)
+                    ? previous : new PlanCursor(target, backend, now, Set.of());
+            CapturedSample captured = sample(target, backend, cursor.startedAt(), cursor.seen());
             rds.publishPostgresTelemetrySample(target, current -> {
                 synchronized (commitLock) {
                     if (startedIn == generation && backend == containers.postgresTelemetryBackend(target.runtimeId())) {
                         history.record(current.account(), current.region(), current.resourceId(),
                                 current.settings().retentionDays(), captured.sample());
-                        planCursors.put(target.runtimeId(), new PlanCursor(current, backend, captured.plansThrough()));
+                        planCursors.put(target.runtimeId(), new PlanCursor(current, backend, cursor.startedAt(),
+                                captured.seen()));
                     }
                 }
             });
@@ -156,8 +158,8 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         return trace;
     }
 
-    private CapturedSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after)
-            throws SQLException {
+    private CapturedSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after,
+                                  Set<LogId> seen) throws SQLException {
         String database = target.database() == null || target.database().isBlank() ? "postgres" : target.database();
         DatabaseEngine engine = DatabaseEngine.POSTGRES;
         String url = RdsBackendConnector.jdbcUrl(engine, backend.getHost(), backend.getPort(), database);
@@ -165,29 +167,31 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
             PostgresLoadSample sample = PostgresActivity.sample(connection);
             try {
                 Instant through = sample.sampledAt();
-                List<Plan> plans = plans(connection, backend, url, after, through);
+                // PostgreSQL can append older records between polls. Remember which records the last tail
+                // contributed so an overlapping read can capture newly visible plans.
+                LogTail tail = plans(connection, backend, url, after, through, seen);
                 return new CapturedSample(new PostgresLoadSample(through, sample.activeSessions(), sample.sessions(),
-                        plans), through);
+                        tail.newPlans()), tail.visible().isEmpty() ? seen : tail.visible());
             } catch (SQLException failure) {
                 LOG.debugv("PostgreSQL plan capture unavailable for {0} (SQL state {1})", target.resourceId(),
                         failure.getSQLState());
-                return new CapturedSample(sample, after);
+                return new CapturedSample(sample, seen);
             }
         }
     }
 
-    private List<Plan> plans(Connection monitor, RdsContainerHandle backend, String url, Instant after, Instant through)
-            throws SQLException {
+    private LogTail plans(Connection monitor, RdsContainerHandle backend, String url, Instant after, Instant through,
+                          Set<LogId> seen) throws SQLException {
         if (!PostgresPlans.hasJsonLog(monitor)) {
-            return List.of();
+            return LogTail.EMPTY;
         }
         PostgresSuperuser operator = backend.getPostgresSuperuser();
         if (operator == null || operator.password() == null) {
-            return PostgresPlans.read(monitor, mapper, after, through);
+            return PostgresPlans.read(monitor, mapper, after, through, seen);
         }
         // The ordinary master login has pg_monitor. Only the backend operator reads server files.
         try (Connection logs = connect(url, operator.user(), operator.password())) {
-            return PostgresPlans.read(logs, mapper, after, through);
+            return PostgresPlans.read(logs, mapper, after, through, seen);
         }
     }
 
@@ -236,7 +240,8 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         suspended = false;
     }
 
-    private record PlanCursor(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant timestamp) {}
+    private record PlanCursor(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant startedAt,
+                              Set<LogId> seen) {}
 
-    private record CapturedSample(PostgresLoadSample sample, Instant plansThrough) {}
+    private record CapturedSample(PostgresLoadSample sample, Set<LogId> seen) {}
 }

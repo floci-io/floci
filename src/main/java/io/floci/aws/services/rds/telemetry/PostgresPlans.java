@@ -19,8 +19,10 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoField;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 final class PostgresPlans {
 
@@ -57,34 +59,47 @@ final class PostgresPlans {
         }
     }
 
-    static List<Plan> read(Connection connection, ObjectMapper mapper, Instant after, Instant through)
+    static LogTail read(Connection connection, ObjectMapper mapper, Instant after, Instant through, Set<LogId> seen)
             throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(2);
             try (ResultSet rows = statement.executeQuery(LOG_TAIL)) {
-                return rows.next() ? parse(rows.getBytes(1), mapper, after, through) : List.of();
+                return rows.next() ? parse(rows.getBytes(1), mapper, after, through, seen) : LogTail.EMPTY;
             }
         }
     }
 
-    static List<Plan> parse(byte[] tail, ObjectMapper mapper, Instant after, Instant through) {
+    static LogTail parse(byte[] tail, ObjectMapper mapper, Instant after, Instant through, Set<LogId> seen) {
         if (tail == null) {
-            return List.of();
+            return LogTail.EMPTY;
         }
         String log = new String(tail, StandardCharsets.UTF_8);
         List<Plan> plans = new ArrayList<>();
+        Set<LogId> visible = new HashSet<>();
         log.lines().filter(line -> line.contains(EXPLAIN_SOURCE) && line.contains(EXPLAIN_FILE)).forEach(line -> {
             try {
-                Plan plan = parseLine(mapper.readTree(line), mapper, after, through);
-                if (plan != null) {
-                    plans.add(plan);
+                JsonNode record = mapper.readTree(line);
+                String session = record.path("session_id").asString("");
+                long lineNumber = record.path("line_num").asLong();
+                if (session.isEmpty() || lineNumber <= 0) {
+                    return;
+                }
+                LogId id = new LogId(session, lineNumber);
+                if (seen.contains(id)) {
+                    visible.add(id);
+                } else if (!visible.contains(id)) {
+                    Plan plan = parseLine(record, mapper, after, through);
+                    if (plan != null) {
+                        plans.add(plan);
+                        visible.add(id);
+                    }
                 }
             } catch (JacksonException | DateTimeParseException ignored) {
                 // The bounded log tail can start in the middle of a JSON record.
                 LOG.trace("Skipped an incomplete or malformed PostgreSQL plan record");
             }
         });
-        return plans;
+        return new LogTail(List.copyOf(plans), Set.copyOf(visible));
     }
 
     private static Plan parseLine(JsonNode log, ObjectMapper mapper, Instant after, Instant through) {
@@ -116,5 +131,11 @@ final class PostgresPlans {
         long queryId = log.path("query_id").asLong();
         plan.remove(List.of("Query Text", "Query Parameters"));
         return new Plan(loggedAt, pid, db, user, queryId == 0 ? null : queryId, sql, plan.toString());
+    }
+
+    record LogId(String session, long lineNumber) {}
+
+    record LogTail(List<Plan> newPlans, Set<LogId> visible) {
+        static final LogTail EMPTY = new LogTail(List.of(), Set.of());
     }
 }

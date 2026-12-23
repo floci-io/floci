@@ -127,9 +127,10 @@ Reboot the DB after enabling the logging collector. Floci uses its internal oper
 to read the log when available.
 
 Run the workload for at least one sampling interval, then wait for a sample after the query
-finishes. Floci reads a bounded tail of the active JSON log. Plans are available when a finished
-query was sampled and its plan was still in that log tail. Floci matches the plan's log timestamp
-to the query window, including when the collector stores it after that window ends. Group by
+finishes. Floci rereads a bounded tail of the active JSON log, so it can capture a delayed log record
+on a later poll while the record is still in that tail. A plan can be discovered for a sampled query
+while the plan is retained. Floci matches the plan's log timestamp to the query window, including
+when the collector stores it after that window ends. Group by
 `db.execution_plan` with a `db.sql.id` filter to discover plan IDs. Fetch `db.execution_plan.raw_plan` with
 `GetDimensionKeyDetails`. Plan node expressions can contain SQL literals, so grant access
 to `db.execution_plan.raw_plan` separately through `pi:Dimensions`.
