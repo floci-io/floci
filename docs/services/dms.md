@@ -346,7 +346,8 @@ target replicates the changes made to the source, after the full load for `full-
   `awsdms_txn_state` control table. It lives in `ControlTablesSettings.ControlSchema`, which is created when missing,
   or in `public` when none is set. Its columns are Floci's own (`task_arn`, `checkpoint`), not those AWS DMS writes
   when `TaskRecoveryTableEnabled` is set, and it is kept whatever that setting is. After a restart, a transaction the
-  target already holds is not applied again. A table's change counters are saved with the position they count
+  target already holds is not applied again. A resumed task finds its position in the control table of any schema,
+  so changing `ControlSchema` keeps it, and moves it into the current one. A table's change counters are saved with the position they count
   through, so no change is counted twice or left uncounted.
 - Each batch's changed rows are loaded into an `awsdms_changes...` work table in the table's target schema, which is
   dropped when the batch ends.

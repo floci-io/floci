@@ -247,6 +247,34 @@ class RedshiftChangeApplierTest {
     }
 
     @Test
+    void aPositionSavedUnderAnEarlierControlSchemaIsFoundAndMovedOnResume() throws Exception {
+        run.resumed = true;
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+        run = new FakeMigrationRun(TaskSettings.parse("{\"ControlTablesSettings\":{\"ControlSchema\":\"dms_control\"}}"),
+                Set.of());
+        run.resumed = true;
+
+        assertEquals("0/1000", applier.appliedThrough(run, target));
+
+        String table = "\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\"";
+        assertEquals(0, count("\"public\"." + table));
+        assertEquals(1, count("\"dms_control\"." + table));
+        assertEquals("0/1000", applier.appliedThrough(run, target));
+    }
+
+    @Test
+    void aRunThatDoesNotResumeForgetsThePositionInEverySchema() throws Exception {
+        run.resumed = true;
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+        run = new FakeMigrationRun(TaskSettings.parse("{\"ControlTablesSettings\":{\"ControlSchema\":\"dms_control\"}}"),
+                Set.of());
+
+        assertEquals(null, applier.appliedThrough(run, target));
+
+        assertEquals(0, count("\"public\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\""));
+    }
+
+    @Test
     void aTableOfAnotherShapeWhereThePositionIsKeptIsReportedNotReused() throws Exception {
         execute("CREATE TABLE \"public\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE
                 + "\" (\"id\" INT PRIMARY KEY, \"note\" VARCHAR(10))");

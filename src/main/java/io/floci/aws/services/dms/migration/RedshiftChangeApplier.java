@@ -89,23 +89,82 @@ public class RedshiftChangeApplier {
      * Where the target's changes from the task's source end: the end of the last transaction applied in the target's
      * own transaction. A run that does not resume forgets it, as its source position starts again.
      *
+     * <p>The position is looked for in the control table of every schema, as {@code ControlSchema} may have changed
+     * since it was saved, and is moved into the current one. Otherwise a resumed run would apply a committed batch
+     * again.
+     *
      * @return the end of the last transaction the target holds, or {@code null} when none
      */
     String appliedThrough(DmsMigrationRun run, RedshiftTarget target) throws SQLException {
         try (Connection connection = tableLoader.openConnection(target)) {
             String table = createCheckpointTable(connection, run);
-            if (!run.resumed()) {
-                forget(connection, run);
-                return null;
+            List<String> tables = checkpointTables(connection);
+            connection.setAutoCommit(false);
+            try {
+                String through = null;
+                for (String saved : tables) {
+                    String found = run.resumed() ? savedPosition(connection, saved, run) : null;
+                    if (found != null && (through == null || PostgresChangeSource.isBefore(through, found))) {
+                        through = found;
+                    }
+                    forget(connection, saved, run);
+                }
+                if (through != null) {
+                    record(connection, table, run, through);
+                }
+                connection.commit();
+                return through;
+            } catch (SQLException | RuntimeException e) {
+                rollback(connection, e);
+                throw e;
+            } finally {
+                connection.setAutoCommit(true);
             }
-            try (PreparedStatement statement = connection.prepareStatement("SELECT "
-                    + PostgresWire.quoteIdentifier("checkpoint") + " FROM " + table + " WHERE "
-                    + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
-                statement.setString(1, run.taskArn());
-                try (ResultSet rows = statement.executeQuery()) {
-                    return rows.next() ? rows.getString(1) : null;
+        }
+    }
+
+    /** Every control table that keeps applied positions, in whatever schema it is. */
+    private static List<String> checkpointTables(Connection connection) throws SQLException {
+        List<String> tables = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT table_schema FROM"
+                + " information_schema.columns WHERE table_name = ? AND column_name IN ('task_arn', 'checkpoint')"
+                + " GROUP BY table_schema HAVING COUNT(DISTINCT column_name) = 2")) {
+            statement.setString(1, CHECKPOINT_TABLE);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    tables.add(PostgresWire.quoteIdentifier(rows.getString(1)) + "."
+                            + PostgresWire.quoteIdentifier(CHECKPOINT_TABLE));
                 }
             }
+        }
+        return tables;
+    }
+
+    private static String savedPosition(Connection connection, String table, DmsMigrationRun run)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT "
+                + PostgresWire.quoteIdentifier("checkpoint") + " FROM " + table + " WHERE "
+                + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
+            statement.setString(1, run.taskArn());
+            String through = null;
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String found = rows.getString(1);
+                    if (found != null && (through == null || PostgresChangeSource.isBefore(through, found))) {
+                        through = found;
+                    }
+                }
+            }
+            return through;
+        }
+    }
+
+    private static void record(Connection connection, String table, DmsMigrationRun run, String through)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + table + " VALUES (?, ?)")) {
+            statement.setString(1, run.taskArn());
+            statement.setString(2, through);
+            statement.executeUpdate();
         }
     }
 
@@ -142,13 +201,8 @@ public class RedshiftChangeApplier {
                         Staged work = staged.stream().filter(s -> s.change() == change).findFirst().orElse(null);
                         applyTable(connection, change, work);
                     }
-                    forget(connection, run);
-                    try (PreparedStatement statement = connection.prepareStatement("INSERT INTO "
-                            + checkpointTable(run) + " VALUES (?, ?)")) {
-                        statement.setString(1, run.taskArn());
-                        statement.setString(2, endLsn);
-                        statement.executeUpdate();
-                    }
+                    forget(connection, checkpointTable(run), run);
+                    record(connection, checkpointTable(run), run, endLsn);
                     connection.commit();
                 } catch (SQLException | RuntimeException e) {
                     rollback(connection, e);
@@ -414,8 +468,8 @@ public class RedshiftChangeApplier {
         return table;
     }
 
-    private static void forget(Connection connection, DmsMigrationRun run) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + checkpointTable(run)
+    private static void forget(Connection connection, String table, DmsMigrationRun run) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + table
                 + " WHERE " + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
             statement.setString(1, run.taskArn());
             statement.executeUpdate();
