@@ -5716,18 +5716,12 @@ public class CloudFormationService implements ResourceProvider {
                     e.getMessage());
             return;
         }
-        if (samTransformProcessor.hasSamTransform(template) || awsIncludeProcessor.containsAwsInclude(template)) {
-            return;
-        }
-        JsonNode resources = template.path("Resources");
-        if (!resources.isObject()) {
+        JsonNode resources = resourcesCheckedAsSubmitted(template);
+        if (resources == null) {
             return;
         }
 
-        // A macro may declare what the submitted template only reads, so its targets are not known yet.
-        if (!template.has("Transform")) {
-            requireDeclaredReadTargets(template, resources);
-        }
+        requireDeclaredReadTargets(template, resources);
         requireStringConditionReferencesIn(template);
         Map<String, String> resolvedParams = resolveDefaultParameters(template, params);
         // Against the stack name and id the execution will use, which createChangeSet decides.
@@ -5736,6 +5730,18 @@ public class CloudFormationService implements ResourceProvider {
 
         // Throws the ValidationError for either case; the order itself is computed again on execution.
         topologicalSort(resources, conditions);
+    }
+
+    /**
+     * The template's resources when their names can be checked as submitted, or {@code null}: a SAM
+     * template and one carrying an unexpanded {@code AWS::Include} declare theirs once expanded.
+     */
+    private JsonNode resourcesCheckedAsSubmitted(JsonNode template) {
+        if (samTransformProcessor.hasSamTransform(template) || awsIncludeProcessor.containsAwsInclude(template)) {
+            return null;
+        }
+        JsonNode resources = template.path("Resources");
+        return resources.isObject() ? resources : null;
     }
 
     private boolean evaluateCondition(JsonNode expr, Map<String, Boolean> conditions,
@@ -6513,11 +6519,22 @@ public class CloudFormationService implements ResourceProvider {
         return value;
     }
 
-    /** ValidateTemplate's check of a template: one that is no template, and the null values AWS refuses there. */
+    /**
+     * ValidateTemplate's check of a template: one that is no template, the null values AWS refuses
+     * there, and the logical IDs its resources read or depend on without the template declaring
+     * them, which need no parameter value and so are refused as CreateStack refuses them.
+     */
     public void validateTemplate(String templateBody, String templateUrl) {
         String resolvedBody = resolveTemplateBody(templateBody, templateUrl);
-        if (resolvedBody != null) {
-            requireValidTemplate(resolvedBody);
+        if (resolvedBody == null) {
+            return;
+        }
+        JsonNode template = requireValidTemplate(resolvedBody);
+        JsonNode resources = resourcesCheckedAsSubmitted(template);
+        if (resources != null) {
+            requireDeclaredReadTargets(template, resources);
+            // Reported with the reads above, unless a Transform left those to its macro.
+            requireDefinedDependencies(resources);
         }
     }
 
@@ -6747,9 +6764,13 @@ public class CloudFormationService implements ResourceProvider {
      * checks the names before it evaluates anything. A {@code Ref} or a plain {@code Fn::Sub}
      * variable may name a resource, a parameter or a pseudo parameter and is reported with the
      * undefined {@code DependsOn} targets; an {@code Fn::GetAtt} and a {@code Fn::Sub} variable
-     * with an attribute must name a resource, and each has its own error.
+     * with an attribute must name a resource, and each has its own error. A macro may declare what
+     * the submitted template only reads, so a template with a {@code Transform} is not checked.
      */
     private void requireDeclaredReadTargets(JsonNode template, JsonNode resources) {
+        if (template.has("Transform")) {
+            return;
+        }
         Set<String> resourceIds = new HashSet<>(resources.propertyNames());
         Set<String> referable = new HashSet<>(resourceIds);
         JsonNode parameters = template.path("Parameters");
