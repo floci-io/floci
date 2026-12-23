@@ -2317,11 +2317,42 @@
     "ses:ListExportJobs": [
       "ses:ExportSourceType"
     ],
+    "ses:SendBounce": [
+      "ses:FromAddress"
+    ],
     "ses:SendBulkEmail": [
       "ses:TenantName"
     ],
+    "ses:SendBulkTemplatedEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendCustomVerificationEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
     "ses:SendEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients",
       "ses:TenantName"
+    ],
+    "ses:SendRawEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendTemplatedEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
     ],
     "signer:RevokeSigningProfile": [
       "signer:ProfileVersion"
@@ -4055,8 +4086,17 @@
     "ses:ExportSourceType": [
       "String"
     ],
+    "ses:FeedbackAddress": [
+      "String"
+    ],
     "ses:FromAddress": [
       "String"
+    ],
+    "ses:FromDisplayName": [
+      "String"
+    ],
+    "ses:Recipients": [
+      "ArrayOfString"
     ],
     "ses:TenantName": [
       "String"
@@ -8891,9 +8931,66 @@
         "TenantName"
       ]
     },
+    "ses:SendBulkTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*.Destination.ToAddresses.member.*",
+        "Destinations.member.*.Destination.CcAddresses.member.*",
+        "Destinations.member.*.Destination.BccAddresses.member.*"
+      ]
+    },
     "ses:SendEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
+      ],
       "ses:TenantName": [
         "TenantName"
+      ]
+    },
+    "ses:SendRawEmail": {
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*"
+      ]
+    },
+    "ses:SendTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
       ]
     },
     "signer:RevokeSigningProfile": {
@@ -11163,8 +11260,31 @@
     "ses:SendBulkEmail": {
       "TenantName": "TenantName"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address",
       "TenantName": "TenantName"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "Address",
+      "Source": "Address"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "ProfileVersion"
@@ -13337,8 +13457,31 @@
     "ses:SendBulkEmail": {
       "TenantName": "string"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "string",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "string",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string",
       "TenantName": "string"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "string",
+      "Source": "string"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "string"
@@ -13507,6 +13650,26 @@
     "apigateway:UpdateDomainName": {
       "domainNameConfigurations.*.endpointType": [
         "rest-json/2018-11-29"
+      ]
+    },
+    "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.CcAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.ToAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "ReturnPath": [
+        "query/2010-12-01"
+      ],
+      "Source": [
+        "query/2010-12-01"
+      ],
+      "TenantName": [
+        "rest-json/2019-09-27"
       ]
     }
   },
@@ -14003,7 +14166,10 @@
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
     "ses:SendBulkEmail": "rest-json",
-    "ses:SendEmail": "rest-json",
+    "ses:SendBulkTemplatedEmail": "query",
+    "ses:SendEmail": "query",
+    "ses:SendRawEmail": "query",
+    "ses:SendTemplatedEmail": "query",
     "signer:RevokeSigningProfile": "rest-json",
     "sns:Subscribe": "query",
     "ssm:CreateDocument": "json",
@@ -14208,6 +14374,46 @@
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
     "sagemaker:CreateTrainingJob": "InputDataConfig"
+  },
+  "addressForms": {
+    "ses:FeedbackAddress": "addrSpec",
+    "ses:FromAddress": "addrSpec",
+    "ses:FromDisplayName": "displayName",
+    "ses:Recipients": "addrSpec"
+  },
+  "memberHeaders": {
+    "ses:SendRawEmail": {
+      "ses:FeedbackAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "Return-Path"
+        ],
+        "instances": "first"
+      },
+      "ses:FromAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:FromDisplayName": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:Recipients": {
+        "in": "RawMessage.Data",
+        "names": [
+          "To",
+          "Cc",
+          "Bcc"
+        ],
+        "instances": "every"
+      }
+    }
   },
   "arnKeyResources": {
     "bedrock:Converse": {

@@ -185,27 +185,48 @@ public class SesIdentityService implements SesTaggable {
      * The walk stops before a bare top-level domain.
      */
     public boolean isVerifiedSender(String fromEmail, String region) {
-        if (fromEmail == null) {
-            return false;
+        return fromEmail != null && coveringNames(fromEmail).stream()
+                .anyMatch(name -> isIdentityVerified(name, region));
+    }
+
+    /**
+     * Whether the identity {@code identity} covers the mailbox {@code address}: it is the
+     * mailbox's own, or the domain the mailbox is in or a parent domain of it short of the bare
+     * top-level label, as the sender check walks them ({@link #isVerifiedSender}). A domain is
+     * compared as DNS compares one, ignoring case; a mailbox's local part is compared as it is.
+     */
+    static boolean covers(String identity, String address) {
+        return coveringNames(identityName(address)).contains(identityName(identity));
+    }
+
+    /**
+     * The names of the identities covering the mailbox {@code address}: the address itself, then the domain after its
+     * last {@code @}, as a quoted local part may hold one ({@code "a@b"@example.com}), and each parent of it, longest
+     * first, stopping before the bare top-level label. The one walk the sender check ({@link #isVerifiedSender}) and an
+     * identity's cover ({@link #covers}) read, so the two cannot disagree about which identity covers an address.
+     */
+    private static List<String> coveringNames(String address) {
+        List<String> names = new ArrayList<>(List.of(address));
+        int at = address.lastIndexOf('@');
+        if (at < 0 || at == address.length() - 1) {
+            return names;
         }
-        if (isIdentityVerified(fromEmail, region)) {
-            return true;
-        }
-        int at = fromEmail.indexOf('@');
-        if (at < 0 || at == fromEmail.length() - 1) {
-            return false;
-        }
-        String domain = fromEmail.substring(at + 1);
-        while (true) {
-            if (isIdentityVerified(domain, region)) {
-                return true;
-            }
-            int dot = domain.indexOf('.');
-            if (dot < 0 || domain.indexOf('.', dot + 1) < 0) {
-                return false;
-            }
+        String domain = address.substring(at + 1);
+        names.add(domain);
+        int dot = domain.indexOf('.');
+        while (dot >= 0 && domain.indexOf('.', dot + 1) >= 0) {
             domain = domain.substring(dot + 1);
+            names.add(domain);
+            dot = domain.indexOf('.');
         }
+        return names;
+    }
+
+    /** An identity or a mailbox, its domain in lower case: the form {@link #covers} compares. */
+    private static String identityName(String value) {
+        int at = value.lastIndexOf('@');
+        return at < 0 ? value.toLowerCase(Locale.ROOT)
+                : value.substring(0, at + 1) + value.substring(at + 1).toLowerCase(Locale.ROOT);
     }
 
     boolean isIdentityVerified(String identity, String region) {

@@ -658,12 +658,17 @@ public final class IamAuthorizedActions {
      * {@code sts:DurationSeconds}. One a member's value calls for is so checked only when the request gives it: an
      * Amazon Bedrock organization's data retention storage, a request whose URI's {@code modelProvider} is
      * {@code openai} or {@code anthropic}, needs {@code organizations:DescribeOrganization} ("plus
-     * organizations:DescribeOrganization on *").
+     * organizations:DescribeOrganization on *"), and an SES v2 send carrying a tracking override needs
+     * {@code ses:ApplyTrackingConfigurationOverrides} ("A request that contains a Tracking override requires both of
+     * the following"), with {@code ses:OpenTrackingEnabled} and {@code ses:ClickTrackingEnabled} where the request
+     * gives those settings.
      *
      * <p>A member may be a label of the request's URI ({@code /modelProvider}), or a path into its body, {@code *}
-     * stepping into each element of a list ({@link #readsPath}), set when the request gives it a value, one of
-     * {@code values} where the file names any. With {@code on}, the action is checked on what the request names in the
-     * members at those paths or labels, each an ARN of one of {@code types}, rather than on what the operation acts on:
+     * stepping into each element of a list or each member of a structure ({@link #readsPath}), set when the request
+     * gives it a value, one of {@code values} where the file names any: {@code ConfigurationOverrides.Tracking.*} is
+     * set when the request gives any tracking setting. With {@code on}, the action is checked on what the request
+     * names in the members at those paths or labels, each an ARN of one of {@code types}, rather than on what the
+     * operation acts on:
      * a RetrieveAndGenerate naming a reranker model needs {@code bedrock:InvokeModel} on that model and on the one
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse

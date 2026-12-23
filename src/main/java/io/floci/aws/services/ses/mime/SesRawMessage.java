@@ -5,7 +5,6 @@ import io.floci.aws.services.ses.model.MessageTag;
 import org.apache.james.mime4j.dom.Entity;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.dom.address.Mailbox;
-import org.apache.james.mime4j.dom.address.MailboxList;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -83,12 +82,10 @@ public final class SesRawMessage {
             String subject = message.getSubject() != null ? message.getSubject() : "";
             List<String> from = message.getFrom() != null
                     ? toMailboxAddresses(message.getFrom()) : List.of();
-            List<String> to = message.getTo() != null
-                    ? toMailboxAddresses(message.getTo().flatten()) : List.of();
-            List<String> cc = message.getCc() != null
-                    ? toMailboxAddresses(message.getCc().flatten()) : List.of();
-            List<String> bcc = message.getBcc() != null
-                    ? toMailboxAddresses(message.getBcc().flatten()) : List.of();
+            // Every instance of each recipient line, as the send's ses:Recipients reads them.
+            List<String> to = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "To"));
+            List<String> cc = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "Cc"));
+            List<String> bcc = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "Bcc"));
             String returnPath = extractAngleAddress(headerValue(message, HEADER_RETURN_PATH));
             String configurationSet = headerValue(message, HEADER_CONFIGURATION_SET);
             List<MessageTag> messageTags = parseMessageTagsHeader(
@@ -174,7 +171,7 @@ public final class SesRawMessage {
         return trimmed;
     }
 
-    private static List<String> toMailboxAddresses(MailboxList list) {
+    private static List<String> toMailboxAddresses(List<Mailbox> list) {
         List<String> addresses = new ArrayList<>();
         for (Mailbox mailbox : list) {
             addresses.add(mailbox.getAddress());

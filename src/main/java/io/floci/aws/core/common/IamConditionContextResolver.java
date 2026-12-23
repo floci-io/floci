@@ -30,6 +30,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.apache.james.mime4j.dom.address.Mailbox;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -64,6 +65,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Builds the IAM request context: the condition keys a policy's Condition block can match,
@@ -901,8 +903,15 @@ public class IamConditionContextResolver {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
-        String protocol = RequestConditionKeys.protocol(entry);
-        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(entry, key).stream())
+        // An action whose members the table reads for some APIs alone is read in the protocol of the API the request
+        // reached the service by: SES's SendEmail in v1's Query form or in v2's JSON body.
+        Predicate<String> reads = operation == null ? null
+                : apiReads(entry, RequestResources.requestApi(operation, ctx), ctx);
+        String protocol = reads == null ? RequestConditionKeys.protocol(entry)
+                : RequestConditionKeys.protocol(entry, reads);
+        List<String> bodyMembers = Stream.concat(keys.stream()
+                        .flatMap(key -> RequestConditionKeys.members(entry, key).stream()),
+                        RequestConditionKeys.headerMembers(entry).stream())
                 .flatMap(member -> placedMembers(member).stream())
                 .filter(member -> !member.startsWith("?") && !member.startsWith("/") && !member.startsWith("^"))
                 .toList();
@@ -949,7 +958,7 @@ public class IamConditionContextResolver {
         // beside the tableArn it is checked on).
         Set<String> unselected = RequestResources.unselected(action, ctx,
                 () -> IamActionRegistry.pathLabels(credentialScope, ctx));
-        Set<String> otherApis = otherApiMembers(entry, keys, operation, ctx);
+        Set<String> otherApis = otherApiMembers(entry, keys, reads);
         Function<String, List<String>> values = member -> {
             String name = member.startsWith("?") || member.startsWith("/") || member.startsWith("^")
                     ? member.substring(1) : member;
@@ -1002,21 +1011,39 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * Which of the APIs the table reads some of {@code entry}'s members for alone
+     * ({@link RequestConditionKeys#memberApis}) a request of {@code api} is read as: its own, where it is one of them;
+     * else, for a request in Query's wire
+     * protocol, which names its API by a {@code Version} the caller writes, the one Query API among them, as the
+     * handler serving that API runs the request whatever Version it declares, or none (an SES SendEmail declaring
+     * 2011-01-01 is sent as v1's). Null where the request's API is not known.
+     */
+    private static Predicate<String> apiReads(String entry, RequestResources.Api api, ContainerRequestContext ctx) {
+        Set<String> apis = RequestConditionKeys.entryApis(entry);
+        if (api != null && apis.stream().anyMatch(api::reads) || !RequestResources.queryWire(ctx)) {
+            return api == null ? null : api::reads;
+        }
+        List<String> query = apis.stream().filter(one -> one.indexOf('/') > 0
+                && "query".equals(RequestResources.Api.family(one.substring(0, one.indexOf('/'))))).toList();
+        return query.size() == 1 ? query.getFirst()::equals : api == null ? null : api::reads;
+    }
+
+    /**
      * The members of {@code entry}'s keys the table gives for some of the APIs serving the operation alone
      * ({@link RequestConditionKeys#memberApis}) that the request, of another API or of none its wire protocol tells,
      * does not carry: v2's {@code authorizerType} in a CreateAuthorizer of v1, whose route is v1's. The API is the one
-     * the request reached the service by ({@link RequestResources#requestApi}), never a member a caller could add.
+     * the request reached the service by ({@link #apiReads}), never a member a caller could add.
      */
-    private static Set<String> otherApiMembers(String entry, List<String> keys, String operation,
-                                               ContainerRequestContext ctx) {
-        List<String> limited = keys.stream().flatMap(key -> RequestConditionKeys.members(entry, key).stream())
+    private static Set<String> otherApiMembers(String entry, List<String> keys, Predicate<String> reads) {
+        List<String> limited = Stream.concat(keys.stream()
+                        .flatMap(key -> RequestConditionKeys.members(entry, key).stream()),
+                        RequestConditionKeys.headerMembers(entry).stream())
                 .filter(member -> !RequestConditionKeys.memberApis(entry, member).isEmpty()).toList();
         if (limited.isEmpty()) {
             return Set.of();
         }
-        RequestResources.Api api = operation == null ? null : RequestResources.requestApi(operation, ctx);
-        return Set.copyOf(limited.stream().filter(member -> api == null
-                || RequestConditionKeys.memberApis(entry, member).stream().noneMatch(api::reads)).toList());
+        return Set.copyOf(limited.stream().filter(member -> reads == null
+                || RequestConditionKeys.memberApis(entry, member).stream().noneMatch(reads)).toList());
     }
 
     /**
@@ -1119,9 +1146,25 @@ public class IamConditionContextResolver {
      * The values a flat form gives a member of the table: its parameter's, or, for a list, which the table spells with
      * {@code *} for the number of each of its values ({@code TransitiveTagKeys.member.*}), the value of each of its
      * members as a Query handler reads the list ({@link AwsQueryLists}), in order: under the generic
-     * {@code member}, the name the table gives, or a bare number.
+     * {@code member}, the name the table gives, or a bare number. A path through a list of structures
+     * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order.
      */
     static List<String> formValues(Map<String, String> form, String member) {
+        int nested = member.indexOf(".*.");
+        if (nested >= 0) {
+            // A list of structures: each of its members in order, read for the rest of the path under the prefix its
+            // fields arrive under (Destinations.member.1.Destination.ToAddresses.member.*).
+            String numbered = member.substring(0, nested);
+            int dot = numbered.lastIndexOf('.');
+            String list = dot < 0 ? numbered : numbered.substring(0, dot);
+            String name = dot < 0 || "member".equals(numbered.substring(dot + 1)) ? null : numbered.substring(dot + 1);
+            String rest = member.substring(nested + ".*.".length());
+            List<String> values = new ArrayList<>();
+            for (AwsQueryLists.IndexedMember each : AwsQueryLists.members(form.keySet(), list, name)) {
+                values.addAll(formValues(form, each.prefix() + "." + rest));
+            }
+            return values;
+        }
         if (!member.endsWith(".*")) {
             String value = form.get(member);
             return value == null ? List.of() : List.of(value);
@@ -1211,7 +1254,8 @@ public class IamConditionContextResolver {
 
     /**
      * The scalar values at {@code path} in a JSON body, a member path as the table writes it, {@code *} stepping into
-     * every element of a list or map; a JSON null, a structure or a list where the path ends names nothing. A value
+     * every element of a list or map, or every member of a structure; a JSON null, a structure or a list where the
+     * path ends names nothing. A value
      * read as a {@code bool} is {@code true} or {@code false}, as {@link JsonBooleanCoercion#deserialized} reads it,
      * and one it refuses names nothing. A step {@code name[field=/path]} steps into each element of the list
      * {@code name} whose {@code field} holds that path or one under it, as API Gateway's API reference has a patch
@@ -1294,10 +1338,10 @@ public class IamConditionContextResolver {
                     // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
                     // guardrail Bedrock's request names by its ID, ahead of its version.
                     RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
-                    List<String> given = placed == null ? values.apply(member)
+                    List<String> given = addressed(key, placed == null ? values.apply(member)
                             : formattedValues(action, member, place -> !place.equals(placed.place())
                                     ? values.apply(place)
-                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id)));
+                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id))));
                     // A member naming another service's resource gives the key the ARN that service finds it by,
                     // unless it gives an ARN of that resource's type: the Cloud Map namespace an ECS Service Connect
                     // configuration names by its name, the KMS key an S3 write names by its ID, an alias or the
@@ -1344,6 +1388,13 @@ public class IamConditionContextResolver {
                     }
                 });
             }
+            // A key a raw message's header lines carry where none of its members is in the request: a SendRawEmail
+            // naming no Source is sent from its message's From, and one naming no Destinations to its To, Cc and Bcc.
+            if (headersStandIn(action, key, values)) {
+                RequestConditionKeys.MemberHeaders headers = RequestConditionKeys.memberHeaders(action, key);
+                addConditions(conditions, key, headerValues(key, values.apply(headers.in()), headers), arns, null,
+                        null, false);
+            }
         }
         RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
         return conditions.isEmpty() ? null : conditions;
@@ -1375,6 +1426,55 @@ public class IamConditionContextResolver {
                     .ifPresent(names::add);
         }
         return names;
+    }
+
+    /**
+     * {@code values} as {@code key} holds them where the table reads it as an address
+     * ({@link RequestConditionKeys#addressForm}): each value's bare address, or the display name in front of it, none
+     * for a value that has none; else {@code values} as they are.
+     */
+    private static List<String> addressed(String key, List<String> values) {
+        String form = RequestConditionKeys.addressForm(key);
+        if (form == null) {
+            return values;
+        }
+        return values.stream().map(value -> switch (form) {
+            case "addrSpec" -> MimeMessages.addrSpec(value);
+            case "displayName" -> MimeMessages.displayName(value);
+            default -> throw new IllegalStateException("No reading of an address as " + form);
+        }).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Whether the header lines of a raw message stand in for {@code key}'s members in a request whose members give
+     * {@code values}: the table reads the key from such lines, and the request gives none of its members, or only blank
+     * values, which name no address (a SendRawEmail with a blank Source is sent from its message's From).
+     */
+    private static boolean headersStandIn(String action, String key, Function<String, List<String>> values) {
+        return RequestConditionKeys.memberHeaders(action, key) != null && RequestConditionKeys.members(action, key)
+                .stream().allMatch(member -> values.apply(member).stream().allMatch(String::isBlank));
+    }
+
+    /**
+     * The values {@code key} takes from the header lines {@code headers} names in the raw message {@code raw}, the one
+     * value of the member carrying it: each line is an address list, read as the send reads it
+     * ({@link MimeMessages#mailboxes}), the first mailbox of the first instance of the first line the message has,
+     * the mailbox it is sent from, or every mailbox every instance of each lists; the key holds each one's address,
+     * or its display name where the table reads it so ({@link RequestConditionKeys#addressForm}). None for no
+     * message, or one whose header cannot be read.
+     */
+    private static List<String> headerValues(String key, List<String> raw,
+                                             RequestConditionKeys.MemberHeaders headers) {
+        if (raw.size() != 1) {
+            return List.of();
+        }
+        List<Mailbox> mailboxes = headers.every() ? MimeMessages.everyMailbox(raw.getFirst(), headers.names())
+                : MimeMessages.firstHeaders(raw.getFirst(), headers.names()).stream().limit(1)
+                        .flatMap(line -> MimeMessages.mailboxes(line).stream().limit(1)).toList();
+        boolean names = "displayName".equals(RequestConditionKeys.addressForm(key));
+        return mailboxes.stream()
+                .map(mailbox -> names ? mailbox.getName() : mailbox.getAddress())
+                .filter(Objects::nonNull).toList();
     }
 
     private static void addConditions(Map<String, List<String>> conditions, String key, List<String> values,
@@ -1458,16 +1558,7 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> requestConditions(String action, SentRequest request, String region,
                                                        String accountId) {
         String namespace = action.substring(0, action.indexOf(':'));
-        JsonNode body = request.body();
-        boolean form = !request.form().isEmpty();
-        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
-                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
-        // A Query request fills no key from a map's entries, as the filter reads one.
-        Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
-                : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
-        return requestConditions(action,
-                member -> formattedValues(action, member, values),
-                filled,
+        return sentConditions(action, request,
                 resource -> RequestResources.resourceArns(action, resource, request,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
                 new ValueArns((resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
@@ -1475,6 +1566,60 @@ public class IamConditionContextResolver {
                                 region)),
                         idArns(region, accountId)),
                 requestConditionSpelling(namespace));
+    }
+
+    /**
+     * The values {@code key} takes in a request for {@code action} carrying {@code request}, read as
+     * {@link #requestConditions(String, SentRequest, String, String)} reads them with no resource looked up, as its
+     * members give them, unspelled. The request resources table names a resource by the value of a key holding no ARN
+     * so ({@link RequestResourceMembers.KeyResource}): SES's v1 sends are checked on the identity of their
+     * {@code ses:FromAddress}.
+     */
+    static List<String> keyValues(String action, String key, SentRequest request) {
+        Map<String, List<String>> conditions = sentConditions(action, request, resource -> List.of(),
+                new ValueArns((resource, value) -> Optional.empty(), (resource, id) -> null), null);
+        return conditions == null ? List.of() : conditions.getOrDefault(key, List.of());
+    }
+
+    /**
+     * Whether {@code request} gives {@code key} from the header lines of its raw message, as
+     * {@link #requestConditions(String, SentRequest, String, String)} reads it ({@link #headersStandIn}).
+     */
+    static boolean readsFromHeaders(String action, String key, SentRequest request) {
+        return headersStandIn(action, key, sentValues(action, request));
+    }
+
+    /**
+     * The keys a request for {@code action} carries in {@code request}, as
+     * {@link #requestConditions(String, SentRequest, String, String)} reads them, each resource a member names giving
+     * {@code resourceArns} and each value naming one {@code valueArns}.
+     */
+    private static Map<String, List<String>> sentConditions(String action, SentRequest request,
+                                                            Function<RequestResourceMembers.Resource,
+                                                                    List<String>> resourceArns,
+                                                            ValueArns valueArns, RequestConditionSpelling spelling) {
+        JsonNode body = request.body();
+        boolean form = !request.form().isEmpty();
+        // A Query request fills no key from a map's entries, as the filter reads one.
+        Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
+                : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+        return requestConditions(action, sentValues(action, request), filled, resourceArns, valueArns, spelling);
+    }
+
+    /** The values each member of a request for {@code action} carrying {@code request} gives, formatted. */
+    private static Function<String, List<String>> sentValues(String action, SentRequest request) {
+        JsonNode body = request.body();
+        boolean form = !request.form().isEmpty();
+        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+        // A member the table reads for some APIs alone is read in a request of their protocols alone, a form for
+        // Query's and a JSON body for the others': a v2 SendEmail's JSON body gives no ses:FromAddress from a Source
+        // member v1's form has.
+        Predicate<String> carried = member -> {
+            List<String> apis = RequestConditionKeys.memberApis(action, member);
+            return apis.isEmpty() || apis.stream().anyMatch(api -> RequestResources.Api.sends(api, form));
+        };
+        return member -> carried.test(member) ? formattedValues(action, member, values) : List.of();
     }
 
     /**

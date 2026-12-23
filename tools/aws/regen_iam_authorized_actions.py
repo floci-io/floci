@@ -413,6 +413,10 @@ PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
 # from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
 # them. The Regions are read by the names partitions.json gives.
 COGNITO_SES_SENDERS = REPO_ROOT / "tools/aws/sources/cognito-ses-senders.json"
+# The Amazon SES developer guide's sentences on where a send request carries configuration overrides, what a request
+# containing one requires beside its own action and the keys that action is checked with, and its categories table:
+# tools/aws/fetch_ses_override_permissions.py copies them.
+SES_OVERRIDE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-override-permissions.json"
 # The EventBridge user guide's pages on a Custom Event Bus subscriber's targets, with what its delivery role needs on
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
@@ -1506,6 +1510,13 @@ def load_cognito_ses_senders(source: Path = COGNITO_SES_SENDERS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_ses_override_permissions(source: Path = SES_OVERRIDE_PERMISSIONS) -> dict:
+    """The vendored Amazon SES developer guide's sentences on what a send request carrying a configuration override
+    needs beside its own action. The file is required: without it a request would override its tracking whatever its
+    caller's policies say of the override's action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PERMISSIONS) -> dict:
     """The vendored EventBridge user guide's sentences on what a subscriber's delivery role needs on its target and
     dead-letter queue, and on the call each target gets. The file is required: without it a delivery would need
@@ -2508,6 +2519,92 @@ def bedrock_guardrail_companions(documents: list[dict], source: dict | None,
             _companion_entry(found, namespace, name, {"action": action, "keyResource": held[0]["key"],
                                                       "callerPolicyWhenChained": False})
     return found
+
+
+def ses_override_companions(documents: list[dict], source: dict | None,
+                            models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a send request carrying a configuration override needs beside its own, from the Amazon SES developer
+    guide's page on configuration overrides (`source`, `SES_OVERRIDE_PERMISSIONS`): "You specify them in the
+    ConfigurationOverrides parameter of the SendEmail and SendBulkEmail operations", "Each member of the
+    ConfigurationOverrides parameter is a category of settings that you can override", and "A request that contains a
+    Tracking override requires both of the following: ... Permission for the ses:ApplyTrackingConfigurationOverrides
+    action. This action has no SES resource of its own, so you must grant it on "Resource": "*"". Each operation the
+    page names needs the action, checked on `*`, when its request gives a value under the parameter's member of the
+    category's name (`*` stepping into each of that structure's members), in botocore's model of each SDK client the
+    reference lists it for whose request has that member (`models` by client, botocore's own unless given), with each
+    key the page says the action is checked with ("Each key carries the value that the request supplied"), read from
+    the category's member of the key's name, one of the settings its row of the categories table names. A reference
+    giving no document of the action's namespace gives it none. A page naming the parameter otherwise in its two
+    sentences, an action the reference does not list, or lists with a resource type or other keys, a key naming no
+    setting of its category, an operation the reference does not list or authorizes as none of the send's own actions
+    the page names, or one no client's request carries the category in, fails the generation."""
+    if not source:
+        return {}
+    page = "the Amazon SES developer guide's configuration overrides page"
+    by_name = {document.get("Name"): document for document in documents}
+    parameter = source["parameter"]["parameter"]
+    if source["members"]["parameter"] != parameter:
+        raise ValueError(f"{page} says requests carry overrides in {parameter}, and what each member of "
+                         f"{source['members']['parameter']} is")
+    settings = {row["category"]: row["settings"] for row in source["categories"]}
+    keyed: dict[str, list[str]] = {}
+    for entry in source["conditionKeys"]:
+        keyed.setdefault(entry["action"], []).extend(entry["keys"])
+    found: dict[str, dict[str, list[dict]]] = {}
+    for requirement in source["requirements"]:
+        action, category = requirement["action"], requirement["category"]
+        namespace = action.split(":", 1)[0]
+        document = by_name.get(namespace)
+        if document is None:
+            # A reference of some namespaces only, as a verification reads, gives the action's none.
+            continue
+        if category not in settings:
+            raise ValueError(f"{page} says a request containing a {category} override needs {action}, but its "
+                             f"categories table gives no {category} row")
+        listed = _listed_action(document, namespace, action, page)
+        if listed.get("Resources"):
+            raise ValueError(f"{page} grants {action} on any resource, but the reference gives it a resource type")
+        keys = keyed.get(action, [])
+        if sorted(keys) != sorted(listed.get("ActionConditionKeys") or []):
+            raise ValueError(f"{page} checks {action} with {sorted(keys)}, but the reference gives it "
+                             f"{sorted(listed.get('ActionConditionKeys') or [])}")
+        unnamed = sorted(key for key in keys if key.split(":", 1)[1] not in settings[category])
+        if unnamed:
+            raise ValueError(f"{page} checks {action} with {unnamed}, which name no setting of its {category} "
+                             f"category: {settings[category]}")
+        own = {_listed_action(document, namespace, each, page)["Name"] for each in requirement["own"]}
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        for name in source["parameter"]["operations"]:
+            operation = operations.get(name)
+            if operation is None or not own & {each for service, each in _authorized_actions(namespace, operation)
+                                               if service == namespace}:
+                raise ValueError(f"{page} says {name} carries overrides, but the reference lists no {namespace} "
+                                 f"operation {name} authorized as one of {sorted(own)}")
+            held = [structure for client in sorted(_sdk_clients(namespace, operation))
+                    for structure in [_request_structure(_client_model(client, models), name, [parameter, category])]
+                    if structure is not None]
+            if not held or any(key.split(":", 1)[1] not in (structure.get("members") or {})
+                               for structure in held for key in keys):
+                raise ValueError(f"{page} says a {name} request contains a {category} override, but botocore gives "
+                                 f"no request of it a structure {parameter}.{category} holding "
+                                 f"{[key.split(':', 1)[1] for key in keys]}")
+            _companion_entry(found, namespace, name, {
+                "action": f"{namespace}:{listed['Name']}", "member": f"{parameter}.{category}.*", "anyResource": True,
+                "keys": {key: {"member": f"{parameter}.{category}.{key.split(':', 1)[1]}"} for key in keys},
+                "callerPolicyWhenChained": False})
+    return found
+
+
+def _request_structure(model: dict, operation: str, path: list[str]) -> dict | None:
+    """The structure at `path` of the operation's request in `model`, each step a member of a structure sent in the
+    body; None where there is none."""
+    shape = model["shapes"].get((model["operations"].get(operation) or {}).get("input", {}).get("shape", ""), {})
+    for step in path:
+        member = (shape.get("members") or {}).get(step) if shape.get("type") == "structure" else None
+        if member is None or member.get("location"):
+            return None
+        shape = model["shapes"][member["shape"]]
+    return shape if shape.get("type") == "structure" else None
 
 
 def _name_words(name: str) -> list[str]:
@@ -4376,7 +4473,8 @@ def companions(documents: list[dict], page: dict | None,
                models: dict[str, dict] | None = None, apigateway: dict | None = None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
-               refusals: dict | None = None, data_api: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               refusals: dict | None = None, data_api: dict | None = None,
+               overrides: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -4403,11 +4501,12 @@ def companions(documents: list[dict], page: dict | None,
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
     `renamed`: `apigateway_companions`). And the actions a guide's troubleshooting says a request was refused for not
-    having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the actions botocore's
-    documentation of an operation says it needs, for a member or on every request (`documented_companions`), those
-    the operation is not itself checked as, and those a request asks for by a boolean member named after them, where
-    it sets it to true (`member_flag_companions`). Each request is read in botocore's model of its client (`models`
-    by client, botocore's own unless given)."""
+    having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the action an SES send request
+    carrying a configuration override needs (`overrides`, `SES_OVERRIDE_PERMISSIONS`, `ses_override_companions`).
+    And the actions botocore's documentation of an operation says it needs, for a member or on every request
+    (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
+    boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
+    botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -4425,7 +4524,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
                                                          models)[0].items(),
                                   *refused_companions(documents, refusals, models).items(),
-                                  *rds_data_companions(documents, data_api, models).items()]:
+                                  *rds_data_companions(documents, data_api, models).items(),
+                                  *ses_override_companions(documents, overrides, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
@@ -4819,7 +4919,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
-        data_api=load_rds_data_secret_permissions())
+        data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -6268,6 +6368,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {ELBV2_ACCESS_LOG_DELIVERY.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_elbv2_access_log_delivery.PAGE} does (run "
                           f"tools/aws/fetch_elbv2_access_log_delivery.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_ses_override_permissions
+                if fetch_ses_override_permissions.stale(load_ses_override_permissions()):
+                    print(f"error: {SES_OVERRIDE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_ses_override_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_ses_override_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
                 import fetch_cognito_ses_senders

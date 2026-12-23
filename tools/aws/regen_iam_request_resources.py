@@ -266,7 +266,11 @@ member out, as the member's botocore documentation says (SES's SendRawEmail: "In
 use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
 FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN headers"), with the blob the
 documentation names the raw message (`RawMessage.Data`, `Content.Raw.Data`); the reader takes each header's first
-instance.
+instance. `keyResources` records the resources a vendored source names by the value of a condition key the request
+carries, read as the request condition keys table reads the key, where none of the request's ARN members naming the
+resource instead gives one, its header included, for the place the value is read from (`key_resources`): the AWS
+emulator checks SES's v1 sends on `identity/<ses:FromAddress>`, botocore's `SourceArn` covers "the email address
+specified in the Source parameter", and SendRawEmail's `FromArn` the From line the key is read from without one.
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
 (`StoredResourceArns`): the resource the members a `find` gives name, the ones a `through` member reaches, the
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
@@ -455,6 +459,7 @@ import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_tag_inheritance
 import fetch_secretsmanager_required_permissions
+import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
@@ -484,6 +489,7 @@ from regen_rest_routes import routed_located
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
+from request_shapes import load_model as load_service_model
 from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -9060,6 +9066,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
         "lowercasedVariables": lowercased_variables(operations, namespaces, data, formats),
         "headerArns": header_arns(operations, namespaces, data),
+        "keyResources": key_resources(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "tagParents": tag_parents(formats, path_formats),
@@ -9200,6 +9207,75 @@ def header_arns(operations: dict[str, dict], namespaces: dict[str, list[str]],
                 if spec not in found.setdefault(operation, []):
                     found[operation].append(spec)
     return found
+
+
+# The wording botocore gives an ARN member naming the identity whose sending authorization policy covers an address
+# another member of the request carries, or a line of its raw message: SES's SendEmail `SourceArn`, "the ARN of the
+# identity that is associated with the sending authorization policy that permits you to send for the email address
+# specified in the Source parameter", its `ReturnPathArn`, "... that permits you to use the email address specified in
+# the ReturnPath parameter", and SendRawEmail's `FromArn`, "... that permits you to specify a particular "From" address
+# in the header of the raw email".
+ADDRESS_MEMBER_RE = re.compile(r"\bpermits you to (?:send for|use) the email address specified in the "
+                               r"(?P<member>\w+) parameter\.")
+ADDRESS_HEADER_RE = re.compile(r"\bpermits you to specify a particular \"(?P<header>[A-Za-z0-9-]+)\" address in "
+                               r"the header of the raw email\.")
+# The vendored sources naming a resource by the value of a condition key a request carries (`identity`): the AWS
+# emulator checks an SES send on `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`.
+KEY_RESOURCE_SOURCES = (fetch_ses_sending_conditions,)
+
+
+def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
+                  formats: dict[str, dict[str, str]]) -> dict[str, list[dict]]:
+    """By operation, the resources a vendored source names by the value of a condition key its request carries
+    (`KEY_RESOURCE_SOURCES`): the type, the one variable of its format the value fills, the key, the API the source
+    reads the key for, and the ARN members of the request naming the resource the value is covered by instead, each
+    with the place of the value it covers: those whose botocore documentation names a member the source reads the key
+    from (`ADDRESS_MEMBER_RE`), covering the value read from that member or the header lines standing in for it, or a
+    line of the raw message it reads it from (`ADDRESS_HEADER_RE`), covering the value only where it is read from that
+    line (`^<line>`), the request carrying none of the key's members. SES's v1 sends are checked on the identity of
+    their From address, `identity/<ses:FromAddress>`, unless they name a `SourceArn`, "for the email address specified
+    in the Source parameter", or, SendRawEmail naming no Source, a `FromArn`, "a particular "From" address in the
+    header of the raw email"; their `ReturnPathArn` covers the ReturnPath, which gives no From address. The reader
+    takes an ARN member's X-header as the member (`headerArns`)."""
+    found: dict[str, list[dict]] = {}
+    for source in KEY_RESOURCE_SOURCES:
+        document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
+        named = document["identity"]
+        namespace = named["key"].split(":", 1)[0]
+        arn = formats.get(namespace, {}).get(named["type"])
+        variables = [] if arn is None else [variable for variable in re.findall(r"\$\{(\w+)\}", arn)
+                                            if variable not in KNOWN_VARIABLES]
+        if len(variables) != 1:
+            raise ValueError(f"{source.__name__} names a {namespace} {named['type']} by {named['key']}, a type whose "
+                             f"format has {len(variables)} variables of its own, not one")
+        model = load_service_model(data, source.MODEL)
+        api = f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}"
+        read = next((entry["request"] for entry in document["keys"] if entry["key"] == named["key"]), None)
+        if read is None:
+            raise ValueError(f"{source.__name__} names a resource by {named['key']}, which it reads from no request")
+        models = load_models(data, set(namespaces.get(namespace, [])))
+        for name, given in sorted(read.items()):
+            operation = f"{namespace}:{name}"
+            if operation not in operations:
+                raise ValueError(f"{source.__name__} reads {named['key']} for {operation}, which the file reads not")
+            members = {path.split(".", 1)[0] for path in given.get("paths", [])}
+            headers = set(given.get("headers", {}).get("names", []))
+            unless = set()
+            for resource in operations[operation]["resources"]:
+                member = resource.get("arn", "")
+                if not re.fullmatch(r"\w+", member):
+                    continue
+                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(models, name, member) or ""))
+                unless.update((member, match.group("member")) for match in ADDRESS_MEMBER_RE.finditer(text)
+                              if match.group("member") in members)
+                unless.update((member, "^" + match.group("header")) for match in ADDRESS_HEADER_RE.finditer(text)
+                              if match.group("header") in headers)
+            found.setdefault(operation, []).append({"type": named["type"], "variable": variables[0],
+                                                    "key": named["key"],
+                                                    "unless": [{"member": member, "covers": covers}
+                                                               for member, covers in sorted(unless)],
+                                                    "apis": [api]})
+    return dict(sorted(found.items()))
 
 
 def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
@@ -9396,7 +9472,7 @@ def render(document: dict) -> str:
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
-                "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns",
+                "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -9509,6 +9585,23 @@ def validate(document: dict) -> list[str]:
             for operation, specs in headers.items()):
         problems.append("headerArns is not, by operation the file reads, the ARN members a raw message's header "
                         "stands in for, each with the header and the member holding the message")
+    keyed = document.get("keyResources", {})
+    if not isinstance(keyed, dict) or not all(
+            operation in operations and isinstance(specs, list) and specs and all(
+                isinstance(spec, dict) and set(spec) == {"type", "variable", "key", "unless", "apis"}
+                and spec["type"] in document.get("arnFormats", {}).get(namespace_of(operation), {})
+                and f"${{{spec['variable']}}}" in document["arnFormats"][namespace_of(operation)][spec["type"]]
+                and re.fullmatch(r"[\w-]+:\w+", str(spec["key"]))
+                and isinstance(spec["unless"], list) and all(
+                    isinstance(unless, dict) and set(unless) == {"member", "covers"}
+                    and re.fullmatch(r"\^?[\w-]+", str(unless["covers"]))
+                    and any(resource.get("arn") == unless["member"] for resource in operations[operation]["resources"])
+                    for unless in spec["unless"])
+                and isinstance(spec["apis"], list) and spec["apis"] for spec in specs)
+            for operation, specs in keyed.items()):
+        problems.append("keyResources is not, by operation the file reads, the resources a condition key's value "
+                        "names, each with its type, the variable it fills, the key, the ARN members naming the "
+                        "resource instead with the place of the value each covers, and the APIs it is read for")
     for section in ("integerVariables", "withoutLeadingSlash", "lowercasedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
@@ -10013,6 +10106,9 @@ def derive(document: dict, data: Path) -> list[str]:
     headers = header_arns(document["operations"], document["namespaces"], data)
     if document.get("headerArns", {}) != headers:
         problems.append(f"headerArns differ from botocore: expected {json.dumps(headers)}")
+    keyed = key_resources(document["operations"], document["namespaces"], data, document["arnFormats"])
+    if document.get("keyResources", {}) != keyed:
+        problems.append(f"keyResources differ from the vendored sources and botocore: expected {json.dumps(keyed)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

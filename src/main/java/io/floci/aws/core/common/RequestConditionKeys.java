@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -74,10 +75,19 @@ final class RequestConditionKeys {
         return members;
     }
 
-    /** The keys a request for {@code action} carries in its own members; empty when none. */
+    /**
+     * The keys a request for {@code action} carries in its own members, or in the lines of a raw message one holds
+     * ({@link #memberHeaders}: SendRawEmail's {@code ses:FeedbackAddress}, its message's {@code Return-Path}); empty
+     * when none.
+     */
     static List<String> requestKeys(String action) {
         List<String> keys = new ArrayList<>();
         TABLE.path("members").path(action).properties().forEach(key -> keys.add(key.getKey()));
+        TABLE.path("memberHeaders").path(action).properties().forEach(key -> {
+            if (!keys.contains(key.getKey())) {
+                keys.add(key.getKey());
+            }
+        });
         return keys;
     }
 
@@ -211,6 +221,65 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The protocol a request for {@code action} of an API {@code reads} accepts ({@link RequestResources.Api#reads})
+     * is read in: that of the API the table reads some of the action's members for alone ({@link #memberApis}),
+     * where the request is of it (SES's SendEmail, v1's Query form and v2's JSON body); else {@link #protocol}.
+     */
+    static String protocol(String action, Predicate<String> reads) {
+        for (Map.Entry<String, JsonNode> member : TABLE.path("memberApis").path(action).properties()) {
+            for (JsonNode api : member.getValue()) {
+                String text = JsonNodes.asText(api);
+                int slash = text.indexOf('/');
+                if (slash > 0 && reads.test(text)) {
+                    return text.substring(0, slash);
+                }
+            }
+        }
+        return protocol(action);
+    }
+
+    /**
+     * How each value of {@code key} is read where a vendored source reads it as an address: {@code addrSpec}, the bare
+     * address a value names ({@code me@example.com} of {@code "Me" <me@example.com>}), or {@code displayName}, the
+     * display name in front of it ({@code Me}); null for a key read as its members give it.
+     */
+    static String addressForm(String key) {
+        JsonNode form = TABLE.path("addressForms").path(key);
+        return form.isString() ? JsonNodes.asText(form) : null;
+    }
+
+    /**
+     * The header lines of a raw message {@code action}'s {@code key} is read from where none of its members is in the
+     * request, as a vendored source reads them (SES's SendRawEmail, its {@code From} where the request names no
+     * {@code Source}); null for a key read from its members alone.
+     *
+     * @param in    the member carrying the message, as the request carries it ({@code RawMessage.Data})
+     * @param names the lines, in the order they are read
+     * @param every whether every instance of each line is read, each an address list; else the first instance of the
+     *              first line the message has
+     */
+    record MemberHeaders(String in, List<String> names, boolean every) {
+    }
+
+    static MemberHeaders memberHeaders(String action, String key) {
+        JsonNode read = TABLE.path("memberHeaders").path(action).path(key);
+        if (!read.isObject()) {
+            return null;
+        }
+        List<String> names = new ArrayList<>();
+        read.path("names").forEach(name -> names.add(JsonNodes.asText(name)));
+        return new MemberHeaders(JsonNodes.asText(read.path("in")), List.copyOf(names),
+                "every".equals(JsonNodes.asText(read.path("instances"))));
+    }
+
+    /** The members holding the raw message a key of {@code action} is read from ({@link #memberHeaders}). */
+    static Set<String> headerMembers(String action) {
+        Set<String> members = new HashSet<>();
+        TABLE.path("memberHeaders").path(action).forEach(read -> members.add(JsonNodes.asText(read.path("in"))));
+        return members;
+    }
+
+    /**
      * The list of a request for {@code action} whose entries AWS authorizes one by one ({@code Entries} of
      * {@code events:PutEvents}, whose response gives each entry's own refusal), so a key read from a field of each
      * entry ({@code Entries.*.Source}) holds one entry's value and each entry is checked with its own; null for an
@@ -227,6 +296,13 @@ final class RequestConditionKeys {
      * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
      * serves too. Empty for a member of every API serving it.
      */
+    /** Every API the table reads some member of {@code entry} for alone ({@link #memberApis}). */
+    static Set<String> entryApis(String entry) {
+        Set<String> apis = new HashSet<>();
+        TABLE.path("memberApis").path(entry).forEach(member -> member.forEach(api -> apis.add(JsonNodes.asText(api))));
+        return apis;
+    }
+
     static List<String> memberApis(String entry, String member) {
         List<String> apis = new ArrayList<>();
         TABLE.path("memberApis").path(entry).path(member).forEach(api -> apis.add(JsonNodes.asText(api)));

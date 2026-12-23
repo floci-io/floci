@@ -79,6 +79,23 @@ class SesRawMessageTest {
         assertEquals(List.of("bcc@example.com"), h.bcc());
     }
 
+    /**
+     * A recipient line given twice names the mailboxes of both, as a raw send naming no Destinations delivers to them
+     * and its ses:Recipients holds them.
+     */
+    @Test
+    void parseRawHeaders_readsEveryInstanceOfARecipientLine() {
+        String raw = "From: sender@example.com\r\n"
+                + "To: to1@example.com\r\n"
+                + "Cc: cc1@example.com\r\n"
+                + "To: To Two <to2@example.com>, to3@example.com\r\n"
+                + "Cc: cc2@example.com\r\n"
+                + "Subject: s\r\n\r\nbody";
+        SesRawMessage.Headers h = SesRawMessage.parseRawHeaders(raw);
+        assertEquals(List.of("to1@example.com", "to2@example.com", "to3@example.com"), h.to());
+        assertEquals(List.of("cc1@example.com", "cc2@example.com"), h.cc());
+    }
+
     @Test
     void parseRawHeaders_nestedBeyondTheParser_returnsEmptyRecord() {
         // mime4j nests a reader per forwarded message and overflows the stack at this depth; the

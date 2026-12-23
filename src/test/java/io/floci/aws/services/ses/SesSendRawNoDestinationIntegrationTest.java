@@ -59,6 +59,38 @@ class SesSendRawNoDestinationIntegrationTest {
                 contains(TO));
     }
 
+    /** Every instance of a recipient line names recipients, as AWS's emulator of SES delivers to them. */
+    @Test
+    void v2SendEmail_rawWithoutDestination_takesRecipientsFromEveryToLine() {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", SesV1Requests.AUTH)
+            .formParam("Action", "VerifyEmailIdentity")
+            .formParam("EmailAddress", VERIFIED_SENDER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        String second = "second-" + TO;
+
+        String messageId = SesV2Requests.v2()
+            .body("""
+                {
+                    "FromEmailAddress": "%s",
+                    "Content": {"Raw": {"Data": "%s"}}
+                }
+                """.formatted(VERIFIED_SENDER,
+                        rawData("From: " + VERIFIED_SENDER + "\r\nTo: " + TO + "\r\nTo: " + second + "\r\n")))
+        .when()
+            .post("/v2/email/outbound-emails")
+        .then()
+            .statusCode(200)
+            .extract().path("MessageId");
+
+        assertThat(sentEmailService.find("us-east-1", messageId).orElseThrow().getToAddresses(),
+                contains(TO, second));
+    }
+
     @Test
     void v2SendEmail_rawWithoutAnyRecipient_returnsMissingToHeader() {
         SesV2Requests.v2()
@@ -160,6 +192,37 @@ class SesSendRawNoDestinationIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("BadRequestException"))
             .body("message", equalTo("Local address contains control or whitespace"));
+    }
+
+    // A Query list is read past a gap, as every Query list is, so Destinations that skip member 1 are
+    // the recipients, not the message's own To line.
+    @Test
+    void v1SendRawEmail_destinationsSkippingTheFirstMember_areTheRecipients() {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", SesV1Requests.AUTH)
+            .formParam("Action", "VerifyEmailIdentity")
+            .formParam("EmailAddress", VERIFIED_SENDER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        String messageId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", SesV1Requests.AUTH)
+            .formParam("Action", "SendRawEmail")
+            .formParam("Destinations.member.2", TO)
+            .formParam("RawMessage.Data", rawData("From: " + VERIFIED_SENDER
+                    + "\r\nTo: header-only@simulator.amazonses.com\r\n"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("SendRawEmailResponse.SendRawEmailResult.MessageId");
+
+        assertThat(sentEmailService.find("us-east-1", messageId).orElseThrow().getToAddresses(),
+                contains(TO));
     }
 
     @Test
