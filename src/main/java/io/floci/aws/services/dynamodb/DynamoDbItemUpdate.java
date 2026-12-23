@@ -237,8 +237,9 @@ final class DynamoDbItemUpdate {
                 checked = group.inner();
             }
             if (checked instanceof PathOperand path) {
+                JsonNode fallback = evaluate(arguments.getLast());
                 JsonNode found = valueAt(item, path(path));
-                return found != null ? found : evaluate(arguments.getLast());
+                return found != null ? found : fallback;
             }
         }
         if (arguments.size() == 2 && "list_append".equals(call.function().value())) {

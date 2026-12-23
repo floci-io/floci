@@ -842,6 +842,8 @@ class DynamoDbPartiQLHandler {
             case Operand.Attribute attribute -> ean.alias(attribute.path());
             case Operand.ListAppend append -> "list_append(" + operandExpr(append.first(), eav, ean)
                     + ", " + operandExpr(append.second(), eav, ean) + ")";
+            case Operand.IfNotExists missing -> "if_not_exists(" + ean.alias(missing.path())
+                    + ", " + operandExpr(missing.fallback(), eav, ean) + ")";
         };
     }
 
