@@ -152,7 +152,7 @@ AWS::EventsV2::Subscriber	provisioner
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine
 AWS::IAM::InstanceProfile	provisioner
-AWS::IAM::ManagedPolicy	unchecked:not read yet
+AWS::IAM::ManagedPolicy	engine
 AWS::IAM::Policy	unchecked:not read yet
 AWS::IAM::Role	unchecked:not read yet
 AWS::IAM::ServiceLinkedRole	engine

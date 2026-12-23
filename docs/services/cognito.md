@@ -674,7 +674,15 @@ the stored or returned value. A client that signs in with `USER_PASSWORD_AUTH`, 
 With the app client's `PreventUserExistenceErrors` set to `ENABLED`, password authentication
 (`USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH` and the legacy `ADMIN_NO_SRP_AUTH`) returns
 `NotAuthorizedException` with `Incorrect username or password.` for both an unknown username and
-an incorrect password. With `LEGACY`, or when the setting is omitted, an unknown username returns
+an incorrect password. `USER_SRP_AUTH`, through `InitiateAuth` or `AdminInitiateAuth`, answers an
+unknown username with a simulated `PASSWORD_VERIFIER` challenge whose `SALT` is the same on every
+call for that username until Floci restarts, and the password proof then fails with the same
+`NotAuthorizedException`.
+`ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
+an email address or a `+`-prefixed phone number picks its own medium, and any other username the
+pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
+unknown username with `CodeMismatchException`, as a wrong code. With `LEGACY`, or when the setting is
+omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
 ## Custom Message Trigger

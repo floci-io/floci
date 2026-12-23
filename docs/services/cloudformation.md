@@ -24,6 +24,16 @@ uses 3,600 seconds. Updates preserve the role's identity, and failed updates
 restore its previous duration. The limit controls new STS sessions without
 changing credentials already issued.
 
+## IAM managed policy updates
+
+`AWS::IAM::ManagedPolicy` applies a change to `PolicyDocument`, `Roles`, `Users` or `Groups` in place,
+so `Ref` keeps returning the same ARN, also when the template sets no `ManagedPolicyName`. A change
+to `Path`, `Description` or `ManagedPolicyName` replaces the policy. The old policy is detached and
+deleted once the update commits, unless `UpdateReplacePolicy` is `Retain`, and a failed update
+deletes the new policy instead. A principal attached to the old policy outside the stack makes that
+delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
+a change to `Path` or `Description` is refused until the name changes too.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -1266,7 +1276,9 @@ an `AWS::Include` snippet. A parameter with the same name does not satisfy the d
 
 A base path mapping can set its `Stage` property to `!Ref MyApi.Stage` for an
 explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
-lets CloudFormation create the stage before the mapping.
+lets CloudFormation create the stage before the mapping. `!Ref MyApi.Deployment`
+returns the id of the deployment SAM generates for `MyApi`, so another
+`AWS::ApiGateway::Stage` can be created on it.
 
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping

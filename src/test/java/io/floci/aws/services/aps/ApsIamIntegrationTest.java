@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -42,7 +43,8 @@ import static org.mockito.Mockito.when;
  * routes: a workspace call on the workspace its path names, a rule groups namespace call on the namespace its
  * workspace and name give, a tag call on the resource its ARN names however the ARN is sent, and a create that tags
  * what it makes also as {@code aps:TagResource}; and a workspace's Prometheus-compatible APIs, each as the action AWS
- * authorizes it as, on the workspace its path names, which the workspace's resource policy can give.
+ * authorizes it as, on the workspace its path names, which the workspace's resource policy can give. A workspace's
+ * Alertmanager publishes to SNS as AMP acting for the workspace, which only the topic's policy can let in.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -53,12 +55,16 @@ class ApsIamIntegrationTest {
             .encodeToString("groups: []\n".getBytes(StandardCharsets.UTF_8));
 
     private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "aps");
+    private final AwsRequestSigner snsAdmin = AwsRequestSigner.signedAs("test", "test", "sns");
 
     @TestHTTPResource("/")
     URI endpoint;
 
     @Inject
     IamService iam;
+
+    @Inject
+    ServicePrincipalKeys keys;
 
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
@@ -362,6 +368,74 @@ class ApsIamIntegrationTest {
         } finally {
             deleteWorkspace(workspaceId);
         }
+    }
+
+    @Test
+    void anAlertmanagersPublishIsDecidedAsAmpActingForTheWorkspaceByTheTopicsPolicyAlone() throws Exception {
+        String workspaceId = createWorkspace();
+        String arn = workspaceArn(workspaceId);
+        String account = arn.split(":")[4];
+        String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                .then().statusCode(200)
+                .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+        Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+        try {
+            AwsRequestSigner amp;
+            try {
+                String definition = "alertmanager_config: |\n  route:\n    receiver: default\n  receivers:\n"
+                        + "    - name: default\n      sns_configs:\n        - topic_arn: " + topicArn + "\n"
+                        + "          sigv4:\n            region: us-east-1\n";
+                send(admin, "POST", "/workspaces/" + workspaceId + "/alertmanager/definition", "{\"data\":\""
+                        + Base64.getEncoder().encodeToString(definition.getBytes(StandardCharsets.UTF_8)) + "\"}")
+                        .then().statusCode(202);
+                // The key the definition's receivers sign with, issued for the workspace when the definition was made.
+                ServicePrincipalKeys.Key key = keys.issue("aps", arn, account);
+                amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+
+                // A policy that lets only the topic's account in leaves AMP out: no identity policy speaks for it.
+                setTopicPolicy(topicArn, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + account + ":root\"},\"Action\":\"sns:Publish\","
+                        + "\"Resource\":\"" + topicArn + "\"}]}");
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish(topicArn, "[\"sns:Publish\",\"sns:GetTopicAttributes\"]", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+                sns(amp.withSecret("wrong"), "Publish", publish).then().statusCode(403);
+                // A long-term key comes without a session token.
+                sns(amp.withSessionToken("token"), "Publish", publish).then().statusCode(403);
+                // AMP acting for another workspace is not let in, nor to an action AMP's guide does not give it.
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:*\"", arn.replace(workspaceId, "ws-other")));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:*\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+                sns(amp, "SetTopicAttributes", Map.of("TopicArn", topicArn, "AttributeName", "DisplayName",
+                        "AttributeValue", "taken")).then().statusCode(403);
+            } finally {
+                deleteWorkspace(workspaceId);
+            }
+            // The key goes with its workspace.
+            sns(amp, "Publish", publish).then().statusCode(403);
+        } finally {
+            sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+        }
+    }
+
+    /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
+    private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
+                + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
+                + "\"Resource\":\"" + topicArn + "\"}]}";
+    }
+
+    private void setTopicPolicy(String topicArn, String policy) throws Exception {
+        sns(snsAdmin, "SetTopicAttributes", Map.of("TopicArn", topicArn, "AttributeName", "Policy",
+                "AttributeValue", policy)).then().statusCode(200);
+    }
+
+    private Response sns(AwsRequestSigner signer, String action, Map<String, String> parameters) throws Exception {
+        return SignedRestRequests.query(endpoint, signer, action, "2010-03-31", parameters);
     }
 
     /** {@code value} as a JSON string. */

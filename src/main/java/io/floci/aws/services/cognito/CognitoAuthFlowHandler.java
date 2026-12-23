@@ -28,8 +28,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -87,6 +89,8 @@ final class CognitoAuthFlowHandler {
     private final Clock clock;
     private final ConcurrentHashMap<String, PasswordChangeSession> passwordChangeSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SrpSession> srpSessions = new ConcurrentHashMap<>();
+    /** The sessions of {@link #simulatedSrpChallenge}: capped, apart from real ones, and guarded by this map. */
+    private final LinkedHashMap<String, SrpSession> simulatedSrpSessions = new LinkedHashMap<>();
     private final ConcurrentHashMap<String, CustomAuthToken> customAuthSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TotpSession> totpSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MfaSession> mfaSessions = new ConcurrentHashMap<>();
@@ -102,7 +106,7 @@ final class CognitoAuthFlowHandler {
     private record SrpSession(String userPoolId, String username, String clientId,
                               String aHex, String bHex, String bPublicHex,
                               String secretBlockBase64, Map<String, String> clientMetadata,
-                              Instant expiresAt, boolean recordAuthEvent) {}
+                              Instant expiresAt, boolean recordAuthEvent, boolean userExists) {}
 
     /** {@code authEventId}, here and in the other challenge sessions, is the sign-in event to finish, or null. */
     private record PasswordChangeSession(String userPoolId, String username, String clientId, Instant expiresAt,
@@ -765,7 +769,7 @@ final class CognitoAuthFlowHandler {
             user = tryUserMigration(pool, client, username, password, null, clientMetadata,
                     "UserMigration_Authentication");
             if (user == null) {
-                if ("ENABLED".equals(client.getPreventUserExistenceErrors())) {
+                if (CognitoErrors.hidesUnknownUser(client, ae)) {
                     throw CognitoErrors.incorrectCredentials();
                 }
                 throw ae;
@@ -950,7 +954,15 @@ final class CognitoAuthFlowHandler {
         }
         validateSecretHash(client, authParameters, username);
 
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
+        CognitoUser user;
+        try {
+            user = service.adminGetUser(pool.getId(), username);
+        } catch (AwsException exception) {
+            if (!CognitoErrors.hidesUnknownUser(client, exception)) {
+                throw exception;
+            }
+            return simulatedSrpChallenge(pool, client, username, aHex, clientMetadata, recordAuthEvent);
+        }
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
 
         requireSignInEligible(user);
@@ -961,26 +973,64 @@ final class CognitoAuthFlowHandler {
         return buildSrpChallenge(pool, client, user, aHex, clientMetadata, null, recordAuthEvent);
     }
 
+    /**
+     * The PASSWORD_VERIFIER challenge an unknown user gets when the client prevents user existence errors.
+     * AWS answers the first SRP step with a simulated response that carries "the same salt and an internal
+     * user ID in UUID format for the same username and user pool combination", so the salt, the verifier
+     * behind SRP_B and, in a {@code UsernameAttributes} pool, the user ID each come from their own
+     * {@link CognitoService#simulatedUserBytes} rather than at random. The proof then fails as a wrong
+     * password does.
+     */
+    private Map<String, Object> simulatedSrpChallenge(UserPool pool, UserPoolClient client, String username,
+                                                      String aHex, Map<String, String> clientMetadata,
+                                                      boolean recordAuthEvent) {
+        List<String> usernameAttributes = pool.getUsernameAttributes();
+        String srpUsername = usernameAttributes == null || usernameAttributes.isEmpty()
+                ? username
+                : CognitoService.randomStyleUuid(service.simulatedUserBytes(pool, username, "user-id")).toString();
+        byte[] salt = Arrays.copyOf(service.simulatedUserBytes(pool, username, "srp-salt"), 16);
+        String saltHex = HexFormat.of().formatHex(salt);
+        BigInteger privateKey = new BigInteger(1, service.simulatedUserBytes(pool, username, "srp-verifier"));
+        String verifierHex = CognitoSrpHelper.G.modPow(privateKey, CognitoSrpHelper.N).toString(16);
+        return buildSrpChallenge(pool, client, srpUsername, saltHex, verifierHex, false, aHex, clientMetadata,
+                null, recordAuthEvent);
+    }
+
     private Map<String, Object> buildSrpChallenge(UserPool pool, UserPoolClient client, CognitoUser user,
                                                   String aHex, Map<String, String> clientMetadata,
                                                   CustomAuthSession custom, boolean recordAuthEvent) {
+        return buildSrpChallenge(pool, client, user.getUsername(), user.getSrpSalt(), user.getSrpVerifier(), true,
+                aHex, clientMetadata, custom, recordAuthEvent);
+    }
+
+    /** @param userExists false for {@link #simulatedSrpChallenge}, whose proof is refused whatever it is */
+    private Map<String, Object> buildSrpChallenge(UserPool pool, UserPoolClient client, String username,
+                                                  String saltHex, String verifierHex, boolean userExists,
+                                                  String aHex, Map<String, String> clientMetadata,
+                                                  CustomAuthSession custom, boolean recordAuthEvent) {
         validateSrpPublicValue(aHex);
-        String[] serverB = CognitoSrpHelper.generateServerB(user.getSrpVerifier());
+        String[] serverB = CognitoSrpHelper.generateServerB(verifierHex);
         String bHex = serverB[0];
         String bPublicHex = serverB[1];
 
-        String sessionToken = buildSessionToken(pool.getId(), user.getUsername(), client.getClientId());
+        String sessionToken = buildSessionToken(pool.getId(), username, client.getClientId());
 
         byte[] secretBlock = new byte[16];
         new SecureRandom().nextBytes(secretBlock);
         String secretBlockBase64 = Base64.getEncoder().encodeToString(secretBlock);
 
         purgeExpired(srpSessions, SrpSession::expiresAt);
-        SrpSession srp = new SrpSession(pool.getId(), user.getUsername(), client.getClientId(),
+        Instant issuedAt = clock.instant();
+        synchronized (simulatedSrpSessions) {
+            simulatedSrpSessions.values().removeIf(state -> sessionExpired(state.expiresAt(), issuedAt));
+        }
+        SrpSession srp = new SrpSession(pool.getId(), username, client.getClientId(),
                 aHex, bHex, bPublicHex, secretBlockBase64,
-                clientMetadata == null ? Map.of() : clientMetadata, sessionExpiry(client, clock.instant()),
-                recordAuthEvent);
-        if (custom == null) {
+                clientMetadata == null ? Map.of() : clientMetadata, sessionExpiry(client, issuedAt),
+                recordAuthEvent, userExists);
+        if (!userExists) {
+            storeSimulatedSrpSession(sessionToken, srp);
+        } else if (custom == null) {
             srpSessions.put(sessionToken, srp);
         } else {
             custom.srpSession = srp;
@@ -993,13 +1043,43 @@ final class CognitoAuthFlowHandler {
         result.put("ChallengeName", "PASSWORD_VERIFIER");
         result.put("Session", sessionToken);
         result.put("ChallengeParameters", Map.of(
-                "SALT", user.getSrpSalt(),
+                "SALT", saltHex,
                 "SRP_B", bPublicHex,
                 "SECRET_BLOCK", secretBlockBase64,
-                "USERNAME", user.getUsername(),
-                "USER_ID_FOR_SRP", user.getUsername()
+                "USERNAME", username,
+                "USER_ID_FOR_SRP", username
         ));
         return result;
+    }
+
+    /** Any made-up username starts one of these, so past the cap the oldest makes room, never a real user's session. */
+    private void storeSimulatedSrpSession(String sessionToken, SrpSession srp) {
+        synchronized (simulatedSrpSessions) {
+            if (simulatedSrpSessions.size() >= MAX_USER_AUTH_SESSIONS_PER_PARTITION) {
+                simulatedSrpSessions.pollFirstEntry();
+            }
+            simulatedSrpSessions.put(sessionToken, srp);
+        }
+    }
+
+    private SrpSession findSrpSession(String session) {
+        if (session == null) {
+            return null;
+        }
+        SrpSession srp = srpSessions.get(session);
+        if (srp != null) {
+            return srp;
+        }
+        synchronized (simulatedSrpSessions) {
+            return simulatedSrpSessions.get(session);
+        }
+    }
+
+    private void removeSrpSession(String session) {
+        srpSessions.remove(session);
+        synchronized (simulatedSrpSessions) {
+            simulatedSrpSessions.remove(session);
+        }
     }
 
     private Map<String, Object> handlePasswordVerifierChallenge(UserPool pool, UserPoolClient client,
@@ -1016,10 +1096,10 @@ final class CognitoAuthFlowHandler {
                     clientMetadata);
         }
 
-        SrpSession srp = session == null ? null : srpSessions.get(session);
+        SrpSession srp = findSrpSession(session);
         if (srp == null) throw new AwsException("NotAuthorizedException", "Session not found", 400);
         if (sessionExpired(srp.expiresAt())) {
-            srpSessions.remove(session);
+            removeSrpSession(session);
             throw sessionExpiredException();
         }
         CognitoUser user = verifySrpProof(pool, client, srp, responses);
@@ -1068,6 +1148,9 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
         }
         validateSecretHash(client, responses, username);
+        if (!srp.userExists()) {
+            throw CognitoErrors.incorrectCredentials();
+        }
 
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requireSignInEligible(user);
@@ -1119,8 +1202,7 @@ final class CognitoAuthFlowHandler {
         try {
             user = service.adminGetUser(pool.getId(), username);
         } catch (AwsException exception) {
-            if (!"UserNotFoundException".equals(exception.getErrorCode())
-                    || !"ENABLED".equals(client.getPreventUserExistenceErrors())) {
+            if (!CognitoErrors.hidesUnknownUser(client, exception)) {
                 throw exception;
             }
             return simulatedUserAuthChallenge(pool, client, username, preferred);

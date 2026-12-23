@@ -4485,6 +4485,19 @@
   ],
   "postObjectFields": "s3:PutObject",
   "serviceGrants": {
+    "aps": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "sns": [
+        "sns:GetTopicAttributes",
+        "sns:Publish"
+      ]
+    },
     "cognito-idp": {
       "ses": [
         "ses:SendEmail",

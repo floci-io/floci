@@ -169,13 +169,13 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
   checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
   `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
-  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
-  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
-  topic in another account is published to as that account's SNS lets the workspace's account.
-  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
-  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
-  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
-  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and has every receiver sign with a
+  key standing for AMP acting for the workspace, dropping any `role_arn` or `profile`, as AMP
+  publishes as its service principal (see [IAM](#iam)). The key is kept in AMP's storage with the
+  workspace, so a Cortex set by its URL, which keeps running while Floci restarts, keeps signing
+  with it. Cortex
+  then checks the definition as Alertmanager does and refuses it with its reason as
+  `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
   was sent.
   Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
   once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
@@ -578,6 +578,19 @@ actions from what the guide documents of them.
   the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
   a control plane one or `aps:PreviewAnomalyDetector`, is ignored. A caller of the workspace's
   account needs no identity policy of its own for what the workspace policy allows.
+- A workspace's alert manager publishes to SNS as AMP does, as its service principal
+  `aps.amazonaws.com` acting for the workspace, which the topic's access policy has to allow, as
+  the guide's
+  [SNS permission page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html)
+  has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
+  account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
+  no identity policy of the workspace's account speaks for it.
+- **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
+  AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
+  `kms:Decrypt` on the key is not needed.
+- **Not yet.** The publish is decided as `aps.amazonaws.com` in every Region; the Regional service
+  principals the guide has a topic's owner name when the workspace and the topic are in Regions on
+  either side of an opt-in Region are not used.
 - **Not yet.** A caller of another account reaches no workspace of yours, as the data plane finds the
   workspace in the caller's account, so a workspace policy naming another account gives it nothing.
 

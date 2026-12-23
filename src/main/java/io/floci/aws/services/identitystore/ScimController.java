@@ -533,8 +533,8 @@ public class ScimController {
         copyText(request, out, "locale", "Locale");
         copyText(request, out, "timezone", "Timezone");
         copyText(request, out, "birthdate", "Birthdate");
-        out.put("UserStatus", request.path("active").isBoolean() && !request.path("active").booleanValue()
-                ? "DISABLED" : "ENABLED");
+        out.put(IdentityStoreService.USER_STATUS, request.path("active").isBoolean() && !request.path("active").booleanValue()
+                ? IdentityStoreService.USER_DISABLED : IdentityStoreService.USER_ENABLED);
 
         String externalId = optionalText(request, "externalId");
         if (externalId != null) {
@@ -598,7 +598,7 @@ public class ScimController {
         copyTextBack(user.attributes(), response, "Locale", "locale");
         copyTextBack(user.attributes(), response, "Timezone", "timezone");
         copyTextBack(user.attributes(), response, "Birthdate", "birthdate");
-        response.put("active", !"DISABLED".equals(optionalText(user.attributes(), "UserStatus")));
+        response.put("active", !IdentityStoreService.USER_DISABLED.equals(optionalText(user.attributes(), IdentityStoreService.USER_STATUS)));
 
         JsonNode name = user.attributes().get("Name");
         if (name != null && name.isObject()) {
@@ -936,7 +936,8 @@ public class ScimController {
         switch (path) {
             case "active" -> {
                 attributeOperation.put("AttributePath", "userStatus");
-                attributeOperation.put("AttributeValue", patchBoolean(value, "active") ? "ENABLED" : "DISABLED");
+                attributeOperation.put("AttributeValue", patchBoolean(value, "active")
+                        ? IdentityStoreService.USER_ENABLED : IdentityStoreService.USER_DISABLED);
             }
             case "externalId" -> {
                 attributeOperation.put("AttributePath", "externalIds");

@@ -64,6 +64,20 @@ class DynamoDbPartiQLHandler {
         };
     }
 
+    static void requireValidNames(Stmt stmt) {
+        String index = switch (stmt) {
+            case Stmt.Select select -> select.index();
+            case Stmt.Insert ignored -> null;
+            case Stmt.Update update -> update.index();
+            case Stmt.Delete delete -> delete.index();
+            case Stmt.Exists exists -> exists.select().index();
+        };
+        if (!DynamoDbTableNames.isValidName(stmt.table())
+                || index != null && !DynamoDbTableNames.isValidName(index)) {
+            throw new AwsException("ValidationException", DynamoDbPartiQLParser.INVALID_TABLE_NAME, 400);
+        }
+    }
+
     // --- SELECT ---
 
     // DynamoDB refuses a read of an index whose key has more than one HASH or RANGE attribute before it
