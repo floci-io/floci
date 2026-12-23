@@ -525,7 +525,7 @@ public class EksAccessEntryService {
 
     /** The ARN of the access policy {@code name} in {@code partition}. */
     static String accessPolicyArn(String partition, String name) {
-        return new AwsArnUtils.Arn(partition, "eks", "",
+        return AwsArnUtils.Arn.global(partition, "eks",
                 "aws", // partition-literal: the AWS-managed account, "aws" in every partition
                 "cluster-access-policy/" + name).toString();
     }
