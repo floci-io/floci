@@ -101,7 +101,7 @@ public class WafV2Service {
 
     // ──────────────────────────── Web ACL ────────────────────────────
 
-    public WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
+    public synchronized WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
         validateScope(scope);
         requireName(name);
         if (findByName(webAclStore, scope, name, region) != null) {
@@ -208,7 +208,7 @@ public class WafV2Service {
         return require(ipSetStore, scope, id, name);
     }
 
-    public String updateIpSet(String scope, String id, String description,
+    public synchronized String updateIpSet(String scope, String id, String description,
                               List<String> addresses, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -218,7 +218,7 @@ public class WafV2Service {
         return rotate(existing, ipSetStore);
     }
 
-    public void deleteIpSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteIpSet(String scope, String id, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         requireUnreferenced(existing);
@@ -253,7 +253,7 @@ public class WafV2Service {
         return require(regexStore, scope, id, name);
     }
 
-    public String updateRegexPatternSet(String scope, String id, String description,
+    public synchronized String updateRegexPatternSet(String scope, String id, String description,
                                         List<String> regexList, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -262,7 +262,7 @@ public class WafV2Service {
         return rotate(existing, regexStore);
     }
 
-    public void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         requireUnreferenced(existing);
@@ -276,7 +276,7 @@ public class WafV2Service {
 
     // ──────────────────────────── Rule group ────────────────────────────
 
-    public RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
+    public synchronized RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
         validateScope(scope);
         requireName(name);
         if (findByName(ruleGroupStore, scope, name, region) != null) {
@@ -298,7 +298,7 @@ public class WafV2Service {
         return require(ruleGroupStore, scope, id, name);
     }
 
-    public String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         existing.setDescription(changes.getDescription());
@@ -308,7 +308,7 @@ public class WafV2Service {
         return rotate(existing, ruleGroupStore);
     }
 
-    public void deleteRuleGroup(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRuleGroup(String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         requireUnreferenced(existing);
