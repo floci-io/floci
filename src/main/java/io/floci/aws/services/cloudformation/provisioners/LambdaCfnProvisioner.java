@@ -88,6 +88,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean createsInParallel(String resourceType) {
+        return FUNCTION.equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case FUNCTION -> provisionLambda(r, props, ctx);
