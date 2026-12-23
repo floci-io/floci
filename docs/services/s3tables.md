@@ -83,7 +83,8 @@ token returns `ConflictException`.
 `ListTables` pages the way S3 Tables does: `maxTables` bounds how many tables the
 response carries, and a list that did not fit answers with a `continuationToken` that
 resumes after the last table of the page. A page carries no token once the list is
-exhausted. A `maxTables` outside 1 to 1000, a `maxTables` that is not a number, and a
+exhausted, and an absent `maxTables` bounds nothing either: the whole listing comes back in one
+response, which is how every Floci list with an optional page size behaves. A `maxTables` outside 1 to 1000, a `maxTables` that is not a number, and a
 token the operation did not issue all answer `BadRequestException` (400); a token is bound
 to the region, bucket, namespace and prefix of the listing that produced it, so resuming
 under another filter is refused rather than silently reinterpreted. Tables are
