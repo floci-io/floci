@@ -1201,6 +1201,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_apigateway_tag_inheritance.py \
 	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
 	tools/aws/test_fetch_s3_tag_inheritance.py \
+	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
+	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
 	tools/aws/test_fetch_backup_arn_formats.py \
 	tools/aws/sources/dms-arn-formats.json tools/aws/fetch_dms_arn_formats.py \
