@@ -446,17 +446,35 @@ public class S3TablesService {
         return listed;
     }
 
-    public PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName, String prefix,
-                                              Integer maxTables, String continuationToken, String region) {
+    /**
+     * The {@code maxTables} tables after {@code continuationToken}. Synchronized like the listing it
+     * wraps: {@link #renameTable} moves a name and a namespace inside the same {@link S3Table}, so a
+     * rename that lands between the read and the cursor cut the page from names no longer stored.
+     */
+    public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
+                                                            String prefix, Integer maxTables,
+                                                            String continuationToken, String region) {
         if (maxTables != null && (maxTables < 1 || maxTables > MAX_LIST_TABLES)) {
             throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
         }
         List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
-        // The cursor is a table name of one filtered listing, so another prefix cannot resume it.
-        return Pagination.paginate(tables, S3Table::getName,
+        // The cursor names one table of one filtered listing, so another prefix cannot resume it.
+        return Pagination.paginate(tables, S3TablesService::cursorOf,
                 maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
                 "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix,
                 token -> badRequest("Invalid continuationToken."));
+    }
+
+    /**
+     * The {@code ListTables} cursor: the name, then the namespace under the lowest character a
+     * {@code String} holds. A bucket-wide listing can carry one name in two namespaces, and a cursor
+     * that names only the table resumes past both of them, dropping a table at the page boundary.
+     * Nothing sorts below the separator, so the name keeps its plain ordering against every other name
+     * however it is spelled, which a printable separator could not promise for names holding
+     * characters below it.
+     */
+    private static String cursorOf(S3Table table) {
+        return table.getName() + '\u0000' + table.getNamespace();
     }
 
     public synchronized void deleteTable(String tableBucketArn, String namespaceName, String name, String region) {

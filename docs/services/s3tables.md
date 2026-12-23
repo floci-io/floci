@@ -87,7 +87,8 @@ exhausted. A `maxTables` outside 1 to 1000, a `maxTables` that is not a number, 
 token the operation did not issue all answer `BadRequestException` (400); a token is bound
 to the region, bucket, namespace and prefix of the listing that produced it, so resuming
 under another filter is refused rather than silently reinterpreted. Tables are
-listed in name order, so a page boundary is a name. `ListTableBuckets` and
+listed in name order, and a bucket-wide listing that holds one name in two namespaces keeps them
+apart on the resume, so a page boundary costs neither table. `ListTableBuckets` and
 `ListNamespaces` take the same two members on AWS and are not paged here yet; each
 returns everything it holds.
 

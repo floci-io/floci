@@ -234,6 +234,36 @@ class S3TablesServiceTest {
     }
 
     @Test
+    void aBucketWidePageResumesBothTablesOfANameTwoNamespacesShare() {
+        String arn = createBucketWithNamespace("analytics");
+        service.createNamespace(arn, List.of("sales"), REGION);
+        createTable(arn, "analytics", "events");
+        createTable(arn, "analytics", "logs");
+        createTable(arn, "sales", "logs");
+
+        PaginatedResult<S3Table> first = service.listTables(arn, null, null, 2, null, REGION);
+        assertEquals(List.of("analytics/events", "analytics/logs"), qualifiedNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<S3Table> second = service.listTables(arn, null, null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("sales/logs"), qualifiedNames(second.items()));
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void aCursorNamedByNamespaceStillPagesInTableNameOrder() {
+        String arn = createBucketWithNamespace("first");
+        service.createNamespace(arn, List.of("second"), REGION);
+        createTable(arn, "second", "tab-x");
+        createTable(arn, "first", "tab");
+        createTable(arn, "first", "tab0");
+
+        PaginatedResult<S3Table> page = service.listTables(arn, null, null, null, null, REGION);
+
+        assertEquals(List.of("first/tab", "second/tab-x", "first/tab0"), qualifiedNames(page.items()));
+    }
+
+    @Test
     void aFailedSaveTakesTheNewTableAndItsWarehouseBackOut() {
         String arn = service.createTableBucket(BUCKET, null, null, Map.of(), REGION).getArn();
         service.createNamespace(arn, List.of("analytics"), REGION);
@@ -746,6 +776,11 @@ class S3TablesServiceTest {
 
     private List<String> tableNames(List<S3Table> tables) {
         return tables.stream().map(S3Table::getName).toList();
+    }
+
+    /** A bucket-wide listing holds one name in several namespaces, so a page is told apart by both. */
+    private List<String> qualifiedNames(List<S3Table> tables) {
+        return tables.stream().map(table -> table.getNamespace() + "/" + table.getName()).toList();
     }
 
     private S3Table createTable(String arn, String namespace, String name) {
