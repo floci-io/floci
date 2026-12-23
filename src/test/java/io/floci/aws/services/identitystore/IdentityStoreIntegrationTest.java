@@ -117,7 +117,7 @@ class IdentityStoreIntegrationTest {
 
     @Test
     void createdUserIsEnabledAndUpdateUserCanDisableIt() {
-        String store = "d-2222222222";
+        String store = "d-3333333333";
         String user = json("AWSIdentityStore.CreateUser",
                 "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"status@example.com\"}")
                 .statusCode(200).extract().path("UserId");
@@ -125,7 +125,7 @@ class IdentityStoreIntegrationTest {
         json("AWSIdentityStore.DescribeUser", describe)
                 .statusCode(200).body("UserStatus", equalTo("ENABLED"));
         json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
-                .statusCode(200).body("Users[0].UserStatus", equalTo("ENABLED"));
+                .statusCode(200).body("Users.find { it.UserId == '" + user + "' }.UserStatus", equalTo("ENABLED"));
 
         json("AWSIdentityStore.UpdateUser",
                 "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user
