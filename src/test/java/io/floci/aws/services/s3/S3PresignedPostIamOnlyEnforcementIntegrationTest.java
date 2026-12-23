@@ -123,6 +123,155 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .statusCode(204);
     }
 
+    @Test
+    void presignedPostSettingTagsNeedsPutObjectTagging() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tags-" + suffix;
+        String userName = "presigned-post-tags-user-" + suffix;
+        String tagging = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "PutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        putUserPolicy(userName, "PutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:PutObjectTagging"],
+                   "Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    @Test
+    void presignedPostIsDeniedWhenIdentityPolicyDeniesPutObjectForItsTags() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tagkey-" + suffix;
+        String userName = "presigned-post-tagkey-user-" + suffix;
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "NoBlueTeam", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:PutObjectTagging"],
+                   "Resource":"arn:aws:s3:::%1$s/*"},
+                  {"Effect":"Deny","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:RequestObjectTag/team":"blue"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "blue.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "blue.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        given()
+                .multiPart("key", "red.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "red.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    @Test
+    void presignedPostIsAllowedWhenIdentityPolicyAllowsPutObjectOnlyForItsTags() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tagallow-" + suffix;
+        String userName = "presigned-post-tagallow-user-" + suffix;
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "BlueTeamOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:RequestObjectTag/team":"blue"}}},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "blue.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "blue.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .multiPart("key", "red.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "red.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
+    void presignedPostTagsAreCheckedWithTheAuthTypeOfTheForm() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-authtype-" + suffix;
+        String userName = "presigned-post-authtype-user-" + suffix;
+        String tagging = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "TagsOnlyByPost", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*"},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:authType":"POST"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
     /**
      * Regression for the multi-account gap found in review on #3504: {@code AccountContextFilter}
      * runs before the multipart body is parsed, so for a presigned POST it sets the ambient

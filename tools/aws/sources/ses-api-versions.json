@@ -1,0 +1,91 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/creating-configuration-sets.html",
+      "https://github.com/ministackorg/ministack/issues/2963"
+    ],
+    "fetcher": "tools/aws/fetch_ses_api_versions.py",
+    "retrieved": "2026-12-23",
+    "note": "The SES developer guide's sentence on what ses:ApiVersion restricts, each example allowing the actions of one version of the SES API with the value its policy gives, its note on the version the SMTP interface uses, and each sentence naming the CLI of a version, copied as they stand; and the calls a published measurement on AWS made under that policy, read from its code, with AWS's answer to each."
+  },
+  "key": {
+    "key": "ses:ApiVersion",
+    "sentence": "By using the ses:ApiVersion key in conditions, you can restrict access to SES based on the version of the SES API."
+  },
+  "examples": [
+    {
+      "title": "Allowing Access to only SES API version 2",
+      "sentence": "The following policy allows a user to call only the SES actions of API version 2.",
+      "version": "2",
+      "statement": {
+        "Effect": "Allow",
+        "Action": [
+          "ses:*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "ses:ApiVersion": "2"
+          }
+        }
+      }
+    }
+  ],
+  "smtp": {
+    "sentence": "The SES SMTP interface uses SES API version 2 of ses:SendRawEmail.",
+    "version": "2",
+    "action": "ses:SendRawEmail"
+  },
+  "versions": [
+    {
+      "version": "1",
+      "client": "ses",
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
+      "sentence": "The SendBounce operation is available only in version 1 of the Amazon SES API (the aws ses CLI commands and the SES v1 SDK clients)."
+    },
+    {
+      "version": "2",
+      "client": "sesv2",
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/creating-configuration-sets.html",
+      "sentence": "You can use the SES console, the CreateConfigurationSet action in the Amazon SES API v2, or the aws sesv2 create-configuration-set command in the Amazon SES CLI v2 to create a new configuration set."
+    }
+  ],
+  "capture": {
+    "page": "https://github.com/ministackorg/ministack/issues/2963",
+    "captured": "Captured on AWS on 10 Dec 2026 (eu-north-1), the same calls by IAM users of one account:",
+    "date": "10 Dec 2026",
+    "region": "eu-north-1",
+    "passing": "a call that passes authorization answers `MessageRejected`",
+    "condition": {
+      "StringEquals": {
+        "ses:ApiVersion": "2"
+      }
+    },
+    "calls": [
+      {
+        "label": "SES v2 SendEmail",
+        "client": "sesv2",
+        "method": "send_email",
+        "passes": true,
+        "answer": "400 MessageRejected"
+      },
+      {
+        "label": "SES v1 SendEmail",
+        "client": "ses",
+        "method": "send_email",
+        "passes": false,
+        "refusedAction": "ses:SendEmail",
+        "answer": "403 AccessDenied"
+      }
+    ]
+  },
+  "keys": [
+    {
+      "key": "ses:ApiVersion",
+      "apiValue": "2",
+      "client": "sesv2",
+      "version": "2"
+    }
+  ]
+}

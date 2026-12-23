@@ -454,6 +454,57 @@ def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_th
         assert "s3:ObjectCreationOperation" not in document["members"].get(f"s3:{operation}", {})
 
 
+def test_a_page_s_value_on_each_request_of_one_client_is_taken_by_the_actions_that_client_is_authorized_as(
+        monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "ses:ApiVersion", "apiValue": "2", "client": "sesv2"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "sesv2", "source": page}])
+    service = r.vendored_service("ses")
+    assert service["apiValues"] == {"ses:ApiVersion": "2"}
+    assert service["models"] == {"ses:ApiVersion": "sesv2"}
+    assert "ses:ApiVersion" not in service["request"]
+    monkeypatch.setitem(r.SERVICES, "ses", service)
+    # The key is the page's on every operation, so no member named as it gives it.
+    assert r.page_reads("ses", "ses:ApiVersion", "SendBounce")
+    reference = {
+        "Actions": [{"Name": name, "ActionConditionKeys": ["ses:ApiVersion"]}
+                    for name in ("SendEmail", "SendRawEmail", "SendBounce", "TagResource", "GetAccount")]
+        + [{"Name": "ListIngressPoints", "ActionConditionKeys": []}],
+        "Operations": [
+            {"Name": "SendEmail", "SDK": [{"Name": "ses"}, {"Name": "sesv2"}],
+             "AuthorizedActions": [{"Name": "SendEmail", "Service": "ses"},
+                                   {"Name": "SendRawEmail", "Service": "ses"}]},
+            {"Name": "SendBounce", "SDK": [{"Name": "ses"}],
+             "AuthorizedActions": [{"Name": "SendBounce", "Service": "ses"}]},
+            {"Name": "CreateConfigurationSet", "SDK": [{"Name": "sesv2"}],
+             "AuthorizedActions": [{"Name": "TagResource", "Service": "ses"}, {"Name": "PassRole", "Service": "iam"}]},
+            {"Name": "ListIngressPoints", "SDK": [{"Name": "mailmanager"}, {"Name": "sesv2"}],
+             "AuthorizedActions": [{"Name": "ListIngressPoints", "Service": "ses"}]}]}
+    assert r.client_actions("ses", reference, "sesv2") == {"SendEmail", "SendRawEmail", "TagResource",
+                                                           "ListIngressPoints"}
+    # An action the reference lists no key on takes none, and one no operation of the client is authorized as none.
+    assert r.action_keys("ses", reference) == {"ses:SendEmail": ["ses:ApiVersion"],
+                                               "ses:SendRawEmail": ["ses:ApiVersion"],
+                                               "ses:TagResource": ["ses:ApiVersion"]}
+
+
+def test_the_vendored_table_gives_ses_api_version_2_on_a_request_of_the_v2_api_and_nothing_on_v1_s_alone():
+    # The developer guide gives "the SES actions of API version 2" the value 2, and names version 2 by the sesv2
+    # client; a version it gives no value takes none.
+    document = json.loads(OUTPUT.read_text())
+    values = document["apiValues"]
+    for action in ("ses:SendEmail", "ses:SendRawEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail",
+                   "ses:TagResource", "ses:GetAccount", "ses:CreateEmailIdentity"):
+        assert values[action] == {"ses:ApiVersion": {"rest-json/2019-09-27": "2"}}
+        assert "ses:ApiVersion" in document["actions"][action]
+        assert "ses:ApiVersion" not in document["members"].get(action, {})
+    for action in ("ses:SendBounce", "ses:CloneReceiptRuleSet", "ses:GetSendQuota", "ses:CreateIngressPoint"):
+        assert action not in values
+        assert "ses:ApiVersion" not in document["actions"].get(action, [])
+    assert {key for read in values.values() for key in read} == {"ses:ApiVersion"}
+
+
 def inventory_model(protocol: str) -> dict:
     """A request whose whole body is a configuration (`payload`) listing optional fields, each its own element."""
     return {"metadata": {"protocol": protocol},
@@ -1383,6 +1434,32 @@ def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
     assert action_keys("eks", reference) == {"eks:CreateAccessEntry": ["eks:kubernetesGroups"]}
 
 
+def test_a_vendored_key_on_a_resource_type_is_read_from_the_request_of_an_operation_its_page_names():
+    # SES's guide gives CreateIngressPoint the type it selects, a key the reference lists on the ingress point alone;
+    # UpdateIngressPoint, which the guide does not name for it, does not read it from its request.
+    reference = {"Name": "ses", "Resources": [{"Name": "mailmanager-ingress-point",
+                                               "ConditionKeys": ["ses:MailManagerIngressPointType"]}],
+                 "Actions": [{"Name": "CreateIngressPoint", "Resources": [{"Name": "mailmanager-ingress-point"}]},
+                             {"Name": "UpdateIngressPoint", "Resources": [{"Name": "mailmanager-ingress-point"}]}]}
+    assert action_keys("ses", reference) == {"ses:CreateIngressPoint": ["ses:MailManagerIngressPointType"]}
+
+
+def test_the_vendored_table_reads_ses_mail_manager_ingress_points():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["ses:CreateIngressPoint"] == {
+        "ses:MailManagerIngressPointType": ["Type"], "ses:MailManagerRuleSetArn": ["RuleSetId"],
+        "ses:MailManagerTrafficPolicyArn": ["TrafficPolicyId"]}
+    assert document["members"]["ses:UpdateIngressPoint"] == {
+        "ses:MailManagerRuleSetArn": ["RuleSetId"], "ses:MailManagerTrafficPolicyArn": ["TrafficPolicyId"]}
+
+
+def test_the_vendored_table_reads_the_endpoint_a_v2_send_uses():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["ses:SendEmail"]["ses:MultiRegionEndpointId"] == ["EndpointId"]
+    assert document["members"]["ses:SendBulkEmail"]["ses:MultiRegionEndpointId"] == ["EndpointId"]
+    assert document["memberApis"]["ses:SendEmail"]["EndpointId"] == ["rest-json/2019-09-27"]
+
+
 def test_the_vendored_table_reads_eks_access_entries_and_policies():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["eks:CreateAccessEntry"] == {
@@ -1834,8 +1911,15 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 59
+        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId",
+        "ses:MailManagerRuleSetArn", "ses:MailManagerTrafficPolicyArn"]
+    assert sum(len(keys) for keys in resources.values()) == 63
+    # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
+    for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
+        assert resources[action] == {
+            "ses:MailManagerRuleSetArn": {"type": "mailmanager-rule-set", "fill": {"RuleSetId": "RuleSetId"}},
+            "ses:MailManagerTrafficPolicyArn": {"type": "mailmanager-traffic-policy",
+                                                "fill": {"TrafficPolicyId": "TrafficPolicyId"}}}
     # The KMS key a write encrypts with, which its header names by its ID, an alias or an ARN, as KMS finds it.
     sse_kms = "s3:x-amz-server-side-encryption-aws-kms-key-id"
     assert {action: keys[sse_kms] for action, keys in resources.items() if sse_kms in keys} == {

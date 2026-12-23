@@ -622,6 +622,11 @@ actions from what the guide documents of them.
   has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
   account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
   no identity policy of the workspace's account speaks for it.
+- An `aws:ResourceTag` condition reads the tags AMP holds on the workspace, rule groups namespace,
+  scraper or anomaly detector a request names, each a resource type the Service Authorization
+  Reference gives the key. An action the reference puts on a detector and on its workspace, such as
+  `aps:DescribeAnomalyDetector`, is decided on each of the two, so its condition is checked against
+  the detector's own tags and, separately, the workspace's, and must hold for both.
 - **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
   is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for

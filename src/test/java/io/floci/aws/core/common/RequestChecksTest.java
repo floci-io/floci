@@ -229,6 +229,25 @@ class RequestChecksTest {
     }
 
     /**
+     * One the table checks in the Region a value names is checked on the operation's resource there, with the keys it
+     * gives it: an SES CreateEmailIdentity replicating a parent identity's signing key from us-west-2 needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the identity in us-west-2, with {@code ses:ReplicaRegion} the
+     * Region the call is made in. One naming no Region needs nothing more.
+     */
+    @Test
+    void anActionCheckedInTheRegionAValueNamesIsCheckedOnTheResourceThere() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("ses:ReplicateEmailIdentityDkimSigningKey",
+                        "arn:aws:ses:us-west-2:000000000000:identity/example.com",
+                        Map.of("ses:ReplicaRegion", List.of("us-east-1")))),
+                checks("ses:CreateEmailIdentity", "{\"EmailIdentity\":\"example.com\",\"DkimSigningAttributes\":"
+                        + "{\"DomainSigningAttributesOrigin\":\"AWS_SES_US_WEST_2\"}}").stream()
+                        .filter(check -> check.action().equals("ses:ReplicateEmailIdentityDkimSigningKey")).toList());
+        assertEquals(List.of("ses:CreateEmailIdentity"), checks("ses:CreateEmailIdentity",
+                "{\"EmailIdentity\":\"example.com\",\"DkimSigningAttributes\":{\"DomainSigningAttributesOrigin\":"
+                        + "\"EXTERNAL\"}}").stream().map(RequestChecks.Check::action).distinct().toList());
+    }
+
+    /**
      * One a flag of the body calls for is checked where the body sets it, letter case aside as a handler reads it: a
      * FilterLogEvents setting {@code unmask} needs {@code logs:Unmask} on its log group. One leaving it unset or false
      * needs nothing more.

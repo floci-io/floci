@@ -1,0 +1,180 @@
+# Classes that implement Resettable or ContainerTeardown but not AccountPurgeable, so permanently closing an account
+# does not call them. class<TAB>reason, the class without the root package. AccountPurgeInventoryTest fails on a class
+# that is missing here and on a row that no longer applies. A reason starts with one of:
+#   storage only      its account state is all in stores, which StorageFactory.purgeAccount empties
+#   no account state  what it keeps belongs to Floci, not to an account
+#   to do             a purge leaves this behind (#8386)
+# Only shrink the "to do" rows: a new class that keeps account state outside its stores implements AccountPurgeable.
+config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
+core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
+services.accessanalyzer.AccessAnalyzerService	storage only
+services.account.AccountService	storage only
+services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
+services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
+services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
+services.appsync.GraphqlSidecarManager	no account state: one stateless container that every account shares
+services.appsync.graphql.js.NodeAppSyncJsRuntime	no account state: one stateless container that every account shares
+services.aps.CortexSidecarManager	to do: the samples of its workspaces in the shared Cortex container
+services.aps.RcfSidecarManager	no account state: one stateless container that every account shares
+services.aps.ScraperCollectorManager	to do: scraper containers
+services.batch.BatchDockerRunner	to do: job containers
+services.budgets.BudgetsService	storage only
+services.ce.CostAnomalyService	storage only
+services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
+services.cloudwatch.logs.CloudWatchLogsMetricFilterService	to do: metric samples waiting to be published
+services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
+services.cloudwatch.logs.CloudWatchLogsService	to do: log event indexes, query results and page snapshots
+services.cloudwatch.metrics.CloudWatchMetricsService	to do: the metric key index and contributor history counts
+services.cloudwatch.metrics.OTelEnrichmentService	storage only
+services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only
+services.codeartifact.BagetterSidecarManager	to do: NuGet repository containers
+services.codeartifact.CodeArtifactService	to do: asset files, authorization tokens and package version state
+services.codeartifact.KellnrSidecarManager	to do: Cargo repository containers
+services.codeartifact.PypiserverSidecarManager	to do: PyPI repository containers
+services.codeartifact.ReposiliteSidecarManager	to do: the artifacts of its repositories in the shared Reposilite container
+services.codeartifact.VerdaccioSidecarManager	to do: npm repository containers
+services.codebuild.CodeBuildRunner	to do: build containers
+services.controlcatalog.ControlCatalogService	no account state: the control catalog, the same for every account
+services.detective.DetectiveService	storage only
+services.dlm.DlmService	storage only
+services.dms.DmsService	to do: running replication tasks
+services.dsql.DsqlService	to do: the databases and roles of its clusters
+services.dynamodb.DynamoDbBulkOperationService	to do: running imports and exports
+services.dynamodb.DynamoDbRuntime	to do: tables held by the DynamoDB backend
+services.ec2.Ec2InstancePorts	to do: published instance ports
+services.ec2.Ec2Service	to do: instance containers, VPC routers and address allocations
+services.ec2.Ec2TerminatedInstanceScheduler	no account state: a sweep over stored records
+services.ec2.Ec2VolumeBlockDeviceManager	to do: volume files and loop devices
+services.ec2instanceconnect.InstanceConnectKeys	to do: pushed SSH keys
+services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
+services.ecr.EcrService	to do: image layers in the registry and lifecycle evaluations
+services.ecs.EcsService	to do: task containers, task sets and deployments
+services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
+services.ecs.exec.EcsExecSessionRegistry	to do: open ECS Exec sessions
+services.efs.EfsService	storage only
+services.elasticache.ElastiCacheServerlessService	to do: the clusters behind serverless caches
+services.elasticache.ElastiCacheService	to do: cache containers, proxies and ports
+services.elasticbeanstalk.ElasticBeanstalkService	storage only
+services.elb.ElbClassicHealthChecker	to do: health check timers and target states
+services.elbv2.ElbV2AccessLogs	to do: access log records waiting for delivery
+services.elbv2.ElbV2DataPlane	to do: open listeners
+services.elbv2.ElbV2HealthChecker	to do: health check timers and target states
+services.elbv2.ElbV2LoadBalancerAddresses	to do: load balancer node relays
+services.emr.EmrBootstrapRunner	to do: bootstrap action containers
+services.emr.EmrClusterStorage	to do: cluster containers and volumes
+services.emr.EmrMetadataRelays	to do: instance metadata relays
+services.emr.EmrService	to do: running steps, Livy servers and cluster timers
+services.emrcontainers.EmrContainersService	to do: running job runs and endpoints
+services.emrserverless.EmrServerlessAppUis	to do: application UI grants and history containers
+services.emrserverless.EmrServerlessJobRunService	to do: running job runs
+services.emrserverless.EmrServerlessSessionService	to do: session servers
+services.emrserverless.EmrServerlessSparkRunner	to do: driver and executor containers
+services.eventbridge.RuleScheduler	to do: schedule rule timers
+services.eventbridge.TargetDispatcher	to do: target deliveries waiting for a retry
+services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
+services.eventbridgev2.EventBridgeV2EventSources	to do: webhook deduplication entries
+services.eventbridgev2.EventBridgeV2Service	to do: deliveries waiting in bus and subscriber queues
+services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
+services.glue.DockerGlueScriptRunner	to do: job run containers
+services.glue.GlueJobRunService	to do: running and waiting job runs
+services.iam.DelegationRequestService	to do: the index of who owns a delegation request
+services.identitystore.IdentityStoreService	to do: users and groups, stored under one account id for every account
+services.inspector2.Inspector2Service	storage only
+services.iot.IotMqttBrokerService	to do: MQTT sessions and their timers
+services.kinesisvideo.KinesisVideoService	storage only
+services.kms.KmsCustomKeyStoreService	to do: key store connection attempts in flight
+services.lambda.DynamoDbStreamsEventSourcePoller	to do: event source mapping timers
+services.lambda.KinesisEventSourcePoller	to do: event source mapping timers
+services.lambda.LambdaConcurrencyLimiter	to do: concurrency counters
+services.lambda.LambdaExecutorService	to do: asynchronous invocations waiting for a retry
+services.lambda.LambdaFunctionStore	to do: the function URL index
+services.lambda.ProvisionedConcurrencyPool	to do: provisioned function containers
+services.lambda.SqsEventSourcePoller	to do: event source mapping timers and pending batches
+services.lambda.WarmPool	to do: warm function containers
+services.lambda.durable.DurableExecutionService	to do: running durable executions
+services.lambdaweb.LambdaWebEnvironmentManager	to do: web function containers
+services.lambdaweb.LambdaWebService	to do: web function code and endpoint hosts
+services.macie2.MacieService	storage only
+services.marketplace.MarketplaceAgreementService	storage only
+services.marketplace.MarketplaceDeploymentService	storage only
+services.marketplace.MarketplaceDiscoveryService	storage only
+services.marketplace.MarketplaceEntitlementService	storage only
+services.marketplace.MarketplaceMeteringService	storage only
+services.marketplace.MarketplaceService	storage only
+services.msk.MskBrokerAddresses	to do: broker relays
+services.msk.MskService	to do: broker containers and their volumes
+services.observabilityadmin.ObservabilityAdminService	storage only
+services.organizations.OrganizationsPostClosureScheduler	no account state: a sweep over stored records
+services.paymentcryptography.PaymentCryptographyService	storage only
+services.pipes.PipesPoller	to do: pipe timers and stream positions
+services.quicksight.QuickSightService	storage only
+services.quicksight.QuickSightSessionExpirationScheduler	no account state: a sweep over stored records
+services.rds.RdsEndpointAddresses	to do: endpoint relays
+services.rds.RdsService	to do: instance starts, proxies and ports
+services.rds.container.RdsContainerManager	to do: database containers and auto-pause timers
+services.rds.export.RdsExportTaskService	to do: running export tasks
+services.rds.integration.RdsIntegrationLoader	to do: running integration loads
+services.rds.integration.RdsIntegrationReplicator	to do: running integration replication
+services.rds.integration.RdsIntegrationService	storage only
+services.rds.telemetry.PostgresTelemetryCollector	to do: the telemetry history index
+services.rdsdata.RdsDataService	to do: open transactions
+services.redshift.RedshiftCredentialBroker	to do: temporary database credentials
+services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
+services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
+services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
+services.redshift.RedshiftScheduledActionService	storage only
+services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
+services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
+services.redshift.RedshiftTableRestoreService	storage only
+services.redshift.TempGroupGrantTracker	to do: temporary group grants
+services.redshift.TempRolePasswordTracker	to do: temporary role passwords
+services.redshift.spectrum.ExternalCatalogRegistry	storage only
+services.redshift.spectrum.ExternalFunctionRegistry	storage only
+services.redshift.spectrum.FederatedSchemaRegistry	storage only
+services.redshift.spectrum.KinesisSchemaRegistry	storage only
+services.redshift.spectrum.KinesisViewRegistry	storage only
+services.redshift.spectrum.MskSchemaRegistry	storage only
+services.redshift.spectrum.MskViewRegistry	storage only
+services.redshift.spectrum.SpectrumCatalog	storage only
+services.redshiftdata.RedshiftDataService	to do: running statements and open sessions
+services.redshiftserverless.RedshiftServerlessCustomDomainService	storage only
+services.redshiftserverless.RedshiftServerlessEndpointAccessService	storage only
+services.redshiftserverless.RedshiftServerlessResourcePolicyService	storage only
+services.redshiftserverless.RedshiftServerlessScheduledActionScheduler	no account state: a sweep over stored records
+services.redshiftserverless.RedshiftServerlessScheduledActionService	storage only
+services.redshiftserverless.RedshiftServerlessService	to do: workgroup containers and snapshot files
+services.redshiftserverless.RedshiftServerlessSnapshotCopyScheduler	no account state: a sweep over stored records
+services.redshiftserverless.RedshiftServerlessSnapshotCopyService	storage only
+services.redshiftserverless.RedshiftServerlessSnapshotExpirationScheduler	no account state: a sweep over stored records
+services.redshiftserverless.RedshiftServerlessTableRestoreService	storage only
+services.redshiftserverless.RedshiftServerlessUsageLimitService	storage only
+services.rekognition.RekognitionCollectionService	storage only
+services.resourcegroups.ResourceGroupsService	to do: list page tokens
+services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
+services.route53.Route53Service	to do: zone name counts
+services.s3.S3AccessLogs	to do: access log records waiting for delivery
+services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
+services.sagemaker.SageMakerTrainingRunner	to do: training containers
+services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry
+services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
+services.securityhub.SecurityHubFindingsService	storage only
+services.securityhub.SecurityHubService	storage only
+services.ses.SesExportJobService	to do: running export jobs
+services.ses.SesImportJobService	to do: running import jobs
+services.signer.SignerService	storage only
+services.sns.SnsMessageSigner	no account state: the key Floci signs every account's notifications with
+services.ssm.SsmCommandService	to do: messages queued for the SSM agent
+services.ssm.SsmStateManagerService	storage only
+services.ssm.session.SsmSessionService	storage only
+services.ssmmessages.SsmMessageGateway	to do: open agent and session channels
+services.ssoadmin.SsoAdminService	to do: the index of who owns an identity store
+services.ssooidc.SsoOidcService	storage only
+services.stepfunctions.StepFunctionsService	to do: running executions, task tokens and activity queues
+services.swf.SwfService	to do: decision and activity task tokens
+services.textract.TextractService	to do: asynchronous jobs
+services.timestreaminfluxdb.TimestreamInfluxDbService	to do: the start and stop of its database containers
+services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager	to do: database containers
+services.transcribe.TranscribeService	to do: transcription jobs
+services.verifiedpermissions.CedarSidecarManager	no account state: one stateless container that every account shares
+services.verifiedpermissions.VerifiedPermissionsService	storage only
+services.xray.XrayService	storage only

@@ -90,7 +90,7 @@ enum InvokeModelFormat {
      * The sink that writes the InvokeModelWithResponseStream response for {@code body} to {@code out}:
      * the ConverseStream events of the command's answer as this format's stream events.
      */
-    CliStreamWriter.Sink streamSink(ObjectMapper mapper, String modelId, ObjectNode body, OutputStream out,
+    InvokeModelStreamSink streamSink(ObjectMapper mapper, String modelId, ObjectNode body, OutputStream out,
             long startNanos) {
         return switch (this) {
             case ANTHROPIC_MESSAGES -> new AnthropicMessagesStream(mapper, out, modelId, startNanos);

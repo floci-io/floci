@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -953,19 +954,191 @@ class CliBackendTest {
     }
 
     @Test
-    void converseStream_writesTheEventsInOrderAndFillsTheClosingEvents() throws IOException {
+    void translateInvokeModel_startsNoCommandAndBuildsTheConverseRequest() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        InvokeModelTranslation translation = backend.translateInvokeModel(ANTHROPIC_MODEL_ID,
+                backend.readInvokeModelBody(utf8(ANTHROPIC_BODY)), false);
+
+        assertEquals(MAPPER.readTree("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}], "inferenceConfig": {"maxTokens": 64}}
+                """), translation.converseRequest());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void translateInvokeModel_runsTheConverseCallAndTranslatesTheAnswerBack() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
+                """);
+        InvokeModelTranslation translation = backend.translateInvokeModel(ANTHROPIC_MODEL_ID,
+                backend.readInvokeModelBody(utf8(ANTHROPIC_BODY)), false);
+
+        ObjectNode response = translation.converse(translation.converseRequest());
+        InvokeModelResult result = translation.result(translation.toBody(response), response);
+
+        assertEquals("Converse", MAPPER.readTree(Files.readString(captured)).path("operation").stringValue());
+        assertEquals("Hello", MAPPER.readTree(result.body()).path("content").path(0).path("text").stringValue());
+        assertEquals(5L, result.metrics().outputTokenCount());
+    }
+
+    @Test
+    void translatedStream_putsTheLastChunkFieldsOnMessageStop() throws IOException {
         CliBackend backend = backend("""
-                echo '{"contentBlockDelta":{"delta":{"text":"Hel"}}}'
-                echo '{"contentBlockDelta":{"delta":{"text":"lo"}}}'
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
                 """);
 
-        List<Frame> frames = stream(backend);
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(translatedStream(backend, ANTHROPIC_MODEL_ID,
+                ANTHROPIC_BODY, null, Function.identity()));
 
-        assertThat(frames.stream().map(Frame::type).toList(), contains("messageStart", "contentBlockDelta",
-                "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"));
-        assertEquals(0, frames.get(1).payload().path("contentBlockIndex").intValue());
-        assertEquals("end_turn", frames.get(4).payload().path("stopReason").stringValue());
-        assertEquals(0, frames.get(5).payload().path("usage").path("totalTokens").intValue());
+        assertThat(InvokeModelStreamEvents.types(chunks), contains("message_start", "content_block_start",
+                "content_block_delta", "content_block_stop", "message_delta", "message_stop"));
+        JsonNode last = chunks.getLast();
+        assertEquals("NONE", last.path("amazon-bedrock-guardrailAction").stringValue());
+        assertEquals(5, last.path("amazon-bedrock-invocationMetrics").path("outputTokenCount").intValue());
+    }
+
+    @Test
+    void translatedStream_putsTheLastChunkFieldsOnTheLastChatCompletionChunk() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        JsonNode last = InvokeModelStreamEvents.chunks(translatedStream(backend, "openai.gpt-oss-20b-1:0", """
+                {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 1, "stream": true,
+                 "stream_options": {"include_usage": true}}
+                """, null, Function.identity())).getLast();
+
+        assertEquals("NONE", last.path("amazon-bedrock-guardrailAction").stringValue());
+        assertTrue(last.has("amazon-bedrock-invocationMetrics"));
+        assertTrue(last.has("usage"));
+    }
+
+    @Test
+    void translatedStream_keepsATimeoutAsModelTimeoutException() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"timeout","message":"too slow"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(
+                translatedStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY, null, Function.identity()));
+
+        InvokeModelStreamEvents.Event last = events.getLast();
+        assertTrue(last.exception());
+        assertEquals("modelTimeoutException", last.type());
+        assertEquals("too slow", last.body().path("message").stringValue());
+    }
+
+    @Test
+    void translatedStream_sendsAFailureAfterTheResponseStartedAsAnExceptionFrame() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(translatedStream(backend,
+                ANTHROPIC_MODEL_ID, ANTHROPIC_BODY, null, stream -> out -> {
+                    stream.accept(OutputStream.nullOutputStream());
+                    throw new UncheckedIOException(new IOException("guardrail store unreadable"));
+                }));
+
+        assertEquals(1, events.size());
+        assertTrue(events.getFirst().exception());
+        assertEquals("modelStreamErrorException", events.getFirst().type());
+        assertThat(events.getFirst().body().path("message").stringValue(),
+                containsString("guardrail store unreadable"));
+    }
+
+    @Test
+    void translatedStream_aGuardrailsOwnAnswerHasItsIdAndNoInvocationMetrics() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+        InvokeModelTranslation translation = backend.translateInvokeModel(ANTHROPIC_MODEL_ID,
+                backend.readInvokeModelBody(utf8(ANTHROPIC_BODY)), true);
+        Consumer<OutputStream> blocked = out -> InvokeModelStreamEvents.write(new CliStreamWriter(MAPPER,
+                CliStreamWriter.eventStream(MAPPER, out), System.nanoTime()),
+                "{\"contentBlockDelta\":{\"delta\":{\"text\":\"Prompt refused.\"}}}",
+                "{\"messageStop\":{\"stopReason\":\"end_turn\"}}",
+                "{\"metadata\":{\"usage\":{\"inputTokens\":0,\"outputTokens\":0}}}");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        translation.stream(blocked, MAPPER::createObjectNode, "bedrock-guardrails-0a1b2c3d").accept(out);
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(out.toByteArray());
+        assertTrue(InvokeModelStreamEvents.GUARDRAIL_RESPONSE_ID.matcher(
+                chunks.getFirst().path("message").path("id").stringValue()).matches());
+        assertEquals(0, chunks.getFirst().path("message").path("usage").path("input_tokens").asInt(-1));
+        assertEquals("message_stop", chunks.getLast().path("type").stringValue());
+        assertFalse(chunks.getLast().has("amazon-bedrock-invocationMetrics"));
+        assertFalse(Files.exists(started));
+    }
+
+    @Test
+    void translatedStream_endsAFrameLeftUnfinishedWithAnExceptionFrame() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(translatedStream(backend,
+                ANTHROPIC_MODEL_ID, ANTHROPIC_BODY, null, stream -> out -> {
+                    stream.accept(OutputStream.nullOutputStream());
+                    try {
+                        out.write(new byte[] {0, 0, 0, 40, 0});
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }));
+
+        assertEquals(1, events.size());
+        assertEquals("modelStreamErrorException", events.getFirst().type());
+        assertThat(events.getFirst().body().path("message").stringValue(), containsString("Truncated event stream"));
+    }
+
+    @Test
+    void translatedStream_replaysFramesSplitAcrossWrites() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
+                """);
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(translatedStream(backend, ANTHROPIC_MODEL_ID,
+                ANTHROPIC_BODY, null, stream -> out -> stream.accept(new OutputStream() {
+                    @Override
+                    public void write(int b) throws IOException {
+                        out.write(b);
+                    }
+                })));
+
+        assertThat(InvokeModelStreamEvents.types(chunks), contains("message_start", "content_block_start",
+                "content_block_delta", "content_block_stop", "message_delta", "message_stop"));
+        assertEquals("Hello", chunks.get(2).path("delta").path("text").stringValue());
+        assertEquals("NONE", chunks.getLast().path("amazon-bedrock-guardrailAction").stringValue());
+    }
+
+    /**
+     * Streams {@code body} through {@link InvokeModelTranslation#stream}, its ConverseStream passed through
+     * {@code converseFrames}, with action {@code NONE} as the last chunk's guardrail field.
+     */
+    private static byte[] translatedStream(CliBackend backend, String modelId, String body, String responseId,
+            Function<Consumer<OutputStream>, Consumer<OutputStream>> converseFrames) {
+        InvokeModelTranslation translation = backend.translateInvokeModel(modelId,
+                backend.readInvokeModelBody(utf8(body)), true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        translation.stream(converseFrames.apply(translation.converseStream(translation.converseRequest())),
+                () -> MAPPER.createObjectNode().put("amazon-bedrock-guardrailAction", "NONE"), responseId)
+                .accept(out);
+        return out.toByteArray();
     }
 
     @Test

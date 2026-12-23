@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
 import io.floci.aws.services.bedrockruntime.backend.CliBackend;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
+import io.floci.aws.services.bedrockruntime.backend.InvokeModelTranslation;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,6 +15,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Thin orchestration layer for Bedrock Runtime: delegates Converse, ConverseStream, InvokeModel and
@@ -50,8 +52,22 @@ public class BedrockRuntimeService {
         return backend().converse(modelId, bedrockRequest);
     }
 
-    public InvokeModelResult buildInvokeModelResponse(String modelId, byte[] body) {
-        return backend().invokeModel(modelId, body);
+    /**
+     * With guardrails on and the cli backend, applies the guardrail the headers name around the Converse call the body
+     * translates to, as Converse does; {@code region} is resolved only then.
+     */
+    public InvokeModelResult buildInvokeModelResponse(String modelId, byte[] body, InvokeModelGuard.Headers headers,
+            Supplier<String> region) {
+        BedrockBackend backend = backend();
+        if (guarded(headers) && backend instanceof CliBackend cli) {
+            InvokeModelGuard guard = new InvokeModelGuard(guardrails, region.get(), objectMapper, headers);
+            InvokeModelTranslation translation = cli.translateInvokeModel(modelId,
+                    guard.prepare(cli.readInvokeModelBody(body)), false);
+            InvokeModelGuard.Answer answer = guard.invoke(translation.converseRequest(), translation::converse,
+                    translation::toBody);
+            return translation.result(answer.body(), answer.converse());
+        }
+        return backend.invokeModel(modelId, body);
     }
 
     public Consumer<OutputStream> buildConverseStreamResponse(String modelId, ObjectNode bedrockRequest,
@@ -64,15 +80,35 @@ public class BedrockRuntimeService {
     }
 
     private boolean guarded(ObjectNode bedrockRequest) {
-        return config.services().bedrockRuntime().guardrails().enabled() && ConverseGuardrail.requested(bedrockRequest);
+        return guardrailsEnabled() && ConverseGuardrail.requested(bedrockRequest);
+    }
+
+    /** An empty identifier header names no guardrail, as AWS documents. */
+    private boolean guarded(InvokeModelGuard.Headers headers) {
+        return guardrailsEnabled() && headers.identifier() != null && !headers.identifier().isEmpty();
+    }
+
+    private boolean guardrailsEnabled() {
+        return config.services().bedrockRuntime().guardrails().enabled();
     }
 
     public int countTokens(String modelId, ObjectNode bedrockRequest, ObjectMapper objectMapper) {
         return BedrockTokenCounter.countTokens(bedrockRequest, objectMapper);
     }
 
-    public Consumer<OutputStream> buildInvokeModelWithResponseStreamResponse(String modelId, byte[] body) {
-        return backend().invokeModelWithResponseStream(modelId, body);
+    public Consumer<OutputStream> buildInvokeModelWithResponseStreamResponse(String modelId, byte[] body,
+            InvokeModelGuard.Headers headers, Supplier<String> region) {
+        BedrockBackend backend = backend();
+        if (guarded(headers) && backend instanceof CliBackend cli) {
+            InvokeModelGuard guard = new InvokeModelGuard(guardrails, region.get(), objectMapper, headers);
+            InvokeModelTranslation translation = cli.translateInvokeModel(modelId,
+                    guard.prepare(cli.readInvokeModelBody(body)), true);
+            Consumer<OutputStream> checked = guard.invokeStream(translation.converseRequest(),
+                    translation::converseStream);
+            return translation.stream(checked, guard::lastChunkFields,
+                    guard.inputBlocked() ? InvokeModelGuard.responseId() : null);
+        }
+        return backend.invokeModelWithResponseStream(modelId, body);
     }
 
     private BedrockBackend backend() {

@@ -18,6 +18,11 @@ The POST Object page also says whose request headers its form fields are: "Param
 HTTP headers are instead passed as form fields to POST", each field its Form Fields section describes by the API
 reference page it links to ("For more information, see PutObject"). That operation is vendored as the POST's
 `fields`, the one whose request the upload is served as.
+
+The tags of the object are not a header parameter there: the page describes them as a form field of their own, a
+`Tagging` document of `TagSet` holding `Tag`s ("To add tags, use the following encoding scheme"). That field and the
+document it holds are vendored as the POST's `tagging`, with the header the S3 user guide's object tagging page says
+PUT Object takes the tags in, where it says POST Object takes them in the body.
 """
 from __future__ import annotations
 
@@ -31,7 +36,8 @@ from fetch_eks_conditions import fetch_url, text
 
 POST_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html"
 ACL_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
-SOURCES = (POST_PAGE, ACL_PAGE)
+TAGGING_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
+SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-post-object-permissions.json"
@@ -47,6 +53,11 @@ NOT_APPLICABLE = "Not applicable"
 FIELDS_SENTENCE = ("Parameters that are passed to PUT through HTTP headers are instead passed as form fields to POST")
 FORM_FIELDS_RE = re.compile(r"<h(?P<level>[1-6])[^>]*>\s*Form Fields\s*</h(?P=level)>")
 HEADING_RE = re.compile(r"<h(?P<level>[1-6])[^>]*>")
+TAGGING_RE = re.compile(r"(?:^|\s)(?P<field>[A-Za-z][A-Za-z0-9_-]*) The specified set of tags to add to the object\. "
+                        r"To add tags, use the following encoding scheme\. <(?P<document>[A-Za-z]+)>")
+TAGGING_HEADER_RE = re.compile(r"PUT Object and Initiate Multipart Upload - You can specify tags when you create "
+                               r"objects\. You specify tags using the (?P<header>[A-Za-z][A-Za-z0-9-]*) request header\.")
+TAGGING_POST_SENTENCE = "POST Object - You can specify tags in your POST request."
 API_LINK_RE = re.compile(r'href="[^"]*/API/API_(?P<operation>[A-Za-z0-9]+)\.html"')
 ALLOWS_HEADINGS = ("Permission", "When granted on a bucket", "When granted on an object")
 NEW_OBJECTS_RE = re.compile(r"Allows grantee to create new objects in the (?P<on>bucket)\. For the bucket and object "
@@ -80,6 +91,26 @@ def read_fields(page: str) -> str:
         raise ValueError(f"{POST_PAGE}'s Form Fields section links its fields to {operations or 'no'} API reference "
                          f"page, not one operation: its layout changed")
     return operations[0]
+
+
+def read_tagging(page: str) -> dict[str, str]:
+    """The form field the POST Object page gives an object's tags in, and the document it holds."""
+    found = list(TAGGING_RE.finditer(text(page)))
+    if len(found) != 1:
+        raise ValueError(f"{POST_PAGE} describes the form field of an object's tags {len(found)} times, not once: "
+                         f"its wording changed")
+    return {"field": found[0].group("field"), "document": found[0].group("document")}
+
+
+def read_tagging_header(page: str) -> str:
+    """The request header PUT Object takes an object's tags in, which the object tagging page says POST Object takes in
+    the body: "POST Object: You can specify tags in your POST request", its tags the ones PUT Object sends there."""
+    body = text(page).replace("\u2013", "-")
+    found = list(TAGGING_HEADER_RE.finditer(body))
+    if len(found) != 1 or body.count(TAGGING_POST_SENTENCE) != 1:
+        raise ValueError(f"{TAGGING_PAGE} no longer says once that PUT Object takes the tags in a request header and "
+                         f"POST Object in its body: its wording changed")
+    return found[0].group("header")
 
 
 def _cell_actions(cell: str) -> list[str] | None:
@@ -160,7 +191,8 @@ def read_new_objects_only(page: str) -> dict[str, str]:
 
 def build(fetch) -> dict:
     post_page = fetch(POST_PAGE)
-    post_object = {**read_access(post_page), "fields": read_fields(post_page)}
+    post_object = {**read_access(post_page), "fields": read_fields(post_page),
+                   "tagging": {**read_tagging(post_page), "header": read_tagging_header(fetch(TAGGING_PAGE))}}
     acl_page = fetch(ACL_PAGE)
     acl_permissions = read_acl_permissions(acl_page)
     new_objects_only = read_new_objects_only(acl_page)
@@ -176,9 +208,10 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, "
-                    "the operation whose request headers its form fields are, each ACL permission with the access "
-                    "policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee "
-                    "create new objects only.",
+                    "the operation whose request headers its form fields are, the form field and request "
+                    "header of an object's tags, each ACL permission with the access policy permissions it "
+                    "maps to on a bucket and on an object, and the grant that lets its grantee create new "
+                    "objects only.",
         },
         "postObject": post_object,
         "aclPermissions": acl_permissions,
@@ -187,7 +220,7 @@ def build(fetch) -> dict:
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """The POST Object page and the ACL overview, by URL."""
+    """The POST Object page, the ACL overview and the object tagging page, by URL."""
     return {url: fetch(url) for url in SOURCES}
 
 

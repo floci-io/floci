@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -24,6 +25,7 @@ import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
@@ -152,7 +154,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class S3Service implements Resettable, ResourceProvider {
+public class S3Service implements Resettable, ResourceProvider, AccountPurgeable {
     private static final int MAX_LIST_BUCKETS = 10000;
 
     private String ownerId() {
@@ -696,6 +698,37 @@ public class S3Service implements Resettable, ResourceProvider {
             // .s3data behavior is unchanged.
             deleteAnnotationPayloadRoots();
             deleteMultipartFiles();
+        }
+    }
+
+    /** Removes the bytes of the account's objects and annotations, and the multipart uploads to its buckets. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (MultipartUpload upload : multipartUploads.values()) {
+            if (accountId.equals(upload.getOwnerAccountId())) {
+                withMultipartOperationLock(upload.getBucket(), upload.getUploadId(), () -> {
+                    if (!inMemory) {
+                        // First, so that an upload whose files stay is still there for the next purge.
+                        deleteForPurge(dataRoot.resolve(".multipart").resolve(upload.getUploadId()));
+                    }
+                    cleanupMultipart(upload.getUploadId());
+                });
+            }
+        }
+        if (inMemory) {
+            String prefix = accountId + "/";
+            memoryDataStore.keySet().removeIf(key -> key.startsWith(prefix));
+            memoryAnnotationStore.keySet().removeIf(key -> key.startsWith(prefix));
+            return;
+        }
+        deleteForPurge(dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId));
+    }
+
+    private static void deleteForPurge(Path directory) {
+        try {
+            FileTrees.delete(directory);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to delete the S3 files of a closed account in " + directory, e);
         }
     }
 
@@ -1835,7 +1868,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 : RequestAuthorization.unsigned();
         if (requestAuthorization.signed()) {
             String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
-            authorizeSignedBucketPolicy(bucketName, null, action, bucketArn, requestAuthorization, null);
+            authorizeSignedBucketPolicy(bucketName, null, null, action, bucketArn, requestAuthorization, null);
             return;
         }
 
@@ -1921,7 +1954,8 @@ public class S3Service implements Resettable, ResourceProvider {
         requestConditions = withExistingObjectTags(requestConditions, action, bucketName, key, versionId);
         if (requestAuthorization.signed()) {
             String objectArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
-            authorizeSignedBucketPolicy(bucketName, key, action, objectArn, requestAuthorization, requestConditions);
+            authorizeSignedBucketPolicy(bucketName, key, versionId, action, objectArn, requestAuthorization,
+                    requestConditions);
             return;
         }
 
@@ -2032,7 +2066,8 @@ public class S3Service implements Resettable, ResourceProvider {
         requestConditions = withExistingObjectTags(requestConditions, action, bucketName, key, versionId);
 
         if (requestAuthorization.signed()) {
-            authorizeSignedBucketPolicy(bucketName, key, action, resourceArn, requestAuthorization, requestConditions);
+            authorizeSignedBucketPolicy(bucketName, key, versionId, action, resourceArn, requestAuthorization,
+                    requestConditions);
             return;
         }
 
@@ -2109,6 +2144,7 @@ public class S3Service implements Resettable, ResourceProvider {
     private void authorizeSignedBucketPolicy(
             String bucketName,
             String key,
+            String versionId,
             String action,
             String resourceArn,
             RequestAuthorization authorization,
@@ -2149,34 +2185,43 @@ public class S3Service implements Resettable, ResourceProvider {
         }
 
         String policy = bucket.getPolicy();
-        if (policy == null || policy.isBlank()) {
-            if (sameAccountAsOwner) {
+        if (policy != null && !policy.isBlank()) {
+            ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
+                    List.of(policy),
+                    RequestPrincipal.caller(caller),
+                    action,
+                    resourceArn,
+                    context);
+            if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
+                throw accessDeniedException(bucketName, key);
+            }
+            if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
+                    || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
+                if (!sameAccountAsOwner) {
+                    refuseOutsideOwnerAccount(action);
+                }
                 return;
             }
-            throw accessDeniedException(bucketName, key);
         }
-
-        ResourcePolicyDecision decision = policyEvaluator.evaluateResourcePolicyFor(
-                List.of(policy),
-                RequestPrincipal.caller(caller),
-                action,
-                resourceArn,
-                context);
-
-        if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
-            throw accessDeniedException(bucketName, key);
-        }
-        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
-            if (!sameAccountAsOwner) {
-                refuseOutsideOwnerAccount(action);
-            }
-            return;
-        }
-        if (sameAccountAsOwner) {
+        if (sameAccountAsOwner || aclGrantsCaller(bucketName, key, versionId, action, resourceArn, principalArn)) {
             return;
         }
         throw accessDeniedException(bucketName, key);
+    }
+
+    /**
+     * Whether the ACL of the bucket or object version a request of another account reaches grants the caller's account
+     * {@code action} ({@link #aclGrantsAccount}), on a resource whose grants allow their grantees as the vendored
+     * resource policy requirements give them ({@link ResourcePolicyRequirements#grantsAllow}): the S3 user guide's ACL
+     * overview says "It defines which AWS accounts or groups are granted access and the type of access", so a grant
+     * decides as a bucket policy naming the account does, and an explicit Deny in the bucket policy, refused before
+     * this, still wins.
+     */
+    private boolean aclGrantsCaller(String bucketName, String key, String versionId, String action, String resourceArn,
+                                    String principalArn) {
+        String callerAccount = extractAccountId(principalArn);
+        return callerAccount != null && ResourcePolicyRequirements.grantsAllow(resourceArn)
+                && aclGrantsAccount(bucketName, key, versionId, action, callerAccount);
     }
 
     /**
@@ -2535,6 +2580,31 @@ public class S3Service implements Resettable, ResourceProvider {
                 .map(object -> S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(object.getAcl(), false, action,
                         canonicalUserId))
                 .orElse(false);
+    }
+
+    /**
+     * Whether the bucket {@code bucketName} refuses the account {@code accountId} because {@code RestrictPublicBuckets}
+     * restricts its public policy ({@link #restrictsPublicPolicy}) to the account that owns it: the setting "blocks all
+     * cross-account access" to such a bucket, the delegation a statement naming another account would grant included.
+     * The owner's account, and a bucket this instance does not hold, are not refused.
+     */
+    public boolean restrictsAccount(String bucketName, String accountId) {
+        return resolveBucketEntry(bucketName).map(owned -> restrictsAccount(owned, accountId)).orElse(false);
+    }
+
+    /**
+     * As {@link #restrictsAccount(String, String)}, for the bucket a control-plane tagging ARN names in the account
+     * {@code bucketAccountId}, whose policy {@link #findBucketPolicyInfoForAccount} reads.
+     */
+    public boolean restrictsAccount(String bucketAccountId, String bucketName, String accountId) {
+        return resolveBucketEntryForAccount(bucketAccountId, bucketName)
+                .map(owned -> restrictsAccount(owned, accountId))
+                .orElse(false);
+    }
+
+    private boolean restrictsAccount(AccountAwareStorageBackend.OwnedEntry<Bucket> owned, String accountId) {
+        return !owned.account().equals(accountId)
+                && restrictsPublicPolicy(blockPublicAccessFor(owned.value(), owned.account()), owned.value());
     }
 
     /**
@@ -7054,13 +7124,20 @@ public class S3Service implements Resettable, ResourceProvider {
      * bucket namespace.
      */
     public Optional<BucketPolicyInfo> findBucketPolicyInfoForAccount(String accountId, String bucketName) {
+        return resolveBucketEntryForAccount(accountId, bucketName)
+                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+    }
+
+    /** The bucket {@link #findBucketPolicyInfoForAccount} reads the policy of. */
+    private Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> resolveBucketEntryForAccount(
+            String accountId, String bucketName) {
         String account = namedAccount(accountId);
         AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
         if (account.equals(ownerId()) || aware == null) {
-            return findBucketPolicyInfo(bucketName);
+            return resolveBucketEntry(bucketName);
         }
         return aware.getForAccount(account, bucketName)
-                .map(bucket -> new BucketPolicyInfo(bucket.getPolicy(), account));
+                .map(bucket -> new AccountAwareStorageBackend.OwnedEntry<>(account, bucket));
     }
 
     public Optional<String> findBucketPolicy(String bucketName) {

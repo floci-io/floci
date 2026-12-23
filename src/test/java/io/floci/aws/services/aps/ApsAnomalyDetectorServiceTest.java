@@ -424,6 +424,13 @@ class ApsAnomalyDetectorServiceTest {
         aps.untagResource(REGION, created.getArn(), List.of("env"));
         assertEquals(Map.of("team", "payments"), service.describeAnomalyDetector(REGION, workspaceId,
                 created.getAnomalyDetectorId()).getTags());
+        // The tags an aws:ResourceTag condition reads, of this detector only.
+        assertEquals(Map.of("team", "payments"), aps.storedTags(created.getArn()));
+        for (String arn : List.of(created.getArn().replace(":" + ACCOUNT + ":", ":111122223333:"),
+                created.getArn().replace(":us-east-1:", ":eu-west-1:"), created.getArn() + "0",
+                created.getArn().replace("/" + workspaceId + "/", "/ws-other/"), created.getArn() + "/extra")) {
+            assertEquals(Map.of(), aps.storedTags(arn), arn);
+        }
     }
 
     @Test

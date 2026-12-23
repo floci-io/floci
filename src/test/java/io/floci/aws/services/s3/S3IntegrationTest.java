@@ -596,6 +596,39 @@ class S3IntegrationTest {
     }
 
     @Test
+    void putObjectTaggingRefusesAMisshapenOrOversizedTagSetAndKeepsTheTags() {
+        String bucket = "put-object-tagging-refused-bucket";
+        given().put("/" + bucket).then().statusCode(200);
+        given().body("x").put("/" + bucket + "/obj.txt").then().statusCode(200);
+        StringBuilder eleven = new StringBuilder("<Tagging><TagSet>");
+        for (int i = 0; i < 11; i++) {
+            eleven.append("<Tag><Key>k").append(i).append("</Key><Value>v</Value></Tag>");
+        }
+        eleven.append("</TagSet></Tagging>");
+        String malformed = "The XML you provided was not well-formed or did not validate against our published schema";
+
+        String[] bodies = {
+            "<Other><TagSet><Tag><Key>a</Key><Value>b</Value></Tag></TagSet></Other>",
+            "<Tagging><Tag><Key>a</Key><Value>b</Value></Tag></Tagging>",
+            "<Tagging><TagSet><Tag><Key>a</Key><Value>b</Value></Tag><Tag>",
+            eleven.toString()
+        };
+        String[] codes = {"MalformedXML", "MalformedXML", "MalformedXML", "BadRequest"};
+        String[] messages = {malformed, malformed, malformed, "Object tags cannot be greater than 10"};
+        for (int i = 0; i < bodies.length; i++) {
+            given().contentType("application/xml").body(bodies[i])
+            .when()
+                .put("/" + bucket + "/obj.txt?tagging")
+            .then()
+                .statusCode(400)
+                .body(containsString("<Code>" + codes[i] + "</Code>"))
+                .body(containsString("<Message>" + messages[i] + "</Message>"));
+        }
+        given().get("/" + bucket + "/obj.txt?tagging").then().statusCode(200)
+            .body(not(containsString("<Key>")));
+    }
+
+    @Test
     @Order(208)
     void createBucketRejectsMalformedCreateBucketConfigurationAndCreatesNoBucket() {
         String bucket = "malformed-config-bucket";

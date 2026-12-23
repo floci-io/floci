@@ -8,6 +8,7 @@ import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LogsRequests;
+import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -27,6 +28,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -73,12 +76,25 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     public static final class Profile implements QuarkusTestProfile {
         // Its own directory, so the restore finds no environment records but this test's.
         private static final String DATA = "./target/test-data/mwaa-restart-" + UUID.randomUUID();
+        /** The port Floci tells the containers it is at, so what runs in them can call it. */
+        private static final int PORT = freePort();
+
+        private static int freePort() {
+            try {
+                return FreePorts.anyInterfacePorts(1)[0];
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
 
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.mwaa.mock", "false",
                     "floci.storage.mode", "persistent",
-                    "floci.storage.persistent-path", DATA);
+                    "floci.storage.persistent-path", DATA,
+                    "quarkus.http.test-port", String.valueOf(PORT),
+                    "floci.port", String.valueOf(PORT),
+                    "floci.base-url", "http://localhost:" + PORT);
         }
     }
 
@@ -87,12 +103,14 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     private static final Duration ENVIRONMENT_TIMEOUT = Duration.ofMinutes(4);
     private static final Duration DAG_TIMEOUT = Duration.ofMinutes(2);
     private static final String DAG = "read_variable";
-    /** Fails unless its task reads the variable the test set. */
+    private static final String ROLE = "mwaa-restart-check";
+    /** Fails unless its task reads the variable the test set, and calls AWS as the environment's role. */
     private static final String DAG_FILE = """
             import datetime
             import os
             import subprocess
 
+            import boto3
             from floci_check_plugin import GREETING
             try:
                 from airflow.sdk import Variable, dag, task
@@ -110,6 +128,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                     assert __file__.startswith("/usr/local/airflow/dags/"), __file__
                     program = "/usr/local/airflow/plugins/bin/greet"
                     assert subprocess.check_output([program], text=True).strip() == GREETING
+                    identity = boto3.client("sts").get_caller_identity()["Arn"]
+                    assert identity.endswith(":assumed-role/%s/AmazonMWAA-airflow"), identity
 
                     print("read by the task")
 
@@ -117,7 +137,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
 
             %s()
-            """.formatted(DAG, VARIABLE, DAG);
+            """.formatted(DAG, VARIABLE, ROLE, DAG);
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -160,15 +180,25 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         given().body("apache-airflow-providers-amazon\n").when().put("/" + name + "/requirements.txt")
                 .then().statusCode(200);
         given().body(DAG_FILE).when().put("/" + name + "/dags/" + DAG + ".py").then().statusCode(200);
+        // Already there for the second version.
+        given().formParam("Action", "CreateRole").formParam("RoleName", ROLE)
+                .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[]}")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20261223/us-east-1/iam/aws4_request")
+                .when().post("/").then().statusCode(anyOf(equalTo(200), equalTo(409)));
+        // The startup script can call AWS as the role too, and the environment only starts if it does.
+        given().body("""
+                python3 -c 'import boto3; print(boto3.client("sts").get_caller_identity()["Arn"])' \\
+                    | grep ':assumed-role/%s/'
+                """.formatted(ROLE)).when().put("/" + name + "/startup.sh").then().statusCode(200);
         // Airflow looks for new DAG files every 5 minutes by default, and Floci copies them in once it is up.
         String refreshOption = airflowVersion.startsWith("3.")
                 ? "dag_processor.refresh_interval" : "scheduler.dag_dir_list_interval";
         given().contentType(JSON)
                 .body("""
-                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/%s",
                          "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
-                         "RequirementsS3Path": "requirements.txt",
+                         "RequirementsS3Path": "requirements.txt", "StartupScriptS3Path": "startup.sh",
                          "PluginsS3Path": "plugins.zip", "PluginsS3ObjectVersion": "%s",
                          "LoggingConfiguration": {
                              "DagProcessingLogs": {"Enabled": true, "LogLevel": "INFO"},
@@ -177,7 +207,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                              "WebserverLogs": {"Enabled": true, "LogLevel": "CRITICAL"},
                              "WorkerLogs": {"Enabled": false, "LogLevel": "INFO"}},
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
-                        """.formatted(name, pluginsVersion, airflowVersion, refreshOption))
+                        """.formatted(ROLE, name, pluginsVersion, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
                 .then().statusCode(200);
         try {

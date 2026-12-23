@@ -571,13 +571,42 @@ public class IamConditionContextResolver {
             case "lambda" -> lambdaConditionContext(action, ctx);
             default -> null;
         });
-        Map<String, List<String>> members = requestMemberConditions(credentialScope, action, operation, ctx);
+        Map<String, List<String>> members = withApiConditions(
+                requestMemberConditions(credentialScope, action, operation, ctx), action, operation, ctx);
         if (own == null || members == null) {
             return own == null ? members : own;
         }
         Map<String, List<String>> conditions = new LinkedHashMap<>(own);
         members.forEach(conditions::putIfAbsent);
         return conditions;
+    }
+
+    /**
+     * {@code members} with each key the request holds by the API it reached the service by
+     * ({@link RequestConditionKeys#apiValues}), where its members give that key none: a request of SES's API v2 holds
+     * {@code ses:ApiVersion} {@code 2}. The API is the one its route or its Query form names
+     * ({@link RequestResources#requestApi}), never a member a caller adds, so a v1 request declaring v2's API version
+     * in its form is still of Query's family and holds none. {@code members} as they are where the request's API is not
+     * known or the table gives none.
+     */
+    private static Map<String, List<String>> withApiConditions(Map<String, List<String>> members, String action,
+                                                               String operation, ContainerRequestContext ctx) {
+        Map<String, Map<String, String>> values = RequestConditionKeys.apiValues(
+                RequestConditionKeys.entry(action, operation));
+        if (values.isEmpty() || operation == null) {
+            return members;
+        }
+        RequestResources.Api api = RequestResources.requestApi(operation, ctx);
+        if (api == null) {
+            return members;
+        }
+        Map<String, List<String>> conditions = members == null ? new LinkedHashMap<>() : new LinkedHashMap<>(members);
+        values.forEach((key, byApi) -> byApi.forEach((named, value) -> {
+            if (api.reads(named)) {
+                conditions.putIfAbsent(key, List.of(value));
+            }
+        }));
+        return conditions.isEmpty() ? null : conditions;
     }
 
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {

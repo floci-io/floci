@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -48,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -74,6 +76,8 @@ import static org.mockito.Mockito.when;
 class MwaaServiceTest {
 
     private MwaaService mwaaService;
+    private final MwaaEventPublisher events = Mockito.mock(MwaaEventPublisher.class);
+    private final List<EnvironmentStatus> sentStatuses = new CopyOnWriteArrayList<>();
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
     private String currentAccount;
@@ -101,8 +105,10 @@ class MwaaServiceTest {
         Mockito.doAnswer(invocation -> currentRegion).when(regionResolver).getRegion();
         S3Service s3Service = Mockito.mock(S3Service.class);
         clock = new MutableClock();
+        Mockito.doAnswer(call -> sentStatuses.add(call.getArgument(1))).when(events)
+                .statusChanged(any(), any(), any(), any());
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Mockito.mock(MwaaLogShipper.class), Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), events, Runnable::run, clock);
     }
 
     @Test
@@ -413,7 +419,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service, Mockito.mock(MwaaLogShipper.class));
+                s3Service, Mockito.mock(MwaaLogShipper.class), events);
     }
 
     @Test
@@ -853,7 +859,7 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
-                    queuedInstalls::add, clock);
+                    events, queuedInstalls::add, clock);
         }
 
         private Environment availableEnvironment(String name) {
@@ -1556,6 +1562,7 @@ class MwaaServiceTest {
         void startingTheServiceAsksNothingOfDocker() {
             storedEnvironment("untouched-env", EnvironmentStatus.AVAILABLE);
 
+            when(environmentManager.executionRoleRenewalSeconds()).thenReturn(30L);
             realModeService.init();
             try {
                 verify(environmentManager, Mockito.never()).reclaimVpcAddress(any());
@@ -2275,6 +2282,39 @@ class MwaaServiceTest {
             verify(environmentManager).dropSnapshots(environment);
         }
 
+        /** So what a rule starts on an event can read the environment it is about. */
+        @Test
+        void anEventIsSentOnceItsStatusIsStored() {
+            List<EnvironmentStatus> storedStatuses = new ArrayList<>();
+            Mockito.doAnswer(call -> storedStatuses.add(call.getArgument(1) == EnvironmentStatus.DELETED
+                    ? EnvironmentStatus.DELETED : stored("seen-env").getStatus()))
+                    .when(events).statusChanged(any(), any(), any(), any());
+
+            realModeService.createEnvironment("seen-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+            realModeService.deleteEnvironment("seen-env");
+
+            assertEquals(List.of(EnvironmentStatus.CREATING, EnvironmentStatus.DELETING, EnvironmentStatus.DELETED),
+                    storedStatuses);
+        }
+
+        @Test
+        void eachStatusOfAnUpdateIsSentOnceInOrder() {
+            Environment environment = updatable("events-env");
+
+            realModeService.updateEnvironment("events-env", toVersion("2.9.3"));
+            awaitStarts(1);
+            ready.set(true);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+            UpdateEnvironmentRequest metadata = new UpdateEnvironmentRequest();
+            metadata.setMaxWorkers(3);
+            realModeService.updateEnvironment("events-env", metadata);
+            realModeService.deleteEnvironment("events-env");
+
+            assertEquals(List.of(EnvironmentStatus.UPDATING, EnvironmentStatus.CREATING_SNAPSHOT,
+                    EnvironmentStatus.UPDATING, EnvironmentStatus.AVAILABLE, EnvironmentStatus.DELETING,
+                    EnvironmentStatus.DELETED), sentStatuses);
+        }
+
         @Test
         void aNewerVersionBringsTheDatabaseUpItself() {
             Environment environment = updatable("newer-env");
@@ -2443,6 +2483,44 @@ class MwaaServiceTest {
             assertEquals(EnvironmentStatus.AVAILABLE, polled(environment));
             assertEquals("2.10.5", stored("unrecorded-env").getAirflowVersion());
             assertNull(stored("unrecorded-env").getLastUpdate());
+        }
+
+        @Test
+        void anotherExecutionRoleReplacesTheContainers() {
+            updatable("role-env");
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setExecutionRoleArn("arn:aws:iam::000000000000:role/other");
+
+            realModeService.updateEnvironment("role-env", request);
+
+            awaitStarts(1);
+            assertEquals("arn:aws:iam::000000000000:role/other", stored("role-env").getExecutionRoleArn());
+            assertEquals(EnvironmentStatus.UPDATING, stored("role-env").getStatus());
+        }
+
+        @ParameterizedTest
+        @EnumSource(EnvironmentStatus.class)
+        void theSessionIsRenewedWhileTheEnvironmentHasContainers(EnvironmentStatus status) {
+            Environment environment = storedEnvironment("renew-env", status);
+            boolean gone = Set.of(EnvironmentStatus.CREATE_FAILED, EnvironmentStatus.UNAVAILABLE,
+                    EnvironmentStatus.DELETING, EnvironmentStatus.DELETED).contains(status);
+
+            realModeService.renewExecutionRoleSessions();
+
+            verify(environmentManager, Mockito.times(gone ? 0 : 1)).renewExecutionRoleSession(environment);
+        }
+
+        @Test
+        void aSessionThatCannotBeRenewedDoesNotKeepTheOthersFromIt() {
+            Environment first = updatable("renew-a");
+            Environment second = updatable("renew-b");
+            Mockito.doThrow(new IllegalStateException("Docker is gone"))
+                    .when(environmentManager).renewExecutionRoleSession(any());
+
+            realModeService.renewExecutionRoleSessions();
+
+            verify(environmentManager).renewExecutionRoleSession(first);
+            verify(environmentManager).renewExecutionRoleSession(second);
         }
 
         @Test

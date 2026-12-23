@@ -3130,6 +3130,40 @@ def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_heade
         r.post_object_fields(documents, POST_OBJECT_SOURCE)
 
 
+def test_a_browser_post_gives_the_objects_tags_in_the_form_field_the_source_names():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "tagging": {"field": "tagging", "document": "Tagging"}}}
+    found = r.post_object_tagging_field(source)
+    assert found == "tagging"
+    assert r.post_object_tagging_field(POST_OBJECT_SOURCE) is None
+    assert r.post_object_tagging_field(None) is None
+    document = anchored()
+    document["postObjectTaggingField"] = found
+    assert r.validate(document, []) == []
+    document["postObjectTaggingField"] = "not a field"
+    assert any("postObjectTaggingField" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_post_object_source_gives_the_tagging_field():
+    assert r.post_object_tagging_field(r.load_s3_post_object_permissions()) == "tagging"
+
+
+def test_a_browser_posts_tags_stand_for_the_header_the_source_names():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "tagging": {"field": "tagging", "document": "Tagging",
+                                                               "header": "x-amz-tagging"}}}
+    found = r.post_object_tagging_header(source)
+    assert found == "x-amz-tagging"
+    assert r.post_object_tagging_header(POST_OBJECT_SOURCE) is None
+    assert r.post_object_tagging_header(None) is None
+    document = anchored()
+    document["postObjectTaggingHeader"] = found
+    assert r.validate(document, []) == []
+    document["postObjectTaggingHeader"] = "not a header"
+    assert any("postObjectTaggingHeader" in problem for problem in r.validate(document, []))
+    assert r.post_object_tagging_header(r.load_s3_post_object_permissions()) == "x-amz-tagging"
+
+
 def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     source = r.load_s3_post_object_permissions()
     documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}]}]
@@ -5522,3 +5556,98 @@ def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_genera
                                                                                     message):
     with pytest.raises(ValueError, match=message):
         r.ses_override_companions(documents, source, models or ses_override_models())
+
+
+SES_IDENTITIES = {"Name": "ses", "Operations": [
+    {"Name": "CreateEmailIdentity", "AuthorizedActions": [{"Service": "ses", "Name": "CreateEmailIdentity"}],
+     "SDK": [{"Name": "pinpoint-email"}, {"Name": "sesv2"}]}], "Actions": [
+    {"Name": "CreateEmailIdentity", "Resources": [{"Name": "identity"}]},
+    {"Name": "ReplicateEmailIdentityDkimSigningKey", "Resources": [{"Name": "identity"}],
+     "ActionConditionKeys": ["ses:ReplicaRegion"]}], "Resources": [
+    {"Name": "identity", "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"]}]}
+DEED_PARTITIONS = {"partitions": [{"regions": [{"id": "us-east-1"}, {"id": "us-west-2"}]}]}
+# botocore's documentation of DomainSigningAttributesOrigin, its dash the one botocore writes.
+DEED_DOCUMENTATION = (
+    f"<ul><li><p><code>AWS_SES</code> {chr(0x2013)} Configure DKIM for the identity by using Easy DKIM.</p></li>"
+    f"<li><p><code>AWS_SES_&lt;REGION&gt;</code> {chr(0x2013)} Configure DKIM for the identity by replicating the "
+    f"signing attributes of a parent identity in another Amazon Web Services Region, using <a>Deterministic "
+    f"Easy-DKIM (DEED)</a>. Replace <code>&lt;REGION&gt;</code> with the Amazon Web Services Region of the parent "
+    f"identity, in uppercase with each hyphen replaced by an underscore.</p></li></ul>")
+
+
+def deed_models(enum: list[str] | None = None, documentation: str = DEED_DOCUMENTATION) -> dict:
+    """botocore's sesv2 CreateEmailIdentity, naming its identity and the origin of its DKIM signing attributes."""
+    return {"sesv2": {"operations": {"CreateEmailIdentity": {"input": {"shape": "CreateEmailIdentityRequest"}}},
+                      "shapes": {"CreateEmailIdentityRequest": {"type": "structure", "members": {
+                          "EmailIdentity": {"shape": "Identity"},
+                          "DkimSigningAttributes": {"shape": "DkimSigningAttributes"}}},
+                          "Identity": {"type": "string"},
+                          "DkimSigningAttributes": {"type": "structure", "members": {"DomainSigningAttributesOrigin": {
+                              "shape": "DkimSigningAttributesOrigin", "documentation": documentation}}},
+                          "DkimSigningAttributesOrigin": {"type": "string", "enum": enum or [
+                              "AWS_SES", "EXTERNAL", "AWS_SES_US_EAST_1", "AWS_SES_US_WEST_2"]}}}}
+
+
+def deed_source(**changed) -> dict:
+    """The page's sentences as tools/aws/fetch_ses_deed_permissions.py copies them, with what each gives."""
+    source = {
+        "command": {"client": "sesv2", "operation": "create-email-identity", "options": {
+            "--email-identity": "example.com", "--region": "us-west-2",
+            "--dkim-signing-attributes": {"DomainSigningAttributesOrigin": "AWS_SES_US_EAST_1"}}},
+        "replacements": [
+            {"value": "example.com", "role": "parentIdentity", "option": "--email-identity"},
+            {"value": "us-west-2", "role": "replicaRegion", "option": "--region"},
+            {"value": "AWS_SES_US_EAST_1", "role": "parentRegion", "option": "--dkim-signing-attributes",
+             "field": "DomainSigningAttributesOrigin"}],
+        "note": {"prefix": "AWS_SES_", "region": "US_EAST_1"},
+        "policy": {"document": {"Version": "2012-10-17", "Statement": [{
+            "Effect": "Allow", "Action": "ses:ReplicateEmailIdentityDKIMSigningKey",
+            "Resource": "arn:aws:ses:us-east-1:123456789124:identity/example.com",
+            "Condition": {"ForAllValues:StringEquals": {"ses:ReplicaRegion": ["us-east-1"]}}}]}}}
+    source.update(changed)
+    return source
+
+
+def test_a_replica_identity_needs_the_replication_on_its_parent_in_the_region_its_origin_names():
+    assert r.ses_deed_companions([SES_IDENTITIES], deed_source(), DEED_PARTITIONS, deed_models()) == {
+        "ses": {"CreateEmailIdentity": [{
+            "action": "ses:ReplicateEmailIdentityDkimSigningKey",
+            "member": "DkimSigningAttributes.DomainSigningAttributesOrigin",
+            "regions": {"AWS_SES_US_EAST_1": "us-east-1", "AWS_SES_US_WEST_2": "us-west-2"},
+            "types": ["identity"], "keys": {"ses:ReplicaRegion": {"region": True}},
+            "callerPolicyWhenChained": False}]}}
+    assert r.ses_deed_companions([SES_IDENTITIES], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.ses_deed_companions([RDS_DATA], deed_source(), DEED_PARTITIONS, deed_models()) == {}
+
+
+def test_the_vendored_page_botocore_and_the_partitions_give_a_replica_identity_its_action():
+    deed = r.ses_deed_companions([SES_IDENTITIES], r.load_ses_deed_permissions())
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["ses"]["CreateEmailIdentity"]
+    assert [each for each in companions if "regions" in each] == deed["ses"]["CreateEmailIdentity"]
+    assert deed["ses"]["CreateEmailIdentity"][0]["regions"]["AWS_SES_US_GOV_WEST_1"] == "us-gov-west-1"
+    assert r._companion_source_holds("ses", deed["ses"]["CreateEmailIdentity"][0])
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([SES_IDENTITIES], deed_source(policy={"document": {"Statement": []}}), None, "not one statement"),
+    ([{**SES_IDENTITIES, "Actions": SES_IDENTITIES["Actions"][:1]}], deed_source(), None, "does not list"),
+    ([{**SES_IDENTITIES, "Actions": SES_IDENTITIES["Actions"][:1] + [
+        {**SES_IDENTITIES["Actions"][1], "ActionConditionKeys": []}]}], deed_source(), None,
+     "but the reference gives it"),
+    ([SES_IDENTITIES], deed_source(command={**deed_source()["command"], "operation": "put-email-identity"}), None,
+     "names no sesv2 operation"),
+    ([SES_IDENTITIES], deed_source(replacements=[
+        {"value": "example.com", "role": "parentIdentity", "option": "--identity"},
+        *deed_source()["replacements"][1:]]), None, "has no member"),
+    ([SES_IDENTITIES], deed_source(), deed_models(documentation="<p>AWS_SES</p>"), "documents"),
+    ([SES_IDENTITIES], deed_source(note={"prefix": "AWS_", "region": "SES_US_EAST_1"}), None, "documents"),
+    ([SES_IDENTITIES], deed_source(), deed_models(["AWS_SES_MARS_1", "AWS_SES_US_EAST_1"]), "names no Region"),
+    ([SES_IDENTITIES], deed_source(policy={"document": {"Statement": [{
+        **deed_source()["policy"]["document"]["Statement"][0],
+        "Resource": "arn:aws:ses:us-west-2:123456789124:identity/example.com"}]}}), None, "not the parent identity"),
+])
+def test_a_deed_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, source, models,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.ses_deed_companions(documents, source, DEED_PARTITIONS, models or deed_models())

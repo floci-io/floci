@@ -24,6 +24,9 @@ import java.util.TreeSet;
  */
 final class CliStreamWriter {
 
+    /** ConverseStream's stream exception for a model failure, a timeout included. */
+    static final String STREAM_ERROR = "modelStreamErrorException";
+
     /**
      * Receives the ConverseStream events of one response, in order, each as soon as it is known.
      * After {@code messageStop} only {@code metadata} or an exception follows, and an exception is
@@ -42,7 +45,7 @@ final class CliStreamWriter {
          * no timeout member, so ConverseStream reports one as {@code modelStreamErrorException}.
          */
         default String timeoutExceptionType() {
-            return "modelStreamErrorException";
+            return STREAM_ERROR;
         }
     }
 
@@ -64,6 +67,11 @@ final class CliStreamWriter {
 
     /** A sink that writes each event and exception to {@code out} as a ConverseStream event stream frame. */
     static Sink eventStream(ObjectMapper mapper, OutputStream out) {
+        return eventStream(mapper, out, STREAM_ERROR);
+    }
+
+    /** {@link #eventStream(ObjectMapper, OutputStream)}, reporting a timeout as {@code timeoutExceptionType}. */
+    static Sink eventStream(ObjectMapper mapper, OutputStream out, String timeoutExceptionType) {
         return new Sink() {
             @Override
             public void event(String eventType, ObjectNode payload) {
@@ -73,6 +81,11 @@ final class CliStreamWriter {
             @Override
             public void exception(String exceptionType, ObjectNode payload) {
                 AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
+            }
+
+            @Override
+            public String timeoutExceptionType() {
+                return timeoutExceptionType;
             }
         };
     }

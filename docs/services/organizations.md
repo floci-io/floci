@@ -87,20 +87,22 @@ call `LeaveOrganization`. An account in no organization gets
   starts its period at the first check.
 - When the period ends, the account is permanently closed and leaves its organization:
   `DescribeAccount` answers `AccountNotFoundException`, and an organization left with only its
-  management account can be deleted. Requests signed with its 12-digit access key id, or with a
-  session another account opened in it, stay refused, and `CreateAccount` never hands its id out
-  again. `POST /_floci/state/reset` forgets permanently closed accounts with everything else, and
-  so does a restart when Organizations does not store its data on disk.
-- Everything the account stored is deleted from every service's storage at the same time, and EC2
-  gives it no default VPC again. The other accounts keep what they stored, across restarts too.
-  AWS keeps the account's CloudTrail trails; Floci deletes them with the rest.
-- Not deleted yet at that point: what a service keeps outside its storage, such as running
-  containers, state held in memory until Floci restarts, and files written straight to the data
-  directory, like S3 object data. A service can still store records for the account from such
-  state; those are deleted after the next restart.
-- The account's IAM users, their access keys and the sessions they opened are deleted with its
-  other data. From then on such a credential is one Floci does not know: refused when IAM
-  enforcement is on, and treated as the default account when it is off.
+  management account can be deleted. Its 12-digit access key id, the access keys its IAM users had and
+  unexpired sessions in it stay refused, and `CreateAccount` never hands its id out again. Its Amazon
+  Bedrock API keys become keys Floci does not know. `POST /_floci/state/reset` forgets permanently
+  closed accounts with everything else, and so does a restart when Organizations does not store its
+  data on disk.
+- Everything the account stored is deleted from every service's storage at the same time, and so are
+  its S3 object data and multipart uploads, the messages in its SQS queues, its SQS message move
+  tasks, and its SNS delivery retries and captured mobile pushes. EC2 gives it no default VPC again.
+  The other accounts keep what they stored, across restarts too. AWS keeps the account's CloudTrail
+  trails; Floci deletes them with the rest.
+- If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
+  stays a closed member of its organization with its stored data, and the next check tries again.
+- Not deleted yet at that point: IAM Identity Center users and groups, and what the other services keep
+  outside their storage, such as running containers and state held in memory until Floci restarts. A
+  service can still store records for the account from such state; those are deleted after the next
+  restart.
 - `DescribeEffectivePolicy` merges every policy of the requested type down the
   root → OU → target chain, with the closest ancestor winning on conflicting keys. As on AWS,
   the access-control types (`SERVICE_CONTROL_POLICY`, `RESOURCE_CONTROL_POLICY`) are rejected.
