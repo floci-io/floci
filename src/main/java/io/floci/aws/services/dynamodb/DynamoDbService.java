@@ -1983,6 +1983,8 @@ public class DynamoDbService {
         if (sizeRule == UpdateSizeRule.UPDATE_ITEM && updateExpression != null) {
             DynamoDbItemSize.updateStatementSize(updateExpression, path -> parsePath(path, expressionAttrNames),
                     expressionAttrValues).ifPresent(DynamoDbService::requireUpdateStatementWithinSizeLimit);
+        } else if (sizeRule == UpdateSizeRule.UPDATE_ITEM && attributeUpdates != null) {
+            requireUpdateStatementWithinSizeLimit(DynamoDbItemSize.attributeUpdatesSize(attributeUpdates));
         }
 
         if (updateExpression != null) {
