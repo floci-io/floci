@@ -628,17 +628,40 @@ recipients from every instance of each `To`, `Cc` and `Bcc` line, and its feedba
 the addresses are read as the send reads them, so a key holds the recipients it delivers to, a line given twice
 included, as AWS's emulator of SES delivers to both. `ses:TenantName` is
 read from a v2 send's `TenantName` alone. A v2 send's addresses give no key, nor do `SendCustomVerificationEmail`
-and `SendBounce`: no AWS source reads them for one. `ses:ApiVersion` is not read either: the developer guide gives
-its value `2` only in a policy allowing "the SES actions of API version 2", and no AWS source says which requests
-carry that value or what a version 1 request carries, so every request is checked without it. A v2 templated send
+and `SendBounce`: no AWS source reads them for one. A request of the SES API v2 holds `ses:ApiVersion` `2`, on
+every action it is checked as: the developer guide gives that value in a policy allowing "the SES actions of API
+version 2" and names that version by the `aws sesv2` commands, and a measurement on AWS, published with the calls it
+made, has that policy pass a SendEmail through the `sesv2` client and refuse one through `ses`. The guide gives
+version 1, the `aws ses` commands, no value, so a v1 request holds none, one declaring v2's API version in its form
+included. A request another service sends SES as a role, a state machine's `aws-sdk:sesv2` task among them, is not
+given the key yet. A v2 templated send
 is checked on the template its `Content.Template` (`DefaultContent.Template` for `SendBulkEmail`) names by
 `TemplateName` or `TemplateArn`; one with inline
 `TemplateContent` names none. A v2 send or bulk send carrying a tracking override
 (`ConfigurationOverrides.Tracking`) also needs `ses:ApplyTrackingConfigurationOverrides` on `*`, with
 `ses:OpenTrackingEnabled` and `ses:ClickTrackingEnabled` holding the settings it gives, as the developer
-guide's configuration overrides page says. `ListConfigurationSets` and `ListEmailIdentities` are
+guide's configuration overrides page says. The developer guide's Mail Manager pages give the keys an ingress point
+request carries: `ses:MailManagerIngressPointType`, the `Type` a `CreateIngressPoint` names, and
+`ses:MailManagerRuleSetArn` and `ses:MailManagerTrafficPolicyArn`, the ARNs of the rule set and traffic policy a
+`CreateIngressPoint` or `UpdateIngressPoint` names by `RuleSetId` and `TrafficPolicyId`. Floci serves no Mail Manager
+API, so they wait in the generated table. A v2 `SendEmail` or `SendBulkEmail` is checked with the multi-region
+endpoint it names by `EndpointId` as `ses:MultiRegionEndpointId`: the guide's table of sending keys gives the key as
+what endpoint ID a send uses, and its page on global endpoints names the parameter of those APIs that takes the
+endpoint ID. A `CreateEmailIdentity` replicating a parent identity's DKIM signing key with Deterministic Easy-DKIM,
+its `DkimSigningAttributes.DomainSigningAttributesOrigin` naming the parent's Region (`AWS_SES_US_EAST_1` for
+`us-east-1`, as botocore spells it), also needs `ses:ReplicateEmailIdentityDkimSigningKey` on the identity it names in
+that Region, with `ses:ReplicaRegion` the Region the request is sent to, as the developer guide's DEED page says ("To
+use DEED, you need: ... Permission to replicate the DKIM signing key from the parent region") and its example policy
+grants it on the parent identity. Floci keeps no DEED signing key itself, so the identity is created as any other.
+`ses:AddonSubscriptionArn`, which the Service Authorization Reference lists for `CreateAddonInstance`, and
+`ses:ConfigurationSetOptions`, which it lists for `UpdateConfigurationSet` as the configuration set options in the
+request, are given a value on no guide page and are not read. `ListConfigurationSets` and `ListEmailIdentities` are
 `POST /v2/email/list-configuration-sets` and `POST /v2/email/list-identities` in the model; an SDK built before
-that move still sends the `GET` routes the model carried, and they are checked as the same actions.
+that move still sends the `GET` routes the model carried, and they are checked as the same actions. A refused v1
+request is answered `User '<caller ARN>' is not authorized to perform '<action>' on resource '<resource>'`, with no
+reason, and a v2 request refused on `*` `User '<caller ARN>' is not authorized to perform '<action>'`, as AWS's
+evaluation suite records SES answering; a v2 request refused on another resource, which the suite records none of,
+is answered in the IAM user guide's format ([IAM](iam.md#evaluation-rules)).
 
 SES publishes to an SNS topic as `ses.amazonaws.com`, so the topic's policy decides whether it may,
 whatever the sender's own SNS permissions: an event destination's events with the configuration set's

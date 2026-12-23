@@ -4,6 +4,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -154,7 +155,10 @@ public final class RequestChecks {
      * where it takes types of its own, and what the request names at its paths where it reads them, or where a key
      * reads its resource ({@link IamAuthorizedActions.Companion#keyResource}), none being none to check; with
      * {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
-     * on {@code *} is so checked, with the keys the request gives it. A member sent in a header, a query parameter or a
+     * on {@code *} is so checked, with the keys the request gives it, and one checked in the Region a value names
+     * ({@link IamAuthorizedActions.Companion#regions}) on the operation's resource of its types in that Region, with
+     * them too: a CreateEmailIdentity replicating a parent identity's signing key needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. A member sent in a header, a query parameter or a
      * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
      * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), which only the filter reads.
      */
@@ -175,16 +179,29 @@ public final class RequestChecks {
                     || companion.held() != null || !setIn(companion, request)) {
                 continue;
             }
+            Map<String, List<String>> keys = new LinkedHashMap<>();
+            companion.keys().forEach((key, given) -> {
+                List<String> values = given.valuesFor(request::values, region);
+                if (!values.isEmpty()) {
+                    keys.put(key, values);
+                }
+            });
             if (companion.anyResource()) {
-                Map<String, List<String>> keys = new LinkedHashMap<>();
-                companion.keys().forEach((key, given) -> {
-                    List<String> values = given.value() != null ? List.of(given.value())
-                            : request.values(given.member());
-                    if (!values.isEmpty()) {
-                        keys.put(key, values);
-                    }
-                });
                 checks.add(new Check(companion.action(), "*", Map.copyOf(keys)));
+                continue;
+            }
+            if (!companion.regions().isEmpty()) {
+                List<String> own = RequestResources.ofTypes(operation, companion.types(), resources, request,
+                        partition, region, accountId);
+                for (String where : companion.regionsNamed(request.values(companion.member()))) {
+                    for (String resource : RequestResources.inRegion(own, where, partition)) {
+                        contexts.forEach(context -> {
+                            Map<String, List<String>> keyed = new HashMap<>(context);
+                            keyed.putAll(keys);
+                            checks.add(new Check(companion.action(), resource, Map.copyOf(keyed)));
+                        });
+                    }
+                }
                 continue;
             }
             List<String> on = !companion.on().isEmpty()

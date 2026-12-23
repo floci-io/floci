@@ -305,6 +305,58 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * An SES CreateEmailIdentity replicating a parent identity's DKIM signing key needs
+     * ses:ReplicateEmailIdentityDkimSigningKey on the parent identity, in the Region its
+     * {@code DomainSigningAttributesOrigin} names, as the developer guide's DEED page says, with ses:ReplicaRegion the
+     * Region the request is sent to; a value naming no Region names none, and a companion of this kind naming no path,
+     * Regions, types or keys, or a key read from a Region not set to true, is refused.
+     */
+    @Test
+    void aReplicaIdentityNeedsTheReplicationOnItsParentInTheRegionItsOriginNames() throws IOException {
+        IamAuthorizedActions.Companion deed = IamAuthorizedActions.companions("ses:CreateEmailIdentity").stream()
+                .filter(companion -> !companion.regions().isEmpty()).findFirst().orElseThrow();
+        assertEquals("ses:ReplicateEmailIdentityDkimSigningKey", deed.action());
+        assertEquals("DkimSigningAttributes.DomainSigningAttributesOrigin", deed.member());
+        assertEquals(List.of("identity"), deed.types());
+        assertEquals(Map.of("ses:ReplicaRegion", new IamAuthorizedActions.CompanionKey(null, null, true)), deed.keys());
+        assertEquals(List.of("us-east-1", "eu-west-1"),
+                deed.regionsNamed(List.of("AWS_SES_US_EAST_1", "EXTERNAL", "AWS_SES", "AWS_SES_EU_WEST_1",
+                        "AWS_SES_US_EAST_1")));
+        assertEquals(List.of("us-east-1"), new IamAuthorizedActions.CompanionKey(null, null, true)
+                .valuesFor(member -> List.of("ignored"), "us-east-1"));
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"ses\": {\"CreateEmailIdentity\": [";
+        String keys = "\"keys\": {\"ses:ReplicaRegion\": {\"region\": true}}";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"ses:A\", "
+                + "\"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"identity\"], " + keys
+                + ", \"callerPolicyWhenChained\": false}]}}}"))
+                .companions().get("ses:CreateEmailIdentity").getFirst();
+        assertEquals(Map.of("X", "us-west-2"), parsed.regions());
+        assertEquals(List.of("X"), parsed.values());
+        for (String companion : List.of(
+                "{\"action\": \"ses:A\", \"member\": \"b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {}, \"types\": [\"identity\"], "
+                        + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"]}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"values\": [\"X\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": false}}}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": true, "
+                        + "\"value\": \"a\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {

@@ -2702,10 +2702,17 @@ across accounts last, as S3 names them, and the policy of the [VPC endpoint](#vp
 made through after the others. The policy evaluator's decision record says which, so the message comes from the same
 evaluation that refused the request. Each policy type's name and both reasons are those the guide's examples give,
 vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
-`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise;
-Floci gives this format for every service, except that S3 answers `Access Denied` alone to a caller
-outside the bucket owner's organization and EC2's `UnauthorizedOperation` puts `You are not authorized to
-perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
+`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise.
+AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
+API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
+SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double
+quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`, and STS's or IAM's
+messages, worded more than one way, keep this format. `tools/aws/fetch_access_denied_forms.py` vendors every message
+the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the check it is
+read from and the API that answered it, and `tools/aws/regen_iam_access_denied_forms.py` gives each API the forms it
+agrees on in `src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
+`UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
 
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,

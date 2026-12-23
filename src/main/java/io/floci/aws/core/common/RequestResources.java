@@ -1355,6 +1355,23 @@ public final class RequestResources {
     }
 
     /**
+     * Each of {@code resources} in {@code region} rather than the Region its ARN names, in the partition that Region
+     * is in, or {@code partition} where no partition holds it, as a companion with {@code regions} is checked on the
+     * operation's resource in the Region the request's value names: a replica identity's parent, in the parent's
+     * Region. What is no ARN is kept as it is.
+     */
+    public static List<String> inRegion(List<String> resources, String region, String partition) {
+        String placed = AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(partition);
+        return resources.stream().map(resource -> {
+            if (!AwsArnUtils.isArn(resource)) {
+                return resource;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            return new AwsArnUtils.Arn(placed, arn.service(), region, arn.accountId(), arn.resource()).toString();
+        }).distinct().toList();
+    }
+
+    /**
      * The resources a request names in the members at {@code paths}, each an ARN of one of {@code types} of
      * {@code action}'s namespace, for an action a companion checks on what they name ({@code Companion#on}): a Rerank
      * needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is no ARN of those types names
