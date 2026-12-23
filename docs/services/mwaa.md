@@ -12,7 +12,7 @@ MWAA signs requests as `airflow` (its SigV4 signing name) but registers under th
 | `CreateEnvironment` | Create a new MWAA environment |
 | `GetEnvironment` | Describe an environment by name |
 | `ListEnvironments` | List environment names, 25 a page at most (`MaxResults`, `NextToken`) |
-| `UpdateEnvironment` | Update metadata-only fields on an environment |
+| `UpdateEnvironment` | Change an environment's settings, its Airflow version included |
 | `DeleteEnvironment` | Delete an environment |
 | `CreateWebLoginToken` | Get a token + URL for the Airflow UI |
 | `CreateCliToken` | Get a token for the `/aws_mwaa/cli` bridge |
@@ -36,7 +36,7 @@ Floci starts two containers per environment:
 - `floci-aws-mwaa-<account>.<region>.<name>-db`: a private `postgres` metadata database, never given a published host port; it's only ever reached by the sibling Airflow container over the Docker network.
 - `floci-aws-mwaa-<account>.<region>.<name>-airflow`: a real `apache/airflow` container running **LocalExecutor**, with all of Airflow's processes in one container: the scheduler, triggerer and `webserver` on Airflow 2, and the scheduler, triggerer, `dag-processor` and `api-server` on Airflow 3. `AirflowVersion` genuinely selects the image tag (`apache/airflow:<version>-python3.11` for versions through 2.10.x, `apache/airflow:<version>-python3.12` from 2.11.0 onward, 3.x included, matching the Airflow/Python pairing real Amazon MWAA runs for each version), validated against `supported-versions`. The default list holds every version Amazon MWAA offers (2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0, 2.11.2, 3.0.6, 3.2.1 and 3.3.1) plus 2.10.5, 2.9.3 and 2.8.4, which Floci offered before and real MWAA does not. A request that names no version gets the latest one, 3.3.1, as on AWS; set `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` to keep another. On Airflow 3 the Flask-AppBuilder auth manager, Airflow 2's own, holds the `admin` account. Unlike some Floci services where a requested version is echoed back but not actually applied, MWAA always runs the exact Airflow version requested.
 
-`AirflowConfigurationOptions` is applied too, not just echoed back: each `section.key` entry becomes an `AIRFLOW__SECTION__KEY` environment variable on the Airflow container, the same mechanism real Amazon MWAA uses, so a DAG's `conf.get("section", "key")` sees the configured value. A malformed key (missing the `section.key` dot) or one that would collide with a variable Floci itself manages (the executor, database connection, or security keys) is skipped and logged, rather than silently breaking the environment's required wiring. `core.multi_team` and `triggerer.queues_enabled`, which Amazon MWAA does not let you set, fail with `ValidationException` on Airflow 3.2 and later. This only applies at creation time: `UpdateEnvironment` still rejects `AirflowConfigurationOptions` (see [Not Implemented](#not-implemented) below), so changing an option on an existing environment requires deleting and recreating it.
+`AirflowConfigurationOptions` is applied too, not just echoed back: each `section.key` entry becomes an `AIRFLOW__SECTION__KEY` environment variable on the Airflow container, the same mechanism real Amazon MWAA uses, so a DAG's `conf.get("section", "key")` sees the configured value. A malformed key (missing the `section.key` dot) or one that would collide with a variable Floci itself manages (the executor, database connection, or security keys) is skipped and logged, rather than silently breaking the environment's required wiring. `core.multi_team` and `triggerer.queues_enabled`, which Amazon MWAA does not let you set, fail with `ValidationException` on Airflow 3.2 and later. `UpdateEnvironment` replaces the whole set of options with the one it names (see [Updates](#updates)).
 
 Legacy environments retain the region recorded in their ARN. A request in another region does not
 adopt that environment; recreate it in the requested region instead.
@@ -79,7 +79,7 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 ### S3 object versions
 
-`PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. A `RequirementsS3ObjectVersion` changed with `UpdateEnvironment` is installed by the next DAG sync. A changed plugins file, or startup script version, is used the next time the containers start. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes `PluginsS3Path` drops the plugins version.
+`PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes the path of a file drops that file's version.
 
 ### CloudWatch Logs (`LoggingConfiguration`)
 
@@ -94,7 +94,7 @@ Each enabled log type gets the log group AWS gives it, `airflow-<name>-DAGProces
 
 The startup script's output (`startup_script_execution_<host>_<time>.log`) and pip's (`requirements_install_<host>_<time>.log`) go to `Scheduler`, `WebServer` and `Worker`, each if enabled, since Amazon MWAA runs both on all three. `Worker` gets nothing else: tasks run inside the scheduler, so what a worker would log is in `Scheduler`.
 
-A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that Airflow only starts logging at `DEBUG` the next time its containers start. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
+A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that one to or from `DEBUG` replaces the containers, as Airflow logs at that level only when started with it. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
 
 ### AWS SDK calls from DAG code
 
@@ -142,6 +142,16 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 ## DAG and requirements sync
 
 Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` prefix in the bucket referenced by `SourceBucketArn` and copies any changed files into the container's `/usr/local/airflow/dags`, Airflow's DAG folder on Amazon MWAA too, reusing Floci's existing in-process S3 emulation rather than any new AWS-facing surface. `RequirementsS3Path`, if set, is fetched at creation and installed inside the container after the startup script and before Airflow starts, so a DAG can import its packages from the first parse. A `requirements.txt` with no `--constraint` (or `-c`) line, of its own or in a file it includes with `-r`, is installed under the constraints Apache Airflow publishes for the environment's version, as on AWS. The later images hold that file; for an earlier version, such as 2.7.2, `pip` downloads it from GitHub, so without access to GitHub add a `--constraint` line of your own. If that first install fails, the first DAG-sync pass logs pip's exit code and installs the file again. After that it is installed again whenever its content changes, unless `RequirementsS3ObjectVersion` pins it. Every install stops after 15 minutes, and reinstalls run in the background, one at a time per environment, so a slow one never holds up the DAG sync. A broken DAG file or a failing `pip install` is logged but never fails the environment, matching real MWAA behavior.
+
+## Updates
+
+An `UpdateEnvironment` that changes `AirflowVersion`, `AirflowConfigurationOptions`, whether a log type is at `DEBUG`, or the bucket, path or version of the requirements, startup script or plugins file replaces the environment's containers, as on AWS. The call returns at once and the environment is `UPDATING` until Airflow is healthy with the new settings, then `AVAILABLE`. Its web server does not answer meanwhile, and running tasks are stopped. The metadata database, the DAGs and the webserver URL stay. Any other change, or a request that names the values the environment already has, takes effect at once and leaves the containers running. In mock mode every change does.
+
+A version change goes to any supported version of the same major version, up or down. Between Airflow 2 and 3 it goes through 2.11, as on AWS: 2.10.3 to 3.0.6 fails with `ValidationException`, 2.10.3 to 2.11.2 and then to 3.0.6 works. The environment is `CREATING_SNAPSHOT` while Floci copies the metadata database, beside the original on the same volume.
+
+When the containers do not start with the new settings, exit before Airflow is healthy, or are not healthy after 1,100 seconds, the limit in Amazon MWAA's own images, the environment is `ROLLING_BACK` while they start again with the settings, and after a version change the database, from before. It then ends `UPDATE_FAILED`, which is ready to use, or `UNAVAILABLE` if that fails too. `LastUpdate` holds the outcome: `PENDING`, `SUCCESS` or `FAILED`, with the reason in `Error`. An update that was running when Floci stopped is rolled back at the next start. As at creation, a failing `pip install` does not fail an update.
+
+An environment that is `UPDATING`, `CREATING_SNAPSHOT`, `ROLLING_BACK` or `DELETING` takes no update, and one still being created or under `MAINTENANCE` takes none that replaces its containers: both fail with `ValidationException`. `WorkerReplacementStrategy` is returned in `LastUpdate`, but `GRACEFUL` stops running tasks too, as they run in the container that is replaced.
 
 ## Restarts
 
@@ -245,15 +255,14 @@ mwaa.deleteEnvironment(r -> r.name("my-environment"));
 
 ## CloudFormation
 
-`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn`, `WebserverUrl` and the log group of each enabled log type, such as `LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn`.
+`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED` or `UPDATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn`, `WebserverUrl` and the log group of each enabled log type, such as `LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn`.
 
-A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that changes a setting `UpdateEnvironment` does not take (see below) fails and rolls back.
+A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that fails rolls back.
 
 ## Not Implemented
 
 The following are current, known gaps:
 
-- `UpdateEnvironment` supports metadata-only fields (tags, description, logging-config toggles). Changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path`, or `StartupScriptS3Path` requires deleting and recreating the environment. These would require recreating the running container, which is out of scope for an in-place update today.
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.

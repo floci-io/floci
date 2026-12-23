@@ -414,7 +414,6 @@ AWS::MWAA::Environment	EndpointManagement	accepted and ignored, as Floci's Amazo
 AWS::MWAA::Environment	IdentityCenterConfiguration	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::MWAA::Environment	KmsKey	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::MWAA::Environment	Teams	accepted and ignored, as Floci's Amazon MWAA API does not store it
-AWS::MWAA::Environment	WorkerReplacementStrategy	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::Organizations::Account	RoleName	accepted and ignored
 AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored

@@ -64,6 +64,11 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class MwaaEnvironmentManager {
 
+    /** What the copies of the metadata database that updates make are named from. */
+    static final String SNAPSHOT_PREFIX = "airflow_before_";
+    /** A large metadata database takes long to copy or migrate; AWS gives a version change up to two hours. */
+    private static final int DATABASE_TIMEOUT_SECONDS = 7200;
+
     private static final Logger LOG = Logger.getLogger(MwaaEnvironmentManager.class);
 
     private static final int POSTGRES_PORT = 5432;
@@ -294,6 +299,125 @@ public class MwaaEnvironmentManager {
                 pluginsContent);
     }
 
+    /** Downloads the image of an Airflow version, so an update to it stops nothing before it can start. */
+    public void pullAirflowImage(String airflowVersion) {
+        String image = airflowImage(airflowVersion);
+        if (lifecycleManager.needsImagePull(image)) {
+            lifecycleManager.pullImage(image);
+        }
+    }
+
+    /**
+     * Copies the metadata database under {@code snapshot}, beside it on the same volume, for an update that fails to
+     * go back to. Airflow is stopped first, as Postgres only copies a database nothing uses. The copies of earlier
+     * updates go.
+     */
+    public void snapshotDatabase(Environment environment, String snapshot) {
+        requireNotShuttingDown(environment);
+        if (environment.getAirflowContainerId() != null) {
+            removeSurvivor(environment.getAirflowContainerId());
+            releaseVpcLeaseIfGone(environment.getAirflowContainerId());
+        }
+        dropSnapshots(environment);
+        disconnectFromDatabase(environment);
+        sql(environment, "CREATE DATABASE " + snapshot + " TEMPLATE airflow");
+    }
+
+    /** Removes the copies of the metadata database updates made. */
+    public void dropSnapshots(Environment environment) {
+        for (String snapshot : sql(environment, "SELECT datname FROM pg_database WHERE datname LIKE '"
+                + SNAPSHOT_PREFIX + "%'").lines().map(String::strip).filter(name -> !name.isEmpty()).toList()) {
+            sql(environment, "DROP DATABASE " + snapshot);
+        }
+    }
+
+    /**
+     * Puts the copy back in the metadata database's place. An update that failed before it made one left the database
+     * as it was, and so did a restore that got this far before.
+     */
+    private void restoreDatabase(Environment environment, String snapshot) {
+        if (sql(environment, "SELECT 1 FROM pg_database WHERE datname = '" + snapshot + "'").isBlank()) {
+            return;
+        }
+        sql(environment, "DROP DATABASE IF EXISTS airflow WITH (FORCE)");
+        sql(environment, "ALTER DATABASE " + snapshot + " RENAME TO airflow");
+    }
+
+    private void disconnectFromDatabase(Environment environment) {
+        sql(environment, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'airflow'");
+    }
+
+    /** Runs one statement as the owner of the environment's databases, and returns the rows it gives. */
+    private String sql(Environment environment, String statement) {
+        return requireSuccess(environment.getDbContainerId(), DATABASE_TIMEOUT_SECONDS, "psql", "-U", "airflow",
+                "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atc", statement);
+    }
+
+    /**
+     * Takes the metadata database back to the schema of an older Airflow, which only the newer one knows how to. The
+     * sign-in tables have a version of their own since Airflow 3, which goes back too: a later downgrade by the older
+     * version fails on one it does not know.
+     */
+    public void downgradeDatabase(Environment environment, String fromVersion, String toVersion) {
+        requireNotShuttingDown(environment);
+        String signInTables = "";
+        if (isAirflow3(toVersion)) {
+            String provider = runAirflowOnce(environment, toVersion, "python -c 'from importlib.metadata import "
+                    + "version; print(version(\"apache-airflow-providers-fab\"))'").strip();
+            signInTables = " && airflow fab-db downgrade --to-version " + provider + " -y";
+        }
+        runAirflowOnce(environment, fromVersion, "airflow db downgrade --to-version " + toVersion + " -y"
+                + signInTables);
+    }
+
+    /** Runs a command in a container of an Airflow version, beside the environment's database, and removes it. */
+    private String runAirflowOnce(Environment environment, String airflowVersion, String command) {
+        Optional<String> network = config.services().mwaa().dockerNetwork();
+        String dbIp = resolveContainerIp(environment.getDbContainerId(),
+                containerBuilder.resolveDockerNetwork(network).orElse(null));
+        String name = airflowContainerName(environment);
+        ContainerSpec spec = containerBuilder.newContainer(airflowImage(airflowVersion))
+                .withName(name)
+                .withEnv(List.of(
+                        "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=" + SQL_ALCHEMY_CONN_PREFIX + environment.getDbPassword()
+                                + "@" + dbIp + ":" + POSTGRES_PORT + "/airflow",
+                        "AIRFLOW__CORE__FERNET_KEY=" + environment.getFernetKey(),
+                        "AIRFLOW__CORE__LOAD_EXAMPLES=false"))
+                .withEntrypoint(List.of("sleep"))
+                .withCmd(List.of("infinity"))
+                .withDockerNetwork(network)
+                .withLogRotation()
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels("mwaa", environment.getName(),
+                        environmentAccount(environment), regionOf(environment)))
+                .build();
+        lifecycleManager.removeIfExistsStrict(name);
+        String containerId = lifecycleManager.create(spec);
+        try {
+            lifecycleManager.startCreated(containerId, spec);
+            return requireSuccess(containerId, DATABASE_TIMEOUT_SECONDS, "sh", "-c", command);
+        } finally {
+            lifecycleManager.removeIfExistsStrict(containerId);
+        }
+    }
+
+    private String requireSuccess(String containerId, int timeoutSeconds, String... command) {
+        ContainerExec.Result result;
+        try {
+            result = execInContainer(containerId, command, timeoutSeconds);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while updating the metadata database", e);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not update the metadata database: " + e.getMessage(), e);
+        }
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Could not update the metadata database: "
+                    + result.stderr().strip().lines().reduce((first, last) -> last).orElse("exit code "
+                            + result.exitCode()));
+        }
+        return result.stdout();
+    }
+
     /** Whether the environment carries the secrets its metadata database was set up with. */
     static boolean hasSecrets(Environment environment) {
         return environment.getDbPassword() != null && environment.getFernetKey() != null
@@ -302,10 +426,32 @@ public class MwaaEnvironmentManager {
 
     private void launch(Environment environment, Volumes volumes, String airflowVersion, byte[] startupScriptContent,
                         byte[] requirementsContent, byte[] pluginsContent) {
+        String dbIp = startDatabase(environment, volumes.db());
+        startAirflowContainer(environment, airflowVersion, dbIp, environment.getDbPassword(), startupScriptContent,
+                requirementsContent, pluginsContent, volumes);
+        stopIfOvertaken(environment);
+    }
+
+    /**
+     * Starts the environment's metadata database when it is not running, as in one no container runs for, so an
+     * update to another version can copy it. One still waiting for its copy to be put back starts again for that.
+     */
+    public void ensureDatabase(Environment environment) {
+        requireNotShuttingDown(environment);
+        Optional<InspectContainerResponse> running = runningContainer(dbContainerName(environment));
+        if (running.isPresent() && environment.getDatabaseSnapshot() == null) {
+            environment.setDbContainerId(running.get().getId());
+            return;
+        }
+        removeSurvivingContainers(environment);
+        startDatabase(environment, keptVolumes(environment).db());
+    }
+
+    /** Starts the metadata database, puts back the copy a rollback still has to, and returns its address. */
+    private String startDatabase(Environment environment, String dbVolume) {
         String name = environment.getName();
         String dbPassword = environment.getDbPassword();
         String dbContainerName = dbContainerName(environment);
-        String dbVolume = volumes.db();
         lifecycleManager.ensureVolume(dbVolume);
 
         ContainerSpec dbSpec = containerBuilder.newContainer(config.services().mwaa().defaultPostgresImage())
@@ -327,14 +473,15 @@ public class MwaaEnvironmentManager {
         lifecycleManager.startCreated(dbContainerId, dbSpec);
         stopIfOvertaken(environment);
         waitForPostgresReady(dbContainerId);
+        if (environment.getDatabaseSnapshot() != null) {
+            restoreDatabase(environment, environment.getDatabaseSnapshot());
+            environment.setDatabaseSnapshot(null);
+        }
         String dbIp = resolveContainerIp(dbContainerId, dbSpec.networkMode());
 
         LOG.infov("MWAA Postgres container {0} ready for environment {1} at {2}:{3}",
                 dbContainerId, name, dbIp, String.valueOf(POSTGRES_PORT));
-
-        startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent,
-                requirementsContent, pluginsContent, volumes);
-        stopIfOvertaken(environment);
+        return dbIp;
     }
 
     /**

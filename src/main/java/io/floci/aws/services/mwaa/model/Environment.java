@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa.model;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -127,6 +128,17 @@ public class Environment {
     @JsonIgnore
     private String fernetKey;
 
+    /** The settings the update in progress goes back to when it fails; null when none is in progress. */
+    @JsonIgnore
+    private Environment updatingFrom;
+
+    /** The copy of the metadata database its containers' next start puts back; null when it starts on the one it has. */
+    @JsonIgnore
+    private String databaseSnapshot;
+    /** When the containers of the update in progress, or of going back from it, were started. */
+    @JsonIgnore
+    private Instant updateStartedAt;
+
     public Environment() {}
 
     public String getName() { return name; }
@@ -246,8 +258,43 @@ public class Environment {
     public String getFernetKey() { return fernetKey; }
     public void setFernetKey(String fernetKey) { this.fernetKey = fernetKey; }
 
+    public Environment getUpdatingFrom() { return updatingFrom; }
+    public void setUpdatingFrom(Environment updatingFrom) { this.updatingFrom = updatingFrom; }
+
+    public Instant getUpdateStartedAt() { return updateStartedAt; }
+    public void setUpdateStartedAt(Instant updateStartedAt) { this.updateStartedAt = updateStartedAt; }
+
+    public String getDatabaseSnapshot() { return databaseSnapshot; }
+    public void setDatabaseSnapshot(String databaseSnapshot) { this.databaseSnapshot = databaseSnapshot; }
+
+    /** Takes over every setting UpdateEnvironment can change, as {@code other} has it. */
+    public void copySettingsFrom(Environment other) {
+        executionRoleArn = other.executionRoleArn;
+        airflowVersion = other.airflowVersion;
+        sourceBucketArn = other.sourceBucketArn;
+        dagS3Path = other.dagS3Path;
+        pluginsS3Path = other.pluginsS3Path;
+        pluginsS3ObjectVersion = other.pluginsS3ObjectVersion;
+        requirementsS3Path = other.requirementsS3Path;
+        requirementsS3ObjectVersion = other.requirementsS3ObjectVersion;
+        startupScriptS3Path = other.startupScriptS3Path;
+        startupScriptS3ObjectVersion = other.startupScriptS3ObjectVersion;
+        networkConfiguration = other.networkConfiguration;
+        loggingConfiguration = other.loggingConfiguration;
+        airflowConfigurationOptions = other.airflowConfigurationOptions;
+        environmentClass = other.environmentClass;
+        webserverAccessMode = other.webserverAccessMode;
+        maxWorkers = other.maxWorkers;
+        minWorkers = other.minWorkers;
+        schedulers = other.schedulers;
+        minWebservers = other.minWebservers;
+        maxWebservers = other.maxWebservers;
+        weeklyMaintenanceWindowStart = other.weeklyMaintenanceWindowStart;
+    }
+
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class LastUpdate {
 
         @JsonProperty("Status")
@@ -257,11 +304,18 @@ public class Environment {
         @JsonFormat(shape = JsonFormat.Shape.NUMBER)
         private Instant createdAt;
 
+        @JsonProperty("Error")
+        private UpdateError error;
+
+        @JsonProperty("WorkerReplacementStrategy")
+        private String workerReplacementStrategy;
+
         public LastUpdate() {}
 
-        public LastUpdate(String status, Instant createdAt) {
+        public LastUpdate(String status, Instant createdAt, String workerReplacementStrategy) {
             this.status = status;
             this.createdAt = createdAt;
+            this.workerReplacementStrategy = workerReplacementStrategy;
         }
 
         public String getStatus() { return status; }
@@ -269,5 +323,20 @@ public class Environment {
 
         public Instant getCreatedAt() { return createdAt; }
         public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+        public UpdateError getError() { return error; }
+        public void setError(UpdateError error) { this.error = error; }
+
+        public String getWorkerReplacementStrategy() { return workerReplacementStrategy; }
+        public void setWorkerReplacementStrategy(String workerReplacementStrategy) {
+            this.workerReplacementStrategy = workerReplacementStrategy;
+        }
+    }
+
+    /** Why the last update failed. */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record UpdateError(@JsonProperty("ErrorCode") String errorCode,
+                              @JsonProperty("ErrorMessage") String errorMessage) {
     }
 }

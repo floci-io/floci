@@ -18,6 +18,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -193,11 +195,37 @@ class MwaaIntegrationTest {
 
     @Test
     @Order(6)
-    void updateEnvironmentRejectsAirflowVersionChange() {
+    void updateEnvironmentChangesTheVersionAndOptions() {
+        given().contentType(JSON)
+                .body("{\"AirflowVersion\":\"3.0.6\",\"AirflowConfigurationOptions\":{\"core.parallelism\":\"8\"},"
+                        + "\"WorkerReplacementStrategy\":\"GRACEFUL\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(200);
+
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.AirflowVersion", equalTo("3.0.6"))
+                .body("Environment.AirflowConfigurationOptions.'core.parallelism'", equalTo("8"))
+                .body("Environment.LastUpdate.Status", equalTo("SUCCESS"))
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"))
+                .body("Environment.LastUpdate", not(hasKey("Error")));
+
         given().contentType(JSON)
                 .body("{\"AirflowVersion\":\"2.9.3\"}")
                 .when().patch("/environments/" + ENV)
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", equalTo("Airflow version 3.0.6 does not support updates to version 2.9.3"));
+
+        given().contentType(JSON)
+                .body("{\"WorkerReplacementStrategy\":\"SOMETIMES\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("enum value set: [FORCED, GRACEFUL]"));
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"));
     }
 
     @Test

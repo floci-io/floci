@@ -27,6 +27,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -206,7 +207,8 @@ class MwaaCfnProvisionerTest {
         UpdateEnvironmentRequest sent = updateSent();
         assertEquals(8, sent.getMaxWorkers());
         assertEquals("dags", sent.getDagS3Path());
-        assertNull(sent.getAirflowConfigurationOptions(), "unchanged options, which UpdateEnvironment refuses");
+        assertEquals(Map.of("core.load_examples", "false", "core.parallelism", "16"),
+                sent.getAirflowConfigurationOptions());
         verify(mwaa).untagResource(REGION, ARN, List.of("cost"));
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "ml"));
         assertEquals("[\"team\"]", r.getAttributes().get(MwaaCfnProvisioner.MANAGED_TAGS_ATTR));
@@ -243,6 +245,34 @@ class MwaaCfnProvisionerTest {
         assertEquals(5, sent.getAllValues().getLast().getMaxWorkers());
         verify(mwaa).untagResource(REGION, ARN, List.of("stage"));
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "data", "cost", "7"));
+        assertFalse(r.getAttributes().containsKey(MwaaCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aFailureWhileTheEnvironmentIsUpdatingIsUndoneOnceTheUpdateIsOver() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        AtomicInteger busyLooks = new AtomicInteger();
+        when(mwaa.updateEnvironment(eq("etl"), any())).thenAnswer(update -> {
+            when(mwaa.getEnvironment("etl")).thenAnswer(look -> environment(busyLooks.incrementAndGet() < 3
+                    ? EnvironmentStatus.UPDATING : EnvironmentStatus.AVAILABLE));
+            return null;
+        }).thenAnswer(restore -> {
+            assertEquals(3, busyLooks.get(), "the restore came before the update was over");
+            return null;
+        });
+        doThrow(new AwsException("ValidationException", "Too many tags", 400)).doNothing()
+                .when(mwaa).tagResource(any(), any(), any());
+        ObjectNode changed = template().put("AirflowVersion", "2.10.1");
+        changed.putObject("Tags").put("stage", "new");
+        StackResource r = provisioned();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, changed, ctx("etl", template())));
+
+        assertEquals("Too many tags", failure.getMessage());
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals("2.10.3", sent.getAllValues().getLast().getAirflowVersion());
         assertFalse(r.getAttributes().containsKey(MwaaCfnProvisioner.SNAPSHOT_ATTR));
     }
 
@@ -297,13 +327,14 @@ class MwaaCfnProvisionerTest {
         StackResource r = provisioned();
         provisioner.provision(r, changed, ctx("etl", template()));
         String snapshot = r.getAttributes().get(MwaaCfnProvisioner.SNAPSHOT_ATTR);
-        assertFalse(snapshot.contains("db-secret") || snapshot.contains("core.parallelism"), snapshot);
+        assertFalse(snapshot.contains("db-secret"), snapshot);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
         verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
         assertEquals(5, sent.getAllValues().getLast().getMaxWorkers());
+        assertEquals("16", sent.getAllValues().getLast().getAirflowConfigurationOptions().get("core.parallelism"));
         verify(mwaa).untagResource(REGION, ARN, List.of("stage"));
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "data", "cost", "7"));
         assertEquals("[\"team\",\"cost\"]", r.getAttributes().get(MwaaCfnProvisioner.MANAGED_TAGS_ATTR));

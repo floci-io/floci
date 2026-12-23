@@ -1503,6 +1503,109 @@ class MwaaEnvironmentManagerTest {
             verify(reader, never()).close();
         }
 
+        /** The SQL statements and shell commands run in a container, without the program that runs them. */
+        private static List<String> statements(List<List<String>> commands) {
+            return commands.stream().map(List::getLast).toList();
+        }
+
+        @Test
+        void theDatabaseIsCopiedOnceAirflowIsGone() {
+            withSavedSecrets();
+            environment.setAirflowContainerId("old-airflow");
+            environment.setDbContainerId("running-db");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "running-db", 0,
+                    "airflow_before_1\n", "");
+
+            manager.snapshotDatabase(environment, "airflow_before_2");
+
+            verify(lifecycleManager).removeIfExistsStrict("old-airflow");
+            assertEquals(List.of("SELECT datname FROM pg_database WHERE datname LIKE 'airflow_before_%'",
+                    "DROP DATABASE airflow_before_1",
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'airflow'",
+                    "CREATE DATABASE airflow_before_2 TEMPLATE airflow"), statements(commands));
+        }
+
+        @Test
+        void aRollbackPutsTheCopyBackBeforeAirflowStarts() {
+            withSavedSecrets();
+            environment.setDatabaseSnapshot("airflow_before_2");
+            survivor("new-db", "new-db", true);
+            when(lifecycleManager.create(any())).thenReturn("new-db")
+                    .thenThrow(new IllegalStateException("stop at Airflow"));
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "new-db", 0, "1\n", "");
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+
+            assertEquals(List.of("SELECT 1 FROM pg_database WHERE datname = 'airflow_before_2'",
+                    "DROP DATABASE IF EXISTS airflow WITH (FORCE)",
+                    "ALTER DATABASE airflow_before_2 RENAME TO airflow"),
+                    statements(commands).subList(1, commands.size()));
+            assertNull(environment.getDatabaseSnapshot());
+        }
+
+        @Test
+        void aRunningDatabaseIsNotStartedAgainForACopy() {
+            survivor(dbName(), "running-db", true);
+
+            manager.ensureDatabase(environment);
+
+            assertEquals("running-db", environment.getDbContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        @Test
+        void aRunningDatabaseStillWithoutItsCopyGetsItBackBeforeAnotherIsMade() {
+            withSavedSecrets();
+            environment.setDatabaseSnapshot("airflow_before_2");
+            survivor(dbName(), "running-db", true);
+            survivor("new-db", "new-db", true);
+            when(lifecycleManager.create(any())).thenReturn("new-db");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "new-db", 0, "1\n", "");
+
+            manager.ensureDatabase(environment);
+
+            assertEquals("ALTER DATABASE airflow_before_2 RENAME TO airflow", statements(commands).getLast());
+            assertNull(environment.getDatabaseSnapshot());
+        }
+
+        @Test
+        void aCopyThatFailsSaysWhy() {
+            environment.setDbContainerId("running-db");
+            ContainerExecStubs.completeEveryExec(docker, "running-db", 1, "", "NOTICE: x\nERROR: disk full\n");
+
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> manager.snapshotDatabase(environment, "airflow_before_2"));
+
+            assertEquals("Could not update the metadata database: ERROR: disk full", failure.getMessage());
+        }
+
+        @ParameterizedTest
+        @CsvSource({"2.11.2, 1, airflow db downgrade --to-version 2.11.2 -y",
+                "3.0.6, 2, airflow db downgrade --to-version 3.0.6 -y && airflow fab-db downgrade --to-version 2.4.1 -y"})
+        void theNewerVersionTakesTheDatabaseDown(String toVersion, int containers, String command) {
+            withSavedSecrets();
+            environment.setDbContainerId("running-db");
+            InspectContainerResponse db = Mockito.mock(InspectContainerResponse.class, Mockito.RETURNS_DEEP_STUBS);
+            when(db.getNetworkSettings().getNetworks()).thenReturn(Map.of());
+            when(db.getNetworkSettings().getIpAddress()).thenReturn("172.18.0.9");
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            when(inspect.exec()).thenReturn(db);
+            Mockito.doReturn(inspect).when(docker).inspectContainerCmd("running-db");
+            when(lifecycleManager.create(any())).thenReturn("one-off");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "one-off", 0, "2.4.1\n", "");
+
+            manager.downgradeDatabase(environment, "3.3.1", toVersion);
+
+            assertEquals(command, statements(commands).getLast());
+            ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+            verify(lifecycleManager, times(containers)).create(specs.capture());
+            assertEquals("apache/airflow:3.3.1-python3.12", specs.getValue().image());
+            assertTrue(specs.getValue().env().contains("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="
+                    + "postgresql+psycopg2://airflow:saved-db-pw@172.18.0.9:5432/airflow"));
+            verify(lifecycleManager, times(containers)).removeIfExistsStrict("one-off");
+        }
+
         @Test
         void aRestartDoesNotStartBesideAContainerDockerWillNotRemove() {
             withSavedSecrets();
