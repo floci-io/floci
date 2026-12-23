@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,11 +16,13 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -28,6 +31,8 @@ class DynamoDbTableArnIntegrationTest {
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String SINGLE_ACCOUNT =
             "Invalid request! All tables in the request must be from a single account.";
+    private static final String STATEMENT_NAME_RULE = "Table name should be within the length [3, 255] and only contain "
+            + "'a-z', 'A-Z', '0-9', '-', '_', '.'.";
     private static final String KEY = "{\"pk\": {\"S\": \"a\"}}";
     private static final String CAPACITY_ENUM = "Value 'BAD' at 'returnConsumedCapacity' failed to satisfy "
             + "constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
@@ -446,6 +451,83 @@ class DynamoDbTableArnIntegrationTest {
                 """.formatted(tableName, tableArn))
             .statusCode(200)
             .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+    }
+
+    @Test
+    void statementsRefuseANameThatIsNoTableName() {
+        String tableName = tableName("partiql-name");
+        String tableArn = createTable(tableName);
+        ddb("PutItem", "{\"TableName\": \"" + tableName + "\", \"Item\": " + KEY + "}").statusCode(200);
+
+        for (String name : List.of(tableArn, "ab", "a".repeat(256), "ab$cd", "tabl\u00e9")) {
+            for (String statement : List.of(
+                    "SELECT * FROM \"%s\" WHERE pk = 'a'",
+                    "SELECT * FROM \"%s\" WHERE pk = ?",
+                    "INSERT INTO \"%s\" VALUE {'pk': 'b'}",
+                    "UPDATE \"%s\" SET v = 'x' WHERE pk = 'a'",
+                    "DELETE FROM \"%s\" WHERE pk = 'a'")) {
+                refusedStatement(statement.formatted(name), STATEMENT_NAME_RULE);
+            }
+        }
+        refusedStatement("INSERT INTO \"\" VALUE {'pk': 'b'}", STATEMENT_NAME_RULE);
+        refusedStatement("SELECT * FROM \"" + tableName + "\".\"in$dex\" WHERE pk = 'a'", STATEMENT_NAME_RULE);
+        refusedStatement("SELECT * FROM \"" + tableArn + "\" AS x WHERE pk = 'a'", "Aliasing is not supported");
+        refusedStatement("SELECT * FROM \"" + tableArn + "\".\"\" WHERE pk = 'a'",
+                "Path component cannot be an empty string");
+
+        ddb("Scan", "{\"TableName\": \"" + tableName + "\"}")
+            .statusCode(200)
+            .body("Items", hasSize(1))
+            .body("Items[0].v", nullValue());
+    }
+
+    @Test
+    void batchesAndTransactionsOfStatementsRefuseATableArn() {
+        String tableName = tableName("partiql-batch");
+        String tableArn = createTable(tableName);
+        String byName = "{\"Statement\": \"SELECT * FROM \\\"" + tableName + "\\\" WHERE pk = 'a'\"}";
+        String byArn = byName.replace(tableName, tableArn);
+
+        ddb("BatchExecuteStatement", "{\"Statements\": [" + byName + ", " + byArn + "]}")
+            .statusCode(200)
+            .body("Responses[0].Error", nullValue())
+            .body("Responses[1].Error.Code", equalTo("ValidationError"))
+            .body("Responses[1].Error.Message", equalTo(STATEMENT_NAME_RULE));
+        refused("ExecuteTransaction", "{\"TransactStatements\": [" + byName.replace(tableName, "absent-table") + ", "
+                + byArn + "]}", "Validation failed in TransactStatements[1]: " + STATEMENT_NAME_RULE);
+    }
+
+    @Test
+    void listStreamsRefusesANameThatIsNoTableName() {
+        String tableArn = createTable(tableName("list-streams"));
+
+        for (String name : List.of(tableArn, "", "ab", "a".repeat(256), "ab$cd")) {
+            listStreams("\"" + name + "\"")
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(
+                        "TableName must be at least 3 characters long and at most 255 characters long"));
+        }
+        for (String name : List.of("null", "\"absent-table\"")) {
+            listStreams(name).statusCode(200);
+        }
+    }
+
+    private static ValidatableResponse listStreams(String tableName) {
+        return given()
+            .header("X-Amz-Target", "DynamoDBStreams_20120810.ListStreams")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("{\"TableName\": " + tableName + "}")
+        .when()
+            .post("/")
+        .then();
+    }
+
+    private static void refusedStatement(String statement, String message) {
+        executeStatement(statement)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
     }
 
     @Test
