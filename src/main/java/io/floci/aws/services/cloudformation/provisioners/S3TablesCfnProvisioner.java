@@ -76,7 +76,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
         recordBucket(r, service.createTableBucket(name, encryption, null, tags, ctx.region()));
         if (stub) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
+            recordCreatedFromStub(r, ctx);
         }
     }
 
@@ -120,7 +120,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(id);
         if (stub) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
+            recordCreatedFromStub(r, ctx);
         }
     }
 
@@ -169,6 +169,17 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.reconcileTags(current.keySet(), desired,
                 dropped -> service.untagResource(arn, dropped, region),
                 added -> service.tagResource(arn, added, region));
+    }
+
+    /**
+     * The dispatcher drops the stub's {@code Arn} once this provision returns, so the snapshot keeps it:
+     * a rolled back resource has to read as a stub again.
+     */
+    private static void recordCreatedFromStub(StackResource r, ProvisionContext ctx) {
+        CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
+        ObjectNode snapshot = (ObjectNode) CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        snapshot.put("stubArn", r.getAttributes().get("Arn"));
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
     }
 
     private static Map<String, String> tagsOf(TableBucket bucket) {
@@ -232,6 +243,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null,
                 (createdId, region) -> delete(resource.getResourceType(), createdId, region))) {
             resource.getAttributes().remove("TableBucketARN");
+            resource.getAttributes().put("Arn", CfnRollback.snapshotText(snapshot, "stubArn"));
             return true;
         }
         restore(snapshot);

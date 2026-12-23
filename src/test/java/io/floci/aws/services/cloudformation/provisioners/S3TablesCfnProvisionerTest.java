@@ -279,12 +279,13 @@ class S3TablesCfnProvisionerTest {
         resource.setPhysicalId(stubId);
         resource.getAttributes().put("Arn", "arn:aws:stub:::Resource");
         provisioner.provision(resource, props("{\"TableBucketName\":\"analytics\"}"), context(stubId));
+        resource.getAttributes().remove("Arn");
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
         verify(service).deleteTableBucket(BUCKET_ARN, REGION);
         assertEquals(stubId, resource.getPhysicalId());
-        assertEquals(Set.of("Arn"), resource.getAttributes().keySet());
+        assertEquals(Map.of("Arn", "arn:aws:stub:::Resource"), resource.getAttributes());
     }
 
     @Test
