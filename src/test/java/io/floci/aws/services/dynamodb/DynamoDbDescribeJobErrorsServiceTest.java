@@ -7,8 +7,10 @@ import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ImportTableDescription;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -16,9 +18,11 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class DynamoDbDescribeJobErrorsServiceTest {
 
@@ -79,13 +83,19 @@ class DynamoDbDescribeJobErrorsServiceTest {
         Clock clock = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_123L), ZoneOffset.UTC);
         DynamoDbService timed = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null, null, JacksonConfig.jsonMapper(), 0, 0, 0, clock);
+                new RegionResolver(REGION, ACCOUNT), null, null, mock(S3Service.class), JacksonConfig.jsonMapper(), 0,
+                0, 0, clock);
         TableDefinition table = timed.createTable("Table", List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
 
-        ImportTableDescription started = timed.startImport(JacksonConfig.jsonMapper().createObjectNode(), table, REGION);
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
+        request.putObject("S3BucketSource").put("S3Bucket", "bucket");
+
+        ImportTableDescription started = timed.startImport(request, table, REGION);
 
         assertTrue(started.getImportArn().contains("/import/01700000000123-"), started.getImportArn());
         assertEquals(1_700_000_000L, started.getStartTime());
+        // The import runs in the background, where one that throws would fail whatever test is waiting beside this.
+        await().until(() -> "FAILED".equals(timed.describeImport(started.getImportArn()).getImportStatus()));
     }
 }
