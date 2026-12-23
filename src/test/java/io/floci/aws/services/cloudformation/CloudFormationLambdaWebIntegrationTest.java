@@ -6,6 +6,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebCodeBuckets;
 import io.floci.aws.services.lambdaweb.LambdaWebRoles;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.InjectMock;
@@ -13,6 +14,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Capability;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -50,6 +55,56 @@ class CloudFormationLambdaWebIntegrationTest {
 
     @Inject
     IamService iamService;
+
+    @Test
+    void samWebFunctionRoutesItsEndpointToTheGeneratedRevision() {
+        String name = "sam-web-" + Long.toString(System.nanoTime(), 36);
+        LambdaWebCodeBuckets.create(s3Service, name);
+        String version = s3Service.putObject(name, "app.zip", LambdaCodeFixtures.nodeJsZip(""),
+                "application/zip", Map.of()).getVersionId();
+        String template = """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  App:
+                    Type: AWS::Serverless::WebFunction
+                    Properties:
+                      Runtime: nodejs24.x
+                      CodeUri: s3://%s/app.zip
+                      AuthType: ApplicationManaged
+                      EndpointName: live
+                Outputs:
+                  Domain:
+                    Value: !GetAtt AppEndpoint.DomainName
+                  Revision:
+                    Value: !GetAtt AppRevision.RevisionId
+                  Role:
+                    Value: !GetAtt AppRole.Arn
+                """.formatted(name);
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            client.createStack(request -> request.stackName(name).templateBody(template)
+                    .capabilities(Capability.CAPABILITY_IAM, Capability.CAPABILITY_AUTO_EXPAND));
+            try {
+                Stack stack = CfnStackWaits.awaitStatus(client, name, "CREATE_COMPLETE");
+                String functionName = "App-" + stack.stackId().split("/")[2].substring(0, 8);
+                String domain = CfnStackWaits.output(stack, "Domain");
+                assertTrue(domain.matches("[a-z0-9]{16}\\.001\\.lambda-web\\.us-east-1\\..+"), domain);
+                String revision = CfnStackWaits.output(stack, "Revision");
+                given().when().get("/2025-03-07/web-functions/" + functionName + "/endpoints/live")
+                        .then().statusCode(200)
+                        .body("domainName", equalTo(domain))
+                        .body("revisionWeights[0].revisionId", equalTo(revision))
+                        .body("revisionWeights[0].weight", equalTo(100));
+                given().when().get("/2025-03-07/web-functions/" + functionName + "/revisions/" + revision)
+                        .then().statusCode(200)
+                        .body("serviceConfig.executionRoleArn", equalTo(CfnStackWaits.output(stack, "Role")));
+            } finally {
+                CfnStackWaits.deleteStack(client, name);
+            }
+        } finally {
+            s3Service.deleteObject(name, "app.zip", version);
+            s3Service.deleteBucket(name);
+        }
+    }
 
     @Test
     void stackProvisionsFunctionRevisionAndEndpoint() {
