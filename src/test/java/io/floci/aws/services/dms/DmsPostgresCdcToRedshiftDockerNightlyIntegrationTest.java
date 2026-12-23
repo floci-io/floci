@@ -119,13 +119,16 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
                     "DELETE FROM sales.orders WHERE id = 2");
             awaitTargetRows(List.of("1:changed", "3:third"));
 
-            Response stats = dms("DescribeTableStatistics", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}")
-                    .then().statusCode(200).extract().response();
-            assertEquals("Table completed", stats.path("TableStatistics[0].TableState"));
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedInserts")).longValue());
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedUpdates")).longValue());
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedDeletes")).longValue());
-            assertEquals(2L, ((Number) stats.path("TableStatistics[0].FullLoadRows")).longValue());
+            // The task counts a change after the target has committed it.
+            Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+                Response stats = dms("DescribeTableStatistics", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}")
+                        .then().statusCode(200).extract().response();
+                assertEquals("Table completed", stats.path("TableStatistics[0].TableState"));
+                assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedInserts")).longValue());
+                assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedUpdates")).longValue());
+                assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedDeletes")).longValue());
+                assertEquals(2L, ((Number) stats.path("TableStatistics[0].FullLoadRows")).longValue());
+            });
 
             fixture.stopTask(taskArn);
             Response stopped = fixture.awaitTaskStatus(taskArn, "stopped");
