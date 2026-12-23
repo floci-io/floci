@@ -159,6 +159,77 @@ class CloudFormationWafV2IpSetIntegrationTest {
         listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
     }
 
+    @Test
+    void ipSetAStackWebAclReferencesIsHeldUntilTheStackDeletesBoth() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-ipset-in-use-" + suffix;
+        String name = "cfn-ipset-in-use-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "IpSet": {
+                      "Type": "AWS::WAFv2::IPSet",
+                      "Properties": {
+                        "Name": "%1$s",
+                        "Scope": "REGIONAL",
+                        "IPAddressVersion": "IPV4",
+                        "Addresses": ["192.0.2.1/32"]
+                      }
+                    },
+                    "Acl": {
+                      "Type": "AWS::WAFv2::WebACL",
+                      "Properties": {
+                        "Name": "%1$s",
+                        "Scope": "REGIONAL",
+                        "DefaultAction": {"Allow": {}},
+                        "VisibilityConfig": {
+                          "SampledRequestsEnabled": false,
+                          "CloudWatchMetricsEnabled": false,
+                          "MetricName": "%1$s"
+                        },
+                        "Rules": [{
+                          "Name": "blocked",
+                          "Priority": 0,
+                          "Action": {"Block": {}},
+                          "Statement": {"IPSetReferenceStatement": {"Arn": {"Fn::GetAtt": ["IpSet", "Arn"]}}},
+                          "VisibilityConfig": {
+                            "SampledRequestsEnabled": false,
+                            "CloudWatchMetricsEnabled": false,
+                            "MetricName": "blocked"
+                          }
+                        }]
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "IpSetArn": {"Value": {"Fn::GetAtt": ["IpSet", "Arn"]}},
+                    "IpSetId": {"Value": {"Fn::GetAtt": ["IpSet", "Id"]}},
+                    "AclArn": {"Value": {"Fn::GetAtt": ["Acl", "Arn"]}}
+                  }
+                }
+                """.formatted(name);
+
+        cfn("CreateStack", stackName, template);
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String created = describeStack(stackName)
+            .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
+            .extract().asString();
+        String id = output(created, "IpSetId");
+        String lockToken = ipSet(name, id).extract().path("LockToken");
+
+        waf("DeleteIPSet", "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\",\"Id\":\"" + id
+                + "\",\"LockToken\":\"" + lockToken + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("WAFAssociatedItemException"));
+
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+
+        listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
+        waf("ListWebACLs", "{\"Scope\":\"REGIONAL\"}")
+            .statusCode(200)
+            .body("WebACLs.ARN", not(hasItem(output(created, "AclArn"))));
+    }
+
     private static String template(String name, String addresses) {
         return """
                 {
