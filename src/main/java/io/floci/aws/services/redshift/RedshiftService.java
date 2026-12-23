@@ -1189,6 +1189,10 @@ public class RedshiftService implements ManagedSecretRotator {
         return clusters.getForAccount(accountId, identifier).map(this::clusterRegion);
     }
 
+    public Optional<String> clusterDefaultIamRoleArn(String accountId, String identifier) {
+        return clusters.getForAccount(accountId, identifier).map(Cluster::getDefaultIamRoleArn);
+    }
+
     /** A failing listener must not abort the removal: the cluster is already gone by now. */
     private void notifyClusterRemoved(String identifier) {
         for (BiConsumer<String, String> listener : clusterRemovalListeners) {

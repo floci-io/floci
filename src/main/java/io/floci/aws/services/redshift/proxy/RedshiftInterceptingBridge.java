@@ -470,6 +470,23 @@ public class RedshiftInterceptingBridge {
             rewritten = "DO $$BEGIN NULL; END$$";
         } else if (statement instanceof CopyStatementParser.S3Unload unload) {
             rewritten = S3CopySimulator.unloadBackendSql(unload);
+        } else if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null
+                && spectrumInterceptor.preparation().isShowModel(parse.sql())) {
+            try {
+                String[] showSql = new String[1];
+                boolean ok = runWithBackendOwned(() -> {
+                    showSql[0] = spectrumInterceptor.preparation()
+                            .rewriteShowModel(parse.sql(), spectrumSession(), relationalBackend)
+                            .orElse(parse.sql());
+                    return true;
+                });
+                if (ok && showSql[0] != null) {
+                    rewritten = showSql[0];
+                }
+            } catch (RuntimeException exception) {
+                writeParseSpectrumError(exception);
+                return;
+            }
         } else {
             try {
                 rewritten = rewriteSql(parse.sql());

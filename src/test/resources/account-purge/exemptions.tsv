@@ -133,6 +133,7 @@ services.redshift.spectrum.ExternalFunctionRegistry	storage only
 services.redshift.spectrum.FederatedSchemaRegistry	storage only
 services.redshift.spectrum.KinesisSchemaRegistry	storage only
 services.redshift.spectrum.KinesisViewRegistry	storage only
+services.redshift.spectrum.ModelRegistry	storage only
 services.redshift.spectrum.MskSchemaRegistry	storage only
 services.redshift.spectrum.MskViewRegistry	storage only
 services.redshift.spectrum.SpectrumCatalog	storage only

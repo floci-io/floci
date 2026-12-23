@@ -757,3 +757,51 @@ CREATE OR REPLACE FUNCTION pg_catalog.json_typeof(value pg_catalog.super)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT jsonb_typeof(value)
 $floci$;
+
+-- 19. Redshift ML model metadata and SVV_ML_MODEL_INFO catalog view
+CREATE TABLE IF NOT EXISTS floci_internal.ml_models (
+    schema_name text NOT NULL,
+    model_name text NOT NULL,
+    user_name text NOT NULL,
+    life_cycle text NOT NULL,
+    is_refreshable integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (schema_name, model_name)
+);
+
+REVOKE ALL ON TABLE floci_internal.ml_models FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.upsert_ml_model(
+    p_schema_name text,
+    p_model_name text,
+    p_user_name text,
+    p_life_cycle text,
+    p_is_refreshable integer
+) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO floci_internal.ml_models (schema_name, model_name, user_name, life_cycle, is_refreshable)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (schema_name, model_name) DO UPDATE SET
+        user_name = EXCLUDED.user_name,
+        life_cycle = EXCLUDED.life_cycle,
+        is_refreshable = EXCLUDED.is_refreshable;
+$$;
+
+REVOKE EXECUTE ON FUNCTION floci_internal.upsert_ml_model(text, text, text, text, integer) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.delete_ml_model(p_schema_name text, p_model_name text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM floci_internal.ml_models WHERE schema_name = $1 AND model_name = $2;
+$$;
+
+REVOKE EXECUTE ON FUNCTION floci_internal.delete_ml_model(text, text) FROM PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info AS
+SELECT
+    current_database()::char(128) AS database_name,
+    schema_name::char(128) AS schema_name,
+    user_name::char(128) AS user_name,
+    model_name::char(128) AS model_name,
+    life_cycle::char(20) AS life_cycle,
+    is_refreshable::integer AS is_refreshable
+FROM floci_internal.ml_models;
+
+GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
