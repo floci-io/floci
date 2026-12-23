@@ -21,6 +21,9 @@ public class CreateEnvironmentRequest {
     @JsonProperty("KmsKey")
     private String kmsKey;
 
+    @JsonProperty("EndpointManagement")
+    private String endpointManagement;
+
     @JsonProperty("SourceBucketArn")
     private String sourceBucketArn;
 
@@ -94,6 +97,9 @@ public class CreateEnvironmentRequest {
 
     public String getKmsKey() { return kmsKey; }
     public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
+
+    public String getEndpointManagement() { return endpointManagement; }
+    public void setEndpointManagement(String endpointManagement) { this.endpointManagement = endpointManagement; }
 
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }

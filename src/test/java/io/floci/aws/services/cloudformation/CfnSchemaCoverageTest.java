@@ -145,9 +145,11 @@ class CfnSchemaCoverageTest {
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
-     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}.
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}. The Amazon MWAA API's
+     * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
+            "CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**

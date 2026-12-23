@@ -4,9 +4,12 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+
+import java.time.Duration;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.restassured.RestAssured.given;
@@ -76,6 +79,49 @@ class MwaaEnvironmentCfnIntegrationTest {
 
         CfnStackWaits.deleteStack(name);
         getEnvironment(renamed).statusCode(404);
+    }
+
+    @Test
+    void aStackCreatesTheEndpointsItsEnvironmentWaitsFor() {
+        String name = stack.name();
+
+        Stack created = stack.create("""
+            {
+              "Resources": {
+                "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}},
+                "SubnetA": {"Type": "AWS::EC2::Subnet",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.42.1.0/24"}},
+                "SubnetB": {"Type": "AWS::EC2::Subnet",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.42.2.0/24"}},
+                "Airflow": {
+                  "Type": "AWS::MWAA::Environment",
+                  "Properties": {
+                    "Name": "%s",
+                    "EndpointManagement": "CUSTOMER",
+                    "DagS3Path": "dags",
+                    "SourceBucketArn": "arn:aws:s3:::mwaa-cfn-it",
+                    "ExecutionRoleArn": {"Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/airflow"},
+                    "NetworkConfiguration": {"SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}],
+                      "SecurityGroupIds": ["sg-1"]}
+                  }
+                },
+                "DatabaseEndpoint": {
+                  "Type": "AWS::EC2::VPCEndpoint",
+                  "Properties": {
+                    "VpcId": {"Ref": "Vpc"},
+                    "VpcEndpointType": "Interface",
+                    "ServiceName": {"Fn::GetAtt": ["Airflow", "DatabaseVpcEndpointService"]},
+                    "SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]
+                  }
+                }
+              },
+              "Outputs": {"WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}}}
+            }
+            """.formatted(name));
+
+        Awaitility.await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+            getEnvironment(name).statusCode(200).body("Environment.Status", equalTo("AVAILABLE"))
+                .body("Environment.WebserverUrl", equalTo(output(created, "WebserverUrl"))));
     }
 
     private static void assertEnvironment(String name, int maxWorkers, String stage) {
