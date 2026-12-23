@@ -19,6 +19,8 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
@@ -202,6 +204,7 @@ class LambdaUrlInvocationControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void requestContextTimeUsesEnglishMonthUnderNonEnglishDefaultLocale() {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("my-function");
