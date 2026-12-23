@@ -213,7 +213,7 @@ class UniversalTargetsTest {
     @CsvSource({"dynamodb,query", "dynamodb,scan", "dynamodb,batchGetItem", "dynamodb,transactGetItems",
             "sqs,receiveMessage", "cloudtrail,lookupEvents", "cloudformation,validateTemplate",
             "servicecatalog,searchProducts", "bedrockruntime,invokeModel", "sqs,listQueues", "ssm,describeParameters",
-            "athena,batchGetNamedQuery", "ecr,batchGetImage"})
+            "athena,batchGetNamedQuery", "ecr,batchGetImage", "sfn,testState"})
     void requireInput_aReadAction_isRefusedWithItsName(String service, String action) {
         assertEquals(action + " API is not supported", inputError(service, action, "{% {} %}"));
     }

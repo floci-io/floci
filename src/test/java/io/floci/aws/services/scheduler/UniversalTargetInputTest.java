@@ -79,6 +79,8 @@ class UniversalTargetInputTest {
             "dynamodb|query|{\"TableName\":\"a\"}",
             "athena|batchGetNamedQuery|{\"NamedQueryIds\":[\"a\"]}",
             "ecr|batchGetImage|{\"RepositoryName\":\"a\",\"ImageIds\":[]}",
+            "sfn|testState|{\"Definition\":\"{}\"}",
+            "sfn|validateStateMachineDefinition|{\"Definition\":\"{}\"}",
             "cloudtrail|lookupEvents|{}"})
     void anActionThatOnlyReadsIsNotSupported(String service, String action, String input) {
         assertReason(action + " API is not supported.", service + ":" + action, input);

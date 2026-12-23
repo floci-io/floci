@@ -47,7 +47,7 @@ final class UniversalTargetInput {
             throw invalidRequest("Request payload is missing the following field(s): " + String.join(", ", missing)
                     + ".");
         }
-        if (AwsSdkActions.isRead(service, action)) {
+        if (AwsSdkActions.isRead(action)) {
             throw invalidRequest(action + " API is not supported.");
         }
         if ("lambda".equals(service) && "invoke".equals(action)

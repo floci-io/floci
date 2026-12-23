@@ -163,7 +163,7 @@ final class UniversalTargets {
             throw EventBridgeV2Service.invalidInput("The api eventbridgev2:" + name
                     + " is not yet available as a USI target");
         }
-        if (AwsSdkActions.isRead(service, name)) {
+        if (AwsSdkActions.isRead(name)) {
             throw EventBridgeV2Service.invalidInput(name + " API is not supported");
         }
     }
