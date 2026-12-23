@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
 import io.floci.aws.services.ses.model.ListManagementOptions;
+import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.core.storage.InMemoryStorage;
@@ -13,6 +14,11 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -57,6 +63,45 @@ class SesContactServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.createContact(LIST, "b@example.com",
                 List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION));
         assertEquals("List: news doesn't contain Topic: Sports", e.getMessage());
+    }
+
+    @Test
+    void updateContactList_replacesTheStoredListAndKeepsTagsAndCreation() {
+        service.tag(LIST, REGION, List.of(new Tag("team", "news")));
+        ContactList before = service.getContactList(LIST, REGION);
+
+        service.updateContactList(LIST, "after", null, REGION);
+
+        assertEquals("desc", before.getDescription());
+        assertEquals(1, before.getTopics().size());
+        ContactList after = service.getContactList(LIST, REGION);
+        assertEquals("after", after.getDescription());
+        assertNull(after.getTopics());
+        assertEquals(List.of(new Tag("team", "news")), after.getTags());
+        assertEquals(before.getCreatedTimestamp(), after.getCreatedTimestamp());
+    }
+
+    @Test
+    void updateContactList_concurrentUpdatesNeverMixTheirMembers() throws Exception {
+        List<Topic> topics = service.getContactList(LIST, REGION).getTopics();
+        service.updateContactList(LIST, "description only", null, REGION);
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (ExecutorService updates = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 2000; i++) {
+                Future<?> description = updates.submit(() -> {
+                    start.await();
+                    return service.updateContactList(LIST, "description only", null, REGION);
+                });
+                Future<?> topicsOnly = updates.submit(() -> {
+                    start.await();
+                    return service.updateContactList(LIST, null, topics, REGION);
+                });
+                description.get(10, TimeUnit.SECONDS);
+                topicsOnly.get(10, TimeUnit.SECONDS);
+                ContactList stored = service.getContactList(LIST, REGION);
+                assertEquals(stored.getDescription() == null, stored.getTopics() != null);
+            }
+        }
     }
 
     @Test
