@@ -106,6 +106,58 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
                 .statusCode(200);
     }
 
+    /** Secrets Manager cannot decrypt with a key AWS KMS no longer acts on, whatever the caller's policies allow. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DisableKey", "ScheduleKeyDeletion"})
+    void aSecretUnderAKeyKmsDoesNotActOnIsRefused(String action) {
+        String group = group();
+        String caller = user(LOGS + "," + read(secret) + "," + statement("kms:Decrypt", "*", ""));
+        putFilter(caller, group, "apiKey", secret).statusCode(200);
+
+        json("kms", "TrentService." + action, Map.of("KeyId", key)).statusCode(200);
+        refused(putFilter(caller, group, "apiKey", secret), "kms:Decrypt", "");
+    }
+
+    /** A value stays encrypted under the key its alias named when it was written, until the secret's key is set. */
+    @Test
+    void theKeyCheckedIsTheOneTheValueWasWrittenUnder() {
+        String group = group();
+        String other = EnforcementFixtures.createKmsKeyNamed(endpoint.getPort(),
+                EnforcementFixtures.auth(ACCOUNT, "kms"), "alias/" + EnforcementFixtures.uniqueName("otlp-other"));
+        String alias = "alias/" + EnforcementFixtures.uniqueName("otlp-gone");
+        json("kms", "TrentService.CreateAlias", Map.of("AliasName", alias, "TargetKeyId", key)).statusCode(200);
+        String aliased = secret(Map.of("KmsKeyId", alias));
+        String first = user(LOGS + "," + read(aliased) + "," + statement("kms:Decrypt", key, ""));
+        String second = user(LOGS + "," + read(aliased) + "," + statement("kms:Decrypt", other, ""));
+
+        json("kms", "TrentService.UpdateAlias", Map.of("AliasName", alias, "TargetKeyId", other)).statusCode(200);
+        putFilter(first, group, "apiKey", aliased).statusCode(200);
+        refused(putFilter(second, group, "apiKey", aliased), "kms:Decrypt", key);
+
+        secrets("UpdateSecret", Map.of("SecretId", aliased, "KmsKeyId", alias)).statusCode(200);
+        putFilter(second, group, "apiKey", aliased).statusCode(200);
+        refused(putFilter(first, group, "apiKey", aliased), "kms:Decrypt", other);
+
+        json("kms", "TrentService.DeleteAlias", Map.of("AliasName", alias)).statusCode(200);
+        putFilter(second, group, "apiKey", aliased).statusCode(200);
+        refused(putFilter(first, group, "apiKey", aliased), "kms:Decrypt", other);
+    }
+
+    /** An ARN without its random suffix names the same secret, so the same key. */
+    @Test
+    void aPartialArnNamesTheSecretWhoseKeyIsChecked() {
+        String partial = secret.substring(0, secret.lastIndexOf('-'));
+
+        refused(putFilter(user(LOGS + "," + read("*")), group(), "apiKey", partial), "kms:Decrypt", key);
+    }
+
+    @Test
+    void aSecretNamingTheAwsManagedKeyNeedsItsReadAlone() {
+        String managed = secret(Map.of("KmsKeyId", "alias/aws/secretsmanager"));
+
+        putFilter(user(LOGS + "," + read(managed)), group(), "apiKey", managed).statusCode(200);
+    }
+
     private static void refused(ValidatableResponse response, String action, String resource) {
         response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString(action)).body("message", containsString(resource));
@@ -147,9 +199,13 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
     }
 
     private ValidatableResponse secrets(String action, Map<String, ?> body) {
+        return json("secretsmanager", "secretsmanager." + action, body);
+    }
+
+    private ValidatableResponse json(String service, String target, Map<String, ?> body) {
         return given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1")
-                .header("Authorization", EnforcementFixtures.auth(ACCOUNT, "secretsmanager"))
-                .header("X-Amz-Target", "secretsmanager." + action).body(body).when().post("/").then();
+                .header("Authorization", EnforcementFixtures.auth(ACCOUNT, service))
+                .header("X-Amz-Target", target).body(body).when().post("/").then();
     }
 
     private String user(String statements) {

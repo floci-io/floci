@@ -2621,7 +2621,9 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
 
     A structure so documented that names no such ARN, an action the reference does not list or gives no type, or more
     than one for the key, a key the guide does not say the read decrypts with, or a secret's record naming its key in no
-    one member, fails the generation. A reference giving no document of the actions' namespaces gives none."""
+    one member, fails the generation. So does a text reworded so that it is no longer read: no structure documented so,
+    where the reference gives the namespaces the guide names, or a string member whose documentation names the structure
+    but gives no path to it. A reference giving no document of the actions' namespaces gives none."""
     if not source:
         return {}
     by_name = {document.get("Name"): document for document in documents}
@@ -2651,14 +2653,25 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
                     continue
                 paths = {".".join(path): of_types for path, of_types in _secret_paths(model, request, naming, types)}
                 for name, member in sorted((model["shapes"][request].get("members") or {}).items()):
-                    for same in SAME_FIELDS_RE.finditer(_documentation_text(member.get("documentation") or "")):
-                        for path, of_types in _secret_paths(model, same["structure"], naming, types):
-                            document_path = ".".join([same["key"], *(step[0].upper() + step[1:] for step in path)])
-                            paths[f"{member.get('locationName', name)}#{document_path}"] = of_types
+                    if model["shapes"][member["shape"]].get("type") != "string":
+                        continue
+                    text = _documentation_text(member.get("documentation") or "")
+                    within = {f"{member.get('locationName', name)}#" + ".".join(
+                                  [same["key"], *(step[0].upper() + step[1:] for step in path)]): of_types
+                              for same in SAME_FIELDS_RE.finditer(text)
+                              for path, of_types in _secret_paths(model, same["structure"], naming, types)}
+                    if not within and re.search(rf"\b{naming}\b", text):
+                        raise ValueError(f"botocore's {name} of {client}'s {operation} names {naming}, but not where "
+                                         f"its document holds it: its wording changed")
+                    paths.update(within)
                 for path, of_types in sorted(paths.items()):
                     _companion_entry(found, namespace, operation,
                                      {"action": sentence["read"], "member": path, "on": [path], "types": of_types,
                                       "forwarded": forwarded_use, "callerPolicyWhenChained": False})
+    named = {source["viaService"]["endpoint"], source["viaService"]["key"].split(":", 1)[0]}
+    if not found and named <= set(by_name):
+        raise ValueError(f"botocore documents no request as needing the read of a secret of {sorted(named)} and the "
+                         f"use of its key: its wording changed")
     return found
 
 

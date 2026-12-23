@@ -16,6 +16,8 @@ public class SecretVersion {
     private List<String> versionStages;
     private Instant createdDate;
     private Instant lastAccessedDate;
+    /** The ARN of the key of the account that encrypts this version; null under the AWS managed key. */
+    private String encryptionKeyArn;
 
     public SecretVersion() {
     }
@@ -66,5 +68,13 @@ public class SecretVersion {
 
     public void setLastAccessedDate(Instant lastAccessedDate) {
         this.lastAccessedDate = lastAccessedDate;
+    }
+
+    public String getEncryptionKeyArn() {
+        return encryptionKeyArn;
+    }
+
+    public void setEncryptionKeyArn(String encryptionKeyArn) {
+        this.encryptionKeyArn = encryptionKeyArn;
     }
 }

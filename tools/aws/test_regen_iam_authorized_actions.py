@@ -5661,11 +5661,12 @@ SECRET_AND_KEY = ("<p>Each method references a secret.</p> <p>You must have <cod
                   "must allow the service.</p>")
 SAME_FIELDS = ("<p> <b>OtlpDestination</b> The OTLP endpoint to deliver log events to, instead of "
                "<code>DestinationArn</code>. It takes the same fields as <a href=\"x\">OtlpDestinationConfiguration"
-               "</a>, with names that start with an uppercase letter:</p>")
+               "</a>, with names that start with an uppercase letter:</p> <p>The secret must "
+               "allow the service to read it, as described in <a href=\"y\">HttpAuthentication</a>.</p>")
 
 
 def secret_and_key_models(documentation: str = SECRET_AND_KEY, secret: str = "secretArn",
-                          described: dict | None = None) -> dict:
+                          described: dict | None = None, same_fields: str = SAME_FIELDS) -> dict:
     """botocore's CloudWatch Logs requests delivering to an OTLP endpoint with a secret, and what Secrets Manager's and
     AWS KMS's models say of the secret's key."""
     def structure(documentation: str = "", **members: str) -> dict:
@@ -5673,7 +5674,7 @@ def secret_and_key_models(documentation: str = SECRET_AND_KEY, secret: str = "se
                 "members": {name: {"shape": shape} for name, shape in members.items()}}
 
     policy = structure(policyName="String", policyDocument="String")
-    policy["members"]["policyDocument"]["documentation"] = SAME_FIELDS
+    policy["members"]["policyDocument"]["documentation"] = same_fields
     return {"logs": {
         "operations": {name: {"input": {"shape": name + "Request"}} for name in (
             "PutAccountPolicy", "PutLogEvents", "PutSubscriptionFilter")},
@@ -5737,6 +5738,9 @@ def test_a_request_naming_a_secret_needs_its_read_and_the_decrypt_that_read_asks
     # An action the reference does not list, or not for the resource the sentence names.
     ({}, {"documentation": SECRET_AND_KEY.replace("GetSecretValue", "ReadSecret")}),
     ({}, {"documentation": SECRET_AND_KEY.replace("on the secret and", "on the parameter and")}),
+    # Either sentence reworded, which would otherwise drop what it gives.
+    ({}, {"documentation": SECRET_AND_KEY.replace("You must have", "You need")}),
+    ({}, {"same_fields": SAME_FIELDS.replace("It takes the same fields as", "Its fields are those of")}),
     # A guide saying another read decrypts, another endpoint, another resource's ARN or a context KMS does not take.
     ({"decrypt": {"operations": ["BatchGetSecretValue"]}}, {}),
     ({"viaService": {"endpoint": "secrets"}}, {}),
