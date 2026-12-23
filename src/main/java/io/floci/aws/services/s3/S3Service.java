@@ -1756,11 +1756,12 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElseThrow(() -> noSuchBucket());
         Bucket bucket = ownedBucket.value();
         String resourceArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
+        String read = S3ObjectActions.forOperation("GetObject");
         S3PublicAccessEvaluator.PublicAccessDecision decision = cloudFrontPolicyDecision(ownedBucket, principal,
-                sourceArn, S3ObjectActions.forOperation("GetObject"), resourceArn);
+                sourceArn, read, resourceArn);
         if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
                 || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                        && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
+                        && !canonicalUserObjectAclAdmits(bucket, bucketName, key, canonicalUserId, read))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         // S3 answers a key that does not exist, or whose current version is a delete marker, with
@@ -1771,9 +1772,9 @@ public class S3Service implements Resettable, ResourceProvider {
             S3PublicAccessEvaluator.PublicAccessDecision listDecision = cloudFrontPolicyDecision(ownedBucket,
                     principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
             boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                    || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
+                    || canonicalUserBucketAclAdmits(bucket, canonicalUserId, listing)
                     || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
-                            && publicBucketAclAllowsRead(bucket));
+                            && publicAclAdmits(bucket, bucketName, null, null, listing));
             if (listDecision == S3PublicAccessEvaluator.PublicAccessDecision.DENY || !listGranted) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
             }
@@ -1886,6 +1887,19 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
+     * Authorizes a setting an object creation applies besides creating the object, its ACL, tags,
+     * retention or legal hold (see {@link S3ObjectActions#objectCreationActions}), as
+     * {@link #authorizeObjectWrite} authorizes the creation. A public bucket policy that decides the
+     * setting's action decides it for an anonymous request, and so does a public ACL whose grant the S3 user guide's
+     * ACL overview maps to it: a WRITE grant on the bucket maps to {@code s3:PutObject} alone, so it admits no setting.
+     */
+    void authorizeObjectCreationSetting(String bucketName, String key, String action,
+                                        RequestAuthorization authorization,
+                                        Map<String, List<String>> requestConditions) {
+        authorizeObjectWrite(bucketName, key, null, action, authorization, requestConditions);
+    }
+
+    /**
      * Authorizes a write of one object, or of the version {@code versionId} names, which is checked as
      * the action's version counterpart (see {@link S3ObjectActions#forVersion}), as IAM checks it. A
      * signed request's bucket policy is evaluated with {@code requestConditions}, the condition keys
@@ -1895,26 +1909,6 @@ public class S3Service implements Resettable, ResourceProvider {
      */
     void authorizeObjectWrite(String bucketName, String key, String versionId, String requestedAction,
                               RequestAuthorization authorization, Map<String, List<String>> requestConditions) {
-        authorizeObjectWrite(bucketName, key, versionId, requestedAction, authorization, requestConditions, false);
-    }
-
-    /**
-     * Authorizes a setting an object creation applies besides creating the object, its ACL, tags,
-     * retention or legal hold (see {@link S3ObjectActions#objectCreationActions}), as
-     * {@link #authorizeObjectWrite} authorizes the creation. A public bucket policy that decides the
-     * setting's action decides it for an anonymous request. Where none does, the public bucket ACL's
-     * WRITE grant that admits an anonymous creation admits the settings it is created with, as it did
-     * before they were checked: an ACL grant names no actions to tell them apart by.
-     */
-    void authorizeObjectCreationSetting(String bucketName, String key, String action,
-                                        RequestAuthorization authorization,
-                                        Map<String, List<String>> requestConditions) {
-        authorizeObjectWrite(bucketName, key, null, action, authorization, requestConditions, true);
-    }
-
-    private void authorizeObjectWrite(String bucketName, String key, String versionId, String requestedAction,
-                                      RequestAuthorization authorization, Map<String, List<String>> requestConditions,
-                                      boolean creationSetting) {
         if (!checksAccess(authorization)) {
             return;
         }
@@ -1950,8 +1944,9 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             return;
         }
-        if (!blockPublicAccess.ignorePublicAcls() && (creationSetting || isObjectCreationAction(action))
-                && !readableObjectExists(bucketName, key) && publicBucketAclAllowsWrite(bucket)) {
+        // RestrictPublicBuckets "also rejects all anonymous (or unsigned) calls" to a bucket whose policy is public.
+        if (!blockPublicAccess.ignorePublicAcls() && !restrictsPublicPolicy(blockPublicAccess, bucket)
+                && publicAclAdmits(bucket, bucketName, key, versionId, action)) {
             return;
         }
 
@@ -1994,15 +1989,6 @@ public class S3Service implements Resettable, ResourceProvider {
         return accessKeyId != null && (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)
                 || AccountResolver.isAccountId(accessKeyId)
                 || iamService != null && iamService.isKnownAccessKey(accessKeyId));
-    }
-
-    private boolean publicBucketAclAllowsWrite(Bucket bucket) {
-        if (ownershipIsEnforced(bucket)) {
-            return false;
-        }
-        return Optional.ofNullable(bucket.getAcl())
-                .map(S3AclPublicAccessEvaluator::aclAllowsPublicWrite)
-                .orElse(false);
     }
 
     /**
@@ -2070,14 +2056,10 @@ public class S3Service implements Resettable, ResourceProvider {
             refuseOutsideOwnerAccount(action);
             return;
         }
-        if (!blockPublicAccess.ignorePublicAcls()) {
-            if (key != null && isObjectDataReadAction(action)
-                    && publicObjectAclAllowsRead(bucket, bucketName, key, versionId)) {
-                return;
-            }
-            if (key == null && "s3:ListBucket".equals(action) && publicBucketAclAllowsRead(bucket)) {
-                return;
-            }
+        // RestrictPublicBuckets "also rejects all anonymous (or unsigned) calls" to a bucket whose policy is public.
+        if (!blockPublicAccess.ignorePublicAcls() && !restrictsPublicPolicy(blockPublicAccess, bucket)
+                && publicAclAdmits(bucket, bucketName, key, versionId, action)) {
+            return;
         }
 
         throw accessDeniedException(bucketName, key);
@@ -2415,18 +2397,28 @@ public class S3Service implements Resettable, ResourceProvider {
                 .isPresent();
     }
 
-    private static boolean isObjectDataReadAction(String action) {
-        return "s3:GetObject".equals(action) || "s3:GetObjectVersion".equals(action);
-    }
-
     /**
-     * A bucket ACL WRITE grant to a non-owner only authorizes creating a new object; per AWS's
-     * ACL documentation it "denies non-owners the ability to overwrite or delete existing
-     * objects." Floci has no per-object ownership model, so this is approximated as: only
-     * PutObject on a key that doesn't exist yet counts as creation.
+     * Whether a public ACL admits an anonymous {@code action}: the AllUsers group's grant, on the bucket or on the
+     * object version {@code key} and {@code versionId} name, of a permission the S3 user guide's ACL overview maps to
+     * the action ({@link IamAuthorizedActions#aclGrantAdmits}). An action a grant admits only to create a new object
+     * ({@link IamAuthorizedActions#aclAdmitsNewObjectsOnly}) is admitted on a key that holds no object: an anonymous
+     * caller owns neither the bucket nor an object, whose owners alone the overview lets delete or overwrite one. A
+     * bucket whose ownership is enforced reads no ACL.
      */
-    private static boolean isObjectCreationAction(String action) {
-        return "s3:PutObject".equals(action);
+    private boolean publicAclAdmits(Bucket bucket, String bucketName, String key, String versionId, String action) {
+        if (ownershipIsEnforced(bucket)) {
+            return false;
+        }
+        if (S3AclPublicAccessEvaluator.aclAdmitsPublic(bucket.getAcl(), true, action)
+                && (key == null || !IamAuthorizedActions.aclAdmitsNewObjectsOnly(action)
+                        || !readableObjectExists(bucketName, key))) {
+            return true;
+        }
+        return key != null && findStoredVersion(bucketName, key, versionId)
+                .map(StoredVersion::object)
+                .filter(object -> !object.isDeleteMarker())
+                .map(object -> S3AclPublicAccessEvaluator.aclAdmitsPublic(object.getAcl(), false, action))
+                .orElse(false);
     }
 
     /**
@@ -2524,57 +2516,67 @@ public class S3Service implements Resettable, ResourceProvider {
                 && iamService.findSecretKey(accessKeyId, authorization.sessionToken()).isPresent();
     }
 
-    private boolean publicBucketAclAllowsRead(Bucket bucket) {
+    /** Whether the bucket ACL grants {@code canonicalUserId} a permission the ACL overview maps to {@code action}. */
+    private boolean canonicalUserBucketAclAdmits(Bucket bucket, String canonicalUserId, String action) {
         if (ownershipIsEnforced(bucket)) {
             return false;
         }
-        return Optional.ofNullable(bucket.getAcl())
-                .map(S3AclPublicAccessEvaluator::aclAllowsPublicRead)
-                .orElse(false);
+        return S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(bucket.getAcl(), true, action, canonicalUserId);
     }
 
-    private boolean publicObjectAclAllowsRead(Bucket bucket, String bucketName, String key, String versionId) {
-        if (ownershipIsEnforced(bucket)) {
-            return false;
-        }
-        return findStoredVersion(bucketName, key, versionId)
-                .map(StoredVersion::object)
-                .filter(object -> !object.isDeleteMarker())
-                .map(S3Object::getAcl)
-                .map(S3AclPublicAccessEvaluator::aclAllowsPublicRead)
-                .orElse(false);
-    }
-
-    /** Whether the bucket ACL lets {@code canonicalUserId} read the bucket, which lets it list the objects. */
-    private boolean canonicalUserBucketAclAllowsRead(Bucket bucket, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket)) {
-            return false;
-        }
-        return aclAllowsCanonicalUserRead(bucket.getAcl(), canonicalUserId);
-    }
-
-    private boolean canonicalUserObjectAclAllowsRead(
-            Bucket bucket, String bucketName, String key, String canonicalUserId) {
+    /** As {@link #canonicalUserBucketAclAdmits}, for the ACL of the object {@code key} names. */
+    private boolean canonicalUserObjectAclAdmits(
+            Bucket bucket, String bucketName, String key, String canonicalUserId, String action) {
         if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
-                .map(object -> aclAllowsCanonicalUserRead(object.getAcl(), canonicalUserId))
+                .map(object -> S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(object.getAcl(), false, action,
+                        canonicalUserId))
                 .orElse(false);
     }
 
-    private static boolean aclAllowsCanonicalUserRead(String acl, String canonicalUserId) {
-        if (acl == null || canonicalUserId == null || canonicalUserId.isBlank()) {
+    /**
+     * Whether the ACL of the bucket {@code bucketName} names, or of the object version {@code key} and
+     * {@code versionId} name (its current version for a null {@code versionId}), grants the account {@code accountId}
+     * a permission the S3 user guide's ACL overview maps to {@code action}
+     * ({@link IamAuthorizedActions#aclGrantAdmits}): a grant to the account's canonical user ID, or to the AllUsers or
+     * AuthenticatedUsers group, of which a signed caller is a member, unless Block Public Access ignores the bucket's
+     * public ACLs. A grant admitting an action only to create a new object
+     * ({@link IamAuthorizedActions#aclAdmitsNewObjectsOnly}) admits it on a key that holds no object, or one the
+     * account owns, as the overview lets "the bucket and object owners of existing objects" overwrite one. A bucket
+     * whose ownership is enforced reads no ACL, and one whose public policy {@code RestrictPublicBuckets} restricts
+     * grants another account nothing: the setting "blocks all cross-account access" to it.
+     */
+    public boolean aclGrantsAccount(String bucketName, String key, String versionId, String action,
+                                    String accountId) {
+        Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> owned = resolveBucketEntry(bucketName);
+        if (owned.isEmpty() || accountId == null || ownershipIsEnforced(owned.get().value())) {
             return false;
         }
-        try {
-            return S3AclPolicy.parse(acl).grants().stream()
-                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
-        } catch (S3AclPolicy.AclParseException e) {
-            LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+        Bucket bucket = owned.get().value();
+        S3BlockPublicAccessSettings blockPublicAccess = blockPublicAccessFor(bucket, owned.get().account());
+        if (!accountId.equals(owned.get().account()) && restrictsPublicPolicy(blockPublicAccess, bucket)) {
             return false;
         }
+        boolean publicGroups = !blockPublicAccess.ignorePublicAcls();
+        String canonicalUserId = AwsCanonicalUserId.forAccount(accountId);
+        if (S3AclPublicAccessEvaluator.aclAdmitsAccount(bucket.getAcl(), true, action, canonicalUserId, publicGroups)
+                && (key == null || !IamAuthorizedActions.aclAdmitsNewObjectsOnly(action)
+                        || accountId.equals(owned.get().account())
+                        || resolveObject(objectKey(bucketName, key))
+                                .filter(object -> !object.isDeleteMarker())
+                                .map(object -> accountId.equals(object.getOwnerAccountId()))
+                                .orElse(true))) {
+            return true;
+        }
+        return key != null && findStoredVersion(bucketName, key, versionId)
+                .map(StoredVersion::object)
+                .filter(object -> !object.isDeleteMarker())
+                .map(object -> S3AclPublicAccessEvaluator.aclAdmitsAccount(object.getAcl(), false, action,
+                        canonicalUserId, publicGroups))
+                .orElse(false);
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,

@@ -4108,7 +4108,12 @@ takes on the revision it registers, on `job-definition/<name>:*`. Where the
 tagging action takes
 its namespace's `CreateAction` key, as `ec2:CreateTags`, `ecs:TagResource`, CloudFormation's
 `TagResource` and Elastic Load Balancing's `AddTags` do, the key is the operation's name:
-`ec2:CreateAction` is `RunInstances` for an instance launched with tags. The operation's own action
+`ec2:CreateAction` is `RunInstances` for an instance launched with tags. Where the Service Reference
+gives a tagging action keys of the operation's own action too, other than the request's tags, the
+`CreateAction` key and families of keys such as `aws:ResourceTag/<key>`, the table names them
+(`sharedKeys`), and the tagging action is checked with the values the request gives them:
+`sts:TagSession` takes an AssumeRole's `sts:TransitiveTagKeys`, so a trust policy allowing the tags
+only for some transitive keys holds for a caller of another account. The operation's own action
 is checked with the same `aws:RequestTag/<key>` and `aws:TagKeys`, once for each resource's tags,
 wherever the Service Reference lists those keys for it or for a resource it acts on, as it does for most of the operations read, so
 "allow `sqs:CreateQueue` only with `aws:RequestTag/team`" and "deny it when `aws:RequestTag/team` is
@@ -4224,9 +4229,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. A session's tags also need
-  `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
-  keys not named after a type, such as `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
+  than `aws:RequestTag/<key>`. Service-specific request tag keys not named after a type, such as
+  `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
   requests are read as any REST service's are. A REST service is read once Floci routes its requests by
   operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
@@ -4371,8 +4375,24 @@ allow-everything root identity and evaluates the request against the SCP chain. 
 case **SCPs apply and nothing else does** — no identity policies, permission boundary, or
 session policy attaches to the bare account key. If the account has no effective SCP
 ceiling (the management account, an account outside any organization, or the SCP type
-disabled), the bare key still bypasses enforcement entirely. An `AKIA…` key that exists
-nowhere is rejected rather than bypassed.
+disabled), the bare key still bypasses enforcement on its own account's resources. On a
+resource of another account, a bucket the global bucket namespace resolves in its owner's
+account, a KMS key whose ARN names another account, or any other resource that can carry a
+resource policy, such as a secret, it is decided as any principal of another account is: its
+own side allows everything, and the resource's policy has to grant it, so a bucket policy
+naming neither the account nor its root refuses it with `403`, and so does a secret with no
+resource policy at all. An
+S3 ACL grants it as such a policy naming its account does: the S3 user guide's ACL overview
+says "Each bucket and object has an ACL attached to it as a subresource. It defines which AWS
+accounts or groups are granted access", so a grant to the account's canonical user, or to the
+`AllUsers` or `AuthenticatedUsers` group where Block Public Access does not ignore it, of a
+permission the overview maps to the action serves the root, while an IAM user or role of that
+account still needs a policy of its own to allow the action, and an explicit `Deny` in the
+bucket policy still refuses it. A copy's source is shared the same way, by the ACL of the version
+the copy reads. A bucket whose object ownership is enforced reads no ACL. A
+resource no service gives a resource policy for, such as the delegation request
+`CreateDelegationRequest` makes for a customer's account, is decided on the root's own side.
+An `AKIA…` key that exists nowhere is rejected rather than bypassed.
 
 ### Bypass rules
 

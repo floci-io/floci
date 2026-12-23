@@ -1,5 +1,7 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import org.junit.jupiter.api.Test;
@@ -9,10 +11,13 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -132,5 +137,44 @@ class S3ResourcePolicyProviderTest {
         assertEquals("222222222222", policies.getFirst().ownerAccountId());
         verify(s3Service).findBucketPolicyInfoForAccount("222222222222", "audit-source");
         verify(s3Service, never()).findBucketPolicyInfo("audit-source");
+    }
+
+    /**
+     * An ACL grant names the caller's account, never the caller, so the request is decided as a policy naming the
+     * account decides it. A request naming a version is decided by that version's ACL, and an object key holding a
+     * {@code *}, which S3 accepts, by its own. A wildcard bucket, a regional tagging ARN or a request of no known
+     * account names no ACL.
+     */
+    @Test
+    void anAclGrantNamesTheCallersAccount() {
+        S3Service s3Service = mock(S3Service.class);
+        when(s3Service.aclGrantsAccount("bucket", "a/key.txt", null, "s3:GetObject", "222222222222")).thenReturn(true);
+        when(s3Service.aclGrantsAccount("bucket", "a/key.txt", "v1", "s3:GetObjectVersion", "222222222222"))
+                .thenReturn(true);
+        when(s3Service.aclGrantsAccount("bucket", null, null, "s3:ListBucket", "222222222222")).thenReturn(true);
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        String account = IamGlobalConditionKeys.key(IamGlobalConditionKeys.ValueSource.PRINCIPAL_ACCOUNT);
+        Map<String, List<String>> caller = Map.of(account, List.of("222222222222"));
+        Map<String, List<String>> versioned = Map.of(account, List.of("222222222222"),
+                IamConditionContextResolver.VERSION_ID, List.of("v1"));
+
+        assertEquals(List.of("222222222222"),
+                provider.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", caller, null));
+        assertEquals(List.of("222222222222"),
+                provider.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:GetObjectVersion", versioned, null));
+        assertEquals(List.of("222222222222"), provider.grantees("arn:aws:s3:::bucket", "s3:ListBucket", caller, null));
+        assertEquals(List.of(), provider.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:PutObject", caller, null));
+
+        S3Service grantingAll = mock(S3Service.class);
+        when(grantingAll.aclGrantsAccount(anyString(), any(), any(), anyString(), anyString())).thenReturn(true);
+        S3ResourcePolicyProvider granting = new S3ResourcePolicyProvider(grantingAll);
+        assertEquals(List.of(), granting.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", Map.of(), null));
+        assertEquals(List.of("222222222222"),
+                granting.grantees("arn:aws:s3:::bucket/a*b.txt", "s3:GetObject", caller, null));
+        assertEquals(List.of(), granting.grantees("arn:aws:s3:::*", "s3:ListBucket", caller, null));
+        assertEquals(List.of(), granting.grantees("*", "s3:ListAllMyBuckets", caller, null));
+        assertEquals(List.of(), granting.grantees("arn:aws:s3:us-east-1:222222222222:bucket/bucket",
+                "s3:GetBucketTagging", caller, null));
+        verify(grantingAll).aclGrantsAccount(any(), any(), any(), any(), any());
     }
 }

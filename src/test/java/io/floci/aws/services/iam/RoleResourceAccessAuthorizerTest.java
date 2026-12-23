@@ -22,6 +22,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -198,7 +199,8 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode createGrant = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", key)
                 .put("GranteePrincipal", "arn:aws:iam::" + ACCOUNT + ":role/child");
         createGrant.putArray("Operations").add("Decrypt");
-        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(), eq(createGrant)))
+        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(),
+                argThat(request -> request != null && createGrant.equals(request.get()))))
                 .thenReturn(List.of(ROLE));
 
         assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", SentRequest.json(createGrant), "aws",

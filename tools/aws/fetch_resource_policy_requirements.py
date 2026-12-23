@@ -32,7 +32,16 @@ naming who may retire it:
 
     https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html
 
-Each page is granted for the one resource type it speaks of, by the namespace and type the Service Reference names it
+The access control list of an S3 bucket or object grants accounts and groups access in the same way, as the S3 user
+guide's "Access control list (ACL) overview" says:
+
+    Each bucket and object has an ACL attached to it as a subresource. It defines which AWS accounts or groups are
+    granted access and the type of access. When a request is received against a resource, Amazon S3 checks the
+    corresponding ACL to verify that the requester has the necessary access permissions.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html
+
+Each page is granted for the resource types it speaks of, by the namespace and types the Service Reference names them
 with, which the IAM request resources table must give an ARN format; a permission a page says the type's policy does
 not give is read from its sentence, and must be one the table has an operation of that type's ask for. A page whose
 paragraph no longer says every sentence is refused rather than read short. Nothing in the output is written by hand.
@@ -94,19 +103,20 @@ SSM_IAM = "https://docs.aws.amazon.com/systems-manager/latest/userguide/security
 REDSHIFT_IAM = "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html"
 DELEGATION = "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html"
 PUT_RESOURCE_POLICY = "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html"
+ACL_OVERVIEW = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
 # The sections of the output: the types whose own policy must allow a request, the types whose grants allow their
 # grantees, and the permissions a type's policy does not give.
 REQUIREMENTS, GRANTED, NOT_EFFECTIVE = "requirements", "grants", "notEffective"
 # The services whose resources take no resource-based policy, and those whose resource-based policy gives only the
 # actions a page lists.
 UNSUPPORTED, GIVEN_ONLY = "unsupported", "givenOnly"
-# Each page, granted for the one type its paragraph speaks of, in the section it speaks to, with the sentences that
+# Each page, granted for the types its paragraph speaks of, in the section it speaks to, with the sentences that
 # paragraph must say.
 PAGES = {
     KEY_POLICIES: {
         "section": REQUIREMENTS,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key.",
             "Without permission from the key policy, IAM policies that allow permissions have no effect.",
@@ -115,7 +125,7 @@ PAGES = {
     GRANTS: {
         "section": GRANTED,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified "
             "grant operations on the KMS key provided that all conditions specified in the grant are met.",
@@ -124,10 +134,21 @@ PAGES = {
     RETIRING: {
         "section": NOT_EFFECTIVE,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "Principals specified in the grant can retire a grant without the kms:RetireGrant permission.",
             "The kms:RetireGrant permission is not effective in a key policy or resource control policy.",
+        ),
+    },
+    ACL_OVERVIEW: {
+        "section": GRANTED,
+        "namespace": "s3",
+        "resourceTypes": ("bucket", "object"),
+        "says": (
+            "Each bucket and object has an ACL attached to it as a subresource.",
+            "It defines which AWS accounts or groups are granted access and the type of access.",
+            "When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that "
+            "the requester has the necessary access permissions.",
         ),
     },
 }
@@ -303,20 +324,22 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
     known = formats(request_resources)
     sections: dict[str, list[dict]] = {section: [] for section in FIELDS}
     for url, grant in PAGES.items():
-        namespace, resource_type = grant["namespace"], grant["resourceType"]
-        if resource_type not in known.get(namespace, {}):
-            raise ValueError(f"{url} is granted for {namespace}'s {resource_type}, which the IAM request resources "
-                             f"table gives no ARN format")
-        entry = {
-            "namespace": namespace,
-            "resourceType": resource_type,
-            "page": url,
-            "paragraph": paragraph(url, fetch(url), grant["says"]),
-            "says": list(grant["says"]),
-        }
-        if grant["section"] == NOT_EFFECTIVE:
-            entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
-        sections[grant["section"]].append(entry)
+        namespace = grant["namespace"]
+        said = paragraph(url, fetch(url), grant["says"])
+        for resource_type in grant["resourceTypes"]:
+            if resource_type not in known.get(namespace, {}):
+                raise ValueError(f"{url} is granted for {namespace}'s {resource_type}, which the IAM request "
+                                 f"resources table gives no ARN format")
+            entry = {
+                "namespace": namespace,
+                "resourceType": resource_type,
+                "page": url,
+                "paragraph": said,
+                "says": list(grant["says"]),
+            }
+            if grant["section"] == NOT_EFFECTIVE:
+                entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
+            sections[grant["section"]].append(entry)
     sections[UNSUPPORTED] = unsupported(fetch, request_resources)
     sections[GIVEN_ONLY] = given_only(fetch, request_resources, routed)
     return {

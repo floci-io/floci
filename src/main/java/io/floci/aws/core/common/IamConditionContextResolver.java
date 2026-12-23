@@ -119,6 +119,8 @@ public class IamConditionContextResolver {
     private static final String BUFFERED_FORM_BODY = "floci.bufferedFormBody";
     /** Set on a request that carries none of its operation's members, see {@link #readNoMembers}. */
     private static final String NO_MEMBERS = "floci.noRequestMembers";
+    /** Set on a request whose body is no JSON or CBOR document, see {@link #readNoJsonBody}. */
+    private static final String NO_JSON_BODY = "floci.noJsonBody";
     /** Prefixes the action whose numbered EC2 targets {@link #heldTargets} looked up for the request. */
     private static final String HELD_TARGETS = "floci.heldTargets.";
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
@@ -1747,6 +1749,17 @@ public class IamConditionContextResolver {
         return null;
     }
 
+    /** The account of the caller {@code conditions} were gathered for, its {@code aws:PrincipalAccount}, or null. */
+    public static String principalAccount(Map<String, List<String>> conditions) {
+        for (String key : IamGlobalConditionKeys.keys(ValueSource.PRINCIPAL_ACCOUNT)) {
+            List<String> values = conditionValues(conditions, key);
+            if (!values.isEmpty()) {
+                return values.getFirst();
+            }
+        }
+        return null;
+    }
+
     /**
      * The keys {@code connection} gives a request ({@link #putConnectionKeys}) and the time of the request
      * ({@link #putRequestTime}), for a policy a service evaluates on its own against the request, such as the one a
@@ -2113,6 +2126,17 @@ public class IamConditionContextResolver {
         }
         String key = S3ResourceArns.keyOf(resource);
         return key == null ? null : s3ExistingObjectTags(S3ResourceArns.bucketOf(resource), key, versionId);
+    }
+
+    /**
+     * The keys a read of the object version {@code versionId} names carries beside the request it is made for, a
+     * copy's source: the version's tags ({@link #existingObjectTags(String, String, String)}), and for a version
+     * action the version itself, as {@link #s3ConditionContext} gives a request naming one.
+     */
+    public Map<String, List<String>> objectVersionConditions(String action, String resource, String versionId) {
+        Map<String, List<String>> conditions = existingObjectTags(action, resource, versionId);
+        return versionId == null || !S3ObjectActions.isVersionAction(action) ? conditions
+                : merge(conditions, Map.of(VERSION_ID, List.of(versionId)));
     }
 
     private Map<String, List<String>> s3ExistingObjectTags(String bucket, String key, String versionId) {
@@ -2669,6 +2693,20 @@ public class IamConditionContextResolver {
     static void readNoMembers(ContainerRequestContext ctx) {
         ctx.setProperty(NO_MEMBERS, Boolean.TRUE);
         ctx.setProperty(BUFFERED_JSON_BODY, JsonNodeFactory.instance.objectNode());
+    }
+
+    /**
+     * Has the readers of a JSON or CBOR body read none from the request, leaving its body unread: one of a service
+     * Floci serves over REST-XML alone, whose body is XML or an object's payload (an S3 upload, which S3 streams to
+     * storage), never a document they parse, so it is not buffered whole to find none.
+     */
+    static void readNoJsonBody(ContainerRequestContext ctx) {
+        ctx.setProperty(NO_JSON_BODY, Boolean.TRUE);
+    }
+
+    /** Whether the request's body is no JSON or CBOR document to read ({@link #readNoJsonBody}). */
+    public static boolean sendsNoJsonBody(ContainerRequestContext ctx) {
+        return Boolean.TRUE.equals(ctx.getProperty(NO_JSON_BODY));
     }
 
     private static boolean carriesNoMembers(ContainerRequestContext ctx) {

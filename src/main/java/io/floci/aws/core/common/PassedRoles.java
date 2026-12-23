@@ -1077,6 +1077,9 @@ final class PassedRoles {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
             return cached;
         }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
+        }
         JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
@@ -1092,6 +1095,9 @@ final class PassedRoles {
     static JsonNode sentJsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(SENT_JSON_BODY) instanceof JsonNode cached) {
             return cached;
+        }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
         }
         JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
         if (node != null) {

@@ -136,7 +136,7 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields,
+                 List<String> postObject, String postObjectFields, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
@@ -164,6 +164,17 @@ public final class IamAuthorizedActions {
 
     private static boolean describedBy(List<String> arnFormats, String arn) {
         return arnFormats.stream().anyMatch(format -> RequestResources.describes(format, arn));
+    }
+
+    /**
+     * What an ACL grant admits its grantee to, as the Amazon S3 user guide's ACL overview maps each ACL permission to
+     * access policy permissions: the actions of each permission granted on a bucket ({@code bucket}) and on an object
+     * ({@code object}), and those its grantee may take only to create a new object ({@code newObjectsOnly}), the
+     * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
+     * existing objects".
+     */
+    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly) {
+        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of());
     }
 
     /**
@@ -954,6 +965,27 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * Whether a grant of the ACL permission {@code permission} on a bucket ({@code onBucket}) or on an object admits
+     * {@code action}, as the S3 user guide's ACL overview maps the permission to access policy permissions: READ on a
+     * bucket admits {@code s3:ListBucket}, READ_ACP on an object {@code s3:GetObjectAcl}. A permission the overview
+     * does not map admits nothing.
+     */
+    public static boolean aclGrantAdmits(String permission, boolean onBucket, String action) {
+        AclGrants grants = Holder.TABLE.aclGrants();
+        return (onBucket ? grants.bucket() : grants.object()).getOrDefault(permission, Set.of()).contains(action);
+    }
+
+    /**
+     * Whether an ACL grant admits its grantee to {@code action} only to create a new object, not to overwrite or delete
+     * one already stored: {@code s3:PutObject} of a WRITE grant on a bucket, which the S3 user guide's ACL overview
+     * says "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects,
+     * also allows deletions and overwrites of those objects".
+     */
+    public static boolean aclAdmitsNewObjectsOnly(String action) {
+        return Holder.TABLE.aclGrants().newObjectsOnly().contains(action);
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -1521,7 +1553,7 @@ public final class IamAuthorizedActions {
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
-                serviceGrants(document.path("serviceGrants")),
+                aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
@@ -1610,6 +1642,25 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey(), actions);
         });
         return Map.copyOf(found);
+    }
+
+    private static AclGrants aclGrants(JsonNode grants) {
+        if (grants.isMissingNode()) {
+            return AclGrants.NONE;
+        }
+        Map<String, Set<String>> bucket = new LinkedHashMap<>();
+        Map<String, Set<String>> object = new LinkedHashMap<>();
+        grants.path("permissions").properties().forEach(permission -> {
+            bucket.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("bucket"))));
+            object.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("object"))));
+        });
+        Set<String> newObjectsOnly = Set.copyOf(texts(grants.path("newObjectsOnly")));
+        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || newObjectsOnly.stream().noneMatch(action ->
+                bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, or no action a grant "
+                    + "admits to create new objects only");
+        }
+        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly);
     }
 
     private static List<String> postObject(JsonNode actions) {
