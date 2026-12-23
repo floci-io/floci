@@ -1403,7 +1403,9 @@ class S3PresignedPostIntegrationTest {
             .post("/" + bucket)
         .then()
             .statusCode(400)
-            .body(containsString("<Code>MalformedXML</Code>"));
+            .body(containsString("<Code>MalformedXML</Code>"))
+            .body(containsString("<Message>The XML you provided was not well-formed or did not validate against "
+                    + "our published schema</Message>"));
         given().head("/" + bucket + "/bad-tags.txt").then().statusCode(404);
     }
 

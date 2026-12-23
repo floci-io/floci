@@ -3265,13 +3265,13 @@ public class S3Controller {
      * {@code conditions} are the upload's own with those keys, and {@code signing} how the form is signed, whose keys
      * the tagging action takes as the upload's own check has them.
      */
-    private void authorizePostTags(String bucket, String key, RequestTagChecks checks, String credential,
+    private void authorizePostTags(String bucket, String key, RequestTagChecks checks, String formCredential,
                                    String region, String sessionToken, RequestSigning signing,
                                    Map<String, List<String>> conditions) {
-        boolean signed = credential != null && !credential.isEmpty();
-        String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
+        boolean signed = formCredential != null;
         S3Service.RequestAuthorization authorization = fromHere(signed
-                ? new S3Service.RequestAuthorization(true, credential.split("/", 2)[0], sessionToken)
+                ? new S3Service.RequestAuthorization(true, SigV4CredentialScope.accessKeyId(formCredential).orElse(""),
+                        sessionToken)
                 : S3Service.RequestAuthorization.unsigned());
         String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
         if (!checks.own().isEmpty()) {
@@ -4665,12 +4665,13 @@ public class S3Controller {
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
+        String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
         // The form's KMS key is read as the header of the operation its fields are is (postObjectFields: PutObject),
         // where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
         // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
         // A form naming none is read in the request's.
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
-                : iamEnforcementFilter.credentialAccountId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+                : iamEnforcementFilter.credentialAccountId(formCredential);
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
         Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
@@ -4707,7 +4708,7 @@ public class S3Controller {
         String formRegion = credential == null || credential.isEmpty() ? null
                 : regionResolver.resolveRegionFromPresignedCredential(credential);
         if (credential != null && !credential.isEmpty()) {
-            iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
+            iamEnforcementFilter.authorizePostObject(formCredential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), formRegion,
                     requestConditions);
         }
@@ -4723,7 +4724,6 @@ public class S3Controller {
             } else if (s3Service.checksAccess()) {
                 // IAM has decided the form's credential above, unless it names no key and scope IAM can read, which
                 // IAM leaves undecided and which is refused as under enforce-auth, or a key IAM does not hold.
-                String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
                 Optional<String> formKey = SigV4CredentialScope.accessKeyId(formCredential);
                 if (formKey.isEmpty() || SigV4CredentialScope.serviceName(formCredential).isEmpty()) {
                     throw new AwsException("AccessDenied", "Access Denied", 403);
@@ -4764,7 +4764,6 @@ public class S3Controller {
         // (IamEnforcementFilter#authorizeForwarded), with the Region and partition the credential names, as a request
         // signed for them runs in. A refusal is recorded as the POST's own are.
         if (credential != null && !credential.isEmpty()) {
-            String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
             Supplier<S3Service.NamedKmsKey> formKey = () -> creationKmsKey(bucket, key, lcFields::get, null);
             try {
                 inRegion(formRegion, () -> authorizeKmsKeys(formCredential, IamAuthorizedActions.postObjectFields(),
@@ -4779,7 +4778,7 @@ public class S3Controller {
         }
 
         if (formChecks.isPresent()) {
-            authorizePostTags(bucket, key, formChecks.get(), credential, formRegion,
+            authorizePostTags(bucket, key, formChecks.get(), formCredential, formRegion,
                     lcFields.get("x-amz-security-token"), formSigning, requestConditions);
         }
 
