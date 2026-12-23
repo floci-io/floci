@@ -3,100 +3,45 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_INPUT;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_OUTPUT;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_WORD;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.GUARDRAIL_ID;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.MASK;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.MASKED_TERM;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.REGION;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.drain;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.texts;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.types;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * {@link ConverseGuardrail} against a guardrail that blocks {@value #BLOCKED_WORD} and masks {@value #MASKED_TERM},
- * standing in for {@link ApplyGuardrailService}, and a model that answers with a fixed text.
- */
+/** {@link ConverseGuardrail} against the guardrail and model of {@link ConverseGuardrailFixture}. */
 class ConverseGuardrailTest {
 
-    private static final String BLOCKED_WORD = "forbidden";
-    private static final String BLOCKED_INPUT = "Input blocked.";
-    private static final String BLOCKED_OUTPUT = "Output blocked.";
-    private static final String GUARDRAIL_ID = "gr0123456789";
-    private static final String MASKED_TERM = "ORDER-123";
-    private static final String MASK = "{OrderId}";
-
-    private static final String REGION = "us-east-1";
-
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final ApplyGuardrailService guardrails = mock(ApplyGuardrailService.class);
-    private final List<ObjectNode> evaluated = new ArrayList<>();
-    private final List<ObjectNode> modelRequests = new ArrayList<>();
-    private String answer = "A harmless answer.";
-
-    private ObjectNode wordGuardrail(String version, ObjectNode request) {
-        evaluated.add(request);
-        boolean input = "INPUT".equals(request.path("source").stringValue(null));
-        boolean hit = false;
-        boolean masked = false;
-        for (JsonNode block : request.path("content")) {
-            hit |= block.path("text").path("text").stringValue("").contains(BLOCKED_WORD);
-            masked |= block.path("text").path("text").stringValue("").contains(MASKED_TERM);
-        }
-        ObjectNode response = mapper.createObjectNode()
-                .put("action", hit || masked ? "GUARDRAIL_INTERVENED" : "NONE");
-        ArrayNode outputs = response.putArray("outputs");
-        if (hit) {
-            String message = input ? BLOCKED_INPUT : BLOCKED_OUTPUT;
-            outputs.addObject().put("text", message);
-            response.put("actionReason", "Guardrail blocked.").put("blockedResponse", message);
-        } else if (masked) {
-            response.put("actionReason", "Guardrail masked.");
-            request.path("content").forEach(block -> outputs.addObject()
-                    .put("text", block.path("text").path("text").stringValue("").replace(MASKED_TERM, MASK)));
-        }
-        ObjectNode assessment = response.putArray("assessments").addObject();
-        if (hit) {
-            assessment.putObject("wordPolicy").putArray("customWords").addObject()
-                    .put("match", BLOCKED_WORD).put("action", "BLOCKED").put("detected", true);
-        }
-        assessment.putObject("appliedGuardrailDetails").put("guardrailId", GUARDRAIL_ID)
-                .put("guardrailVersion", version);
-        return response;
-    }
-
-    @BeforeEach
-    void stubGuardrail() {
-        when(guardrails.apply(eq(REGION), eq(GUARDRAIL_ID), any(), any())).thenAnswer(
-                call -> wordGuardrail(call.getArgument(2), call.getArgument(3)));
-    }
-
-    private ObjectNode model(ObjectNode request) {
-        modelRequests.add(request);
-        ObjectNode response = mapper.createObjectNode();
-        response.putObject("output").putObject("message").put("role", "assistant")
-                .putArray("content").addObject().put("text", answer);
-        response.put("stopReason", "end_turn");
-        response.putObject("usage").put("inputTokens", 12).put("outputTokens", 7).put("totalTokens", 19);
-        return response;
-    }
+    private final ConverseGuardrailFixture fixture = new ConverseGuardrailFixture();
+    private final ObjectMapper mapper = fixture.mapper;
+    private final ApplyGuardrailService guardrails = fixture.guardrails;
+    private final List<ObjectNode> evaluated = fixture.evaluated;
+    private final List<ObjectNode> modelRequests = fixture.modelRequests;
 
     private ObjectNode request(String trace, String... userTexts) {
         ObjectNode request = mapper.createObjectNode();
@@ -113,17 +58,11 @@ class ConverseGuardrailTest {
     }
 
     private ObjectNode converse(ObjectNode request) {
-        return new ConverseGuardrail(guardrails, REGION, mapper, request).converse(request, this::model);
+        return new ConverseGuardrail(guardrails, REGION, mapper, request).converse(request, fixture::model);
     }
 
     private static String text(JsonNode response) {
         return response.path("output").path("message").path("content").path(0).path("text").stringValue(null);
-    }
-
-    private static List<String> texts(JsonNode applyRequest) {
-        List<String> texts = new ArrayList<>();
-        applyRequest.path("content").forEach(block -> texts.add(block.path("text").path("text").stringValue(null)));
-        return texts;
     }
 
     @Test
@@ -147,6 +86,17 @@ class ConverseGuardrailTest {
     }
 
     @Test
+    void aBlockedInputKeepsConversesFieldOrderAndStopReason() {
+        ObjectNode response = converse(request("enabled", BLOCKED_WORD));
+
+        assertEquals(List.of("output", "stopReason", "usage", "metrics", "trace"),
+                List.copyOf(response.propertyNames()));
+        assertEquals("guardrail_intervened", response.path("stopReason").stringValue(null));
+        assertEquals(List.of("inputAssessment", "actionReason"),
+                List.copyOf(response.path("trace").path("guardrail").propertyNames()));
+    }
+
+    @Test
     void aCleanExchangeIsAnsweredAndBothSidesAreAssessed() {
         ObjectNode response = converse(request("enabled", "What is the capital of France?"));
 
@@ -165,7 +115,7 @@ class ConverseGuardrailTest {
 
     @Test
     void anAnswerTheGuardrailBlocksIsReplacedAndKeepsTheModelsUsage() {
-        answer = "The word is " + BLOCKED_WORD + ".";
+        fixture.answer("The word is " + BLOCKED_WORD + ".");
 
         ObjectNode response = converse(request("enabled", "Say the word."));
 
@@ -174,7 +124,7 @@ class ConverseGuardrailTest {
         assertEquals(1, response.path("output").path("message").path("content").size());
         assertEquals(7, response.path("usage").path("outputTokens").asInt());
         JsonNode trace = response.path("trace").path("guardrail");
-        assertEquals(answer, trace.path("modelOutput").path(0).stringValue(null));
+        assertEquals(fixture.answer(), trace.path("modelOutput").path(0).stringValue(null));
         assertEquals(BLOCKED_WORD, trace.path("outputAssessments").path(GUARDRAIL_ID).path(0).path("wordPolicy")
                 .path("customWords").path(0).path("match").stringValue(null));
         assertFalse(trace.path("inputAssessment").path(GUARDRAIL_ID).has("wordPolicy"));
@@ -248,9 +198,9 @@ class ConverseGuardrailTest {
                 .put("format", "png").putObject("source").put("bytes", "iVBORw0KGgo=");
 
         assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converse(request, this::model)));
+                request).converse(request, fixture::model)));
         assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converseStream(request, sent -> streamingModel(sent))));
+                request).converseStream(request, sent -> fixture.streamingModel(sent))));
         assertTrue(modelRequests.isEmpty());
     }
 
@@ -288,7 +238,7 @@ class ConverseGuardrailTest {
 
         assertEquals("Summarize " + MASK + ".", modelRequests.getFirst().path("messages").path(0).path("content")
                 .path(0).path("text").stringValue(null));
-        assertEquals("end_turn", event(messages, "messageStop").path("stopReason").stringValue(null));
+        assertEquals("end_turn", fixture.event(messages, "messageStop").path("stopReason").stringValue(null));
     }
 
     @Test
@@ -314,7 +264,7 @@ class ConverseGuardrailTest {
     void aGuardrailConfigWithoutAStringIdentifierRefusesAStreamBeforeTheModelRuns() {
         for (ObjectNode request : withoutAStringIdentifier()) {
             AwsException refused = assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION,
-                    mapper, request).converseStream(request, sent -> streamingModel(sent)));
+                    mapper, request).converseStream(request, sent -> fixture.streamingModel(sent)));
             assertEquals("The guardrail identifier or version provided in the request does not exist.",
                     refused.getMessage());
         }
@@ -404,63 +354,13 @@ class ConverseGuardrailTest {
         assertEquals(BLOCKED_OUTPUT, content.path(0).path("text").stringValue(null));
     }
 
-    private Consumer<OutputStream> streamingModel(ObjectNode request, String... fragments) {
-        return streamingModel(request, false, fragments);
-    }
-
-    /** A streamed answer: {@code fragments} at index 0, then with {@code toolCall} a tool call at index 1. */
-    private Consumer<OutputStream> streamingModel(ObjectNode request, boolean toolCall, String... fragments) {
-        modelRequests.add(request);
-        return out -> {
-            AwsEventStreamWriter.writeEvent(mapper, out, "messageStart",
-                    mapper.createObjectNode().put("role", "assistant"));
-            for (String fragment : fragments) {
-                ObjectNode delta = mapper.createObjectNode().put("contentBlockIndex", 0);
-                delta.putObject("delta").put("text", fragment);
-                AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockDelta", delta);
-            }
-            AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockStop",
-                    mapper.createObjectNode().put("contentBlockIndex", 0));
-            if (toolCall) {
-                ObjectNode start = mapper.createObjectNode().put("contentBlockIndex", 1);
-                start.putObject("start").putObject("toolUse").put("toolUseId", "t1").put("name", "lookup");
-                AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockStart", start);
-                ObjectNode input = mapper.createObjectNode().put("contentBlockIndex", 1);
-                input.putObject("delta").putObject("toolUse").put("input", "{\"id\":7}");
-                AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockDelta", input);
-                AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockStop",
-                        mapper.createObjectNode().put("contentBlockIndex", 1));
-            }
-            AwsEventStreamWriter.writeEvent(mapper, out, "messageStop",
-                    mapper.createObjectNode().put("stopReason", toolCall ? "tool_use" : "end_turn"));
-            ObjectNode metadata = mapper.createObjectNode();
-            metadata.putObject("usage").put("inputTokens", 12).put("outputTokens", 7).put("totalTokens", 19);
-            AwsEventStreamWriter.writeEvent(mapper, out, "metadata", metadata);
-        };
-    }
-
     private List<AwsEventStreamDecoder.Message> converseStream(ObjectNode request, String... fragments) {
-        return converseStream(request, sent -> streamingModel(sent, fragments));
+        return converseStream(request, sent -> fixture.streamingModel(sent, fragments));
     }
 
     private List<AwsEventStreamDecoder.Message> converseStream(ObjectNode request,
             Function<ObjectNode, Consumer<OutputStream>> model) {
         return drain(new ConverseGuardrail(guardrails, REGION, mapper, request).converseStream(request, model));
-    }
-
-    private static List<AwsEventStreamDecoder.Message> drain(Consumer<OutputStream> stream) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        stream.accept(out);
-        return AwsEventStreamDecoder.decode(out.toByteArray());
-    }
-
-    private static List<String> types(List<AwsEventStreamDecoder.Message> frames) {
-        return frames.stream().map(AwsEventStreamDecoder.Message::type).toList();
-    }
-
-    private JsonNode event(List<AwsEventStreamDecoder.Message> frames, String type) {
-        return mapper.readTree(frames.stream().filter(frame -> type.equals(frame.type())).findFirst().orElseThrow()
-                .payload());
     }
 
     @Test
@@ -470,9 +370,9 @@ class ConverseGuardrailTest {
         assertTrue(modelRequests.isEmpty());
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"),
                 types(frames));
-        assertEquals(BLOCKED_INPUT, event(frames, "contentBlockDelta").path("delta").path("text").stringValue(null));
-        assertEquals("guardrail_intervened", event(frames, "messageStop").path("stopReason").stringValue(null));
-        JsonNode metadata = event(frames, "metadata");
+        assertEquals(BLOCKED_INPUT, fixture.streamedText(frames));
+        assertEquals("guardrail_intervened", fixture.event(frames, "messageStop").path("stopReason").stringValue(null));
+        JsonNode metadata = fixture.event(frames, "metadata");
         assertEquals(0, metadata.path("usage").path("inputTokens").asInt(-1));
         assertTrue(metadata.path("trace").path("guardrail").path("inputAssessment").has(GUARDRAIL_ID));
     }
@@ -484,8 +384,8 @@ class ConverseGuardrailTest {
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockDelta", "contentBlockStop",
                 "messageStop", "metadata"), types(frames));
         assertEquals(List.of("Hello there."), texts(evaluated.get(1)));
-        assertEquals("end_turn", event(frames, "messageStop").path("stopReason").stringValue(null));
-        JsonNode metadata = event(frames, "metadata");
+        assertEquals("end_turn", fixture.event(frames, "messageStop").path("stopReason").stringValue(null));
+        JsonNode metadata = fixture.event(frames, "metadata");
         assertEquals(19, metadata.path("usage").path("totalTokens").asInt());
         assertTrue(metadata.path("trace").path("guardrail").path("outputAssessments").has(GUARDRAIL_ID));
     }
@@ -497,9 +397,9 @@ class ConverseGuardrailTest {
 
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"),
                 types(frames));
-        assertEquals(BLOCKED_OUTPUT, event(frames, "contentBlockDelta").path("delta").path("text").stringValue(null));
-        assertEquals("guardrail_intervened", event(frames, "messageStop").path("stopReason").stringValue(null));
-        JsonNode metadata = event(frames, "metadata");
+        assertEquals(BLOCKED_OUTPUT, fixture.streamedText(frames));
+        assertEquals("guardrail_intervened", fixture.event(frames, "messageStop").path("stopReason").stringValue(null));
+        JsonNode metadata = fixture.event(frames, "metadata");
         assertEquals(7, metadata.path("usage").path("outputTokens").asInt());
         assertEquals("The word is " + BLOCKED_WORD + ".",
                 metadata.path("trace").path("guardrail").path("modelOutput").path(0).stringValue(null));
@@ -508,7 +408,7 @@ class ConverseGuardrailTest {
     @Test
     void aMaskedStreamedAnswerRewritesOnlyItsTextAndKeepsTheToolCall() {
         List<AwsEventStreamDecoder.Message> frames = converseStream(request(null, "Find my order."),
-                sent -> streamingModel(sent, true, "Looking up ", MASKED_TERM, "."));
+                sent -> fixture.streamingModel(sent, true, "Looking up ", MASKED_TERM, "."));
 
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockStop", "contentBlockStart",
                 "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"), types(frames));
@@ -518,18 +418,18 @@ class ConverseGuardrailTest {
         JsonNode tool = mapper.readTree(frames.get(4).payload());
         assertEquals(1, tool.path("contentBlockIndex").asInt(-1));
         assertEquals("{\"id\":7}", tool.path("delta").path("toolUse").path("input").stringValue(null));
-        assertEquals("guardrail_intervened", event(frames, "messageStop").path("stopReason").stringValue(null));
+        assertEquals("guardrail_intervened", fixture.event(frames, "messageStop").path("stopReason").stringValue(null));
     }
 
     @Test
     void aBlockedStreamedAnswerIsReplacedWholeToolCallsIncluded() {
         List<AwsEventStreamDecoder.Message> frames = converseStream(request(null, "Find my order."),
-                sent -> streamingModel(sent, true, "Looking up ", BLOCKED_WORD, "."));
+                sent -> fixture.streamingModel(sent, true, "Looking up ", BLOCKED_WORD, "."));
 
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"),
                 types(frames));
-        assertEquals(BLOCKED_OUTPUT, event(frames, "contentBlockDelta").path("delta").path("text").stringValue(null));
-        assertEquals("guardrail_intervened", event(frames, "messageStop").path("stopReason").stringValue(null));
+        assertEquals(BLOCKED_OUTPUT, fixture.streamedText(frames));
+        assertEquals("guardrail_intervened", fixture.event(frames, "messageStop").path("stopReason").stringValue(null));
     }
 
     @Test
@@ -551,7 +451,7 @@ class ConverseGuardrailTest {
     void aGuardrailFailureAfterTheStreamStartedIsSentAsAnExceptionEvent() {
         ObjectNode request = request(null, "Hi.");
         Consumer<OutputStream> stream = new ConverseGuardrail(guardrails, REGION, mapper, request)
-                .converseStream(request, sent -> streamingModel(sent, "Hello."));
+                .converseStream(request, sent -> fixture.streamingModel(sent, "Hello."));
         when(guardrails.apply(any(), any(), any(), any())).thenThrow(new AwsException("ValidationException",
                 "The guardrail identifier or version provided in the request does not exist.", 400));
 
@@ -578,7 +478,7 @@ class ConverseGuardrailTest {
         ObjectNode request = request(null, "Hi.");
 
         assertSame(noSource, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converseStream(request, sent -> streamingModel(sent, "Hello."))));
+                request).converseStream(request, sent -> fixture.streamingModel(sent, "Hello."))));
         assertTrue(modelRequests.isEmpty());
     }
 }

@@ -7,6 +7,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Decodes an InvokeModelWithResponseStream body: each {@code chunk} event's {@code bytes} is the
@@ -15,6 +16,9 @@ import java.util.List;
 public final class InvokeModelStreamEvents {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /** The id of an answer a guardrail wrote itself, as AWS was measured answering one. */
+    public static final Pattern GUARDRAIL_RESPONSE_ID = Pattern.compile("bedrock-guardrails-[0-9a-f]{8}");
 
     private InvokeModelStreamEvents() {
     }

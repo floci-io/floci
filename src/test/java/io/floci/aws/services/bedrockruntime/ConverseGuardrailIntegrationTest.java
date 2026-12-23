@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.GuardrailContextualGroundingFilterType;
 import software.amazon.awssdk.services.bedrock.model.GuardrailSensitiveInformationAction;
@@ -32,12 +32,13 @@ import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_INPUT;
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_OUTPUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,34 +54,16 @@ class ConverseGuardrailIntegrationTest {
 
     private static final String ACCOUNT = "741623800047";
     private static final String MODEL = "cli-text";
-    private static final String BLOCKED_INPUT = "Prompt refused.";
-    private static final String BLOCKED_OUTPUT = "Reply refused.";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    private static BedrockClient bedrock() {
-        return AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
-    }
-
-    /** A guardrail with {@code policy}, deleted after the test. */
     private String guardrail(Consumer<CreateGuardrailRequest.Builder> policy) {
-        String id;
-        try (BedrockClient client = bedrock()) {
-            id = client.createGuardrail(request -> policy.accept(request.name("converse-" + UUID.randomUUID()
-                    .toString().substring(0, 8)).blockedInputMessaging(BLOCKED_INPUT)
-                    .blockedOutputsMessaging(BLOCKED_OUTPUT))).guardrailId();
-        }
-        cleanup.register(() -> {
-            try (BedrockClient client = bedrock()) {
-                client.deleteGuardrail(request -> request.guardrailIdentifier(id));
-            }
-        });
-        return id;
+        return BedrockEnforcedGuardrailFixtures.guardrail(cleanup, ACCOUNT, policy);
     }
 
     private String guardrail(GuardrailWordConfig word) {
-        return guardrail(request -> request.wordPolicyConfig(policy -> policy.wordsConfig(word)));
+        return BedrockEnforcedGuardrailFixtures.guardrail(cleanup, ACCOUNT, word);
     }
 
     private static Message ask(String text) {

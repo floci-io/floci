@@ -1,7 +1,11 @@
 package io.floci.aws.services.bedrock;
 
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailResponse;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordConfig;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordPolicyConfig;
@@ -9,8 +13,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
+import java.util.function.Consumer;
 
-final class BedrockEnforcedGuardrailFixtures {
+public final class BedrockEnforcedGuardrailFixtures {
+
+    /** The {@code blockedInputMessaging} of a guardrail made by {@link #guardrail}. */
+    public static final String BLOCKED_INPUT = "Prompt refused.";
+    /** The {@code blockedOutputsMessaging} of a guardrail made by {@link #guardrail}. */
+    public static final String BLOCKED_OUTPUT = "Reply refused.";
 
     /** The smallest policy a guardrail is created with, one custom word: AWS refuses a guardrail without a policy. */
     static final GuardrailWordPolicyConfig MINIMAL_WORD_POLICY = GuardrailWordPolicyConfig.builder()
@@ -28,6 +38,28 @@ final class BedrockEnforcedGuardrailFixtures {
         return client.createGuardrail(r -> r.name(name)
                 .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
                 .wordPolicyConfig(MINIMAL_WORD_POLICY));
+    }
+
+    /** A guardrail in {@code account}'s us-east-1 with {@code policy}, deleted by {@code cleanup} after the test. */
+    public static String guardrail(PartitionCleanup cleanup, String account,
+            Consumer<CreateGuardrailRequest.Builder> policy) {
+        String id;
+        try (BedrockClient client = AwsTestClients.create(BedrockClient.builder(), account, Region.US_EAST_1)) {
+            id = client.createGuardrail(request -> policy.accept(request.name("guardrail-" + UUID.randomUUID()
+                    .toString().substring(0, 8)).blockedInputMessaging(BLOCKED_INPUT)
+                    .blockedOutputsMessaging(BLOCKED_OUTPUT))).guardrailId();
+        }
+        cleanup.register(() -> {
+            try (BedrockClient client = AwsTestClients.create(BedrockClient.builder(), account, Region.US_EAST_1)) {
+                client.deleteGuardrail(request -> request.guardrailIdentifier(id));
+            }
+        });
+        return id;
+    }
+
+    /** {@link #guardrail(PartitionCleanup, String, Consumer)} with one custom word. */
+    public static String guardrail(PartitionCleanup cleanup, String account, GuardrailWordConfig word) {
+        return guardrail(cleanup, account, request -> request.wordPolicyConfig(policy -> policy.wordsConfig(word)));
     }
 
     /** A resource policy letting {@code account}'s root apply the guardrail. */
