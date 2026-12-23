@@ -17,9 +17,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,7 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** A delete must not miss a rule that is being written while it runs. */
-class WafV2DeleteInUseConcurrencyTest {
+class WafV2DeleteInUseConcurrencyServiceTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
@@ -64,10 +66,14 @@ class WafV2DeleteInUseConcurrencyTest {
         CompletableFuture<WebAcl> create =
                 CompletableFuture.supplyAsync(() -> service.createWebAcl(acl, "REGIONAL", "acl", REGION), threads);
         assertTrue(writing.await(10, TimeUnit.SECONDS));
-        CompletableFuture<Void> delete = CompletableFuture.runAsync(() ->
-                service.deleteIpSet("REGIONAL", ipSet.getId(), "ips", ipSet.getLockToken()), threads);
+        AtomicReference<Thread> deleter = new AtomicReference<>();
+        CompletableFuture<Void> delete = CompletableFuture.runAsync(() -> {
+            deleter.set(Thread.currentThread());
+            service.deleteIpSet("REGIONAL", ipSet.getId(), "ips", ipSet.getLockToken());
+        }, threads);
 
-        assertThrows(TimeoutException.class, () -> delete.get(500, TimeUnit.MILLISECONDS));
+        awaitBlockedOrDone(deleter, delete);
+        assertFalse(delete.isDone());
         finish.countDown();
         create.get(10, TimeUnit.SECONDS);
         ExecutionException refused = assertThrows(ExecutionException.class, () -> delete.get(10, TimeUnit.SECONDS));
