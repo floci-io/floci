@@ -8,6 +8,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -138,6 +140,8 @@ public class Environment {
     /** The access key of the role's session the Airflow container was last handed; null for one started without. */
     @JsonIgnore
     private String executionRoleKeyId;
+    @JsonIgnore
+    private final List<EnvironmentStatus> unsentStatuses = new ArrayList<>();
     /** When the containers of the update in progress, or of going back from it, were started. */
     @JsonIgnore
     private Instant updateStartedAt;
@@ -157,7 +161,24 @@ public class Environment {
     public void setLastUpdate(LastUpdate lastUpdate) { this.lastUpdate = lastUpdate; }
 
     public EnvironmentStatus getStatus() { return status; }
-    public void setStatus(EnvironmentStatus status) { this.status = status; }
+    public synchronized void setStatus(EnvironmentStatus status) {
+        if (this.status != null && this.status != status) {
+            unsentStatuses.add(status);
+        }
+        this.status = status;
+    }
+
+    /** Counts the status it has as a change too: that of a new environment, which reading a stored one is not. */
+    public synchronized void announceStatus() {
+        unsentStatuses.add(status);
+    }
+
+    /** The statuses it went through since this was last asked, in order. */
+    public synchronized List<EnvironmentStatus> takeStatusChanges() {
+        List<EnvironmentStatus> changes = List.copyOf(unsentStatuses);
+        unsentStatuses.clear();
+        return changes;
+    }
 
     public String getExecutionRoleArn() { return executionRoleArn; }
     public void setExecutionRoleArn(String executionRoleArn) { this.executionRoleArn = executionRoleArn; }
