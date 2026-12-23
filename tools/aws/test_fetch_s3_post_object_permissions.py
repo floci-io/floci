@@ -63,7 +63,14 @@ You specify tags using the <code class="code">x-amz-tagging</code> request heade
 <li><p>POST Object &#8211; You can specify tags in your POST request. If the tags you specify exceed the header size
 limit, you can use this POST method in which you include the tags in the body.</p></li></ul>"""
 
-PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING}
+DELETE = """<ul class="itemizedlist"><li class="listitem"><p><b><code class="code">s3:DeleteObject</code></b> - To
+  delete an object from a bucket, you must always have the
+  <code class="code">s3:DeleteObject</code> permission.</p></li><li class="listitem"><p><b>
+  <code class="code">s3:DeleteObjectVersion</code></b> - To delete a specific version of an object from a
+  versioning-enabled bucket, you must have the <code class="code">s3:DeleteObjectVersion</code>
+  permission.</p></li></ul>"""
+
+PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING, f.DELETE_PAGE: DELETE}
 
 
 def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
@@ -80,8 +87,14 @@ def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
     assert document["newObjectsOnly"] == {
         "permission": "WRITE", "on": "bucket",
         "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing "
-                    "objects, also allows deletions and overwrites of those objects"}
+                    "objects, also allows deletions and overwrites of those objects",
+        "deletions": {"sentence": "To delete an object from a bucket, you must always have the s3:DeleteObject "
+                                  "permission.",
+                      "actions": ["s3:DeleteObject"]}}
     assert not f.stale(document, dict(PAGES))
+    named = 'have the\n  <code class="code">s3:DeleteObject'
+    renamed = DELETE.replace(named, named.replace("DeleteObject", "Delete"))
+    assert f.stale(document, {**PAGES, f.DELETE_PAGE: renamed})
     assert f.stale(document, {**PAGES, f.ACL_PAGE: ACL.replace("s3:PutObject", "s3:PutObjectAcl")})
 
 
@@ -134,6 +147,13 @@ def test_refuses_an_acl_page_whose_create_only_grant_is_reworded_or_gone():
         f.read_new_objects_only(ACL.replace("When granted on a bucket", "On a bucket"))
 
 
+def test_refuses_a_delete_page_naming_the_permission_a_deletion_needs_other_than_once():
+    with pytest.raises(ValueError, match="0 times, not once"):
+        f.read_deletions(DELETE.replace("you must always have", "you need"))
+    with pytest.raises(ValueError, match="2 times, not once"):
+        f.read_deletions(DELETE + DELETE)
+
+
 def test_refuses_a_create_only_grant_the_mapping_does_not_map():
     with pytest.raises(ValueError, match="does not map to access policy permissions"):
         f.build({**PAGES, f.ACL_PAGE: ACL.replace("""<td tabindex="-1"><code class="code">WRITE</code></td>
@@ -154,3 +174,4 @@ def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_chec
     assert vendored["aclPermissions"]["WRITE"]["bucket"] == ["s3:PutObject"]
     assert {key: vendored["newObjectsOnly"][key] for key in ("permission", "on")} == {"permission": "WRITE",
                                                                                      "on": "bucket"}
+    assert vendored["newObjectsOnly"]["deletions"]["actions"] == ["s3:DeleteObject"]

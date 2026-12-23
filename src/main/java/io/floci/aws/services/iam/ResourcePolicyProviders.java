@@ -127,7 +127,8 @@ public final class ResourcePolicyProviders {
      * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
      * the resource's own account, which allows it past its permissions boundary, as a grant does not. A setting a
      * provider keeps on the resource that refuses the caller's account ({@link ResourcePolicyProvider#refuses}) is an
-     * explicit Deny, ahead of the grants.
+     * explicit Deny, ahead of the grants. Where the grants allow a request the resource's policy alone did not, the
+     * providers are told it rests on them ({@link ResourcePolicyProvider#decidedByGrants}).
      *
      * @param request reads the request's JSON body, which a provider asks for only when a grant needs it; null when it
      *                is not known
@@ -157,8 +158,8 @@ public final class ResourcePolicyProviders {
         if (grantees.isEmpty()) {
             return decision;
         }
-        return switch (evaluator.evaluateResourcePolicyFor(List.of(granteesAllowed(grantees, action, resourceArn)),
-                principal, action, resourceArn, context)) {
+        ResourcePolicyDecision granted = switch (evaluator.evaluateResourcePolicyFor(
+                List.of(granteesAllowed(grantees, action, resourceArn)), principal, action, resourceArn, context)) {
             case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
                     && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
             case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
@@ -166,6 +167,18 @@ public final class ResourcePolicyProviders {
                     ? ResourcePolicyDecision.ALLOW_ACCOUNT : decision;
             default -> decision;
         };
+        if (!allows(decision) && allows(granted)) {
+            for (ResourcePolicyProvider provider : providers) {
+                provider.decidedByGrants(resourceArn, action, account);
+            }
+        }
+        return granted;
+    }
+
+    /** Whether {@code decision} allows the request on the resource's side. */
+    private static boolean allows(ResourcePolicyDecision decision) {
+        return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
+                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT || decision == ResourcePolicyDecision.GRANT;
     }
 
     /** Whether {@code principal} is of the account {@code resourceArn} is in. */

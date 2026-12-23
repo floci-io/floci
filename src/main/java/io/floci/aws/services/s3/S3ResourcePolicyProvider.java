@@ -95,6 +95,23 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
     }
 
     /**
+     * Keeps a deletion an ACL grant admitted on the caller's account owning the object, where nothing else the bucket
+     * holds allowed it, for the delete to check again ({@link S3Service#ownerOnlyGrantDecided}).
+     */
+    @Override
+    public void decidedByGrants(String resourceArn, String action, String account) {
+        AwsArnUtils.Arn arn = s3Arn(resourceArn);
+        if (arn == null || S3ControlArnUtils.regionalBucketForm(arn)) {
+            return;
+        }
+        int slash = arn.resource().indexOf('/');
+        if (slash > 0) {
+            s3Service.ownerOnlyGrantDecided(extractBucketName(arn), arn.resource().substring(slash + 1), action,
+                    account);
+        }
+    }
+
+    /**
      * Whether the bucket of {@code resourceArn} refuses a caller of {@code account} for its public policy
      * ({@link S3Service#restrictsAccount}): the user guide says {@code RestrictPublicBuckets} "blocks all cross-account
      * access to the access point or bucket (except by AWS service principals)" whose policy is public, even what the
