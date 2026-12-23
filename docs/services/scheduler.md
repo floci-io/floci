@@ -89,7 +89,9 @@ execution is named with the execution id.
 Step Functions, EventBridge and ECS targets with a `ValidationException` that names
 the line and column, as AWS does. The whole text is read, so `{} garbage` is rejected,
 while a blank `Input` or several values such as `{} {}` are accepted. SQS and SNS
-targets accept any text.
+targets accept any text. The first value of an ECS target's `Input` must also convert to
+the RunTask `overrides`, so an unknown member, a value of the wrong type or a blank
+`Input` is rejected.
 
 A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
 and holds every member the action requires. Unknown services and actions, actions that

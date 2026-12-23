@@ -52,6 +52,10 @@ public final class EcsRequestShapes {
     private EcsRequestShapes() {
     }
 
+    public static RequestShapeModel model() {
+        return Holder.MODEL;
+    }
+
     /** Checks a RegisterTaskDefinition request's {@code containerDefinitions} against ECS's model. */
     public static void checkContainerDefinitions(JsonNode containerDefinitions) {
         check("ContainerDefinitions", containerDefinitions);
