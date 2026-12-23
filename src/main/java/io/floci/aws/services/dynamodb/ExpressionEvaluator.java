@@ -7,6 +7,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -499,6 +500,9 @@ final class ExpressionEvaluator {
             case OrExpr o -> o.operands().forEach(x -> validateSemantics(x, exprType, names, values, requireDefined));
             case NotExpr n -> validateSemantics(n.operand(), exprType, names, values, requireDefined);
             case FunctionCallExpr f -> validateFunction(f, exprType, names, values);
+            case InExpr in when in.candidates().size() > DynamoDbPartiQLParser.MAX_IN_OPERANDS ->
+                    throw invalidExpression(exprType,
+                            DynamoDbPartiQLParser.tooManyInOperands(in.candidates().size()));
             case CompareExpr c when ORDERING_OPERATORS.containsKey(c.op()) ->
                     requireOrderedOperands(ORDERING_OPERATORS.get(c.op()), exprType, values, c.left(), c.right());
             case BetweenExpr b -> {
@@ -526,6 +530,9 @@ final class ExpressionEvaluator {
 
     private static void checkOperand(Operand operand, String exprType, JsonNode names, JsonNode values,
                                      boolean requireDefined) {
+        if (operand instanceof PathOperand path) {
+            path.segments().forEach(segment -> requireListIndexInRange(segment, exprType));
+        }
         switch (operand) {
             case PathOperand path when requireDefined -> {
                 for (String segment : path.segments()) {
@@ -545,8 +552,37 @@ final class ExpressionEvaluator {
             case FunctionOperand function -> {
                 function.args().forEach(arg -> checkOperand(arg, exprType, names, values, requireDefined));
                 requireKnownFunction(function.functionName(), exprType);
+                if ("size".equals(function.functionName().toLowerCase()) && !isSearchCondition(exprType)) {
+                    validateSizeOperand(function, exprType, values);
+                }
             }
             default -> {}
+        }
+    }
+
+    // A search condition refuses these functions by name, in a later pass.
+    private static boolean isSearchCondition(String exprType) {
+        return "SearchConditionExpression".equals(exprType);
+    }
+
+    private static void requireListIndexInRange(String segment, String exprType) {
+        if (isListIndex(segment)
+                && new BigInteger(segment.substring(1, segment.length() - 1)).bitLength() >= Integer.SIZE) {
+            throw invalidExpression(exprType, "List index is not within the allowable range; index: " + segment);
+        }
+    }
+
+    private static void validateSizeOperand(FunctionOperand size, String exprType, JsonNode values) {
+        requireOperandCount(size.functionName(), size.args(), 1, exprType);
+        String type = operandValueType(size.args().getFirst(), values);
+        if (type != null && DynamoDbPartiQLParser.TYPES_WITHOUT_SIZE.contains(type)) {
+            throw incorrectOperandType(exprType, "size", type);
+        }
+    }
+
+    private static void requireOperandCount(String function, List<Operand> args, int expected, String exprType) {
+        if (args.size() != expected) {
+            throw invalidExpression(exprType, DynamoDbPartiQLParser.incorrectOperandCount(function, args.size()));
         }
     }
 
@@ -636,13 +672,22 @@ final class ExpressionEvaluator {
                                          JsonNode names, JsonNode values) {
         requireKnownFunction(f.functionName(), exprType);
         String name = f.functionName().toLowerCase();
+        boolean searchCondition = isSearchCondition(exprType);
+        if (name.equals("size") && !searchCondition) {
+            throw invalidExpression(exprType,
+                    "The function is not allowed to be used this way in an expression; function: " + f.functionName());
+        }
         if (name.equals("attribute_exists") || name.equals("attribute_not_exists")) {
-            if (f.args().size() != 1) {
-                throw invalidExpression(exprType,
-                        DynamoDbPartiQLParser.incorrectOperandCount(f.functionName(), f.args().size()));
-            }
+            requireOperandCount(f.functionName(), f.args(), 1, exprType);
             if (!(f.args().getFirst() instanceof PathOperand)) {
                 throw invalidExpression(exprType, DynamoDbPartiQLParser.documentPathRequired(f.functionName()));
+            }
+        }
+        boolean twoOperands = name.equals("begins_with") || name.equals("contains") || name.equals("attribute_type");
+        if (twoOperands && !searchCondition) {
+            requireOperandCount(f.functionName(), f.args(), 2, exprType);
+            if (name.equals("attribute_type")) {
+                requireAttributeTypeName(f.args().get(1), exprType, values);
             }
         }
         if (name.equals("contains") && f.args().size() >= 2
@@ -657,6 +702,20 @@ final class ExpressionEvaluator {
             if (type != null && !type.equals("S") && !type.equals("B")) {
                 throw incorrectOperandType(exprType, "begins_with", type);
             }
+        }
+    }
+
+    private static void requireAttributeTypeName(Operand operand, String exprType, JsonNode values) {
+        JsonNode value = placeholderValue(operand, values);
+        if (value == null) {
+            return;
+        }
+        if (!value.has("S")) {
+            throw incorrectOperandType(exprType, "attribute_type", operandValueType(operand, values));
+        }
+        String typeName = JsonNodes.asText(value.get("S"));
+        if (!DynamoDbPartiQLParser.ATTRIBUTE_TYPE_NAMES.contains(typeName)) {
+            throw invalidExpression(exprType, DynamoDbPartiQLParser.invalidAttributeTypeName(typeName));
         }
     }
 
@@ -962,11 +1021,19 @@ final class ExpressionEvaluator {
             }
             return false;
         }
+        if (attrNode.has("B") && searchAttrValue.has("B")) {
+            return containsBytes(decodeBinary(attrNode), decodeBinary(searchAttrValue));
+        }
         // String contains (substring)
         if (attrNode.has("S") && searchAttrValue.has("S")) {
             return JsonNodes.asText(attrNode.get("S")).contains(JsonNodes.asText(searchAttrValue.get("S")));
         }
         return false;
+    }
+
+    private static boolean containsBytes(byte[] bytes, byte[] part) {
+        return IntStream.rangeClosed(0, bytes.length - part.length)
+                .anyMatch(from -> Arrays.equals(bytes, from, from + part.length, part, 0, part.length));
     }
 
     // ── Operand resolution ──
@@ -982,9 +1049,10 @@ final class ExpressionEvaluator {
             case FunctionOperand func -> {
                 if ("size".equalsIgnoreCase(func.functionName()) && !func.args().isEmpty()) {
                     JsonNode attrNode = resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues);
-                    if (attrNode != null) {
+                    Integer size = attrNode == null ? null : computeSize(attrNode);
+                    if (size != null) {
                         ObjectNode numNode = JsonNodeFactory.instance.objectNode();
-                        numNode.put("N", String.valueOf(computeSize(attrNode)));
+                        numNode.put("N", String.valueOf(size));
                         yield numNode;
                     }
                 }
@@ -1162,7 +1230,7 @@ final class ExpressionEvaluator {
         return aStr.compareTo(bStr);
     }
 
-    private static int computeSize(JsonNode attrNode) {
+    private static Integer computeSize(JsonNode attrNode) {
         if (attrNode.has("S")) return JsonNodes.asText(attrNode.get("S")).length();
         if (attrNode.has("B")) return decodeBinary(attrNode).length;
         if (attrNode.has("L")) return attrNode.get("L").size();
@@ -1170,7 +1238,6 @@ final class ExpressionEvaluator {
         if (attrNode.has("SS")) return attrNode.get("SS").size();
         if (attrNode.has("NS")) return attrNode.get("NS").size();
         if (attrNode.has("BS")) return attrNode.get("BS").size();
-        if (attrNode.has("N")) return JsonNodes.asText(attrNode.get("N")).length();
-        return 0;
+        return null;
     }
 }

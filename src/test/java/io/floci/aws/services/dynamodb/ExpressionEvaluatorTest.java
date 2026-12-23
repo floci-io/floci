@@ -995,4 +995,11 @@ class ExpressionEvaluatorTest {
             assertEquals("Invalid ConditionExpression: The expression has redundant parentheses;", e.getMessage());
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"contains(a)", "begins_with(a)", "attribute_type(a)", "size(a)"})
+    void searchConditionLeavesRefusedFunctionsToTheLaterPass(String expression) {
+        assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "SearchConditionExpression",
+                null, null));
+    }
 }

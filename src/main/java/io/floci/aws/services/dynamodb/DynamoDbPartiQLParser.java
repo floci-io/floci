@@ -629,7 +629,7 @@ public class DynamoDbPartiQLParser {
         return stmt;
     }
 
-    private static final int MAX_IN_OPERANDS = 100;
+    static final int MAX_IN_OPERANDS = 100;
 
     static Stream<Cond.Leaf> leaves(Cond cond) {
         return switch (cond) {
@@ -1426,6 +1426,15 @@ public class DynamoDbPartiQLParser {
                 + function + ", number of operands: " + count;
     }
 
+    static String tooManyInOperands(int count) {
+        return "The IN operator is provided with too many operands; number of operands: " + count;
+    }
+
+    static String invalidAttributeTypeName(String name) {
+        return "Invalid attribute type name found; type: " + name
+                + ", valid types: {" + String.join(",", ATTRIBUTE_TYPE_NAMES) + "}";
+    }
+
     static String invalidFunctionName(String function) {
         return "Invalid function name; function: " + function;
     }
@@ -1485,8 +1494,7 @@ public class DynamoDbPartiQLParser {
             consume(TType.RBRACKET);
             values.forEach(value -> requireDistinct("IN", path, value));
             if (MAX_IN_OPERANDS < values.size()) {
-                deferExpression("The IN operator is provided with too many operands; number of operands: "
-                        + values.size());
+                deferExpression(tooManyInOperands(values.size()));
             }
             return new Cond.In(path, List.copyOf(values));
         }
@@ -1539,7 +1547,7 @@ public class DynamoDbPartiQLParser {
 
     private static final int LIST_APPEND_OPERANDS = 2;
 
-    private static final Set<String> TYPES_WITHOUT_SIZE = Set.of("N", "BOOL", "NULL");
+    static final Set<String> TYPES_WITHOUT_SIZE = Set.of("N", "BOOL", "NULL");
 
     private static final Set<String> BEGINS_WITH_TYPES = Set.of("S", "B");
 
@@ -2022,7 +2030,7 @@ public class DynamoDbPartiQLParser {
 
     private static final Set<String> SET_TYPES = Set.of("SS", "NS", "BS");
 
-    private static final List<String> ATTRIBUTE_TYPE_NAMES =
+    static final List<String> ATTRIBUTE_TYPE_NAMES =
             List.of("N", "BS", "L", "B", "NULL", "M", "S", "SS", "NS", "BOOL");
 
     private void requireAttributeTypeName(Argument operand) {
@@ -2032,8 +2040,7 @@ public class DynamoDbPartiQLParser {
         if (!(operand.value() instanceof PVal.Str name)) {
             deferExpression(incorrectOperandType("attribute_type", operand.type()));
         } else if (!ATTRIBUTE_TYPE_NAMES.contains(name.v())) {
-            deferExpression("Invalid attribute type name found; type: " + name.v()
-                    + ", valid types: {" + String.join(",", ATTRIBUTE_TYPE_NAMES) + "}");
+            deferExpression(invalidAttributeTypeName(name.v()));
         }
     }
 
