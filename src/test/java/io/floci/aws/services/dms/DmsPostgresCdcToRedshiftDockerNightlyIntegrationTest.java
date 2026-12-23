@@ -7,7 +7,9 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RdsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.net.URI;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -47,6 +50,9 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
     private static final String PG_PASSWORD = "Master123!";
     private static final String ORDERS_SQL = "SELECT id || ':' || COALESCE(note, '-') FROM sales.orders ORDER BY id";
 
+    @TestHTTPResource("/")
+    URI baseUri;
+
     @Inject
     RedshiftService redshift;
     @Inject
@@ -64,6 +70,8 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
     @BeforeAll
     void start() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for RDS and Redshift");
+        // Quarkus sets the port before each test only: when this class runs first, there is none yet.
+        RestAssured.port = baseUri.getPort();
         RestAssuredJsonUtils.configureAwsContentTypes();
 
         rds("CreateDBParameterGroup")
