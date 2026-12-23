@@ -10,10 +10,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertDryRunOperation;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.describedVolumeIds;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.volumeId;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -120,7 +123,7 @@ class Ec2CreateVolumeIopsThroughputTest {
     void theRealCallRefusesAsTheDryRunDoes(String volumeType, String size, String iops, String throughput, String code,
                                            String message) {
         assertError(send(handler, "CreateVolume", params(volumeType, size, iops, throughput, "false")), code, message);
-        assertEquals(List.of(), describedVolumeIds());
+        assertEquals(List.of(), describedVolumeIds(handler));
     }
 
     /**
@@ -137,9 +140,7 @@ class Ec2CreateVolumeIopsThroughputTest {
     void aVolumeWhoseIopsAndThroughputSuitItIsAccepted(String volumeType, String size, String iops, String throughput) {
         Response answer = send(handler, "CreateVolume", params(volumeType, size, iops, throughput, "true"));
 
-        String body = String.valueOf(answer.getEntity());
-        assertEquals(412, answer.getStatus(), body);
-        assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+        assertDryRunOperation(answer);
     }
 
     /**
@@ -195,7 +196,7 @@ class Ec2CreateVolumeIopsThroughputTest {
 
             assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), code, message);
         }
-        assertEquals(List.of(source), describedVolumeIds());
+        assertEquals(List.of(source), describedVolumeIds(handler));
     }
 
     /** From a snapshot, io1 with 400 IOPS on its 8 GiB is made. */
@@ -208,12 +209,11 @@ class Ec2CreateVolumeIopsThroughputTest {
         Response answer = send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
                 "VolumeType", "io1", "Iops", "400", "DryRun", dryRun);
 
-        String body = String.valueOf(answer.getEntity());
         if (Boolean.parseBoolean(dryRun)) {
-            assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+            assertDryRunOperation(answer);
         } else {
-            assertEquals(200, answer.getStatus(), body);
-            assertEquals("400", XmlParser.extractFirst(body, "iops", null));
+            assertEquals(200, answer.getStatus(), String.valueOf(answer.getEntity()));
+            assertEquals("400", XmlParser.extractFirst(String.valueOf(answer.getEntity()), "iops", null));
         }
     }
 
@@ -262,13 +262,5 @@ class Ec2CreateVolumeIopsThroughputTest {
         return params.toArray(String[]::new);
     }
 
-    private List<String> describedVolumeIds() {
-        return XmlParser.extractAll(ok(handler, "DescribeVolumes"), "volumeId").stream().sorted().toList();
-    }
 
-    private static String volumeId(Response response) {
-        String body = String.valueOf(response.getEntity());
-        assertEquals(200, response.getStatus(), body);
-        return XmlParser.extractFirst(body, "volumeId", null);
-    }
 }

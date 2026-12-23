@@ -23,10 +23,13 @@ import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.REGION;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertDryRunOperation;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.describedVolumeIds;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.volumeId;
 import static io.floci.aws.testing.Ec2ServiceFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,7 +59,7 @@ class Ec2CreateVolumeClientTokenTest {
         String first = volumeId(createVolume(TOKEN, "us-east-1a", "10", "pvc-1"));
 
         assertEquals(first, volumeId(createVolume(TOKEN, "us-east-1a", "10", "pvc-1")));
-        assertEquals(List.of(first), describedVolumeIds());
+        assertEquals(List.of(first), describedVolumeIds(handler));
     }
 
     @Test
@@ -65,7 +68,7 @@ class Ec2CreateVolumeClientTokenTest {
 
         assertError(createVolume(TOKEN, "us-east-1a", "11", "pvc-1"), "IdempotentParameterMismatch", MISMATCH);
         assertError(createVolume(TOKEN, "us-east-1a", "10", "pvc-2"), "IdempotentParameterMismatch", MISMATCH);
-        assertEquals(List.of(first), describedVolumeIds());
+        assertEquals(List.of(first), describedVolumeIds(handler));
     }
 
     @Test
@@ -74,7 +77,7 @@ class Ec2CreateVolumeClientTokenTest {
         String second = volumeId(createVolume(null, "us-east-1a", "10", "pvc-1"));
 
         assertNotEquals(first, second);
-        assertEquals(Stream.of(first, second).sorted().toList(), describedVolumeIds());
+        assertEquals(Stream.of(first, second).sorted().toList(), describedVolumeIds(handler));
     }
 
     /** A retry gets the first call's volume even once that volume's snapshot is deleted. */
@@ -103,7 +106,7 @@ class Ec2CreateVolumeClientTokenTest {
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
                 "Encrypted", "false", "ClientToken", TOKEN), "InvalidParameterCombination",
                 "EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]");
-        assertEquals(Stream.of(source, first).sorted().toList(), describedVolumeIds());
+        assertEquals(Stream.of(source, first).sorted().toList(), describedVolumeIds(handler));
     }
 
     /**
@@ -119,7 +122,7 @@ class Ec2CreateVolumeClientTokenTest {
 
         assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
                 "VolumeType", "gp3", "SnapshotId", snapshot, "ClientToken", TOKEN)));
-        assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds());
+        assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds(handler));
     }
 
     /**
@@ -180,7 +183,7 @@ class Ec2CreateVolumeClientTokenTest {
 
         assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "UnknownVolumeType",
                 "Unsupported volume type 'gp9' for volume creation.");
-        assertEquals(List.of(), describedVolumeIds());
+        assertEquals(List.of(), describedVolumeIds(handler));
     }
 
     /** From a snapshot too, an unknown volume type is refused with CreateVolume's own error (measured by dry run). */
@@ -191,7 +194,7 @@ class Ec2CreateVolumeClientTokenTest {
 
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
                 "VolumeType", "gp9"), "UnknownVolumeType", "Unsupported volume type 'gp9' for volume creation.");
-        assertEquals(List.of(source), describedVolumeIds());
+        assertEquals(List.of(source), describedVolumeIds(handler));
     }
 
     /**
@@ -209,7 +212,7 @@ class Ec2CreateVolumeClientTokenTest {
                 "VolumeType", "st1", "DryRun", dryRun), "InvalidParameterValue",
                 "The volume size is invalid for st1 volumes: 8 GiB. st1 volumes must be at least 125 GiB in size. "
                         + "Please specify a volume size above the minimum limit.");
-        assertEquals(List.of(), describedVolumeIds());
+        assertEquals(List.of(), describedVolumeIds(handler));
     }
 
     /** Each volume type's smallest and largest size are accepted (measured by dry run). */
@@ -223,9 +226,7 @@ class Ec2CreateVolumeClientTokenTest {
         withIopsIfRequired(params, volumeType);
         Response answer = send(handler, "CreateVolume", params.toArray(String[]::new));
 
-        String body = String.valueOf(answer.getEntity());
-        assertEquals(412, answer.getStatus(), body);
-        assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+        assertDryRunOperation(answer);
     }
 
     /**
@@ -252,7 +253,7 @@ class Ec2CreateVolumeClientTokenTest {
 
             assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
         }
-        assertEquals(List.of(source), describedVolumeIds());
+        assertEquals(List.of(source), describedVolumeIds(handler));
     }
 
     /** From a snapshot, a size under the type's minimum is accepted when the snapshot's lifts the volume to it. */
@@ -284,7 +285,7 @@ class Ec2CreateVolumeClientTokenTest {
     void aVolumeWithNeitherASizeNorASnapshotIsRefused(String dryRun) {
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", "gp3",
                 "DryRun", dryRun), "MissingParameter", "The request must contain the parameter size/snapshot");
-        assertEquals(List.of(), describedVolumeIds());
+        assertEquals(List.of(), describedVolumeIds(handler));
     }
 
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */
@@ -294,7 +295,7 @@ class Ec2CreateVolumeClientTokenTest {
         String other = volumeId(createVolume(TOKEN, "us-east-1b", "10", "pvc-1"));
 
         assertNotEquals(first, other);
-        assertEquals(Stream.of(first, other).sorted().toList(), describedVolumeIds());
+        assertEquals(Stream.of(first, other).sorted().toList(), describedVolumeIds(handler));
         assertEquals(other, volumeId(createVolume(TOKEN, "us-east-1b", "10", "pvc-1")));
     }
 
@@ -306,7 +307,7 @@ class Ec2CreateVolumeClientTokenTest {
         ok(handler, "CreateTags", "ResourceId.1", first, "Tag.1.Key", "Team", "Tag.1.Value", "storage");
 
         assertEquals(first, volumeId(createVolume(TOKEN, "us-east-1a", "10", "pvc-1")));
-        assertEquals(List.of(first), describedVolumeIds());
+        assertEquals(List.of(first), describedVolumeIds(handler));
     }
 
     /** Creates that race with one token are held apart by the token's lock, so one volume is made. */
@@ -373,18 +374,10 @@ class Ec2CreateVolumeClientTokenTest {
      * to the size check: without them AWS refuses it for the missing Iops first (measured).
      */
     private static void withIopsIfRequired(List<String> params, String volumeType) {
-        if (volumeType != null && Set.of("io1", "io2", "io2a").contains(volumeType.toLowerCase(Locale.ROOT))) {
+        if (volumeType != null && Ec2Service.IOPS_REQUIRED_VOLUME_TYPES.contains(volumeType.toLowerCase(Locale.ROOT))) {
             params.addAll(List.of("Iops", "100"));
         }
     }
 
-    private List<String> describedVolumeIds() {
-        return XmlParser.extractAll(ok(handler, "DescribeVolumes"), "volumeId").stream().sorted().toList();
-    }
 
-    private static String volumeId(Response response) {
-        String body = String.valueOf(response.getEntity());
-        assertEquals(200, response.getStatus(), body);
-        return XmlParser.extractFirst(body, "volumeId", null);
-    }
 }

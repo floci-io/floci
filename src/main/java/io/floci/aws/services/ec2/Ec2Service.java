@@ -273,7 +273,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "gp3", new VolumeIopsRange(100, 80000, 500, Ec2Service.GP3_BASELINE_IOPS),
             "gp3a", new VolumeIopsRange(100, 80000, 500, 1000));
     /** The volume types CreateVolume refuses without {@code Iops} (measured). */
-    private static final Set<String> IOPS_REQUIRED_VOLUME_TYPES = Set.of("io1", "io2", "io2a");
+    static final Set<String> IOPS_REQUIRED_VOLUME_TYPES = Set.of("io1", "io2", "io2a");
     /** The volume types CreateVolume takes {@code Throughput} for, and its most (measured). */
     private static final Set<String> THROUGHPUT_VOLUME_TYPES = Set.of("gp3", "gp3a");
     private static final int MAX_VOLUME_THROUGHPUT_MIBPS = 2000;
