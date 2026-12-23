@@ -640,6 +640,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     Instance<PrincipalOrganization> principalOrganizations;
 
     /**
+     * The keys that stand for an AWS service acting for one of its resources, which sign, and resolve to an account,
+     * as any key does: those of every service issuing them, each over its own store.
+     */
+    private final Iterable<ServicePrincipalKeys> servicePrincipalKeys;
+
+    /**
      * The service control policy levels that cap {@code accountId}, or null when SCPs do not apply
      * to it, for callers that evaluate a principal outside the request filter.
      */
@@ -660,9 +666,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 : Optional.empty();
     }
 
-    @Inject
+    /** As the one below, issuing no service its keys: for a service built by hand. */
     public IamService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       Clock clock) {
+        this(storageFactory, config, regionResolver, clock, List.<ServicePrincipalKeys>of());
+    }
+
+    @Inject
+    public IamService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                      Clock clock, Instance<ServicePrincipalKeys> servicePrincipalKeys) {
+        this(storageFactory, config, regionResolver, clock, (Iterable<ServicePrincipalKeys>) servicePrincipalKeys);
+    }
+
+    /** As the one above, with the keys of every service issuing them in {@code servicePrincipalKeys}. */
+    private IamService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                       Clock clock, Iterable<ServicePrincipalKeys> servicePrincipalKeys) {
         this(
             storageFactory.create("iam", "iam-users.json", new TypeReference<>() {}),
             storageFactory.create("iam", "iam-groups.json", new TypeReference<>() {}),
@@ -696,7 +714,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             config.services().iam().outboundFederationIssuerId().orElse(null),
             PartnerPermissionBoundaries.load(config.services().iam().partnerPermissionBoundariesPath())
                     .documentsByArn(),
-            clock
+            clock,
+            servicePrincipalKeys
         );
     }
 
@@ -826,7 +845,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
                 regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
                 null, Map.of(),
-                Clock.systemUTC());
+                Clock.systemUTC(), List.of());
     }
 
     IamService(StorageBackend<String, IamUser> users,
@@ -861,7 +880,45 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
                 regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
                 null, Map.of(),
-                clock);
+                clock, List.of());
+    }
+
+    /** As the one below, issuing no service its keys. */
+    IamService(StorageBackend<String, IamUser> users,
+               StorageBackend<String, IamGroup> groups,
+               StorageBackend<String, IamRole> roles,
+               StorageBackend<String, IamPolicy> policies,
+               StorageBackend<String, AccessKey> accessKeys,
+               StorageBackend<String, InstanceProfile> instanceProfiles,
+               StorageBackend<String, SessionCredential> sessions,
+               StorageBackend<String, String> accountAliases,
+               StorageBackend<String, AccountPasswordPolicy> passwordPolicies,
+               StorageBackend<String, LoginProfile> loginProfiles,
+               StorageBackend<String, OpenIDConnectProvider> oidcProviders,
+               StorageBackend<String, String> serviceLinkedRoleDeletions,
+               StorageBackend<String, OrganizationRootFeatures> orgRootFeatures,
+               StorageBackend<String, CredentialReport> credentialReports,
+               StorageBackend<String, VirtualMfaDevice> virtualMfaDevices,
+               StorageBackend<String, ServerCertificate> serverCertificates,
+               StorageBackend<String, SigningCertificate> signingCertificates,
+               StorageBackend<String, SshPublicKey> sshPublicKeys,
+               StorageBackend<String, ServiceSpecificCredential> serviceCredentials,
+               StorageBackend<String, String> accountProperties,
+               StorageBackend<String, String> stsPreferences,
+               StorageBackend<String, OutboundWebIdentityFederation> outboundFederation,
+               RegionResolver regionResolver,
+               boolean seedDeployerPrincipal,
+               String seededDeployerAccessKeyId,
+               String seededAccountAlias,
+               String outboundFederationIssuerId,
+               Map<String, String> partnerPermissionBoundaries,
+               Clock clock) {
+        this(users, groups, roles, policies, accessKeys, instanceProfiles, sessions, accountAliases,
+                passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
+                credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
+                serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
+                regionResolver, seedDeployerPrincipal, seededDeployerAccessKeyId, seededAccountAlias,
+                outboundFederationIssuerId, partnerPermissionBoundaries, clock, List.of());
     }
 
     /**
@@ -898,7 +955,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                String seededAccountAlias,
                String outboundFederationIssuerId,
                Map<String, String> partnerPermissionBoundaries,
-               Clock clock) {
+               Clock clock,
+               Iterable<ServicePrincipalKeys> servicePrincipalKeys) {
         this.users = users;
         this.groups = groups;
         this.roles = roles;
@@ -932,6 +990,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 || outboundFederationIssuerId.isBlank() ? null : outboundFederationIssuerId;
         this.partnerPermissionBoundaries = Map.copyOf(partnerPermissionBoundaries);
         this.clock = clock;
+        this.servicePrincipalKeys = servicePrincipalKeys;
     }
 
     @PostConstruct
@@ -6134,17 +6193,37 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Internal helpers
     // =========================================================================
 
-    /** Returns the secret for an active access key or an unexpired temporary session. */
+    /** Returns the secret for an active access key, an unexpired temporary session or a service's key. */
     public Optional<String> findSecretKey(String accessKeyId) {
         return activeAccessKeySecret(accessKeyId)
-                .or(() -> currentSession(accessKeyId).map(SessionCredential::getSecretAccessKey));
+                .or(() -> currentSession(accessKeyId).map(SessionCredential::getSecretAccessKey))
+                .or(() -> servicePrincipalKey(accessKeyId).map(ServicePrincipalKeys.Key::secretAccessKey));
     }
 
-    /** Returns a temporary session secret only when the issued session token also matches. */
+    /**
+     * Returns a temporary session secret only when the issued session token also matches, and a service's key, a
+     * long-term key, only when the request carries no session token.
+     */
     public Optional<String> findSecretKey(String accessKeyId, String sessionToken) {
         return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
-                .map(SessionCredential::getSecretAccessKey));
+                .map(SessionCredential::getSecretAccessKey))
+                .or(() -> sessionToken != null ? Optional.empty()
+                        : servicePrincipalKey(accessKeyId).map(ServicePrincipalKeys.Key::secretAccessKey));
+    }
+
+    /**
+     * The key {@code accessKeyId} names when it stands for an AWS service acting for one of its resources
+     * ({@link ServicePrincipalKeys}), none for any other key.
+     */
+    public Optional<ServicePrincipalKeys.Key> servicePrincipalKey(String accessKeyId) {
+        for (ServicePrincipalKeys keys : servicePrincipalKeys) {
+            Optional<ServicePrincipalKeys.Key> found = keys.find(accessKeyId);
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -6866,6 +6945,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     @Override
     public Optional<String> resolveAccountId(String accessKeyId) {
+        Optional<ServicePrincipalKeys.Key> serviceKey = servicePrincipalKey(accessKeyId);
+        if (serviceKey.isPresent()) {
+            // A service acting for a resource calls in the account that owns the resource.
+            return Optional.of(serviceKey.get().sourceAccount());
+        }
         if (!isTemporaryAccessKey(accessKeyId)) {
             return activeAccessKeyInAnyAccount(accessKeyId).map(AccountAwareStorageBackend.AccountEntry::accountId);
         }

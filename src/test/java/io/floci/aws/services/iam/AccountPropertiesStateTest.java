@@ -74,7 +74,7 @@ class AccountPropertiesStateTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
-                accountProperties, stsPreferences, federation, new InMemoryStorage<>(),
+                accountProperties, stsPreferences, federation,
                 new RegionResolver("us-east-1", defaultAccount), false, "floci", null, issuerId,
                 Map.of(), Clock.systemUTC());
     }

@@ -31,6 +31,10 @@ public final class DynamoDbTableNames {
         return resolveInternal(input).name();
     }
 
+    static boolean isValidName(String name) {
+        return 3 <= name.length() && name.length() <= 255 && TABLE_NAME_CHARS.matcher(name).matches();
+    }
+
     /** Whether the input is a non-empty name rather than a table ARN. */
     static boolean isShortName(String input) {
         return input != null && !input.isEmpty() && !AwsArnUtils.looksLikeArn(input);

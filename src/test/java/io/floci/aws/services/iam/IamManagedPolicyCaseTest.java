@@ -171,7 +171,6 @@ class IamManagedPolicyCaseTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"), false, "floci", null, null, boundaries,
                 Clock.systemUTC());
     }

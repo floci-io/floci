@@ -16,7 +16,9 @@ import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.ComparisonOperator;
 import software.amazon.awssdk.services.dynamodb.model.Condition;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex;
+import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
 import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ProjectionType;
@@ -25,6 +27,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
+import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest;
 
 import java.util.ArrayList;
@@ -203,6 +206,48 @@ class DynamoDbGsiReadIntegrationTest {
                 .globalSecondaryIndexUpdates(u -> u.delete(d -> d.indexName("byId"))));
         put("c", "g1", 0);
         assertEquals(List.of("c", "b", "a"), query("g1"));
+    }
+
+    @Test
+    void aFaultyNewIndexIsRefusedAndNotAdded() {
+        assertRefused("Attribute Name is duplicated: g", u -> u
+                .attributeDefinitions(definition("g", ScalarAttributeType.S), definition("g", ScalarAttributeType.S))
+                .globalSecondaryIndexUpdates(g -> g.create(c -> c.indexName("byId")
+                        .keySchema(element("g", KeyType.HASH))
+                        .projection(p -> p.projectionType(ProjectionType.ALL)))));
+        assertRefused("One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
+                + "can be specified for index: byId when BillingMode is PAY_PER_REQUEST", u -> u
+                .attributeDefinitions(definition("g", ScalarAttributeType.S))
+                .globalSecondaryIndexUpdates(g -> g.create(c -> c.indexName("byId")
+                        .keySchema(element("g", KeyType.HASH))
+                        .projection(p -> p.projectionType(ProjectionType.ALL))
+                        .provisionedThroughput(t -> t.readCapacityUnits(1L).writeCapacityUnits(1L)))));
+        assertEquals(List.of(INDEX), indexNames());
+
+        client.deleteTable(r -> r.tableName(table));
+        client.createTable(r -> r.tableName(table)
+                .attributeDefinitions(definition("id", ScalarAttributeType.S))
+                .keySchema(element("id", KeyType.HASH))
+                .provisionedThroughput(t -> t.readCapacityUnits(1L).writeCapacityUnits(1L)));
+        assertRefused("One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits "
+                + "must be specified for index: byId", u -> u
+                .attributeDefinitions(definition("g", ScalarAttributeType.S))
+                .globalSecondaryIndexUpdates(g -> g.create(c -> c.indexName("byId")
+                        .keySchema(element("g", KeyType.HASH))
+                        .projection(p -> p.projectionType(ProjectionType.ALL)))));
+        assertEquals(List.of(), indexNames());
+    }
+
+    private void assertRefused(String message, Consumer<UpdateTableRequest.Builder> change) {
+        DynamoDbException refused = assertThrows(DynamoDbException.class,
+                () -> client.updateTable(change.andThen(r -> r.tableName(table))));
+        assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+        assertEquals(message, refused.awsErrorDetails().errorMessage());
+    }
+
+    private List<String> indexNames() {
+        return client.describeTable(r -> r.tableName(table)).table().globalSecondaryIndexes().stream()
+                .map(GlobalSecondaryIndexDescription::indexName).toList();
     }
 
     @Test

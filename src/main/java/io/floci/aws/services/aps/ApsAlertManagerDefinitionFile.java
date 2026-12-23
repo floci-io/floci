@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
@@ -10,8 +11,7 @@ import org.yaml.snakeyaml.nodes.SequenceNode;
 import org.yaml.snakeyaml.nodes.Tag;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -28,14 +28,14 @@ import java.util.Set;
  * to Cortex, which checks the file as Alertmanager does, so a file Floci cannot read goes to Cortex unchanged and is
  * refused with Cortex's reason.
  *
- * <p>As AMP sets {@code api_url}, Floci sets it to its own endpoint, so notifications are published to Floci's SNS,
- * signed with the access key Floci reads as the workspace's account, whatever topic a receiver names: a topic in
- * another account is published to as that account's SNS lets the workspace's account. AMP publishes as its service
- * principal, which the topic's policy allows; Floci has no such caller yet.
+ * <p>As AMP sets {@code api_url}, Floci sets it to its own endpoint, so notifications are published to Floci's SNS.
+ * AMP publishes as its service principal, which the topic's access policy has to allow for the workspace ("Giving
+ * Amazon Managed Service for Prometheus permission to send alert messages to your Amazon SNS topic"), so every receiver
+ * signs with the workspace's service key ({@link ServicePrincipalKeys}), which IAM decides as {@code aps.amazonaws.com}
+ * acting for the workspace, by the topic's policy alone.
  */
 final class ApsAlertManagerDefinitionFile {
 
-    private static final String SECRET_KEY = "test";
     /** The receiver members AMP accepts: a name and SNS topics. */
     private static final Set<String> RECEIVER_MEMBERS = Set.of("name", "sns_configs");
     /** The SigV4 members that would have Alertmanager find credentials of its own. */
@@ -49,10 +49,10 @@ final class ApsAlertManagerDefinitionFile {
      *
      * @param file          the definition as the client sent it
      * @param snsEndpoint   Floci's endpoint as Cortex reaches it
-     * @param accountId     the workspace's account, which every receiver publishes as
+     * @param workspaceKey  the key standing for AMP acting for the workspace, which every receiver signs with
      * @throws AwsException {@code ValidationException} for a receiver AMP does not accept
      */
-    static String forCortex(byte[] file, String snsEndpoint, String accountId) {
+    static String forCortex(byte[] file, String snsEndpoint, ServicePrincipalKeys.Key workspaceKey) {
         Node root;
         try {
             root = CortexYaml.compose(file);
@@ -75,25 +75,29 @@ final class ApsAlertManagerDefinitionFile {
             return CortexYaml.serialize(definition);
         }
         if (parsed instanceof MappingNode alertmanager
-                && CortexYaml.member(alertmanager, "receivers") instanceof SequenceNode receivers) {
-            Set<Node> rewritten = Collections.newSetFromMap(new IdentityHashMap<>());
+                && CortexYaml.tuple(alertmanager, "receivers") instanceof NodeTuple receiversEntry
+                && receiversEntry.getValueNode() instanceof SequenceNode receivers) {
+            List<Node> published = new ArrayList<>();
             for (Node receiver : receivers.getValue()) {
-                if (receiver instanceof MappingNode members) {
-                    publishToFloci(members, snsEndpoint, accountId, rewritten);
-                }
+                published.add(receiver instanceof MappingNode members
+                        ? publishToFloci(members, snsEndpoint, workspaceKey) : receiver);
             }
-            replace(definition, config, new ScalarNode(Tag.STR, CortexYaml.serialize(alertmanager), null, null,
+            MappingNode forCortex = copy(alertmanager, receiversEntry, copy(receivers, published));
+            replace(definition, config, new ScalarNode(Tag.STR, CortexYaml.serialize(forCortex), null, null,
                     DumperOptions.ScalarStyle.LITERAL));
         }
         return CortexYaml.serialize(definition);
     }
 
     /**
-     * Points the receiver's SNS configurations at Floci. A YAML alias is the very node its anchor names, so a
-     * configuration receivers share is checked and rewritten once, in {@code rewritten}.
+     * The receiver with its SNS configurations pointed at Floci. Every node on the way to a configuration's signing
+     * settings is a copy, and the definition's own nodes are left as they are: a YAML alias is the very node its anchor
+     * names, so writing the workspace's key into a node the definition also aliases elsewhere, as a route's
+     * {@code match} can alias a receiver's {@code sigv4}, would put the key there too, where Alertmanager does not mask
+     * it.
      */
-    private static void publishToFloci(MappingNode receiver, String snsEndpoint, String accountId,
-                                       Set<Node> rewritten) {
+    private static Node publishToFloci(MappingNode receiver, String snsEndpoint,
+                                       ServicePrincipalKeys.Key workspaceKey) {
         String name = CortexYaml.member(receiver, "name") instanceof ScalarNode scalar ? scalar.getValue() : "";
         for (NodeTuple entry : receiver.getValue()) {
             String key = entry.getKeyNode() instanceof ScalarNode scalar ? scalar.getValue() : "";
@@ -102,31 +106,54 @@ final class ApsAlertManagerDefinitionFile {
                         + " in sns_configs.");
             }
         }
-        if (!(CortexYaml.member(receiver, "sns_configs") instanceof SequenceNode topics)) {
-            return;
+        NodeTuple topicsEntry = CortexYaml.tuple(receiver, "sns_configs");
+        if (topicsEntry == null || !(topicsEntry.getValueNode() instanceof SequenceNode topics)) {
+            return receiver;
         }
+        List<Node> published = new ArrayList<>();
         for (Node topic : topics.getValue()) {
-            if (!(topic instanceof MappingNode sns) || !rewritten.add(sns)) {
-                continue;
-            }
-            if (CortexYaml.member(sns, "api_url") != null) {
-                throw invalid("Receiver " + name + " sets api_url in sns_configs, which Amazon Managed Service for"
-                        + " Prometheus sets.");
-            }
-            if (CortexYaml.member(sns, "http_config") != null) {
-                throw invalid("Receiver " + name + " sets http_config in sns_configs, which is not supported.");
-            }
-            if (!(CortexYaml.member(sns, "sigv4") instanceof MappingNode sigv4)
-                    || CortexYaml.isNull(CortexYaml.member(sigv4, "region"))) {
-                throw invalid("Receiver " + name + " sets no sigv4 region in sns_configs; SigV4 settings are"
-                        + " required to have a Region property.");
-            }
-            sigv4.getValue().removeIf(entry -> entry.getKeyNode() instanceof ScalarNode key
-                    && CREDENTIAL_SOURCES.contains(key.getValue()));
-            sigv4.getValue().add(entry("access_key", accountId));
-            sigv4.getValue().add(entry("secret_key", SECRET_KEY));
-            sns.getValue().add(entry("api_url", snsEndpoint));
+            published.add(topic instanceof MappingNode sns ? publishToFloci(name, sns, snsEndpoint, workspaceKey)
+                    : topic);
         }
+        return copy(receiver, topicsEntry, copy(topics, published));
+    }
+
+    /** A copy of the SNS configuration {@code sns}, publishing to {@code snsEndpoint} signed with the workspace's key. */
+    private static MappingNode publishToFloci(String name, MappingNode sns, String snsEndpoint,
+                                              ServicePrincipalKeys.Key workspaceKey) {
+        if (CortexYaml.member(sns, "api_url") != null) {
+            throw invalid("Receiver " + name + " sets api_url in sns_configs, which Amazon Managed Service for"
+                    + " Prometheus sets.");
+        }
+        if (CortexYaml.member(sns, "http_config") != null) {
+            throw invalid("Receiver " + name + " sets http_config in sns_configs, which is not supported.");
+        }
+        NodeTuple signing = CortexYaml.tuple(sns, "sigv4");
+        if (signing == null || !(signing.getValueNode() instanceof MappingNode sigv4)
+                || CortexYaml.isNull(CortexYaml.member(sigv4, "region"))) {
+            throw invalid("Receiver " + name + " sets no sigv4 region in sns_configs; SigV4 settings are"
+                    + " required to have a Region property.");
+        }
+        List<NodeTuple> credentials = new ArrayList<>(sigv4.getValue());
+        credentials.removeIf(entry -> entry.getKeyNode() instanceof ScalarNode key
+                && CREDENTIAL_SOURCES.contains(key.getValue()));
+        credentials.add(entry("access_key", workspaceKey.accessKeyId()));
+        credentials.add(entry("secret_key", workspaceKey.secretAccessKey()));
+        MappingNode published = copy(sns, signing, new MappingNode(sigv4.getTag(), credentials,
+                sigv4.getFlowStyle()));
+        published.getValue().add(entry("api_url", snsEndpoint));
+        return published;
+    }
+
+    /** A copy of {@code mapping} whose {@code entry} holds {@code value}; {@code mapping} is left as it is. */
+    private static MappingNode copy(MappingNode mapping, NodeTuple entry, Node value) {
+        List<NodeTuple> entries = new ArrayList<>(mapping.getValue());
+        entries.set(entries.indexOf(entry), new NodeTuple(entry.getKeyNode(), value));
+        return new MappingNode(mapping.getTag(), entries, mapping.getFlowStyle());
+    }
+
+    private static SequenceNode copy(SequenceNode sequence, List<Node> items) {
+        return new SequenceNode(sequence.getTag(), items, sequence.getFlowStyle());
     }
 
     private static void replace(MappingNode mapping, NodeTuple entry, Node value) {

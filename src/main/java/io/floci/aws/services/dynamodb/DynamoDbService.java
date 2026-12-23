@@ -3398,26 +3398,11 @@ public class DynamoDbService {
         for (GlobalSecondaryIndex newGsi : gsiCreates) {
             if (table.findGsi(newGsi.getIndexName()).isPresent()) {
                 throw new AwsException("ValidationException",
-                        "GSI " + newGsi.getIndexName() + " already exists", 400);
+                        "Attempting to create an index which already exists", 400);
             }
         }
-
-        // A new index's key attributes must all appear in the request's own AttributeDefinitions.
-        // The definitions already stored on the table do not satisfy this, even for an attribute
-        // the table key uses.
-        Set<String> requestAttrs = new HashSet<>();
-        if (newAttrDefs != null) {
-            newAttrDefs.forEach(ad -> requestAttrs.add(ad.getAttributeName()));
-        }
-        for (GlobalSecondaryIndex newGsi : gsiCreates) {
-            for (KeySchemaElement k : newGsi.getKeySchema()) {
-                if (!requestAttrs.contains(k.getAttributeName())) {
-                    throw new AwsException("ValidationException",
-                            "Attribute: " + k.getAttributeName() + " is not defined in AttributeDefinitions", 400);
-                }
-            }
-            validateGsiKeySchemaArity(newGsi);
-        }
+        requireIndexThroughputToMatchBilling(table, gsiCreates);
+        gsiCreates.forEach(this::validateGsiKeySchemaArity);
 
         for (String gsiName : gsiDeletes) {
             if (table.findGsi(gsiName).isEmpty()) {
@@ -3622,6 +3607,21 @@ public class DynamoDbService {
                 + "resource allocation phase. Retry deletion during backfilling phase or "
                 + "when the index is active. Table: " + table.getTableName()
                 + " Index: " + indexName, 400);
+    }
+
+    private static void requireIndexThroughputToMatchBilling(TableDefinition table,
+                                                             List<GlobalSecondaryIndex> gsiCreates) {
+        boolean onDemand = "PAY_PER_REQUEST".equals(table.getBillingMode());
+        for (GlobalSecondaryIndex create : gsiCreates) {
+            if (onDemand && Boolean.TRUE.equals(create.getThroughputGiven())) {
+                throw invalidParameter("Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: "
+                        + create.getIndexName() + " when BillingMode is PAY_PER_REQUEST");
+            }
+            if (!onDemand && Boolean.FALSE.equals(create.getThroughputGiven())) {
+                throw invalidParameter("Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: "
+                        + create.getIndexName());
+            }
+        }
     }
 
     /**
@@ -4230,8 +4230,7 @@ public class DynamoDbService {
             throw invalidParameter("sourceTableArn is not a valid ARN");
         }
         String tableName = arn.resource().substring("table/".length());
-        if (tableName.length() < 3 || 255 < tableName.length()
-                || !DynamoDbTableNames.TABLE_NAME_CHARS.matcher(tableName).matches()) {
+        if (!DynamoDbTableNames.isValidName(tableName)) {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
         }
         if (!arn.accountId().equals(regionResolver.getAccountId())) {

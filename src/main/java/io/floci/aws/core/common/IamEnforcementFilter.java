@@ -35,6 +35,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -425,11 +426,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
         CallerContext caller = iamService.resolveCallerContext(akid, now);
-        if (caller == null && !accountRootKey && !iamService.isKnownAccessKey(akid)) {
+        Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+        if (caller == null && !accountRootKey && serviceKey.isEmpty() && !iamService.isKnownAccessKey(akid)) {
             // No such credential anywhere. Enforcement is on and the caller is unauthenticated,
             // so allowing it would hand an arbitrary access key id every permission there is.
             LOG.debugv("Rejecting request signed with an unknown access key id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
+            return;
+        }
+        if (serviceKey.isPresent()) {
+            decideServiceCall(ctx, serviceKey.get(), action, credentialScope, resolvedOperation.operation(), region,
+                    accountId);
             return;
         }
         if (unmodeledRoute != null) {
@@ -2293,6 +2300,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // enforcement by verifying the signature and under IAM enforcement alone by asking
             // whether IAM holds the key.
             String region = requestRegion();
+            // A service's key is decided as filter() decides it, by the resource's policy alone.
+            Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+            if (serviceKey.isPresent()) {
+                return serviceAllowed(serviceKey.get(), action, resource,
+                        requestConditions == null ? Map.of() : requestConditions) ? Optional.empty()
+                        : Optional.of(new CallerRefusal(ServicePrincipals.of(serviceKey.get().service()), null,
+                                accessDeniedMessage(action)));
+            }
             // The policy of a VPC endpoint the request was made through limits an account's root as well.
             Caller caller = callerOf(akid, accountId, now,
                     accountRootChecked || throughEndpoint(connection, action, regionCalled(action, resource, region)));
@@ -2396,6 +2411,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         String accountId = requestContext.getAccountId();
+        // A service's key is decided by each resource's policy alone, as filter() decides it.
+        Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+        if (serviceKey.isPresent()) {
+            return requests.stream()
+                    .filter(request -> !serviceAllowed(serviceKey.get(), request.action(), request.resource(),
+                            Map.of()))
+                    .findFirst().map(request -> accessDeniedMessage(request.action()));
+        }
         Caller caller = callerOf(akid, accountId, clock.instant(), false);
         if (caller == null) {
             return Optional.empty();
@@ -2839,6 +2862,50 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         } catch (RuntimeException e) {
             LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", eventName, loggable(resource));
         }
+    }
+
+    /**
+     * Decides a request signed with a key standing for an AWS service acting for one of its resources
+     * ({@link ServicePrincipalKeys}) as AWS decides the call the service makes: by each target's resource policy alone,
+     * for the service principal, with {@code aws:SourceArn} and {@code aws:SourceAccount} the key's resource
+     * ({@link ServiceCallAuthorizer}). The key reaches only the actions the guides give the service on the target's
+     * namespace (the generated service grants, {@link IamAuthorizedActions#grantedTo}); any other action, and a request
+     * that names no resource, is denied.
+     */
+    private void decideServiceCall(ContainerRequestContext ctx, ServicePrincipalKeys.Key key, String action,
+                                   String credentialScope, String operation, String region, String accountId) {
+        List<String> resources = granted(key, action) ? resolveResourceArns(credentialScope,
+                targetResources(credentialScope, operation, ctx, region, accountId)) : List.of();
+        Map<String, List<String>> requestKeys = resources.isEmpty() ? null
+                : conditionContextResolver.resolve(credentialScope, action, ctx);
+        Map<String, List<String>> keys = requestKeys == null ? Map.of() : requestKeys;
+        if (resources.isEmpty() || !resources.stream().allMatch(resource -> serviceAllowed(key, action, resource,
+                keys))) {
+            ctx.abortWith(accessDeniedForRequest(action == null ? "Unknown" : action, credentialScope, ctx));
+        }
+    }
+
+    /** Whether the guides give the service {@code key} stands for {@code action} (the generated service grants). */
+    private static boolean granted(ServicePrincipalKeys.Key key, String action) {
+        return action != null && action.indexOf(':') > 0 && IamAuthorizedActions.grantedTo(key.service(),
+                action.substring(0, action.indexOf(':'))).stream().anyMatch(action::equalsIgnoreCase);
+    }
+
+    /**
+     * Whether the service {@code key} stands for may perform {@code action} on {@code resource}, an action the guides
+     * give it ({@link #granted}): the resource's policy decides alone, for the service principal acting for the key's
+     * source ({@link ServiceCallAuthorizer}).
+     */
+    private boolean serviceAllowed(ServicePrincipalKeys.Key key, String action, String resource,
+                                   Map<String, List<String>> requestKeys) {
+        boolean allowed = granted(key, action) && resource != null
+                && new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders).authorize(key.service(),
+                action, resource, key.sourceArn(), key.sourceAccount(), requestKeys) == Decision.ALLOW;
+        if (!allowed) {
+            LOG.infov("IAM enforcement DENY: {0} acting for {1}, action={2} resource={3}", key.service(),
+                    key.sourceArn(), action, loggable(resource));
+        }
+        return allowed;
     }
 
     /**
