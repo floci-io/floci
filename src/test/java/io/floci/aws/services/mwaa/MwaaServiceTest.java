@@ -96,7 +96,7 @@ class MwaaServiceTest {
         S3Service s3Service = Mockito.mock(S3Service.class);
         clock = new MutableClock();
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), Runnable::run, clock);
     }
 
     @Test
@@ -407,7 +407,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service);
+                s3Service, Mockito.mock(MwaaLogShipper.class));
     }
 
     @Test
@@ -837,7 +837,8 @@ class MwaaServiceTest {
                     .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
-                    environmentManager, proxyManager, portAllocator, s3Service, queuedInstalls::add, Clock.systemUTC());
+                    environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
+                    queuedInstalls::add, Clock.systemUTC());
         }
 
         private Environment availableEnvironment(String name) {

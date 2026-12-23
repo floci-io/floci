@@ -14,6 +14,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.aMapWithSize;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasEntry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,12 +41,15 @@ class MwaaEnvironmentCfnIntegrationTest {
         getEnvironment(name).statusCode(200)
             .body("Environment.Arn", equalTo(output(created, "Arn")))
             .body("Environment.WebserverUrl", equalTo(output(created, "WebserverUrl")))
+            .body("Environment.LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn",
+                equalTo(output(created, "TaskLogGroup")))
             .body("Environment.Status", equalTo("AVAILABLE"))
             .body("Environment.DagS3Path", equalTo("dags"))
             .body("Environment.AirflowVersion", equalTo("2.10.3"))
             .body("Environment.ExecutionRoleArn", equalTo("arn:aws:iam::000000000000:role/airflow"))
             .body("Environment.NetworkConfiguration.SubnetIds", contains("subnet-1", "subnet-2"))
             .body("Environment.AirflowConfigurationOptions", hasEntry("core.parallelism", "16"));
+        assertThat(output(created, "TaskLogGroup"), endsWith(":log-group:airflow-" + name + "-Task:*"));
         assertEnvironment(name, 5, "v1");
 
         stack.update(template(name, 8, "v2", "2.10.3", false), "UPDATE_COMPLETE");
@@ -93,6 +97,7 @@ class MwaaEnvironmentCfnIntegrationTest {
                     "ExecutionRoleArn": {"Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/airflow"},
                     "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                     "AirflowConfigurationOptions": {"core.parallelism": 16},
+                    "LoggingConfiguration": {"TaskLogs": {"Enabled": true, "LogLevel": "INFO"}},
                     "MaxWorkers": %d,
                     "Tags": {"stage": "%s"}
                   }
@@ -101,7 +106,9 @@ class MwaaEnvironmentCfnIntegrationTest {
               "Outputs": {
                 "Ref": {"Value": {"Ref": "Airflow"}},
                 "Arn": {"Value": {"Fn::GetAtt": ["Airflow", "Arn"]}},
-                "WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}}
+                "WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}},
+                "TaskLogGroup": {"Value": {"Fn::GetAtt":
+                    ["Airflow", "LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn"]}}
               }
             }
             """.formatted(name, version, maxWorkers, stage,

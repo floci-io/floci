@@ -10,6 +10,8 @@ import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.LoggingConfiguration;
+import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -247,7 +249,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         reconcileTags(AwsArnUtils.parse(arn).region(), arn,
                 texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));
-        awaitUpdated(JsonNodes.asText(snapshot.path("name")));
+        publish(r, awaitUpdated(JsonNodes.asText(snapshot.path("name"))));
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
@@ -297,6 +299,23 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Arn", environment.getArn());
         if (environment.getWebserverUrl() != null) {
             r.getAttributes().put("WebserverUrl", environment.getWebserverUrl());
+        }
+        LoggingConfiguration logging = environment.getLoggingConfiguration() != null
+                ? environment.getLoggingConfiguration() : new LoggingConfiguration();
+        publishLogGroup(r, "DagProcessingLogs", logging.getDagProcessingLogs());
+        publishLogGroup(r, "SchedulerLogs", logging.getSchedulerLogs());
+        publishLogGroup(r, "TaskLogs", logging.getTaskLogs());
+        publishLogGroup(r, "WebserverLogs", logging.getWebserverLogs());
+        publishLogGroup(r, "WorkerLogs", logging.getWorkerLogs());
+    }
+
+    /** The log group of a log type, which one that is not enabled has none of. */
+    private static void publishLogGroup(StackResource r, String type, ModuleLoggingConfiguration module) {
+        String attribute = "LoggingConfiguration." + type + ".CloudWatchLogGroupArn";
+        if (module != null && module.getCloudWatchLogGroupArn() != null) {
+            r.getAttributes().put(attribute, module.getCloudWatchLogGroupArn());
+        } else {
+            r.getAttributes().remove(attribute);
         }
     }
 

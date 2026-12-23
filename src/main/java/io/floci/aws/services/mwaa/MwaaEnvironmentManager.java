@@ -25,6 +25,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -32,7 +33,9 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
@@ -42,6 +45,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -169,6 +173,9 @@ public class MwaaEnvironmentManager {
     private final RegionResolver regionResolver;
     private final LaunchedContainerAwsEnv awsEnv;
     private final Ec2Service ec2Service;
+    private final MwaaLogShipper logShipper;
+    /** What reads each Airflow container's log, by container ID. */
+    private final Map<String, Closeable> logReaders = new ConcurrentHashMap<>();
     /** The VPC address each Airflow container holds, returned once the container is gone. */
     private final VpcContainerLeases vpcLeases;
     /** Set once Floci starts shutting down: nothing starts or is taken over after it; a start it overtakes stops. */
@@ -188,7 +195,8 @@ public class MwaaEnvironmentManager {
                                   EmulatorConfig config,
                                   RegionResolver regionResolver,
                                   LaunchedContainerAwsEnv awsEnv,
-                                  Ec2Service ec2Service) {
+                                  Ec2Service ec2Service,
+                                  MwaaLogShipper logShipper) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -196,6 +204,7 @@ public class MwaaEnvironmentManager {
         this.regionResolver = regionResolver;
         this.awsEnv = awsEnv;
         this.ec2Service = ec2Service;
+        this.logShipper = logShipper;
         this.vpcLeases = new VpcContainerLeases(ec2Service, "MWAA environment",
                 () -> lifecycleManager.getDockerClient());
     }
@@ -355,8 +364,31 @@ public class MwaaEnvironmentManager {
         if (!AIRFLOW_HOME.equals(airflowEnv.get("AIRFLOW_HOME"))) {
             linkAirflowHomeInOlderContainer(environment);
         }
+        if (marksItsLog(airflow.get())) {
+            Instant since = Instant.now();
+            logReaders.put(info.containerId(),
+                    logShipper.followSince(environment, info.containerId(), since, currentStep(environment)));
+        }
         LOG.infov("Took over the running containers of MWAA environment {0}", environment.getName());
         return true;
+    }
+
+    /** Whether the container's log says what each line is from, which one an older Floci started does not. */
+    private static boolean marksItsLog(InspectContainerResponse container) {
+        String[] command = container.getConfig() == null ? null : container.getConfig().getCmd();
+        return command != null && Arrays.stream(command).anyMatch(part -> part.contains(MwaaLogOutput.STEP_MARK));
+    }
+
+    /** The step the container's bootstrap script is at: a restart of Floci can find it still installing packages. */
+    private String currentStep(Environment environment) {
+        try {
+            return execInContainer(environment.getAirflowContainerId(), new String[]{"cat", MwaaLogOutput.STEP_PATH})
+                    .stdout().strip();
+        } catch (Exception e) {
+            LOG.warnv("Could not read what the Airflow container of MWAA environment {0} is at: {1}",
+                    environment.getName(), e.getMessage());
+            return MwaaLogOutput.WEB_SERVER;
+        }
     }
 
     /**
@@ -534,6 +566,7 @@ public class MwaaEnvironmentManager {
         env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
         env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions(), airflowVersion));
         env.addAll(signInRateLimitEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
+        env.addAll(loggingEnv(environment));
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(airflowContainerName)
@@ -605,6 +638,7 @@ public class MwaaEnvironmentManager {
         }
         environment.setAirflowContainerId(info.containerId());
         applyAirflowEndpoint(environment, info);
+        logReaders.put(info.containerId(), logShipper.follow(environment, info.containerId()));
 
         LOG.infov("Started Airflow container {0} for MWAA environment {1} (image {2}), reachable at {3}:{4}",
                 info.containerId(), name, image, environment.getAirflowInternalHost(),
@@ -759,7 +793,10 @@ public class MwaaEnvironmentManager {
      */
     public void stopOwnContainers(Environment environment) {
         if (environment.getAirflowContainerId() != null) {
-            lifecycleManager.stopAndRemove(environment.getAirflowContainerId(), null);
+            lifecycleManager.stopAndRemove(environment.getAirflowContainerId(),
+                    logReaders.get(environment.getAirflowContainerId()));
+            // Closed by now, unless Docker could neither stop nor remove the container.
+            stopReadingLog(environment.getAirflowContainerId());
             releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         }
         if (environment.getDbContainerId() != null) {
@@ -777,10 +814,36 @@ public class MwaaEnvironmentManager {
             for (String name : namesOf(current)) {
                 Optional<InspectContainerResponse> survivor = inspectNamed(name);
                 if (survivor.isPresent()) {
-                    lifecycleManager.removeIfExistsStrict(survivor.get().getId());
+                    removeSurvivor(survivor.get().getId());
                     releaseVpcLeaseIfGone(survivor.get().getId());
                 }
             }
+        }
+    }
+
+    /**
+     * Removes a container, after the rest of its log is read when Floci is reading it: what Airflow wrote just before
+     * it exited is only there. A container Docker will not remove keeps its reader, for the next attempt.
+     */
+    private void removeSurvivor(String containerId) {
+        Closeable reader = logReaders.get(containerId);
+        if (reader == null) {
+            lifecycleManager.removeIfExistsStrict(containerId);
+            return;
+        }
+        lifecycleManager.stopAndRemoveStrict(containerId, reader);
+        logReaders.remove(containerId);
+    }
+
+    private void stopReadingLog(String containerId) {
+        Closeable reader = logReaders.remove(containerId);
+        if (reader == null) {
+            return;
+        }
+        try {
+            reader.close();
+        } catch (IOException e) {
+            LOG.debugv("Could not stop reading the log of container {0}: {1}", containerId, e.getMessage());
         }
     }
 
@@ -941,11 +1004,13 @@ public class MwaaEnvironmentManager {
             return;
         }
         try {
-            ContainerExec.Result result = execInContainer(containerId, new String[]{"sh", INSTALL_SCRIPT_PATH},
-                    REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + 60);
+            ContainerExec.Result result = ContainerExec.runMerged(lifecycleManager.getDockerClient(), containerId,
+                    new String[]{"sh", INSTALL_SCRIPT_PATH}, REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + 60)
+                    .throwIfTimedOut(containerId);
+            logShipper.requirementsInstalled(environment, result.stdout());
             if (result.exitCode() != 0) {
                 LOG.warnv("pip install -r requirements.txt exited {0} for environment {1}: {2}",
-                        String.valueOf(result.exitCode()), environment.getName(), result.stderr());
+                        String.valueOf(result.exitCode()), environment.getName(), result.stdout());
             } else {
                 LOG.infov("Installed requirements.txt for MWAA environment {0}", environment.getName());
             }
@@ -1118,6 +1183,23 @@ public class MwaaEnvironmentManager {
     }
 
     /**
+     * Turns off the colors Airflow 2 gives its output, terminal or not, as Amazon MWAA's images do: they hide each
+     * line's level. Has Airflow log at {@code DEBUG} when a log type asks for it. An option that sets either is kept.
+     */
+    static List<String> loggingEnv(Environment environment) {
+        Map<String, String> options = environment.getAirflowConfigurationOptions() != null
+                ? environment.getAirflowConfigurationOptions() : Map.of();
+        List<String> env = new ArrayList<>();
+        if (!options.containsKey("logging.colored_console_log")) {
+            env.add("AIRFLOW__LOGGING__COLORED_CONSOLE_LOG=False");
+        }
+        if (!options.containsKey("logging.logging_level") && MwaaLogShipper.wantsDebug(environment)) {
+            env.add("AIRFLOW__LOGGING__LOGGING_LEVEL=DEBUG");
+        }
+        return env;
+    }
+
+    /**
      * The settings of the server behind the environment's webserver URL. Airflow 2's webserver only needs its
      * secret key. Airflow 3 replaced it with an API server, which also signs the tokens its REST API and its own
      * task processes authenticate with: all of the container's components need the same secret, and tasks report to
@@ -1275,27 +1357,34 @@ public class MwaaEnvironmentManager {
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
         // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
         // would bring them back.
-        return "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
+        // One stream, so that each line keeps its place after the mark of the step it is from.
+        return "exec 2>&1\n"
+                + "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
                 + " || exit 1; fi\n"
                 + snapshot
+                + MwaaLogOutput.step(MwaaLogOutput.STARTUP_SCRIPT)
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
+                + MwaaLogOutput.step(MwaaLogOutput.REQUIREMENTS)
                 + restore
                 + "(umask 077; export -p > " + STARTUP_ENV_PATH + ")\n"
                 + "if [ -f " + REQUIREMENTS_PATH + " ]; then sh " + INSTALL_SCRIPT_PATH
                 + " || echo 'pip install -r requirements.txt failed' >&2; fi\n"
+                + MwaaLogOutput.step(MwaaLogOutput.BOOTSTRAP)
                 + "airflow db migrate && "
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
                 + "--password=\"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
-                + (triggererEnabled ? restartedInBackground("triggerer") : "")
-                + (airflow3 ? restartedInBackground("dag-processor") : "")
-                + restartedInBackground("scheduler")
+                + MwaaLogOutput.readFilesInBackground(LOGS_MOUNT)
+                + (triggererEnabled ? restartedInBackground("triggerer", MwaaLogOutput.TRIGGERER_MARK) : "")
+                + (airflow3 ? restartedInBackground("dag-processor", MwaaLogOutput.DAG_PROCESSOR_MARK) : "")
+                + restartedInBackground("scheduler", MwaaLogOutput.SCHEDULER_MARK)
+                + MwaaLogOutput.step(MwaaLogOutput.WEB_SERVER)
                 + "exec airflow " + (airflow3 ? "api-server" : "webserver");
     }
 
-    private static String restartedInBackground(String component) {
-        return "(while true; do airflow " + component + "; echo 'airflow " + component
-                + " exited; restarting it' >&2; sleep 5; done) & ";
+    private static String restartedInBackground(String component, String mark) {
+        return MwaaLogOutput.markedInBackground(component, mark, "(while true; do airflow " + component
+                + "; echo 'airflow " + component + " exited; restarting it'; sleep 5; done)");
     }
 
     /**

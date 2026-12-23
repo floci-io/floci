@@ -7,6 +7,7 @@ import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -32,6 +33,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -106,6 +108,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                     program = "/usr/local/airflow/plugins/bin/greet"
                     assert subprocess.check_output([program], text=True).strip() == GREETING
 
+                    print("read by the task")
+
                 read()
 
 
@@ -163,6 +167,12 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
                          "RequirementsS3Path": "requirements.txt",
                          "PluginsS3Path": "plugins.zip", "PluginsS3ObjectVersion": "%s",
+                         "LoggingConfiguration": {
+                             "DagProcessingLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "SchedulerLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "TaskLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "WebserverLogs": {"Enabled": true, "LogLevel": "CRITICAL"},
+                             "WorkerLogs": {"Enabled": false, "LogLevel": "INFO"}},
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
                         """.formatted(name, pluginsVersion, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
@@ -193,6 +203,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             assertTrue(get.stdout().contains("kept"), get.toString());
             assertEquals(0, environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)));
             assertADagRuns(name, airflowVersion.startsWith("3."));
+            assertLogsAreInCloudWatch(name, airflowVersion.startsWith("3."));
             assertInvokeRestApi(name, airflowVersion.startsWith("3."));
             assertTheDefaultConstraintsRefuseAnotherVersion(name);
         } finally {
@@ -270,6 +281,32 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                             }
                             return "success".equals(state);
                         });
+    }
+
+    /** Each enabled log type has what its component logged, and the web server nothing below its level. */
+    private static void assertLogsAreInCloudWatch(String name, boolean airflow3) {
+        awaitLogged(name, "Task", "dag_id=" + DAG + "/", "read by the task");
+        awaitLogged(name, "Scheduler", "scheduler_", "Starting the scheduler");
+        awaitLogged(name, "Scheduler", "requirements_install_", "apache-airflow-providers-amazon");
+        awaitLogged(name, "WebServer", "requirements_install_", "apache-airflow-providers-amazon");
+        awaitLogged(name, "DAGProcessing",
+                airflow3 ? "scheduler_dag_processor_" + DAG + ".py.log" : "scheduler_" + DAG + ".py.log", DAG);
+        assertEquals(List.of(), logs("FilterLogEvents", """
+                {"logGroupName": "airflow-%s-WebServer", "logStreamNamePrefix": "webserver_"}""".formatted(name))
+                .getList("events"));
+        assertEquals(List.of(), logs("DescribeLogGroups", """
+                {"logGroupNamePrefix": "airflow-%s-Worker"}""".formatted(name)).getList("logGroups"));
+    }
+
+    private static void awaitLogged(String name, String logType, String streamPrefix, String text) {
+        await(text + " in " + logType).atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(2))
+                .until(() -> logs("FilterLogEvents", """
+                        {"logGroupName": "airflow-%s-%s", "logStreamNamePrefix": "%s", "filterPattern": "\\"%s\\""}
+                        """.formatted(name, logType, streamPrefix, text)).getList("events"), events -> !events.isEmpty());
+    }
+
+    private static JsonPath logs(String action, String body) {
+        return LogsRequests.logs(action, body).then().statusCode(200).extract().jsonPath();
     }
 
     /** Reads, writes and fails through InvokeRestApi, on the DAG the environment now has. */

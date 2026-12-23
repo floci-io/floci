@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -118,7 +120,8 @@ class MwaaIntegrationTest {
     @Order(4)
     void aRequestThatBreaksTheModelsConstraintsIsRefused() {
         String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
-                createBody("\"MaxWorkers\":\"ten\"")};
+                createBody("\"MaxWorkers\":\"ten\""),
+                createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"WARN\"}}")};
         for (String body : invalid) {
             given().contentType(JSON).body(body)
                     .when().put("/environments/mwaa-it-invalid")
@@ -311,6 +314,41 @@ class MwaaIntegrationTest {
                 .then().statusCode(404)
                 .body("__type", equalTo("ResourceNotFoundException"))
                 .body("message", containsString("mock mode"));
+    }
+
+    @Test
+    @Order(12)
+    void anEnabledLogTypeHasALogGroupThatOutlivesTheEnvironment() {
+        String name = "mwaa-it-logs-" + UUID.randomUUID().toString().substring(0, 8);
+        String taskGroup = "airflow-" + name + "-Task";
+        given().contentType(JSON)
+                .body(createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"INFO\"},"
+                        + "\"WorkerLogs\":{\"Enabled\":false,\"LogLevel\":\"INFO\"}}"))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            given().contentType(JSON).when().get("/environments/" + name)
+                    .then().statusCode(200)
+                    .body("Environment.LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn",
+                            equalTo("arn:aws:logs:us-east-1:000000000000:log-group:" + taskGroup + ":*"))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.Enabled", equalTo(false))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.CloudWatchLogGroupArn", nullValue());
+            assertEquals(List.of(taskGroup), logGroups(name));
+
+            given().contentType(JSON)
+                    .body("{\"LoggingConfiguration\":{\"SchedulerLogs\":{\"Enabled\":true,\"LogLevel\":\"ERROR\"}}}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(200);
+        } finally {
+            given().when().delete("/environments/" + name).then().statusCode(200);
+        }
+
+        assertEquals(List.of("airflow-" + name + "-Scheduler", taskGroup), logGroups(name));
+    }
+
+    private static List<String> logGroups(String environment) {
+        return LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + environment + "-\"}")
+                .then().statusCode(200).extract().jsonPath().getList("logGroups.logGroupName");
     }
 
     @Test

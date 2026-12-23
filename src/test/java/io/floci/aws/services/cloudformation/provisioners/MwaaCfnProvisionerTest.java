@@ -8,6 +8,8 @@ import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.LoggingConfiguration;
+import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.testing.ParallelLocks;
@@ -306,6 +308,34 @@ class MwaaCfnProvisionerTest {
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "data", "cost", "7"));
         assertEquals("[\"team\",\"cost\"]", r.getAttributes().get(MwaaCfnProvisioner.MANAGED_TAGS_ATTR));
         assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
+    void aRollbackBringsBackTheLogGroupAttributeOfALogTypeTheUpdateDisabled() {
+        String attribute = "LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn";
+        String group = "arn:aws:logs:us-east-1:000000000000:log-group:airflow-etl-Task:*";
+        ModuleLoggingConfiguration taskLogs = new ModuleLoggingConfiguration();
+        taskLogs.setEnabled(true);
+        taskLogs.setLogLevel("INFO");
+        taskLogs.setCloudWatchLogGroupArn(group);
+        Environment logging = environment(EnvironmentStatus.AVAILABLE);
+        logging.setLoggingConfiguration(new LoggingConfiguration());
+        logging.getLoggingConfiguration().setTaskLogs(taskLogs);
+        when(mwaa.getEnvironment("etl")).thenReturn(logging);
+        when(mwaa.updateEnvironment(eq("etl"), any())).thenAnswer(update -> {
+            when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+            return null;
+        }).thenAnswer(restore -> {
+            when(mwaa.getEnvironment("etl")).thenReturn(logging);
+            return null;
+        });
+        StackResource r = provisioned();
+
+        provisioner.provision(r, template().put("MaxWorkers", 8), ctx("etl", template()));
+        assertFalse(r.getAttributes().containsKey(attribute));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(group, r.getAttributes().get(attribute));
     }
 
     @Test

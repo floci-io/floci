@@ -20,6 +20,7 @@ import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
+import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
@@ -110,6 +111,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final MwaaProxyManager proxyManager;
     private final PortAllocator portAllocator;
     private final S3Service s3Service;
+    private final MwaaLogShipper logShipper;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
@@ -147,8 +149,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                       PortAllocator portAllocator, S3Service s3Service) {
+                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
+                logShipper,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -159,8 +162,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                PortAllocator portAllocator, S3Service s3Service, Executor requirementsInstaller,
-                Clock clock) {
+                PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -173,6 +176,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.proxyManager = proxyManager;
         this.portAllocator = portAllocator;
         this.s3Service = s3Service;
+        this.logShipper = logShipper;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -694,6 +698,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
+        logShipper.configure(environment, null);
+
         if (config.services().mwaa().mock()) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
             environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
@@ -924,7 +930,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             environment.setNetworkConfiguration(network);
         }
         if (request.getLoggingConfiguration() != null) {
+            LoggingConfiguration previous = environment.getLoggingConfiguration();
             environment.setLoggingConfiguration(request.getLoggingConfiguration());
+            logShipper.configure(environment, previous);
         }
         if (request.getEnvironmentClass() != null) {
             environment.setEnvironmentClass(request.getEnvironmentClass());
@@ -984,6 +992,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         dagSyncState.remove(environmentIdentity);
         requirementsEtagByEnvironment.remove(environmentIdentity);
         bootstrapInstallsToCheck.remove(environmentIdentity);
+        logShipper.forget(environment);
     }
 
     public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {

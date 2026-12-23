@@ -81,6 +81,21 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 `PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. A `RequirementsS3ObjectVersion` changed with `UpdateEnvironment` is installed by the next DAG sync. A changed plugins file, or startup script version, is used the next time the containers start. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes `PluginsS3Path` drops the plugins version.
 
+### CloudWatch Logs (`LoggingConfiguration`)
+
+Each enabled log type gets the log group AWS gives it, `airflow-<name>-DAGProcessing`, `-Scheduler`, `-Task`, `-WebServer` or `-Worker`, and `GetEnvironment` names it in `CloudWatchLogGroupArn`. In mock mode the groups exist too, but stay empty. Deleting the environment leaves them. Log streams are named as Amazon MWAA's own images name them:
+
+| Log group | Streams |
+|---|---|
+| `Task` | one for each task attempt, `dag_id=.../run_id=.../task_id=.../attempt=1.log`, with `_` for each `:` |
+| `Scheduler` | `scheduler_<host>_<time>.log`, `triggerer_<host>_<time>.log` |
+| `DAGProcessing` | `scheduler_<file>.log` for each DAG file and `dag_processor_manager.log`; on Airflow 3 `scheduler_dag_processor_<file>.log` and `dag-processor-manager.log` |
+| `WebServer` | `webserver_<host>_<time>.log` |
+
+The startup script's output (`startup_script_execution_<host>_<time>.log`) and pip's (`requirements_install_<host>_<time>.log`) go to `Scheduler`, `WebServer` and `Worker`, each if enabled, since Amazon MWAA runs both on all three. `Worker` gets nothing else: tasks run inside the scheduler, so what a worker would log is in `Scheduler`.
+
+A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that Airflow only starts logging at `DEBUG` the next time its containers start. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
+
 ### AWS SDK calls from DAG code
 
 The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, placeholder credentials, region) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
@@ -230,7 +245,7 @@ mwaa.deleteEnvironment(r -> r.name("my-environment"));
 
 ## CloudFormation
 
-`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn` and `WebserverUrl`.
+`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn`, `WebserverUrl` and the log group of each enabled log type, such as `LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn`.
 
 A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that changes a setting `UpdateEnvironment` does not take (see below) fails and rolls back.
 
@@ -242,7 +257,6 @@ The following are current, known gaps:
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
-- `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
 - DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
 - No CloudWatch metrics and no EventBridge status change events.
