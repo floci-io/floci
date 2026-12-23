@@ -90,12 +90,14 @@ class ApiGatewayHeadProxyEventIntegrationTest {
 
     /**
      * The WebSocket {@code @connections} path is a management API, not a route, so a {@code HEAD} there
-     * stays on the connection list. Dispatched as a method of its own it would match the API's
-     * {@code $default} route, which is the catch-all every path falls back to, and call that integration
-     * for a URL AWS never routes from.
+     * stays on the branch that answers it. Dispatched as a method of its own it would match the API's
+     * {@code $default} route, which is the catch-all every unmatched path falls back to, and call an
+     * integration for a URL AWS serves no route from. A connection that was never made is the case that
+     * shows which answered: the branch reports it {@code 410}, a route would have returned what the
+     * function said.
      */
     @Test
-    void headToTheConnectionsApiAnswersTheConnectionListInsteadOfAnIntegration() {
+    void headToTheConnectionsApiAnswersTheConnectionBranchInsteadOfAnIntegration() {
         String wsApiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "head-connections", "protocolType", "WEBSOCKET",
                         "routeSelectionExpression", "$request.body.action"))
@@ -113,10 +115,9 @@ class ApiGatewayHeadProxyEventIntegrationTest {
             given().contentType(ContentType.JSON).body(Map.of("stageName", "test"))
                     .post("/v2/apis/" + wsApiId + "/stages").then().statusCode(201);
 
-            String connections = "/execute-api/" + wsApiId + "/test/@connections/";
-            // The list a GET answers, so the status the HEAD gets back can only come from that branch.
-            given().when().get(connections).then().statusCode(200);
-            given().when().head(connections).then().statusCode(200);
+            String connections = "/execute-api/" + wsApiId + "/test/@connections/no-such-connection";
+            given().when().get(connections).then().statusCode(410);
+            given().when().head(connections).then().statusCode(410);
             verify(lambdaService, never()).invokeTarget(anyString(), anyString(), any(byte[].class),
                     any(InvocationType.class));
         } finally {
