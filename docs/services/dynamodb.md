@@ -577,8 +577,9 @@ Deviations from AWS:
   minutes on AWS.
 - **`SearchVectors` is served on Floci's ordinary endpoint.** AWS gives the operation a dedicated
   search endpoint. The SDKs honor an endpoint override, so this is invisible to callers.
-- **`VectorSearchRequestBytes` is a fixed figure, not a measured one.** It uses the same 1024 byte
-  floor AWS uses. AWS's own value above that floor is not deterministic.
+- **`VectorSearchRequestBytes` can be a little lower than on AWS.** The 1024 byte floor and the cost of
+  each result are the same. AWS adds a part that varies between searches, and Floci adds 4 bytes for
+  each dimension instead.
 
 ## Export to S3
 

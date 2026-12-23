@@ -1894,10 +1894,6 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    // The floor AWS reports for a small search. The real figure is non-deterministic there,
-    // so every search reports the floor (measured in eu-west-2, 2026-09-23).
-    private static final double VECTOR_SEARCH_REQUEST_BYTES = 1024;
-
     private static final int MAX_VECTOR_SEARCH_TOP_K = 100;
 
     private Response handleSearchVectors(JsonNode request, String region) {
@@ -1972,7 +1968,8 @@ public class NativeDynamoDbJsonHandler {
         response.set("SearchResults", searchResults);
         if (!"NONE".equals(rccSearch)) {
             ObjectNode consumedCapacity = objectMapper.createObjectNode();
-            consumedCapacity.put("VectorSearchRequestBytes", VECTOR_SEARCH_REQUEST_BYTES);
+            consumedCapacity.put("VectorSearchRequestBytes", DynamoDbVectorSearch.requestBytes(table, index, hits,
+                    projectionExpression, exprAttrNames));
             response.set("ConsumedCapacity", consumedCapacity);
         }
         return Response.ok(response).build();

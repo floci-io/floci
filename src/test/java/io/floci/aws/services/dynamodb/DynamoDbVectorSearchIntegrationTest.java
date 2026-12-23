@@ -697,7 +697,8 @@ class DynamoDbVectorSearchIntegrationTest {
     void searchVectorsOnAMissingTableIsResourceNotFound() {
         call("SearchVectors", search("VectorNoSuchTable", "cosine", 1, ""))
                 .statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Requested resource not found"));
     }
 
     @Test

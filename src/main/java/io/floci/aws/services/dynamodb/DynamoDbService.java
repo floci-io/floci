@@ -1115,7 +1115,7 @@ public class DynamoDbService {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
-                .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+                .orElseThrow(DynamoDbService::itemCallResourceNotFound);
         // SearchVectors still serves a DELETING table.
         if ("CREATING".equals(table.getTableStatus())) {
             throw itemCallResourceNotFound();
