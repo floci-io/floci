@@ -7,6 +7,8 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -386,6 +388,69 @@ class MwaaIntegrationTest {
         }
 
         assertEquals(List.of("airflow-" + name + "-Scheduler", taskGroup), logGroups(name));
+    }
+
+    /** The key is returned as given, holds the environment's grants while there is one, and encrypts its log group. */
+    @Test
+    void aCustomerKeyEncryptsTheEnvironment() {
+        String name = "mwaa-it-kms-" + UUID.randomUUID().toString().substring(0, 8);
+        String keyArn = kms("CreateKey", "{}").getString("KeyMetadata.Arn");
+        String keyId = keyArn.substring(keyArn.indexOf("key/") + "key/".length());
+        String logging = "\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"INFO\"}}";
+        try {
+            given().contentType(JSON).body(createBody("\"KmsKey\":\"" + keyId + "\"," + logging))
+                    .when().put("/environments/" + name).then().statusCode(200);
+            given().when().get("/environments/" + name)
+                    .then().statusCode(200).body("Environment.KmsKey", equalTo(keyId));
+            assertThat(grantNames(keyId), containsInAnyOrder("mwaa-grant-for-env-mgmt-role-" + name,
+                    "mwaa-grant-for-lambda-exec-" + name, "mwaa-grant-for-cfn-mgmt-" + name,
+                    "mwaa-fargate-access-for-" + name));
+            LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + name + "-\"}")
+                    .then().statusCode(200).body("logGroups.kmsKeyId", equalTo(List.of(keyArn)));
+
+            given().when().delete("/environments/" + name).then().statusCode(200);
+            assertEquals(List.of(), grantNames(keyId));
+        } finally {
+            given().when().delete("/environments/" + name);
+            LogsRequests.logs("DeleteLogGroup", "{\"logGroupName\":\"airflow-" + name + "-Task\"}");
+            deleteKey(keyId);
+        }
+    }
+
+    @Test
+    void anAliasOrAMultiRegionKeyIsRefused() {
+        String name = "mwaa-it-no-kms-" + UUID.randomUUID().toString().substring(0, 8);
+        String alias = "alias/" + name;
+        String multiRegion = kms("CreateKey", "{\"MultiRegion\":true}").getString("KeyMetadata.KeyId");
+        try {
+            kms("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + multiRegion + "\"}");
+            for (String refused : List.of(alias, multiRegion)) {
+                given().contentType(JSON).body(createBody("\"KmsKey\":\"" + refused + "\""))
+                        .when().put("/environments/" + name)
+                        .then().statusCode(400).body("__type", equalTo("ValidationException"));
+            }
+            given().when().get("/environments/" + name).then().statusCode(404);
+        } finally {
+            kmsResponse("DeleteAlias", "{\"AliasName\":\"" + alias + "\"}");
+            deleteKey(multiRegion);
+        }
+    }
+
+    private static void deleteKey(String keyId) {
+        kms("ScheduleKeyDeletion", "{\"KeyId\":\"" + keyId + "\",\"PendingWindowInDays\":7}");
+    }
+
+    private static List<String> grantNames(String keyId) {
+        return kms("ListGrants", "{\"KeyId\":\"" + keyId + "\"}").getList("Grants.Name");
+    }
+
+    private static JsonPath kms(String action, String body) {
+        return kmsResponse(action, body).then().statusCode(200).extract().jsonPath();
+    }
+
+    private static Response kmsResponse(String action, String body) {
+        return given().contentType("application/x-amz-json-1.1").header("X-Amz-Target", "TrentService." + action)
+                .body(body).when().post("/");
     }
 
     private static List<String> logGroups(String environment) {

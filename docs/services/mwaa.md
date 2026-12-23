@@ -102,6 +102,12 @@ The startup script's output (`startup_script_execution_<host>_<time>.log`) and p
 
 A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that one to or from `DEBUG` replaces the containers, as Airflow logs at that level only when started with it. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
 
+### Customer managed key (`KmsKey`)
+
+`CreateEnvironment` takes the ID or the ARN of a KMS key and `GetEnvironment` returns it as given. The key must be an enabled, symmetric customer managed key of the environment's account and Region. As on AWS, an alias or a multi-Region key is refused, and the key cannot be changed later. The environment gets on it the four grants the user guide lists, `mwaa-grant-for-env-mgmt-role-<name>`, `mwaa-grant-for-lambda-exec-<name>`, `mwaa-grant-for-cfn-mgmt-<name>` and `mwaa-fargate-access-for-<name>`, for `airflow.<region>.amazonaws.com`; deleting the environment removes them. A log group created for the environment names the key in `kmsKeyId`. Without `KmsKey`, AWS uses a key of its own, and `GetEnvironment` returns none.
+
+The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment.
+
 ### AWS SDK calls from DAG code
 
 The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, the [execution role's](#execution-role-executionrolearn) credentials) using the same mechanism Lambda and ECS containers already use to reach the emulator, so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
@@ -304,6 +310,7 @@ The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
+- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
+- `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
 - The web login always signs in as an Airflow Admin.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.
