@@ -228,6 +228,12 @@ class PiReadIntegrationTest {
                 .statusCode(200).extract().path("Keys[0].Dimensions.'db.sql.id'");
         pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId))
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId,
+                "RequestedDimensions", List.of("db.sql.statement")))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        describe.put("PartitionBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
+        pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        describe.remove("PartitionBy");
         describe.put("Filter", Map.of("db.sql.statement", LOCK_SQL.substring(0, 500)));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
         pi(reader, createInstance(), "GetResourceMetadata", Map.of()).statusCode(400).body("__type", equalTo("AccessDeniedException"));
@@ -237,6 +243,10 @@ class PiReadIntegrationTest {
                 .statusCode(200).extract().jsonPath().getList(
                         "MetricDimensions[0].Groups.find { it.Group == 'db.sql' }.Dimensions.Identifier");
         assertEquals(List.of("db.sql.id", "db.sql.db_id"), sqlDimensions);
+        pi(ROOT, resource, "ListAvailableResourceDimensions",
+                Map.of("Metrics", List.of("db.load"), "AuthorizedActions", List.of("GetDimensionKeyDetails")))
+                .statusCode(200).body("MetricDimensions[0].Groups.Group", equalTo(List.of("db.sql")))
+                .body("MetricDimensions[0].Groups[0].Dimensions.Identifier", equalTo(List.of("db.sql.statement")));
         pi(reader, resource, "GetResourceMetrics", Map.of("StartTime", from.getEpochSecond(),
                 "EndTime", Instant.now().getEpochSecond(), "MetricQueries", List.of(Map.of("Metric", "db.load.avg",
                         "GroupBy", Map.of("Group", "db.sql")))))
@@ -247,7 +257,7 @@ class PiReadIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"pi:ListAvailableResourceDimensions","Resource":"%s"},
                   {"Effect":"Allow","Action":"pi:GetResourceMetrics","Resource":"%s",
-                   "Condition":{"ForAllValues:StringEquals":{"pi:Dimensions":"db.sql.id"}}}
+                   "Condition":{"ForAllValues:StringEquals":{"pi:Dimensions":["db.sql.id","db.user.name"]}}}
                 ]}
                 """.formatted(arn, arn));
         pi(reader, resource, "ListAvailableResourceDimensions", Map.of("Metrics", List.of("db.load")))
@@ -257,6 +267,16 @@ class PiReadIntegrationTest {
                 Map.of("Metrics", List.of("db.load"), "AuthorizedActions", List.of("GetResourceMetrics")))
                 .statusCode(200).body("MetricDimensions[0].Groups.find { it.Group == 'db.sql' }.Dimensions.Identifier",
                         equalTo(List.of("db.sql.id")));
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("StartTime", from.getEpochSecond());
+        metrics.put("EndTime", Instant.now().getEpochSecond());
+        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", Map.of("Group", "db.user"))));
+        pi(reader, resource, "GetResourceMetrics", metrics)
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg",
+                "GroupBy", Map.of("Group", "db.user", "Dimensions", List.of("db.user.name")))));
+        pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200);
+
         pi(reader, resource, "ListAvailableResourceDimensions", Map.of("Metrics", List.of("db.load"),
                 "AuthorizedActions", List.of("GetResourceMetrics", "DescribeDimensionKeys")))
                 .statusCode(200).body("MetricDimensions[0].Groups", equalTo(List.of()));

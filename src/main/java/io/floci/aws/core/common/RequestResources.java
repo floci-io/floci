@@ -958,8 +958,12 @@ public final class RequestResources {
         return RequestResourceMembers.table().responseActions().getOrDefault(operation, Map.of());
     }
 
-    static List<String> computedConditionKeys(String action) {
-        return RequestResourceMembers.table().computedConditionKeys().getOrDefault(action, List.of());
+    static JsonNode conditionValues(String action) {
+        return RequestResourceMembers.table().conditionValues().path(action);
+    }
+
+    static JsonNode conditionValueGroup(String namespace, String group) {
+        return RequestResourceMembers.table().conditionValueGroups().path(namespace).path(group);
     }
 
     /**

@@ -265,8 +265,7 @@ public class PiService implements Resettable {
         List<Map<String, Object>> groups = new ArrayList<>();
         PiDimensions.GROUPS.forEach((group, names) -> {
             List<Map<String, String>> dimensions = names.stream().filter(name -> actions.stream().allMatch(action ->
-                            (!"pi:GetDimensionKeyDetails".equals(action) || PiDimensions.STATEMENT.equals(name))
-                                    && allowed.test(new DimensionPermission(action, name))))
+                            allowed.test(new DimensionPermission(action, name))))
                     .map(name -> Map.of("Identifier", name)).toList();
             if (!dimensions.isEmpty()) {
                 groups.add(Map.of("Group", group, "Dimensions", dimensions));

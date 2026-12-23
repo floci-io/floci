@@ -455,6 +455,7 @@ import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
+import fetch_pi_iam
 import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
@@ -496,6 +497,8 @@ from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
+DIMENSION_SOURCES = {"pi": fetch_pi_iam.OUTPUT}
+DIMENSION_FETCHERS = {"pi": fetch_pi_iam}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -4342,9 +4345,6 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             choice = _filling(variable, kind_stem, len(variables), eligible,
                               bare=bare, aliased=aliased, word_stem=word_stem,
                               shapes=shapes if not held else None)
-            # With a service type in the format, a bare Identifier names the resource in that service.
-            if choice is None and variable == "Identifier" and "ServiceType" in variables and variable in eligible:
-                choice = variable
             if choice is None:
                 choice = _aligned_label(variable, formats[kind], eligible, routed)
             if choice is None and (spelled or {}).get(variable) in names \
@@ -7895,7 +7895,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           foreign_arn_members(models, name, formats),
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
-                                                                          spelled_variables(models, name, formats)),
+                                                                          {**spelled_variables(models, name, formats),
+                                                                           **example_bindings(namespace_of(operation), formats)[0]}),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
@@ -9064,40 +9065,106 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
     return found
 
 
+@functools.cache
+def dimension_source(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def example_bindings(namespace: str, formats: dict[str, str]) -> tuple[dict[str, str], set[str]]:
+    """Fill ARN variables by matching the example policy ARN against the guide's example request."""
+    source = DIMENSION_SOURCES.get(namespace)
+    if source is None:
+        return {}, set()
+    example = dimension_source(source)["arnExample"]
+    captured = [match.groupdict() for arn in set(formats.values())
+                if (match := _format_pattern(arn).fullmatch(example["arn"]))]
+    if len(captured) != 1:
+        raise ValueError(f"{namespace}: the example ARN does not match exactly one published format")
+    bindings = {}
+    lower = set()
+    for variable, value in captured[0].items():
+        members = [(name, given) for name, given in example["request"].items()
+                   if given == value or given.lower() == value]
+        if len(members) != 1:
+            raise ValueError(f"{namespace}: the example request does not fill {variable} unambiguously")
+        name, given = members[0]
+        bindings[variable] = name
+        if given != value:
+            lower.add(variable)
+    return bindings, lower
+
+
+def request_shape_at(model: dict, operation: str, path: list[str]) -> dict:
+    """The botocore shape at a path in the operation's request, with '*' selecting a list element."""
+    shapes = model["shapes"]
+    shape = shapes[model["operations"][operation]["input"]["shape"]]
+    for part in path:
+        shape = shapes[shape["member"]["shape"] if part == "*" else shape["members"][part]["shape"]]
+    return shape
+
+
 def response_actions(documents: list[dict], namespaces: dict[str, list[str]], data: Path) -> dict:
-    """Actions selected to filter a response: the request's AuthorizedActions enum, corroborated by the Service
-    Reference's AuthorizedActions, and the selected actions' non-global condition keys. PI's API reference says
-    these actions filter the returned dimensions, including the intersection when several actions are selected:
-    https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_ListAvailableResourceDimensions.html
-    """
+    """Use the guide's response selector, checking its actions and condition key against the model and AWS."""
     found = {}
     for document in documents:
         namespace = document["Name"]
+        path = DIMENSION_SOURCES.get(namespace)
+        if namespace not in namespaces or path is None:
+            continue
+        source = dimension_source(path)
+        selection = source["discovery"]
+        name, member, values = (selection[key] for key in ("operation", "member", "actions"))
+        operations = {row["Name"]: row for row in document.get("Operations", [])}
+        listed = {action["Name"] for action in operations[name]["AuthorizedActions"] if action["Service"] == namespace}
+        actions = {action["Name"]: action.get("ActionConditionKeys") or [] for action in document["Actions"]}
+        key = source["condition"]
+        models = told_apart(load_models(data, set(namespaces[namespace])), name)
+        if (not models or name in values or not set(values) <= listed
+                or any(key not in actions.get(action, ()) for action in values)
+                or any(set(request_shape_at(model, name, [member, "*"]).get("enum", [])) != set(values)
+                       for model in models.values())):
+            raise ValueError(f"{namespace}:{name}: the documented selector differs from the model or reference")
+        found[f"{namespace}:{name}"] = {f"{namespace}:{action}": [key] for action in sorted(values)}
+    return dict(sorted(found.items()))
+
+
+def dimension_rules(namespaces: dict[str, list[str]], data: Path) -> tuple[dict, dict]:
+    """Build request readers and dimension group memberships from the vendored AWS API pages."""
+    groups, rules = {}, {}
+    for namespace, path in DIMENSION_SOURCES.items():
         if namespace not in namespaces:
             continue
-        actions = {action["Name"]: action for action in document.get("Actions", [])}
-        for operation in document.get("Operations", []):
-            name = operation["Name"]
-            listed = {action["Name"] for action in operation.get("AuthorizedActions") or []
-                      if action["Service"] == namespace and action["Name"] != name}
-            if not listed:
-                continue
-            for model in load_models(data, set(namespaces[namespace])).values():
-                request = model["operations"].get(name, {}).get("input", {}).get("shape")
-                shapes = model["shapes"]
-                member = shapes.get(request, {}).get("members", {}).get("AuthorizedActions")
-                if member is None:
-                    continue
-                selection = shapes[member["shape"]]
-                values = shapes[selection["member"]["shape"]].get("enum", []) if selection["type"] == "list" else []
-                if not values or not set(values) <= listed or not set(values) <= actions.keys():
-                    raise ValueError(f"{namespace}:{name}: the AuthorizedActions enum differs from the reference")
-                found[f"{namespace}:{name}"] = {
-                    f"{namespace}:{value}": sorted(key for key in (actions[value].get("ActionConditionKeys") or [])
-                                                   if key.startswith(namespace + ":"))
-                    for value in sorted(values)
-                }
-    return dict(sorted(found.items()))
+        source = dimension_source(path)
+        dimensions, details = source["dimensions"], source["details"]
+        groups[namespace] = dimensions["membersByGroup"]
+        models = load_models(data, set(namespaces[namespace]))
+        for name, rows in source["reads"].items():
+            entries = []
+            wanted = []
+            for row in rows:
+                place = row["at"]
+                if row["type"] == "keys":
+                    entries.append({"at": place, "keys": True})
+                    wanted.append((place, "map"))
+                else:
+                    group, select = dimensions["group"], dimensions["select"]
+                    entries.append({"at": place, "group": group, "select": select, "groups": namespace})
+                    wanted.extend([([*place, group], "string"), ([*place, select, "*"], "string")])
+            chosen = told_apart(models, name)
+            if not chosen or any(request_shape_at(model, name, member)["type"] != kind
+                                 for model in chosen.values() for member, kind in wanted):
+                raise ValueError(f"{namespace}:{name}: the documented condition members differ from botocore")
+            rules[f"{namespace}:{name}"] = {source["condition"]: entries}
+        detail_groups = {name: {alias: names[0] for alias in names} for name, names in details["dimensions"].items()}
+        name, group, select = (details[key] for key in ("operation", "group", "select"))
+        chosen = told_apart(models, name)
+        if not detail_groups or not chosen or any(
+                request_shape_at(model, name, [group])["type"] != "string"
+                or request_shape_at(model, name, [select, "*"])["type"] != "string" for model in chosen.values()):
+            raise ValueError(f"{namespace}:{name}: the documented details selection differs from botocore")
+        rules[f"{namespace}:{name}"] = {source["condition"]: [
+            {"at": [], "group": group, "select": select, "aliases": detail_groups}]}
+    return groups, dict(sorted(rules.items()))
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
@@ -9148,6 +9215,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     keys = resource_keys(documents, data, namespaces)
     tag_keys = resource_tag_keys(documents, formats)
     response = response_actions(documents, namespaces, data)
+    dimension_groups, condition_values = dimension_rules(namespaces, data)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -9187,6 +9255,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
         "responseActions": response,
+        "conditionValueGroups": dimension_groups,
+        "conditionValues": condition_values,
         "operations": operations,
         "unreadActions": unread_actions(documents, operations, *unread_tables(), response=response),
     }
@@ -9396,10 +9466,7 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
                          formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
     the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, so a
-    request naming `PROD` names the group stored as `prod`. A modeled `ServiceType` enum fills an ARN's
-    `ServiceType` with its lowercase service prefix, as the database insights policies show for PI.
-    https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.access-control.dimensionAccess-policy.html
-    """
+    request naming `PROD` names the group stored as `prod`, or the guide's example ARN gives a lowercase value."""
     found: dict[str, dict[str, set[str]]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     for operation, entry in operations.items():
@@ -9413,8 +9480,8 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
                     loaded[namespace] = load_models(data, set(namespaces[namespace]))
                 text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
                     loaded[namespace], name, member) or ""))
-                service_type = variable == member == "ServiceType" and member in enum_members(loaded[namespace], name)
-                if service_type or LOWERCASED_RE.search(text):
+                bindings, lower = example_bindings(namespace, formats[namespace])
+                if (variable in lower and bindings[variable] == member) or LOWERCASED_RE.search(text):
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}
@@ -9593,7 +9660,7 @@ def render(document: dict) -> str:
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
-                "statementActions", "statements", "responseActions"):
+                "statementActions", "statements", "responseActions", "conditionValueGroups", "conditionValues"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
@@ -10229,6 +10296,9 @@ def _created_problems(operation: str, created: object, types: set[str], formats:
 def derive(document: dict, data: Path) -> list[str]:
     """Where the resources the file gives differ from what botocore gives for its types and formats."""
     problems: list[str] = []
+    groups, values = dimension_rules(document["namespaces"], data)
+    if document.get("conditionValueGroups", {}) != groups or document.get("conditionValues", {}) != values:
+        problems.append("condition value readers differ from the vendored AWS API reference")
     integers = integer_variables(document["operations"], document["namespaces"], data)
     if document.get("integerVariables", {}) != integers:
         problems.append(f"integerVariables differ from botocore: expected {json.dumps(integers)}")
@@ -10578,6 +10648,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
+            untrue += verify_sources(DIMENSION_SOURCES, DIMENSION_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
             untrue += verify_required_type_source()

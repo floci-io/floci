@@ -1,9 +1,7 @@
 package io.floci.aws.services.pi;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ComputedRequestConditions;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
-import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -13,65 +11,28 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
-@ApplicationScoped
-public class PiDimensions implements ComputedRequestConditions {
+final class PiDimensions {
 
     static final String SQL = "db.sql";
     static final String SQL_ID = "db.sql.id";
     static final String STATEMENT = "db.sql.statement";
-    private static final List<String> SQL_DIMENSIONS = List.of(SQL_ID, "db.sql.db_id", STATEMENT);
-    static final Map<String, List<String>> GROUPS = groups();
+    static final Map<String, List<String>> GROUPS = supportedGroups();
 
-    private static Map<String, List<String>> groups() {
+    private PiDimensions() {
+    }
+
+    private static Map<String, List<String>> supportedGroups() {
         Map<String, List<String>> groups = new LinkedHashMap<>();
         groups.put("db", List.of("db.name"));
         groups.put("db.host", List.of("db.host.name"));
-        groups.put(SQL, SQL_DIMENSIONS);
+        groups.put(SQL, List.of(SQL_ID, "db.sql.db_id", STATEMENT));
         groups.put("db.user", List.of("db.user.name"));
         groups.put("db.wait_event", List.of("db.wait_event.name", "db.wait_event.type"));
         groups.put("db.wait_event_type", List.of("db.wait_event_type.name"));
         return Collections.unmodifiableMap(groups);
-    }
-
-    @Override
-    public String namespace() {
-        return "pi";
-    }
-
-    @Override
-    public List<String> values(String operation, String field, JsonNode request) {
-        if (!"Dimensions".equals(field)) {
-            return List.of();
-        }
-        Set<String> dimensions = new LinkedHashSet<>();
-        switch (operation) {
-            case "GetResourceMetrics" -> request.path("MetricQueries").forEach(query -> {
-                addGroup(dimensions, query.path("GroupBy"));
-                dimensions.addAll(query.path("Filter").propertyNames());
-            });
-            case "DescribeDimensionKeys" -> {
-                addGroup(dimensions, request.path("GroupBy"));
-                addGroup(dimensions, request.path("PartitionBy"));
-                dimensions.addAll(request.path("Filter").propertyNames());
-            }
-            case "GetDimensionKeyDetails" -> dimensions.add(STATEMENT);
-            default -> { }
-        }
-        return List.copyOf(dimensions);
-    }
-
-    private static void addGroup(Set<String> dimensions, JsonNode group) {
-        JsonNode names = group.path("Dimensions");
-        if (names.isArray()) {
-            names.forEach(name -> dimensions.add(name.asString()));
-        } else {
-            dimensions.addAll(GROUPS.getOrDefault(group.path("Group").asString(""), List.of()));
-        }
     }
 
     static Group group(JsonNode node) {

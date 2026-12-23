@@ -525,8 +525,14 @@ def model(operations: dict[str, dict[str, str]], protocol: str = "json") -> dict
     return {"metadata": {"apiVersion": "2020-01-01", "protocol": protocol}, "operations": ops, "shapes": shapes}
 
 
-def test_response_actions_read_the_model_enum_and_its_reference_condition_keys(tmp_path):
-    service = model({"ListThings": {"AuthorizedActions": "ActionList"}, "GetThing": {}})
+def test_response_actions_read_the_documented_selector_and_its_reference_condition_key(tmp_path, monkeypatch):
+    source = tmp_path / "discovery.json"
+    source.write_text(json.dumps({
+        "discovery": {"operation": "ListThings", "member": "ActionScope", "actions": ["GetThing"]},
+        "condition": "svc:Dimensions",
+    }), encoding="utf-8")
+    monkeypatch.setattr(r, "DIMENSION_SOURCES", {"svc": source})
+    service = model({"ListThings": {"ActionScope": "ActionList"}, "GetThing": {}})
     service["shapes"].update(ActionList={"type": "list", "member": {"shape": "Action"}},
                              Action={"type": "string", "enum": ["GetThing"]})
     write_models(tmp_path, {"svc": service})
@@ -537,7 +543,7 @@ def test_response_actions_read_the_model_enum_and_its_reference_condition_keys(t
     assert r.response_actions([document], namespaces, tmp_path) == {
         "svc:ListThings": {"svc:GetThing": ["svc:Dimensions"]}}
     document["Actions"].pop()
-    with pytest.raises(ValueError, match="AuthorizedActions enum differs"):
+    with pytest.raises(ValueError, match="documented selector differs"):
         r.response_actions([document], namespaces, tmp_path)
 
 

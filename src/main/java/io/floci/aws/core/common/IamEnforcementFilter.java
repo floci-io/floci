@@ -1991,15 +1991,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (keys == null) {
             return false;
         }
-        if (!enforces()) {
-            return true;
-        }
         Map<String, List<String>> conditions = new HashMap<>();
         for (String key : keys) {
             List<String> values = itemValues.get(key.substring(key.indexOf(':') + 1));
             if (values != null) {
+                if (!ConditionValueReaders.includes(RequestResources.conditionValues(action).path(key), values)) {
+                    return false;
+                }
                 conditions.put(key, values);
             }
+        }
+        if (!enforces()) {
+            return true;
         }
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
         List<String> resources = RequestResources.ofBody(action, body, requestPartition(), region,
