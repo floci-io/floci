@@ -303,6 +303,35 @@ class ApsIamIntegrationTest {
                 .body("ruleGroupsNamespace.arn", equalTo(untagged));
     }
 
+    /**
+     * As for a workspace, for the anomaly detector a request names by its workspace and id. DescribeAnomalyDetector is
+     * on the detector and on its workspace, so the workspace has the tag too, and the detector's tags decide.
+     */
+    @Test
+    void aResourceTagConditionReadsTheTagsOfTheAnomalyDetectorARequestNames() throws Exception {
+        String account = TestAccounts.randomId();
+        AwsRequestSigner owner = user(account, "aps-owner", allow("\"aps:*\"", "*"));
+        AwsRequestSigner caller = user(account, "aps-tags", onTeamMetrics("aps:DescribeAnomalyDetector"));
+        String detectors = "/workspaces/" + workspace(owner, TEAM_METRICS).id() + "/anomalydetectors";
+        Response created = send(owner, "POST", detectors, detector("tagged", ",\"tags\":{\"team\":\"metrics\"}"));
+        created.then().statusCode(202);
+        String tagged = created.path("anomalyDetectorId");
+        String arn = created.path("arn");
+        created = send(owner, "POST", detectors, detector("untagged", ""));
+        created.then().statusCode(202);
+        String untagged = created.path("anomalyDetectorId");
+        String untaggedArn = created.path("arn");
+
+        send(caller, "GET", detectors + "/" + tagged, null).then().statusCode(200)
+                .body("anomalyDetector.arn", equalTo(arn));
+        denied(send(caller, "GET", detectors + "/" + untagged, null), "aps:DescribeAnomalyDetector");
+        send(owner, "DELETE", "/tags/" + encoded(arn) + "?tagKeys=team", null).then().statusCode(200);
+        denied(send(caller, "GET", detectors + "/" + tagged, null), "aps:DescribeAnomalyDetector");
+        send(owner, "POST", "/tags/" + encoded(untaggedArn), TEAM_METRICS).then().statusCode(200);
+        send(caller, "GET", detectors + "/" + untagged, null).then().statusCode(200)
+                .body("anomalyDetector.arn", equalTo(untaggedArn));
+    }
+
     @Test
     void aWorkspacesPrometheusApisAreCheckedAsTheirOwnActionsOnTheWorkspaceTheirPathNames() throws Exception {
         String allowed = createWorkspace();
@@ -677,6 +706,12 @@ class ApsIamIntegrationTest {
 
     private static String namespace(String name) {
         return "{\"name\":\"" + name + "\",\"data\":\"" + RULES + "\"}";
+    }
+
+    /** A detector's CreateAnomalyDetector body, aliased {@code alias}, with {@code more} members after its own. */
+    private static String detector(String alias, String more) {
+        return "{\"alias\":\"" + alias + "\",\"configuration\":{\"randomCutForest\":{\"query\":\"avg(x)\"}}"
+                + more + "}";
     }
 
     private static String tagged(String team) {
