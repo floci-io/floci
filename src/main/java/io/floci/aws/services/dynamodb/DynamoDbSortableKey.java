@@ -2,7 +2,9 @@ package io.floci.aws.services.dynamodb;
 
 import tools.jackson.databind.JsonNode;
 
+import java.util.Collections;
 import java.util.HexFormat;
+import java.util.NavigableMap;
 
 /**
  * A text key that sorts like the key values in it: it starts with a partition, and each value follows as the hex
@@ -43,5 +45,12 @@ final class DynamoDbSortableKey {
 
     String text() {
         return text.toString();
+    }
+
+    /** A read-only view of the entries between two positions, in the read direction from the first to the second. */
+    static <V> NavigableMap<String, V> range(NavigableMap<String, V> entries, String from, String to,
+                                             boolean forward) {
+        return Collections.unmodifiableNavigableMap(forward ? entries.subMap(from, true, to, false)
+                : entries.subMap(to, true, from, false).descendingMap());
     }
 }

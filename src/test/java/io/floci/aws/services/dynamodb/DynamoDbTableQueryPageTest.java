@@ -12,9 +12,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +20,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.function.Predicate;
 
+import static io.floci.aws.services.dynamodb.DynamoDbKeyValueFixture.randomValue;
+import static io.floci.aws.services.dynamodb.DynamoDbKeyValueFixture.value;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** The pages of a table Query answer what sorting and filtering the whole partition would. */
@@ -103,10 +103,6 @@ class DynamoDbTableQueryPageTest {
         return new DynamoDbService(tables, items, regions);
     }
 
-    private static ObjectNode value(String type, String value) {
-        return JsonNodeFactory.instance.objectNode().put(type, value);
-    }
-
     private static List<JsonNode> pages(DynamoDbService service, String condition, JsonNode low, JsonNode high,
                                         boolean forward, int limit) {
         ObjectNode values = JsonNodeFactory.instance.objectNode();
@@ -141,24 +137,5 @@ class DynamoDbTableQueryPageTest {
 
     private static String hex(JsonNode value) {
         return HexFormat.of().formatHex(DynamoDbKeyHash.bytesOf(value));
-    }
-
-    // Short values from a small alphabet, so that equal values and prefixes of each other are common.
-    private static JsonNode randomValue(String type, Random random) {
-        int length = 1 + random.nextInt(3);
-        String value = switch (type) {
-            case "S" -> random.ints(length, 0, 5).mapToObj(i -> List.of("#", "$", "a", "\u00e9", "\uD83D\uDE00").get(i))
-                    .reduce("", String::concat);
-            case "N" -> BigDecimal.valueOf(random.nextInt(60) - 30, random.nextInt(2)).stripTrailingZeros()
-                    .toPlainString();
-            default -> {
-                byte[] bytes = new byte[length];
-                for (int i = 0; i < length; i++) {
-                    bytes[i] = (byte) (random.nextInt(4) * 85);
-                }
-                yield Base64.getEncoder().encodeToString(bytes);
-            }
-        };
-        return value(type, value);
     }
 }

@@ -99,7 +99,7 @@ final class DynamoDbTableItems extends AbstractMap<String, JsonNode> {
 
     /** The items between two positions, in the read direction from the first to the second. */
     NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
-        return forward ? subMap(from, true, to, false) : subMap(to, true, from, false).descendingMap();
+        return DynamoDbSortableKey.range(items, from, to, forward);
     }
 
     /** Reads an index that no write can change meanwhile, building it with {@code newIndex} when it is not there. */

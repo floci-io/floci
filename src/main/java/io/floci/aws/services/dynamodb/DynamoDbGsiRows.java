@@ -90,7 +90,7 @@ final class DynamoDbGsiRows {
 
     /** The rows between two positions, in the read direction from the first to the second. */
     NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
-        return forward ? rows.subMap(from, true, to, false) : rows.subMap(to, true, from, false).descendingMap();
+        return DynamoDbSortableKey.range(rows, from, to, forward);
     }
 
     private DynamoDbSortableKey rowKey(JsonNode item) {
