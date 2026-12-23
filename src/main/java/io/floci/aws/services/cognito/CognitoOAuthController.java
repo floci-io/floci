@@ -392,6 +392,8 @@ public class CognitoOAuthController {
             parameters.put("code", authorizationCode);
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
+        } catch (CognitoService.PreSignUpRejected e) {
+            return errorRedirect(transaction.get(), e.getMessage(), "invalid_request");
         } catch (AwsException e) {
             return oauthError("invalid_request", e.getMessage());
         }
@@ -428,12 +430,9 @@ public class CognitoOAuthController {
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
         } catch (CognitoSamlProtocol.Rejected e) {
-            // In the order AWS sends them.
-            Map<String, String> parameters = new LinkedHashMap<>();
-            parameters.put("error_description", e.getMessage());
-            putRelyingPartyState(parameters, transaction.get());
-            parameters.put("error", "server_error");
-            return redirect(transaction.get().redirectUri(), parameters);
+            return errorRedirect(transaction.get(), e.getMessage(), "server_error");
+        } catch (CognitoService.PreSignUpRejected e) {
+            return errorRedirect(transaction.get(), e.getMessage(), "invalid_request");
         } catch (AwsException e) {
             return oauthError("invalid_request", e.getMessage());
         }
@@ -1150,6 +1149,18 @@ public class CognitoOAuthController {
             return expected == actual;
         }
         return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Sends a federated sign-in's error back to the app's callback URL, as "Errors that Amazon Cognito appends to
+     * request parameters" describes, in the order AWS sends them.
+     */
+    private Response errorRedirect(CognitoAuthorizationTransaction transaction, String description, String error) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("error_description", description);
+        putRelyingPartyState(parameters, transaction);
+        parameters.put("error", error);
+        return redirect(transaction.redirectUri(), parameters);
     }
 
     private void putRelyingPartyState(Map<String, String> parameters, CognitoAuthorizationTransaction transaction) {
