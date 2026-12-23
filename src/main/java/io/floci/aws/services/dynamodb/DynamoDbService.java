@@ -91,6 +91,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -5456,8 +5457,6 @@ public class DynamoDbService {
         String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
         JsonNode avl = condition.get("AttributeValueList");
         JsonNode compareAttr = avl != null && avl.isArray() && !avl.isEmpty() ? avl.get(0) : null;
-        String compareValue = extractScalarValue(compareAttr);
-        String actual = extractScalarValue(attrValue);
 
         return switch (op) {
             case "EQ" -> {
@@ -5477,36 +5476,40 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> {
-                if (attrValue != null && compareAttr != null && attrValue.has("B") && compareAttr.has("B")) {
+                if (attrValue == null || compareAttr == null) {
+                    yield false;
+                }
+                if (attrValue.has("B") && compareAttr.has("B")) {
                     yield ExpressionEvaluator.startsWith(
                             DynamoDbKeyHash.bytesOf(attrValue), DynamoDbKeyHash.bytesOf(compareAttr));
                 }
-                yield actual != null && compareValue != null && actual.startsWith(compareValue);
+                yield attrValue.has("S") && compareAttr.has("S")
+                        && JsonNodes.asText(attrValue.get("S")).startsWith(JsonNodes.asText(compareAttr.get("S")));
             }
             case "CONTAINS" -> attrValue != null && compareAttr != null
                     && ExpressionEvaluator.contains(attrValue, compareAttr);
-            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
-                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "NOT_CONTAINS" -> attrValue != null && compareAttr != null
+                    && !ExpressionEvaluator.contains(attrValue, compareAttr);
             case "IN" -> {
-                if (actual == null || avl == null) yield false;
-                for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }
-                yield false;
+                if (attrValue == null || avl == null) {
+                    yield false;
+                }
+                yield avl.valueStream().anyMatch(value -> attributeValuesEqual(attrValue, value));
             }
-            case "GT" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) > 0;
-            case "GE" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) >= 0;
-            case "LT" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) < 0;
-            case "LE" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) <= 0;
-            case "BETWEEN" -> {
-                if (actual == null || avl == null || avl.size() < 2) yield false;
-                yield ExpressionEvaluator.compareAttributeValues(attrValue, avl.get(0)) >= 0
-                        && ExpressionEvaluator.compareAttributeValues(attrValue, avl.get(1)) <= 0;
-            }
+            case "GT" -> comparesAs(attrValue, compareAttr, order -> 0 < order);
+            case "GE" -> comparesAs(attrValue, compareAttr, order -> 0 <= order);
+            case "LT" -> comparesAs(attrValue, compareAttr, order -> order < 0);
+            case "LE" -> comparesAs(attrValue, compareAttr, order -> order <= 0);
+            case "BETWEEN" -> avl != null && 2 <= avl.size()
+                    && comparesAs(attrValue, avl.get(0), order -> 0 <= order)
+                    && comparesAs(attrValue, avl.get(1), order -> order <= 0);
             default -> true;
         };
+    }
+
+    private static boolean comparesAs(JsonNode attrValue, JsonNode operand, IntPredicate order) {
+        return attrValue != null && operand != null && ExpressionEvaluator.areOrdered(attrValue, operand)
+                && order.test(ExpressionEvaluator.compareAttributeValues(attrValue, operand));
     }
 
     private static int compareKeyAttributes(JsonNode a, JsonNode b, List<String> keyNames) {

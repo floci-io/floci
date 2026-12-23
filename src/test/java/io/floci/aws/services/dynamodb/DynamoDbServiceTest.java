@@ -1940,6 +1940,42 @@ class DynamoDbServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "S, S, true",
+            "N, N, true",
+            "B, B, true",
+            "S, N, false",
+            "N, S, false",
+            "S, B, false",
+            "B, S, false",
+            "N, B, false",
+            "BOOL, S, false",
+    })
+    void legacyScanFilterComparesOnlyValuesOfOneType(String storedType, String operandType, boolean holds) {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode stored = item("userId", "u1");
+        stored.set("a", "BOOL".equals(storedType)
+                ? mapper.createObjectNode().put("BOOL", true) : attributeValue(storedType, "1234"));
+        service.putItem("Users", stored, region);
+
+        for (String operator : List.of("EQ", "LE", "GE", "IN", "BETWEEN", "BEGINS_WITH")) {
+            if ("N".equals(operandType) && "BEGINS_WITH".equals(operator)) {
+                continue;
+            }
+            ObjectNode condition = legacyCondition(operator, operandType, "1234");
+            if ("BETWEEN".equals(operator)) {
+                condition.withArray("AttributeValueList").add(attributeValue(operandType, "1234"));
+            }
+            ObjectNode scanFilter = mapper.createObjectNode();
+            scanFilter.set("a", condition);
+            DynamoDbService.ScanResult result = service.scan("Users", null, null, null,
+                    scanFilter, null, null, region);
+            assertEquals(holds ? 1 : 0, result.items().size(), operator);
+        }
+    }
+
     @Test
     void scanContainsOnBinarySet() {
         String region = "eu-west-1";
