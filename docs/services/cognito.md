@@ -95,11 +95,25 @@ identities) or in that domain or one of its subdomains. Otherwise the email goes
 When `From` has a sender name, the captured message keeps it in `Source`, and its `ReturnPath`,
 which the SMTP relay uses as the envelope sender, is the bare address.
 
+A pool created or updated with `COGNITO_DEFAULT`, or with no `EmailSendingAccount` (its default),
+and a `SourceArn` must name an identity in one of the SES Regions the Amazon Cognito developer
+guide's Regions table gives the pool's Region.
+Where the table marks a second alternate Region, the guide's
+`arn:${Partition}:ses:*:${Account}:identity/${IdentityName}` form stands for the identity in each
+of them. Otherwise the request fails with `InvalidParameterException`, naming those Regions. With
+IAM enforcement on, the sending authorization policy of each identity must also allow the
+service principal the guide gives the pool's Region `ses:SendEmail` and `ses:SendRawEmail` for
+the pool (`aws:SourceArn`) and its account (`aws:SourceAccount`). That principal is
+`email.cognito-idp.amazonaws.com`, or `cognito-idp.<region>.amazonaws.com` in an alternate
+Region. Otherwise the request fails with `InvalidEmailRoleAccessPolicyException` and the pool is
+left as it was.
+
 Differences from AWS: Floci accepts an unverified `SourceArn` when a pool is created or updated,
-where AWS can fail with `InvalidEmailRoleAccessPolicyException`. It does not check the sending
-authorization policy that a custom FROM address needs with `COGNITO_DEFAULT`, sends in the user
-pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEmailAddress` or
-`ConfigurationSet`.
+where AWS fails with `InvalidParameterException`. It does not check the policy that an identity
+needs with `DEVELOPER` in an alternate Region. A policy that names any Region's
+`cognito-idp.<region>.amazonaws.com`, or `cognito-idp.amazonaws.com`, counts as naming the
+pool's alternate Region principal. Floci sends in the user pool's Region rather than the
+`SourceArn` Region, and does not apply `ReplyToEmailAddress` or `ConfigurationSet`.
 
 ### User Pool Tags
 
@@ -614,7 +628,9 @@ check is `NotAuthorizedException`.
 configured (`PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`, `SMS_OTP`, `WEB_AUTHN`); with one, it goes straight to that
 challenge. The list keeps only the first factors the pool's
 `Policies.SignInPolicy.AllowedFirstAuthFactors` allows: its `PASSWORD` covers both `PASSWORD` and
-`PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`, and a user with no
+`PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`. `EMAIL_OTP` and
+`SMS_OTP` need an `email` or a `phone_number`, verified or not, and a correct code marks that
+attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A user with no
 password is never offered a password challenge. A pool created without a `SignInPolicy` gets
 `{"AllowedFirstAuthFactors": ["PASSWORD"]}`, on any tier, as `DescribeUserPool` reports on AWS, so it
 offers password challenges alone. `UpdateUserPool` keeps the policy when the request omits `Policies`,
@@ -935,7 +951,8 @@ they have, or whether they can sign in:
    `Invalid verification code provided, please try again.` and the same session, so the user can
    try again until the session (the client's `AuthSessionValidity`) or the code runs out.
 
-Only a user who can sign in and has a verified email is sent a code. Anyone else, an unknown user
+Only a user who can sign in and has an email address is sent a code, and a correct code marks the
+address as verified. Anyone else, an unknown user
 included, gets the same code field, but no message is sent and every code is wrong. Asking again
 within 30 seconds, before Floci sends another code, shows the code field for the code already
 sent. Why a user cannot sign in (disabled, unconfirmed, a password reset or a new password

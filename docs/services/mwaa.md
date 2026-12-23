@@ -11,14 +11,17 @@ MWAA signs requests as `airflow` (its SigV4 signing name) but registers under th
 |---|---|
 | `CreateEnvironment` | Create a new MWAA environment |
 | `GetEnvironment` | Describe an environment by name |
-| `ListEnvironments` | List all environment names |
+| `ListEnvironments` | List environment names, 25 a page at most (`MaxResults`, `NextToken`) |
 | `UpdateEnvironment` | Update metadata-only fields on an environment |
 | `DeleteEnvironment` | Delete an environment |
 | `CreateWebLoginToken` | Get a token + URL for the Airflow UI |
 | `CreateCliToken` | Get a token for the `/aws_mwaa/cli` bridge |
+| `InvokeRestApi` | Call the environment's Apache Airflow REST API |
 | `TagResource` | Add tags to an environment (via the shared tags controller) |
 | `UntagResource` | Remove tags from an environment (via the shared tags controller) |
 | `ListTagsForResource` | List tags on an environment (via the shared tags controller) |
+
+`CreateEnvironment`, `UpdateEnvironment` and `ListEnvironments` requests are checked against the member types, required members, lengths, patterns and enum values of botocore's MWAA model. A request that breaks one fails with `ValidationException`, which names the member and never quotes its value. `tools/aws/regen_mwaa_shapes.py` vendors the constraints; `make aws-data-sync` regenerates them and `make aws-data-check` checks for drift.
 
 ## Modes
 
@@ -31,24 +34,36 @@ Environment metadata is stored in-process. No Docker containers are started. The
 Floci starts two containers per environment:
 
 - `floci-aws-mwaa-<account>.<region>.<name>-db`: a private `postgres` metadata database, never given a published host port; it's only ever reached by the sibling Airflow container over the Docker network.
-- `floci-aws-mwaa-<account>.<region>.<name>-airflow`: a real `apache/airflow` container running **LocalExecutor** (webserver + scheduler in one process tree). `AirflowVersion` genuinely selects the image tag (`apache/airflow:<version>-python3.11` for versions through 2.10.x, `apache/airflow:<version>-python3.12` from 2.11.0 onward, matching the Airflow/Python pairing real Amazon MWAA runs for each version), validated against `supported-versions`. The default list holds every Airflow 2.x version Amazon MWAA offers (2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0 and 2.11.2) plus 2.10.5, 2.9.3 and 2.8.4, which Floci offered before and real MWAA does not. Airflow 3.x is not offered: the container runs the Airflow 2 `webserver`. Unlike some Floci services where a requested version is echoed back but not actually applied, MWAA always runs the exact Airflow version requested.
+- `floci-aws-mwaa-<account>.<region>.<name>-airflow`: a real `apache/airflow` container running **LocalExecutor**, with all of Airflow's processes in one container: the scheduler, triggerer and `webserver` on Airflow 2, and the scheduler, triggerer, `dag-processor` and `api-server` on Airflow 3. `AirflowVersion` genuinely selects the image tag (`apache/airflow:<version>-python3.11` for versions through 2.10.x, `apache/airflow:<version>-python3.12` from 2.11.0 onward, 3.x included, matching the Airflow/Python pairing real Amazon MWAA runs for each version), validated against `supported-versions`. The default list holds every version Amazon MWAA offers (2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0, 2.11.2, 3.0.6, 3.2.1 and 3.3.1) plus 2.10.5, 2.9.3 and 2.8.4, which Floci offered before and real MWAA does not. A request that names no version gets the latest one, 3.3.1, as on AWS; set `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` to keep another. On Airflow 3 the Flask-AppBuilder auth manager, Airflow 2's own, holds the `admin` account. Unlike some Floci services where a requested version is echoed back but not actually applied, MWAA always runs the exact Airflow version requested.
 
-`AirflowConfigurationOptions` is applied too, not just echoed back: each `section.key` entry becomes an `AIRFLOW__SECTION__KEY` environment variable on the Airflow container, the same mechanism real Amazon MWAA uses, so a DAG's `conf.get("section", "key")` sees the configured value. A malformed key (missing the `section.key` dot) or one that would collide with a variable Floci itself manages (the executor, database connection, or security keys) is skipped and logged, rather than silently breaking the environment's required wiring. `CreateEnvironment` also enforces the same key/value shape botocore does for this field (a 1-64 character key matching `[a-z]+([a-z0-9._]*[a-z0-9_]+)?`, a 1-65536 character printable-ASCII value), since Floci is reachable via raw HTTP or CLI `--cli-input-json`, which bypasses the SDKs' own client-side validation. This only applies at creation time: `UpdateEnvironment` still rejects `AirflowConfigurationOptions` (see [Not Implemented](#not-implemented) below), so changing an option on an existing environment requires deleting and recreating it.
+`AirflowConfigurationOptions` is applied too, not just echoed back: each `section.key` entry becomes an `AIRFLOW__SECTION__KEY` environment variable on the Airflow container, the same mechanism real Amazon MWAA uses, so a DAG's `conf.get("section", "key")` sees the configured value. A malformed key (missing the `section.key` dot) or one that would collide with a variable Floci itself manages (the executor, database connection, or security keys) is skipped and logged, rather than silently breaking the environment's required wiring. `core.multi_team` and `triggerer.queues_enabled`, which Amazon MWAA does not let you set, fail with `ValidationException` on Airflow 3.2 and later. This only applies at creation time: `UpdateEnvironment` still rejects `AirflowConfigurationOptions` (see [Not Implemented](#not-implemented) below), so changing an option on an existing environment requires deleting and recreating it.
 
 Legacy environments retain the region recorded in their ARN. A request in another region does not
 adopt that environment; recreate it in the requested region instead.
 
-Once Airflow's unauthenticated `/health` endpoint reports `metadatabase`, `scheduler` and `triggerer` as `"healthy"`, the environment transitions to `AVAILABLE`. If the Postgres or Airflow container instead exits before that (a startup script or `airflow db migrate` failing partway through, or Postgres itself dying), the same poller detects the stopped container and transitions the environment to `CREATE_FAILED` rather than polling dead containers forever.
+Once Airflow's unauthenticated `/health` endpoint (`/api/v2/monitor/health` on Airflow 3) reports `metadatabase`, `scheduler` and `triggerer`, and on Airflow 3 `dag_processor`, as `"healthy"`, the environment transitions to `AVAILABLE`. With the option `mwaa.triggerer_enabled` set to `False` no triggerer starts, and none is waited for. If the Postgres or Airflow container instead exits before that (a startup script or `airflow db migrate` failing partway through, or Postgres itself dying), the same poller detects the stopped container and transitions the environment to `CREATE_FAILED` rather than polling dead containers forever.
+
+When an environment's images are not on the Docker host yet, `CreateEnvironment` answers at once and Floci downloads them in the background. The environment is `CREATING` meanwhile, and `CREATE_FAILED` if they cannot be downloaded.
+
+If the Postgres or Airflow container of an `AVAILABLE` environment stops, for example when the Docker host runs out of memory, Floci starts both again on the volumes and secrets the environment kept. It reports `MAINTENANCE` meanwhile, then `AVAILABLE` on the same webserver URL (a new one if its port was taken meanwhile), or `UNAVAILABLE` if the containers do not come back.
 
 ### Web/CLI proxy
 
-Floci runs its own HTTP proxy per environment (published on a host port from the configured range) that fronts the real Airflow webserver: every request is forwarded through to Airflow as-is, **except** `POST /aws_mwaa/cli`, which the proxy intercepts itself. It validates the `Authorization: Bearer <CliToken>` from `CreateCliToken`, then runs supported Amazon MWAA Airflow CLI commands inside the container via `docker exec` and returns the AWS-documented `{stdout, stderr}` (base64) shape. Unsupported commands return an error in `stderr` without reaching the container. The supported commands match the [Amazon MWAA Airflow v2 CLI list](https://docs.aws.amazon.com/mwaa/latest/userguide/airflow-cli-command-reference.html); as in that list, `providers notifications` needs Airflow 2.8 or later, so a 2.7.2 environment refuses it. `Environment.WebserverUrl` and the URL returned by `CreateWebLoginToken` both point at this proxy, so Airflow-UI browsing and the CLI-token flow go through the same place.
+Floci runs its own HTTP proxy per environment (published on a host port from the configured range) that fronts the real Airflow webserver: every request is forwarded through to Airflow as-is, **except** `POST /aws_mwaa/cli`, which the proxy intercepts itself. It validates the `Authorization: Bearer <CliToken>` from `CreateCliToken`, valid for 60 seconds as on AWS, then runs supported Amazon MWAA Airflow CLI commands inside the container via `docker exec` and returns the AWS-documented `{stdout, stderr}` (base64) shape. Unsupported commands return an error in `stderr` without reaching the container. The supported commands match the [Amazon MWAA CLI lists](https://docs.aws.amazon.com/mwaa/latest/userguide/airflow-cli-command-reference.html) for Airflow v2 and v3, which differ (v3 has `assets` and `backfill create`, and no `roles` or `dags backfill`); as in the v2 list, `providers notifications` needs Airflow 2.8 or later, so a 2.7.2 environment refuses it. `Environment.WebserverUrl` and the URL returned by `CreateWebLoginToken` both point at this proxy, so Airflow-UI browsing and the CLI-token flow go through the same place.
 
 ### Web login (`CreateWebLoginToken`)
 
-The token from `CreateWebLoginToken` works the way Amazon MWAA's [Apache Airflow REST API guide](https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html) describes. POST it as the `token` form field to `/aws_mwaa/login` on the `WebServerHostname`. The proxy signs in to Airflow's own login form as the `admin` user Floci created for the environment, and answers `302` to `/home` with Airflow's `session` cookie. That cookie opens the Airflow UI and the REST API, for example `GET /api/v1/dags` or `POST /api/v1/dags/{dag_id}/dagRuns`. A token is valid for 60 seconds, as on AWS. An unknown or expired token gets `401`.
+The token from `CreateWebLoginToken` works the way Amazon MWAA's [Apache Airflow REST API guide](https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html) describes. POST it as the `token` form field to `/aws_mwaa/login` on the `WebServerHostname`. The proxy signs in to Airflow's own login form as the `admin` user Floci created for the environment, and answers `302` to `/home` with Airflow's `session` cookie. That cookie opens the Airflow UI and the REST API, for example `GET /api/v1/dags` or `POST /api/v1/dags/{dag_id}/dagRuns`. A token is valid for 60 seconds, as on AWS. An unknown or expired token gets `401`. `IamIdentity` in the answer names the caller, for example `assumed-role/Admin/your-name` or `user/alice`, and is `root` for credentials that belong to no IAM identity.
+
+On Airflow 3, as in that guide, the path is `/pluginsv2/aws_mwaa/login` and the answer is `200` with an Airflow API token in the `_token` cookie. Send it as `Authorization: Bearer <token>` to the REST API, which is `/api/v2` there. The token lasts 12 hours, unless the `api_auth.jwt_expiration_time` configuration option says otherwise.
 
 With `floci.tls.enabled`, `WebserverUrl` and `WebServerHostname` name an `https` endpoint, and the proxy serves TLS with Floci's own server certificate, so a client that builds `https://{WebServerHostname}` (as AWS's sample code does) reaches it.
+
+### REST API (`InvokeRestApi`)
+
+`InvokeRestApi` calls the environment's own Airflow and returns its status and JSON answer as `RestApiStatusCode` and `RestApiResponse`, with no web login needed. `Path` is relative to the root of the API, which is `/api/v1` on Airflow 2 and `/api/v2` on Airflow 3, so it is `/dags` on both. An Airflow `4xx` answer comes back as `RestApiClientException` and a `5xx` one as `RestApiServerException`, both carrying the same two members. As on AWS, a call that takes over 10 seconds or a response over 6 MB fails; the guide does not name the error, and Floci answers `RestApiServerException` without the two members.
+
+The call runs as the environment's Airflow `admin` user. An environment that is not `AVAILABLE`, or any environment in mock mode, has no Airflow to call and gets `ResourceNotFoundException`.
 
 ### Startup scripts (`StartupScriptS3Path`)
 
@@ -57,6 +72,14 @@ If configured, the script is fetched from S3 at environment-creation time and in
 - The `airflow` OS user is granted passwordless `sudo` inside the container specifically so scripts using `sudo apt-get ...`-style commands (the pattern shown in AWS's own startup-script documentation) work — the stock `apache/airflow` image ships `sudo` but requires a password by default, so without this grant any `sudo` line would hang.
 - A fixed set of Floci-managed environment variables (the Fernet key, the database connection string, the executor setting, and the AWS-SDK-redirection variables described below) are snapshotted before the script runs and restored immediately after, so a script that touches one of these — intentionally or not — can't break the environment. This mirrors real MWAA's "reserved environment variables" behavior.
 - A script that fails (non-zero exit, or fails to inject at all) fails `CreateEnvironment` outright, matching real MWAA gating environment creation on startup-script success.
+
+### Plugins (`PluginsS3Path`)
+
+`plugins.zip` is fetched from S3 when the environment is created and unpacked into `/usr/local/airflow/plugins`, Airflow's plugins folder, before the startup script and `requirements.txt` run. Both can use what is in it, for example `--find-links /usr/local/airflow/plugins` for Python wheels, and files keep the permissions the archive holds. A file that is not in S3 or is not a zip archive fails the environment's creation. When Floci starts the containers again and the file is gone from S3, the environment comes back without its plugins.
+
+### S3 object versions
+
+`PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. A `RequirementsS3ObjectVersion` changed with `UpdateEnvironment` is installed by the next DAG sync. A changed plugins file, or startup script version, is used the next time the containers start. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes `PluginsS3Path` drops the plugins version.
 
 ### AWS SDK calls from DAG code
 
@@ -91,8 +114,8 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 | `FLOCI_SERVICES_MWAA_ENABLED` | `true` | Enable the MWAA service |
 | `FLOCI_SERVICES_MWAA_MOCK` | `false` | Metadata-only mode (no Docker) |
 | `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Metadata-database Docker image |
-| `FLOCI_SERVICES_MWAA_SUPPORTED_VERSIONS` | `2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2` | Comma-separated `AirflowVersion` allow-list; `CreateEnvironment` rejects any other value |
-| `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` | `2.10.5` | `AirflowVersion` used when the request omits one |
+| `FLOCI_SERVICES_MWAA_SUPPORTED_VERSIONS` | `3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2` | Comma-separated `AirflowVersion` allow-list; `CreateEnvironment` rejects any other value |
+| `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` | `3.3.1` | `AirflowVersion` used when the request omits one; when the list above leaves it out, the latest version in the list |
 | `FLOCI_SERVICES_MWAA_PROXY_BASE_PORT` | `8700` | First port in the web/CLI proxy range |
 | `FLOCI_SERVICES_MWAA_PROXY_MAX_PORT` | `8799` | Last port in the web/CLI proxy range |
 | `FLOCI_SERVICES_MWAA_DATA_PATH` | `./data/mwaa` | Host data directory root |
@@ -103,7 +126,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 
 ## DAG and requirements sync
 
-Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` prefix in the bucket referenced by `SourceBucketArn` and copies any changed files into the container's `/opt/airflow/dags`, reusing Floci's existing in-process S3 emulation rather than any new AWS-facing surface. `RequirementsS3Path`, if set, is fetched at creation and installed inside the container after the startup script and before Airflow starts, so a DAG can import its packages from the first parse. If that first install fails, the first DAG-sync pass logs pip's exit code and installs the file again. After that it is installed again whenever its content changes. Every install stops after 15 minutes, and reinstalls run in the background, one at a time per environment, so a slow one never holds up the DAG sync. A broken DAG file or a failing `pip install` is logged but never fails the environment, matching real MWAA behavior.
+Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` prefix in the bucket referenced by `SourceBucketArn` and copies any changed files into the container's `/usr/local/airflow/dags`, Airflow's DAG folder on Amazon MWAA too, reusing Floci's existing in-process S3 emulation rather than any new AWS-facing surface. `RequirementsS3Path`, if set, is fetched at creation and installed inside the container after the startup script and before Airflow starts, so a DAG can import its packages from the first parse. A `requirements.txt` with no `--constraint` (or `-c`) line, of its own or in a file it includes with `-r`, is installed under the constraints Apache Airflow publishes for the environment's version, as on AWS. The later images hold that file; for an earlier version, such as 2.7.2, `pip` downloads it from GitHub, so without access to GitHub add a `--constraint` line of your own. If that first install fails, the first DAG-sync pass logs pip's exit code and installs the file again. After that it is installed again whenever its content changes, unless `RequirementsS3ObjectVersion` pins it. Every install stops after 15 minutes, and reinstalls run in the background, one at a time per environment, so a slow one never holds up the DAG sync. A broken DAG file or a failing `pip install` is logged but never fails the environment, matching real MWAA behavior.
 
 ## Restarts
 
@@ -134,7 +157,7 @@ aws mwaa create-environment \
   --source-bucket-arn arn:aws:s3:::my-mwaa-bucket \
   --dag-s3-path dags \
   --network-configuration SubnetIds=subnet-1,subnet-2,SecurityGroupIds=sg-1 \
-  --airflow-version 2.10.5
+  --airflow-version 3.3.1
 
 # Get the environment (poll Status until AVAILABLE)
 aws mwaa get-environment --name my-environment
@@ -151,6 +174,11 @@ curl -s -X POST "http://localhost:<proxyPort>/aws_mwaa/cli" \
   -H "Authorization: Bearer <CliToken>" \
   -H "Content-Type: text/plain" \
   --data-raw "dags list"
+
+# Call the Airflow REST API
+aws mwaa invoke-rest-api --name my-environment --path /dags --method GET
+aws mwaa invoke-rest-api --name my-environment --path /variables --method POST \
+  --body '{"key": "my-key", "value": "my-value"}'
 
 # Tag the environment
 aws mwaa tag-resource \
@@ -180,7 +208,7 @@ CreateEnvironmentResponse created = mwaa.createEnvironment(r -> r
     .networkConfiguration(n -> n
         .subnetIds("subnet-1", "subnet-2")
         .securityGroupIds("sg-1"))
-    .airflowVersion("2.10.5"));
+    .airflowVersion("3.3.1"));
 
 // Get environment
 GetEnvironmentResponse described = mwaa.getEnvironment(r -> r
@@ -200,11 +228,21 @@ mwaa.tagResource(r -> r
 mwaa.deleteEnvironment(r -> r.name("my-environment"));
 ```
 
+## CloudFormation
+
+`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn` and `WebserverUrl`.
+
+A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that changes a setting `UpdateEnvironment` does not take (see below) fails and rolls back.
+
 ## Not Implemented
 
 The following are current, known gaps:
 
-- `PluginsS3Path` is accepted and stored on the environment but not fetched or applied — real MWAA's `plugins.zip` mechanism for shipping custom binaries has no equivalent here yet.
-- `UpdateEnvironment` supports metadata-only fields (tags, description, logging-config toggles). Changing `AirflowVersion`, `AirflowConfigurationOptions`, or `RequirementsS3Path` requires deleting and recreating the environment — these would require recreating the running container, which is out of scope for an in-place update today.
-- No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer together in one container, so there's no per-component distinction to expose.
-- Docker container and volume names are namespace-aware (via `FLOCI_DOCKER_RESOURCE_NAMESPACE`, same as every other Docker-backed service) but not scoped by AWS account id — two accounts creating an identically-named environment can collide. This is a pre-existing characteristic shared by every Docker-backed Floci service (EKS, RDS, ...), not unique to MWAA.
+- `UpdateEnvironment` supports metadata-only fields (tags, description, logging-config toggles). Changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path`, or `StartupScriptS3Path` requires deleting and recreating the environment. These would require recreating the running container, which is out of scope for an in-place update today.
+- No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
+- `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
+- `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
+- `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
+- DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
+- The web login always signs in as an Airflow Admin.
+- No CloudWatch metrics and no EventBridge status change events.

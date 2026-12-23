@@ -517,6 +517,11 @@ public class OpenSearchDomainManager {
         return domain.getDockerVolumeName();
     }
 
+    /** Whether the domain's first start downloads its engine's image. */
+    public boolean needsImagePull(Domain domain) {
+        return lifecycleManager.needsImagePull(resolveImage(domain.getEngineVersion()));
+    }
+
     private String resolveImage(String engineVersion) {
         return OpenSearchVersions.resolveImage(
                 config.services().opensearch().defaultImage(), engineVersion);

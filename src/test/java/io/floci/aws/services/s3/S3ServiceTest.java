@@ -2305,4 +2305,16 @@ class S3ServiceTest {
         assertFalse(s3Service.objectExists("prefix-lock", "out/old"));
         assertTrue(s3Service.objectExists("prefix-lock", "out/late"));
     }
+
+    /**
+     * A write's SSE-C headers ask for a customer-provided key as the write reads them, so the KMS check reads them the
+     * same way: a blank one asks for none, and the write goes under the bucket's default.
+     */
+    @Test
+    void aBlankSseCustomerHeaderAsksForNoCustomerKey() {
+        assertFalse(S3Service.namesCustomerKey("", " ", null));
+        assertNull(S3Service.validateSseCustomerKey("", " ", null));
+        assertTrue(S3Service.namesCustomerKey("AES256", null, null));
+        assertTrue(S3Service.namesCustomerKey(null, null, "md5"));
+    }
 }

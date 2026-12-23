@@ -2,15 +2,19 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
@@ -31,6 +35,7 @@ import java.util.zip.GZIPInputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +62,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
 
     @Inject
     CloudTrailLogWriter trailWriter;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -301,8 +309,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         putUserPolicy(userName, "EncryptionCondition", """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
-                   "Condition":{"StringEquals":{"s3:%s":"%s"}}}
-                ]}""".formatted(effect, bucket, field, value));
+                   "Condition":{"StringEquals":{"s3:%s":"%s"}}},
+                  {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s"}
+                ]}""".formatted(effect, bucket, field, value, keyArn));
 
         given()
                 .header(field, "header-only-value")
@@ -343,8 +352,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         putUserPolicy(userName, "AllowTheKey", """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
-                   "Condition":{"StringEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}
-                ]}""".formatted(bucket, keyArn), NON_DEFAULT_ACCOUNT);
+                   "Condition":{"StringEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}},
+                  {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s"}
+                ]}""".formatted(bucket, keyArn, keyArn), NON_DEFAULT_ACCOUNT);
 
         given()
                 .multiPart("key", "placed.txt")
@@ -356,6 +366,154 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .post("/" + bucket)
         .then()
                 .statusCode(204);
+    }
+
+    /**
+     * A form encrypting under a customer managed key asks KMS for it as a PutObject does, as the actions the IAM table
+     * gives PostObject: the caller needs {@code kms:GenerateDataKey} on the key, with the object's ARN as the
+     * encryption context, so a grant for one object's context does not cover another, and nothing is stored when it
+     * is refused.
+     */
+    @Test
+    void presignedPostUnderACustomerManagedKeyNeedsGenerateDataKeyOnIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-key-use-" + suffix;
+        String userName = "presigned-post-key-use-user-" + suffix;
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), "alias/post-use-" + suffix);
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowOneObjectsKeyUse", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:aws:s3:arn":"arn:aws:s3:::%s/granted.txt"}}}
+                ]}""".formatted(bucket, keyArn, bucket));
+
+        postUnderKey(bucket, "granted.txt", accessKeyId, keyArn).statusCode(204);
+        postUnderKey(bucket, "other.txt", accessKeyId, keyArn).statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", containsString("kms:GenerateDataKey"));
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .get("/" + bucket + "/other.txt")
+        .then()
+                .statusCode(404);
+    }
+
+    /**
+     * A form signed by another account than the one whose bucket it writes to asks KMS for the key it names as any
+     * form does: the bucket is read where the write reads it, not in the form's account, where no such bucket is.
+     */
+    @Test
+    void presignedPostSignedInAnotherAccountNeedsGenerateDataKeyOnTheKeyItNames() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-other-account-" + suffix;
+        String userName = "presigned-post-other-account-user-" + suffix;
+        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), "alias/post-other-account-" + suffix);
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName, account);
+        putUserPolicy(userName, "AllowPutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(bucket), account);
+
+        postUnderKey(bucket, "keyed.txt", accessKeyId, keyArn).statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", containsString("kms:GenerateDataKey"));
+    }
+
+    /**
+     * A form choosing an S3 Bucket Key asks KMS with its bucket's ARN as the encryption context, as a PutObject
+     * choosing one does, so a grant for the bucket's context covers it and not a form choosing none.
+     */
+    @Test
+    void presignedPostChoosingABucketKeyAsksKmsWithItsBucketsContext() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-bucket-key-" + suffix;
+        String userName = "presigned-post-bucket-key-user-" + suffix;
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), "alias/post-bucket-key-" + suffix);
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowTheBucketsKeyUse", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:aws:s3:arn":"arn:aws:s3:::%s"}}}
+                ]}""".formatted(bucket, keyArn, bucket));
+
+        postUnderKey(bucket, "keyed.txt", accessKeyId, keyArn, REGION, true).statusCode(204);
+        postUnderKey(bucket, "unkeyed.txt", accessKeyId, keyArn, REGION, false).statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", containsString("kms:GenerateDataKey"));
+    }
+
+    /**
+     * A form whose KMS key use IAM refuses is recorded in CloudTrail as PostObject, in the Region its credential names,
+     * as a form whose upload IAM refuses is.
+     */
+    @Test
+    void aPresignedPostRefusedItsKeyIsRecordedInCloudTrailAsPostObject() throws IOException {
+        String region = "eu-west-1";
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-key-trail-" + suffix;
+        String logBucket = "presigned-post-key-trail-logs-" + suffix;
+        String trail = "presigned-post-key-trail-" + suffix;
+        String userName = "presigned-post-key-trail-user-" + suffix;
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms", region),
+                "alias/post-key-trail-" + suffix);
+        createBucketAsRoot(bucket, region);
+        createBucketAsRoot(logBucket, region);
+        cloudTrail(region, "CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logBucket + "\"}");
+        cloudTrail(region, "PutEventSelectors", """
+                {"TrailName":"%s","EventSelectors":[{"ReadWriteType":"All","IncludeManagementEvents":false,
+                 "DataResources":[{"Type":"AWS::S3::Object","Values":["arn:aws:s3:::%s/"]}]}]}"""
+                .formatted(trail, bucket));
+        cloudTrail(region, "StartLogging", "{\"Name\":\"" + trail + "\"}");
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowPutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(bucket));
+
+        try {
+            postUnderKey(bucket, "keyless.txt", accessKeyId, keyArn, region, false).statusCode(403)
+                    .body("Error.Code", equalTo("AccessDenied"))
+                    .body("Error.Message", containsString("kms:GenerateDataKey"));
+            trailWriter.flushNow();
+
+            List<JsonNode> records = trailRecords(logBucket, region);
+            assertTrue(records.stream().anyMatch(record -> "PostObject".equals(record.path("eventName").asString())
+                            && "AccessDenied".equals(record.path("errorCode").asString())
+                            && bucket.equals(record.path("requestParameters").path("bucketName").asString())
+                            && "keyless.txt".equals(record.path("requestParameters").path("key").asString())),
+                    "Expected a PostObject AccessDenied record for " + bucket + "/keyless.txt: " + records);
+        } finally {
+            cloudTrail(region, "DeleteTrail", "{\"Name\":\"" + trail + "\"}");
+        }
+    }
+
+    private static ValidatableResponse postUnderKey(String bucket, String key, String accessKeyId, String keyArn) {
+        return postUnderKey(bucket, key, accessKeyId, keyArn, REGION, null);
+    }
+
+    /** A form encrypting under {@code keyArn}, signed for {@code region}, choosing a Bucket Key or not (null: none). */
+    private static ValidatableResponse postUnderKey(String bucket, String key, String accessKeyId, String keyArn,
+                                                    String region, Boolean bucketKey) {
+        RequestSpecification form = given()
+                .multiPart("key", key)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId, region))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("x-amz-server-side-encryption-aws-kms-key-id", keyArn);
+        if (bucketKey != null) {
+            form = form.multiPart("x-amz-server-side-encryption-bucket-key-enabled", bucketKey.toString());
+        }
+        return form
+                .multiPart("file", key, "under a key".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then();
     }
 
     /**
@@ -387,6 +545,57 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .post("/" + bucket)
         .then()
                 .statusCode(204);
+    }
+
+    /**
+     * A form asking for SSE-KMS and naming no key is encrypted under the AWS managed key of the form credential's
+     * account, which S3 asks KMS for as the caller though no request of that account has read KMS before: a user whose
+     * policy denies {@code kms:GenerateDataKey} is refused, and one with no KMS permission of its own writes, as that
+     * key's policy lets its account's principals have S3 use it.
+     */
+    @Test
+    void presignedPostNamingNoKeyIsCheckedOnTheAwsManagedKeyOfAnAccountThatNeverReadIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-default-key-" + suffix;
+        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
+        cleanup.register(() -> EnforcementFixtures.removeBucket(RestAssured.port, auth("test", "s3"), bucket));
+        createBucketAsRoot(bucket);
+        String deniedName = "presigned-post-default-key-deny-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), deniedName));
+        String denied = createUser(deniedName, account);
+        putUserPolicy(deniedName, "DenyGenerateDataKey", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}
+                ]}""".formatted(bucket), account);
+        String allowedName = "presigned-post-default-key-user-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), allowedName));
+        String allowed = createUser(allowedName, account);
+        putUserPolicy(allowedName, "AllowPutObject", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(bucket), account);
+
+        postNamingNoKey(bucket, "refused.txt", denied).statusCode(403);
+        postNamingNoKey(bucket, "written.txt", allowed).statusCode(204);
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .get("/" + bucket + "/refused.txt")
+        .then()
+                .statusCode(404);
+    }
+
+    /** A form signed with {@code accessKeyId} asking for SSE-KMS and naming no key, writing {@code key}. */
+    private static ValidatableResponse postNamingNoKey(String bucket, String key, String accessKeyId) {
+        return given()
+                .multiPart("key", key)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("file", key, "no key named".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then();
     }
 
     @ParameterizedTest

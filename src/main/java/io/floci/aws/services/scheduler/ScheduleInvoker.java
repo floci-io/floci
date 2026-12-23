@@ -62,6 +62,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Delivers an EventBridge Scheduler target invocation to the underlying service.
@@ -675,7 +676,7 @@ public class ScheduleInvoker {
                 requireEnabled("cloudfront");
                 requireAllowed(schedule, serviceAction, params, region);
                 String distributionId = text(params, "DistributionId");
-                Invalidation invalidation = CloudFrontController.parseInvalidation(
+                Supplier<Invalidation> invalidation = CloudFrontController.readInvalidation(
                         invalidationBatchXml(params.get("InvalidationBatch")));
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> cloudFrontService.createInvalidation(distributionId, invalidation));

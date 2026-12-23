@@ -6,7 +6,6 @@ arn-contains	src/main/java/io/floci/aws/services/applicationautoscaling/ScalingP
 arn-contains	src/main/java/io/floci/aws/services/appsync/AppSyncService.java	2
 arn-contains	src/main/java/io/floci/aws/services/backup/BackupService.java	4
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/CloudFormationStoredResourceArns.java	1
-arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamManagedPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudwatch/logs/CloudWatchLogsHandler.java	5
 arn-contains	src/main/java/io/floci/aws/services/controltower/ControlTowerService.java	1
@@ -51,7 +50,6 @@ arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/CloudF
 arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/EventsCfnProvisioner.java	2
 arn-slice	src/main/java/io/floci/aws/services/cloudfront/CloudFrontService.java	1
 arn-slice	src/main/java/io/floci/aws/services/cloudhsmv2/CloudHsmV2Service.java	2
-arn-slice	src/main/java/io/floci/aws/services/cloudtrail/CloudTrailService.java	1
 arn-slice	src/main/java/io/floci/aws/services/dynamodb/DynamoDbService.java	1
 arn-slice	src/main/java/io/floci/aws/services/ec2/Ec2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/ecs/EcsService.java	3
@@ -66,7 +64,6 @@ arn-slice	src/main/java/io/floci/aws/services/elbv2/ElbV2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2EventSources.java	1
 arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/firehose/model/DeliveryStreamDescription.java	1
-arn-slice	src/main/java/io/floci/aws/services/globalaccelerator/GlobalAcceleratorService.java	1
 arn-slice	src/main/java/io/floci/aws/services/iam/IamService.java	8
 arn-slice	src/main/java/io/floci/aws/services/iam/StsQueryHandler.java	2
 arn-slice	src/main/java/io/floci/aws/services/lambda/LambdaCodeSigningConfigService.java	1

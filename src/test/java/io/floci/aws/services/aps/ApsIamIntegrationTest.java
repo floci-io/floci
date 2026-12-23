@@ -17,23 +17,32 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
 /**
  * Amazon Managed Service for Prometheus requests are checked against the caller's policies through its generated
  * routes: a workspace call on the workspace its path names, a rule groups namespace call on the namespace its
  * workspace and name give, a tag call on the resource its ARN names however the ARN is sent, and a create that tags
- * what it makes also as {@code aps:TagResource}.
+ * what it makes also as {@code aps:TagResource}; and a workspace's Prometheus-compatible APIs, each as the action AWS
+ * authorizes it as, on the workspace its path names, which the workspace's resource policy can give.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -54,6 +63,10 @@ class ApsIamIntegrationTest {
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
     CortexAdminClient cortex;
+
+    /** No Cortex starts: what IAM lets through to the data plane is answered by the mock. */
+    @InjectMock
+    CortexSidecarClient prometheus;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -263,6 +276,102 @@ class ApsIamIntegrationTest {
         send(owner, "POST", "/tags/" + encoded(untagged), TEAM_METRICS).then().statusCode(200);
         send(caller, "GET", namespaces + "/untagged", null).then().statusCode(200)
                 .body("ruleGroupsNamespace.arn", equalTo(untagged));
+    }
+
+    @Test
+    void aWorkspacesPrometheusApisAreCheckedAsTheirOwnActionsOnTheWorkspaceTheirPathNames() throws Exception {
+        String allowed = createWorkspace();
+        String other = createWorkspace();
+        when(prometheus.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        String actions = "[\"aps:QueryMetrics\",\"aps:DeleteAlertManagerSilence\"]";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow(actions, workspaceArn(allowed)))) {
+            String workspace = "/workspaces/" + allowed;
+            send(user, "GET", workspace + "/api/v1/query?query=up", null).then().statusCode(200)
+                    .body("status", equalTo("success"));
+            send(user, "GET", workspace + "/api/v1/query_range?query=up&start=1&end=2&step=1", null).then()
+                    .statusCode(200);
+            denied(send(user, "GET", "/workspaces/" + other + "/api/v1/query?query=up", null), "aps:QueryMetrics");
+            send(user, "DELETE", workspace + "/alertmanager/api/v2/silence/a1b2", null).then().statusCode(200);
+            denied(send(user, "DELETE", "/workspaces/" + other + "/alertmanager/api/v2/silence/a1b2", null),
+                    "aps:DeleteAlertManagerSilence");
+            denied(send(user, "GET", workspace + "/api/v1/labels", null), "aps:GetLabels");
+            denied(send(user, "POST", workspace + "/api/v1/remote_write", "samples"), "aps:RemoteWrite");
+            denied(send(user, "GET", workspace + "/anomalydetectors/preview?query=up", null),
+                    "aps:PreviewAnomalyDetector");
+        } finally {
+            deleteWorkspace(allowed);
+            deleteWorkspace(other);
+        }
+    }
+
+    @Test
+    void anAllowedRemoteWriteAndPreviewReachTheDataPlaneWithTheirRequestsUnread() throws Exception {
+        String workspaceId = createWorkspace();
+        String payload = "\u0000\u0001\n\u007f not JSON";
+        AtomicReference<String> forwarded = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    try (InputStream body = invocation.getArgument(6)) {
+                        forwarded.set(new String(body.readAllBytes(), StandardCharsets.UTF_8));
+                    }
+                    return reply("");
+                });
+        String actions = "[\"aps:RemoteWrite\",\"aps:PreviewAnomalyDetector\"]";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow(actions, workspaceArn(workspaceId)))) {
+            SignedRestRequests.send(endpoint, user.signer("aps"), "POST",
+                    "/workspaces/" + workspaceId + "/api/v1/remote_write", payload, "application/x-protobuf")
+                    .then().statusCode(200);
+            assertEquals(payload, forwarded.get());
+            // Past IAM, the preview answers a query that is no RCF function as Prometheus answers a bad one.
+            send(user, "GET", "/workspaces/" + workspaceId + "/anomalydetectors/preview?query=up", null).then()
+                    .statusCode(400).body("errorType", equalTo("bad_data"));
+        } finally {
+            deleteWorkspace(workspaceId);
+        }
+    }
+
+    @Test
+    void aWorkspacesResourcePolicyGivesAPolicylessCallerThePrometheusCompatibleApisItNamesAndNothingElse()
+            throws Exception {
+        String workspaceId = createWorkspace();
+        String arn = workspaceArn(workspaceId);
+        when(prometheus.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-")) {
+            String query = "/workspaces/" + workspaceId + "/api/v1/query?query=up";
+            String preview = "/workspaces/" + workspaceId + "/anomalydetectors/preview?query=up";
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                    + "\"arn:aws:iam::000000000000:user/" + user.name() + "\"},\"Action\":[\"aps:QueryMetrics\","
+                    + "\"aps:DescribeWorkspace\",\"aps:PreviewAnomalyDetector\"],\"Resource\":\"" + arn + "\"}]}";
+            send(admin, "PUT", "/workspaces/" + workspaceId + "/policy",
+                    "{\"policyDocument\":" + quoted(policy) + "}").then().statusCode(202);
+            try {
+                send(user, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+                // The policy gives no control plane action, nor the preview, which the guide does not list among the
+                // Prometheus-compatible APIs.
+                denied(send(user, "GET", "/workspaces/" + workspaceId, null), "aps:DescribeWorkspace");
+                denied(send(user, "GET", preview, null), "aps:PreviewAnomalyDetector");
+            } finally {
+                send(admin, "DELETE", "/workspaces/" + workspaceId + "/policy", null).then().statusCode(202);
+            }
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+        } finally {
+            deleteWorkspace(workspaceId);
+        }
+    }
+
+    /** {@code value} as a JSON string. */
+    private static String quoted(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static CortexSidecarClient.Reply reply(String body) {
+        return new CortexSidecarClient.Reply(200, Map.of("Content-Type", List.of("application/json")),
+                new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 
     /** A user of {@code account} with the inline policy {@code policy}, removed after the test, signing for AMP. */

@@ -12,7 +12,6 @@ import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,13 +23,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * S3 Select through the real floci-duck sidecar with {@code s3.enforce-auth} on, where S3 verifies every signature:
  * the query reads the object with the caller's own key, which S3 accepts, rather than an account's id, which signs
- * nothing S3 would verify. An unsigned caller's query reads a public object of the default account with the local
- * key.
+ * nothing S3 would verify. An unsigned caller's query is refused, a public object included.
  */
 @QuarkusTest
 @TestProfile(SidecarServiceSettingsProfile.class)
@@ -82,8 +81,12 @@ class S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest {
         assertEquals("{\"name\":\"other account\"}\n", select(otherAccount, "SELECT s.name FROM S3Object s"));
     }
 
+    /**
+     * An unsigned query is refused even on an object a bucket policy makes public, as botocore's SelectObjectContent
+     * page says: "Amazon S3 Select does not support anonymous access."
+     */
     @Test
-    void anUnsignedQueryReadsAPublicObjectOfTheDefaultAccount() {
+    void anUnsignedQueryIsRefusedEvenOnAPublicObject() {
         createWithRows(DEFAULT_ACCOUNT, "{\"name\":\"public\"}\n");
         given().filter(DEFAULT_ACCOUNT).delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
         given().filter(DEFAULT_ACCOUNT)
@@ -94,7 +97,14 @@ class S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        assertEquals("{\"name\":\"public\"}\n", select(null, "SELECT s.name FROM S3Object s"));
+        given()
+                .queryParam("select", "")
+                .queryParam("select-type", "2")
+                .body(S3SelectRequests.body("SELECT s.name FROM S3Object s", JSON, JSON))
+                .post("/" + bucket + "/rows.json")
+                .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
     }
 
     private void createWithRows(S3RequestSigner signer, String rows) {
@@ -105,8 +115,7 @@ class S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest {
     }
 
     private String select(S3RequestSigner signer, String expression) {
-        RequestSpecification request = signer == null ? given() : given().filter(signer);
-        byte[] stream = request
+        byte[] stream = given().filter(signer)
                 .queryParam("select", "")
                 .queryParam("select-type", "2")
                 .body(S3SelectRequests.body(expression, JSON, JSON))

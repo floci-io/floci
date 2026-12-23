@@ -1998,8 +1998,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * is, and the find and the delete share the lock, so a role deleted in between is not an error.
      */
     public void deleteServiceLinkedRoleIfPresent(String roleName) {
+        deleteServiceLinkedRoleIfPresent(roleName, null);
+    }
+
+    /** A later role with the same name does not belong to the original owner. */
+    public void deleteServiceLinkedRoleIfPresent(String roleName, String expectedRoleId) {
         synchronized (resourceNameLock) {
-            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole).isPresent()) {
+            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole)
+                    .filter(role -> expectedRoleId == null || expectedRoleId.equals(role.getRoleId())).isPresent()) {
                 deleteServiceLinkedRole(roleName);
             }
         }

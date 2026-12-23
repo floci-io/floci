@@ -64,6 +64,10 @@ class LambdaTaskAuthorizerTest {
     private static final String STATES_DESCRIBE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"states:DescribeRegions","Resource":"*"}]}""";
+    private static final String CHILD = "arn:aws:states:us-east-1:" + SFN_ACCOUNT + ":execution:child:run-1";
+    private static final String STOP_EXECUTIONS = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"states:StopExecution","Resource":"*"}]}""";
     private static final String STATES_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
               "Principal":{"Service":"states.amazonaws.com"}}]}""";
@@ -626,7 +630,7 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorizeMapS3(machine(), "States.ResultWriterFailed",
+                () -> authorizer.authorizeMap(machine(), "States.ResultWriterFailed",
                         List.of(new Permission("s3:PutObject", BUCKET))));
 
         assertEquals("States.ResultWriterFailed", refused.error);
@@ -639,7 +643,7 @@ class LambdaTaskAuthorizerTest {
         roleWithPolicies(READ_OBJECTS);
         executionRole(STATES_TRUST);
 
-        authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of(new Permission("s3:GetObject", BUCKET)));
+        authorizer.authorizeMap(machine(), "States.ItemReaderFailed", List.of(new Permission("s3:GetObject", BUCKET)));
     }
 
     @Test
@@ -648,9 +652,58 @@ class LambdaTaskAuthorizerTest {
         executionRole(trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of()));
+                () -> authorizer.authorizeMap(machine(), "States.ItemReaderFailed", List.of()));
 
         assertEquals("States.Permissions", refused.error);
+    }
+
+    /** The call cancelling a .sync task's job is the task's role's to make, as the same call made directly is. */
+    @Test
+    void aCancelCallTheRoleMayMakeIsNotRefused() {
+        roleWithPolicies(STOP_EXECUTIONS);
+
+        assertEquals(Optional.empty(), authorizer.cancelRefusal(machine(), null,
+                List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    @Test
+    void aCancelCallTheRoleMayNotMakeIsRefusedWithWhy() {
+        roleWithPolicies(READ_OBJECTS);
+
+        assertEquals(Optional.of("User: " + SESSION + " is not authorized to perform: states:StopExecution on resource: "
+                        + CHILD + " because no identity-based policy allows the states:StopExecution action"),
+                authorizer.cancelRefusal(machine(), null, List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    /** A task's Credentials role makes the call, so the execution role has first to be able to assume it. */
+    @Test
+    void aCancelCallAsACredentialsRoleTheExecutionRoleCannotAssumeIsRefusedForThat() {
+        roleWithPolicies(STOP_EXECUTIONS);
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(assumeDenied(TASK_ROLE, "because no identity-based policy allows the sts:AssumeRole action"),
+                authorizer.cancelRefusal(machine(), TASK_ROLE, List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    @Test
+    void aCancelCallAsAnAssumedCredentialsRoleIsDecidedOnItsPolicies() {
+        roleWithPolicies(ASSUME_ANY_ROLE, STOP_EXECUTIONS);
+        taskRole(OWN_TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.cancelRefusal(machine(), OWN_TASK_ROLE,
+                List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    /** A Credentials role in another account stops a child of this one only where the resource's policy lets it. */
+    @Test
+    void aCancelCallAsACredentialsRoleOfAnotherAccountNeedsTheResourcesGrantToo() {
+        roleWithPolicies(ASSUME_ANY_ROLE, STOP_EXECUTIONS);
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.of("User: arn:aws:sts::" + FUNCTION_ACCOUNT + ":assumed-role/LambdaRole is not authorized "
+                        + "to perform: states:StopExecution on resource: " + CHILD
+                        + " because no resource-based policy allows the states:StopExecution action"),
+                authorizer.cancelRefusal(machine(), TASK_ROLE, List.of(new Permission("states:StopExecution", CHILD))));
     }
 
     private static StateMachine machine() {

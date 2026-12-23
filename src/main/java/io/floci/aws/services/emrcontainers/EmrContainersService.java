@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.QueryTimestamps;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -35,12 +36,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
-import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -1170,7 +1169,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
         public static ListQuery of(String createdAfter, String createdBefore, List<String> states,
                                    String maxResults, String nextToken) {
-            return new ListQuery(instant("createdAfter", createdAfter), instant("createdBefore", createdBefore),
+            return new ListQuery(QueryTimestamps.parse("ValidationException", "createdAfter", createdAfter),
+                    QueryTimestamps.parse("ValidationException", "createdBefore", createdBefore),
                     states == null || states.isEmpty() ? null : List.copyOf(states),
                     Pagination.parseMaxResults(maxResults, "ValidationException"), nextToken);
         }
@@ -1193,21 +1193,6 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                     && (states == null || states.contains(resource.path("state").stringValue(null)));
         }
 
-        private static Instant instant(String member, String value) {
-            if (value == null || value.isBlank()) {
-                return null;
-            }
-            try {
-                return Instant.parse(value);
-            } catch (DateTimeParseException notIso) {
-                try {
-                    BigDecimal seconds = new BigDecimal(value);
-                    return Instant.ofEpochMilli(seconds.movePointRight(3).longValue());
-                } catch (NumberFormatException notEpoch) {
-                    throw new AwsException("ValidationException", "Invalid value for " + member + ": " + value, 400);
-                }
-            }
-        }
     }
 
     private ObjectNode page(List<ObjectNode> resources, ListQuery query, String member) {

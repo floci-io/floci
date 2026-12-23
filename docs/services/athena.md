@@ -130,7 +130,10 @@ is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is writte
 to the query's `OutputLocation`, else to the workgroup's; a workgroup with
 `EnforceWorkGroupConfiguration` uses its own location even when the query names
 one. A query with a location in neither place, which AWS refuses, is written to
-Floci's own bucket (above).
+Floci's own bucket (above). `GetQueryExecution` reports the object for every
+statement: `<id>.csv` for one that returns rows, `<id>.txt` for DDL, an empty file,
+and `<id>` for one that only writes a table, such as `INSERT INTO`, which leaves no
+object there.
 
 ## How it works
 
@@ -151,6 +154,7 @@ Floci's own bucket (above).
 
 Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino constructs are bridged before the query reaches the sidecar:
 
+- **`cardinality`.** It counts the elements of an array and the entries of a map, as Trino does; DuckDB's own takes a map alone.
 - **JSON functions.** `json_extract_scalar`, `json_parse`, `json_format`, `json_size` and `is_json_scalar` are defined for every query and answer as Trino does: `json_extract_scalar` returns a scalar as text and `NULL` for an object, an array, a JSON `null` or a missing path, and `json_parse` and `json_format` give compact JSON. Their paths accept Trino's bracketed member names (`$["a b"]`). `json_extract` and `json_array_length` are DuckDB's own and already match. `json_array_get` and `json_array_contains` are not bridged.
 - **`date_parse`.** `date_parse(string, format)` with a literal MySQL-style format is rewritten to DuckDB's `strptime` and cut to milliseconds, as Athena's result is. The format is read as Athena reads it: `%f` takes one to nine fractional digits, `%x` and `%v` are the ISO week-year and week, `%y` is a year from 1970 to 2069, a format without a date gives a time on 1970-01-01, a specifier Athena does not know matches its own letter (`%z` matches `z`), and `%w`, `%U`, `%u`, `%V`, `%X` and `%D` fail the query. A format that is computed is not bridged, a fraction of more than six digits is read only for a date from 1678 to 2261, and a date without a year is in 1900, where Athena's is in 2000.
 - **`from_iso8601_timestamp`.** Defined for every query. It reads a calendar date with an optional time and offset (`2026-12-02`, `2026-12-02T08:22Z`, `2026-12-02T08:22:50.946+09:00`), and a value without an offset as UTC (every query's session is set to UTC, as Athena's is), and drops a fraction past milliseconds. A literal keeps the offset it is written with, as on Athena: `from_iso8601_timestamp('2026-12-02T17:22:50+09:00')` shows as `2026-12-02 17:22:50.000 +09:00` and carries that offset through the query (see `with_timezone` below). A string that is not a literal gives the instant Trino gives, but shown in UTC (`2026-12-02 08:22:50.000 UTC`), where Athena shows the offset it was written with; `to_iso8601` applied to it directly does write that offset (see below). A time written to the hour only, a week date and an ordinal date are not bridged.
@@ -165,7 +169,7 @@ Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino 
 - **`extract(dow FROM x)`.** Numbers the days from Monday, 1, to Sunday, 7, as Trino does; DuckDB's own `dow` gives 0 for Sunday. The other spellings `extract(day_of_week FROM x)` and `day_of_week(x)` are not bridged.
 - **Types in `CAST` and `TRY_CAST`.** `ARRAY<T>` and `ARRAY(T)` become DuckDB's `T[]`, `MAP<K, V>` becomes `MAP(K, V)` and `ROW(name T, ...)` becomes `STRUCT(name T, ...)`, so `CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS t(item)` works. `timestamp(p) with time zone` and `time(p) with time zone` lose their precision, which DuckDB does not take, so the value keeps up to six fractional digits where Trino rounds it to `p`.
 - **Multi-argument `UNNEST`.** `CROSS JOIN UNNEST(a, b) AS t (x, y)`, which zips the arrays by position and pads the shorter with `NULL` (a `NULL` array counting as empty), runs as `CROSS JOIN LATERAL (SELECT unnest(a), unnest(b)) AS t (x, y)`, which DuckDB zips and pads the same way, under `LEFT JOIN ... ON TRUE` too. The alias and a column list naming one column per array are needed; a source without them is left for DuckDB to reject. A single-argument `UNNEST` of an array, with or without `WITH ORDINALITY`, runs as written. Not yet bridged: a multi-argument `UNNEST ... WITH ORDINALITY`, and `UNNEST` of a `MAP` into key and value columns.
-- **Result types.** A JSON result column is reported as `json` and an unsigned count such as `json_array_length` as `bigint`, as Athena reports them. A column without an alias is named after its expression as DuckDB runs it, where Athena names it `_col0`, so a bridged construct shows by the name it runs under (`floci_date(x)` for `CAST(x AS DATE)` in a query with a literal zone); an alias gives the column the same name on both.
+- **Result types.** A JSON result column is reported as `json` and an unsigned count such as `json_array_length` as `bigint`, as Athena reports them. A column without an alias is named `_col` and its position among the query's columns, from zero (`_col0`), as Athena names it. A column of a `VALUES` without column names keeps DuckDB's name (`col0`).
 
 ## Format inference
 
@@ -181,6 +185,8 @@ For every other table, the DuckDB read function is chosen from the Glue table's 
 | Anything else | `read_csv_auto` |
 
 A delimited-text table that declares its CSV options (`field.delim` or `separatorChar`, `skip.header.line.count`) in its table, storage descriptor or SerDe parameters, such as a `LazySimpleSerDe` table over headerless TSV, is read with `read_csv` and exactly those options instead of being sniffed, its files' columns named after the declared data columns. Each data column and Hive partition value takes its declared type, and a value that type cannot hold reads as NULL, as with Hive's `LazySimpleSerDe`. A row with fewer fields than the declared columns (a file written before `ALTER TABLE ADD COLUMNS`) gets NULL for the rest, and fields past them are dropped. For a `LazySimpleSerDe` table, `\N` reads as NULL unless `serialization.null.format` says otherwise, an empty field is an empty string, and a quote is text. Compressed files (`.gz`, `.zst`) are read as they are.
+
+For a table in any format, files whose names start with an underscore or a dot, such as the `_SUCCESS` marker a Spark job leaves, are hidden and not read, as in Athena.
 
 A data column declared `timestamp` in a Parquet table, or in a delimited-text table that declares its CSV options (above), reads as Athena reads it, as a `timestamp(3)`: the UTC wall-clock time, truncated to milliseconds. That holds however a Parquet file stores it: UTC-adjusted (which DuckDB would otherwise read as a `timestamp with time zone`), in micro- or nanoseconds, or as INT96. A Parquet file whose column holds something else is read by its physical type, as Athena reads it: an INT64 without a logical type as epoch milliseconds, while a string (even an ISO one) or a date fails the query with Athena's `HIVE_BAD_DATA` or `SERIALIZATION_ERROR` (without the file's path). Any other physical type fails the query with DuckDB's cast error. A query that doesn't select such a column is unaffected. In a JSON table, or a delimited-text table read by sniffing, a `timestamp` column keeps the type DuckDB infers, and a `timestamp` partition key keeps its microseconds.
 
@@ -216,6 +222,21 @@ Hive DDL runs against the Glue Data Catalog rather than the query engine, as it 
 
 Without `IF [NOT] EXISTS`, a table or partition that already exists, or does not, fails the query. Other `ALTER TABLE` statements are not supported.
 
+## CREATE TABLE AS
+
+`CREATE TABLE [IF NOT EXISTS] [db.]table [WITH (...)] AS query [WITH [NO] DATA]` writes the query's rows to S3 and creates a Glue table over them, as on Athena:
+
+- `format` is `PARQUET` (the default), `JSON` or `TEXTFILE`. `write_compression` (or `parquet_compression`) is `GZIP` (the default), `ZSTD`, with a `compression_level`, or `NONE`, and for Parquet also `SNAPPY` or `LZ4`. `field_delimiter` sets a text file's one-character delimiter, `\001` by default.
+- `external_location` places the table. The location must hold no objects, and a workgroup that enforces its result location refuses the property. Without it the table goes to `tables/<query id>/` under the query's result location.
+- `partitioned_by = ARRAY['key', ...]` names the last columns of the query, in order. Each partition is written to its `key=value` folder and registered, up to 100 in one statement.
+- Every column needs a name and a type a Hive table holds, so a `timestamp with time zone` or `json` column has to be cast.
+
+A failed statement creates no table, and what it already wrote stays in S3.
+
+With IAM enforcement on, the caller needs `s3:PutObject` on the table's files and on the query's result, and `s3:ListBucket` on the bucket of an `external_location`. A denial fails the query.
+
+Not supported yet, and refused: the formats `ORC`, `AVRO` and `ION`, `bucketed_by`, `table_type = 'ICEBERG'`, an array, map or row column in a `TEXTFILE` table, and a `varbinary` column outside Parquet.
+
 ### Query executions and named queries under IAM enforcement
 
 With IAM enforcement on, a request naming a query execution by its `QueryExecutionId` (`GetQueryExecution`,
@@ -233,7 +254,9 @@ Athena runs a DDL statement against the Glue Data Catalog with the caller's iden
 
 A missing permission does not refuse `StartQueryExecution`. The query starts and fails, as on AWS, with a `StateChangeReason` of `Insufficient permissions to execute the query. ` followed by the denial of the first Glue request refused, for example `User: arn:aws:iam::123456789012:user/analyst is not authorized to perform: glue:GetDatabase on resource: arn:aws:glue:us-east-1:123456789012:catalog because no identity-based policy allows the glue:GetDatabase action `.
 
-The statements checked are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `SELECT` or other DML, so those are not checked against Glue, and neither are statements in an [S3 Tables catalog](#s3-tables-catalogs). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
+A DDL statement also needs `s3:PutObject` on its result object when the query or its workgroup names an output location. It is checked before the statement runs, with the bucket's policy, and a denial fails the query the same way.
+
+The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue, and neither are statements in an [S3 Tables catalog](#s3-tables-catalogs). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
 
 ## Iceberg tables
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,6 +13,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,6 +38,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -84,7 +94,8 @@ class DynamoDbIntegrationTest {
                 {
                     "TableName": "TestTable",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}]
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """)
         .when()
@@ -344,17 +355,17 @@ class DynamoDbIntegrationTest {
     }
 
     @Test
-    void createTableWithAes256SseOmitsKmsMasterKeyArn() {
+    void createTableWithKmsSseTypeReportsKmsMasterKeyArn() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {
-                    "TableName": "Aes256SseTable",
+                    "TableName": "KmsSseTypeTable",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                     "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
                     "BillingMode": "PAY_PER_REQUEST",
-                    "SSESpecification": {"Enabled": true, "SSEType": "AES256"}
+                    "SSESpecification": {"Enabled": true, "SSEType": "KMS"}
                 }
                 """)
         .when()
@@ -362,28 +373,28 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("TableDescription.SSEDescription.Status", equalTo("ENABLED"))
-            .body("TableDescription.SSEDescription.SSEType", equalTo("AES256"))
-            .body("TableDescription.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("TableDescription.SSEDescription.SSEType", equalTo("KMS"))
+            .body("TableDescription.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")
         .then()
             .statusCode(200)
             .body("Table.SSEDescription.Status", equalTo("ENABLED"))
-            .body("Table.SSEDescription.SSEType", equalTo("AES256"))
-            .body("Table.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("Table.SSEDescription.SSEType", equalTo("KMS"))
+            .body("Table.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")
@@ -824,7 +835,8 @@ class DynamoDbIntegrationTest {
                             ],
                             "Projection": {"ProjectionType": "KEYS_ONLY"}
                         }
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """)
         .when()
@@ -3940,7 +3952,7 @@ given()
     @Test
     void unsupportedOperation() {
         given()
-            .header("X-Amz-Target", "DynamoDB_20120810.DescribeGlobalTableSettings")
+            .header("X-Amz-Target", "DynamoDB_20120810.NoSuchOperation")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("{}")
         .when()
@@ -6548,5 +6560,24 @@ given()
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    void createTableWithoutBillingModeOrThroughputLeavesNoTable() {
+        try (DynamoDbClient client = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1)) {
+            String tableName = "no-throughput-table";
+
+            DynamoDbException refused = assertThrows(DynamoDbException.class, () -> client.createTable(r -> r
+                    .tableName(tableName)
+                    .keySchema(KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build())
+                    .attributeDefinitions(AttributeDefinition.builder()
+                            .attributeName("pk").attributeType(ScalarAttributeType.S).build())));
+
+            assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            assertEquals("One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED",
+                    refused.awsErrorDetails().errorMessage());
+            assertThrows(ResourceNotFoundException.class, () -> client.describeTable(r -> r.tableName(tableName)));
+        }
     }
 }

@@ -75,15 +75,15 @@ final class CloudWatchCollector {
      * The collector's configuration: the scraper's scrape configuration as its Prometheus receiver's, without the
      * {@code remote_write} and {@code remote_read} that "do not apply, because the collector handles delivery to
      * CloudWatch" (CloudWatch user guide, Scraper configuration), and every {@code $} in a value doubled, as the
-     * collector reads {@code $} as the start of a variable and {@code $$} as the character. For a scraper with a Kafka
-     * exporter, its {@value KafkaExporter#JOB} job is pointed at the exporter. Empty when the scrape configuration is
-     * no YAML mapping.
+     * collector reads {@code $} as the start of a variable and {@code $$} as the character. For a scraper with a
+     * managed exporter, the exporter's job is {@link ManagedExporter#pointJob pointed} at it first, so the values it
+     * writes are doubled too. Empty when the scrape configuration is no YAML mapping.
      *
      * @param accountId the scraper's account, which the metrics' {@code cloud.account.id} names
      * @param region    the scraper's Region, which the metrics' {@code cloud.region} names
      */
     static Optional<String> configuration(Scraper scraper, String datasetArn, String accountId, String region,
-                                          String flociBaseUrl, boolean kafkaExporter) {
+                                          String flociBaseUrl, ManagedExporter exporter) {
         Node root;
         try {
             root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
@@ -102,8 +102,8 @@ final class CloudWatchCollector {
             }
         }
         scrapeConfiguration.setValue(members);
-        if (kafkaExporter) {
-            KafkaExporter.pointJob(scrapeConfiguration);
+        if (exporter != null) {
+            exporter.pointJob(scrapeConfiguration);
         }
         escapeValues(scrapeConfiguration, Collections.newSetFromMap(new IdentityHashMap<>()));
 

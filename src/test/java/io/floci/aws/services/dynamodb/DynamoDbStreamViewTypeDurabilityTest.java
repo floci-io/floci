@@ -52,6 +52,7 @@ class DynamoDbStreamViewTypeDurabilityTest {
     private ObjectNode createTableRequest(String viewType) {
         ObjectNode req = mapper.createObjectNode();
         req.put("TableName", TABLE);
+        req.put("BillingMode", "PAY_PER_REQUEST");
         req.putArray("KeySchema").addObject().put("AttributeName", "id").put("KeyType", "HASH");
         req.putArray("AttributeDefinitions").addObject()
                 .put("AttributeName", "id").put("AttributeType", "S");

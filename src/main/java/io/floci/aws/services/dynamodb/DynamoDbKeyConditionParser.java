@@ -38,6 +38,14 @@ final class DynamoDbKeyConditionParser {
                                             JsonNode exprAttrNames,
                                             JsonNode exprAttrValues,
                                             String pkName) {
+        return scalarValue(partitionKeyEqualityAttribute(keyConditionExpression, exprAttrNames, exprAttrValues, pkName));
+    }
+
+    /** Like {@link #partitionKeyEqualityValue}, as the attribute value of the request. */
+    static JsonNode partitionKeyEqualityAttribute(String keyConditionExpression,
+                                                  JsonNode exprAttrNames,
+                                                  JsonNode exprAttrValues,
+                                                  String pkName) {
         if (keyConditionExpression == null || keyConditionExpression.isBlank()
                 || pkName == null || exprAttrValues == null) {
             return null;
@@ -57,11 +65,11 @@ final class DynamoDbKeyConditionParser {
             }
             if (compare.right() instanceof PlaceholderOperand placeholder
                     && pkName.equals(topLevelAttribute(compare.left(), exprAttrNames))) {
-                return scalarValue(exprAttrValues.get(placeholder.name()));
+                return exprAttrValues.get(placeholder.name());
             }
             if (compare.left() instanceof PlaceholderOperand placeholder
                     && pkName.equals(topLevelAttribute(compare.right(), exprAttrNames))) {
-                return scalarValue(exprAttrValues.get(placeholder.name()));
+                return exprAttrValues.get(placeholder.name());
             }
         }
         return null;

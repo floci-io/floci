@@ -765,6 +765,10 @@
     "Path",
     "RoleName"
   ],
+  "AWS::IAM::ServiceLinkedRole": [
+    "CustomSuffix",
+    "AWSServiceName"
+  ],
   "AWS::IAM::User": [
     "UserName"
   ],
@@ -893,6 +897,12 @@
   "AWS::Logs::MetricFilter": [
     "FilterName",
     "LogGroupName"
+  ],
+  "AWS::MWAA::Environment": [
+    "Name",
+    "KmsKey",
+    "NetworkConfiguration/SubnetIds",
+    "EndpointManagement"
   ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"

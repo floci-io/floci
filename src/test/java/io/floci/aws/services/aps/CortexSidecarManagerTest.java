@@ -4,20 +4,25 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -119,6 +124,25 @@ class CortexSidecarManagerTest {
         assertTrue(CortexSidecarManager.command().contains("-ruler.enable-api=true"));
         assertTrue(CortexSidecarManager.command().contains(
                 "-alertmanager.web.external-url=http://localhost:9009/alertmanager"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, false", "true, true"})
+    void onlyNativeLinuxNeedsTheGatewayForSnsNotifications(boolean linux, boolean containerized) throws IOException {
+        managedContainerStarts();
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("2");
+        when(containerDetector.isRunningInContainer()).thenReturn(containerized);
+        DockerHostResolver host = mock(DockerHostResolver.class);
+        when(host.isLinuxHost()).thenReturn(linux);
+        ContainerBuilder containers = new ContainerBuilder(config, host, mock(EmbeddedDnsServer.class));
+
+        new CortexSidecarManager(containers, lifecycleManager, containerDetector, config, logShipper).ensureReady();
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(spec.capture(), beforeStart());
+        assertEquals(linux && !containerized ? List.of("host.docker.internal:host-gateway") : List.of(),
+                spec.getValue().extraHosts());
     }
 
     @Test

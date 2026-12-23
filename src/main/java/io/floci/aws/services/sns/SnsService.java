@@ -843,6 +843,22 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * The key the topic an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: its {@code KmsMasterKeyId} attribute, a key id, alias name or key or alias ARN as it was set. Empty when
+     * there is no such topic, or it is not encrypted.
+     */
+    public Optional<String> findTopicKey(String topicArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
+        String key = topicKey(arn.region(), topicArn);
+        Optional<Topic> topic = topicStore instanceof AccountAwareStorageBackend<Topic> aware
+                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                        stored -> topicArn.equals(stored.getTopicArn()))
+                : topicStore.get(key);
+        return topic.map(stored -> stored.getAttributes().get("KmsMasterKeyId"))
+                .filter(keyId -> !keyId.isBlank());
+    }
+
+    /**
      * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
      * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
      * topic and its owner.
@@ -1975,8 +1991,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tags != null) {
             Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
             merged.putAll(tags);
@@ -1989,8 +2004,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tagKeys != null) {
             Map<String, String> remaining = new LinkedHashMap<>(topic.getTags());
             tagKeys.forEach(remaining::remove);
@@ -2012,8 +2026,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         return new LinkedHashMap<>(topic.getTags());
     }
 

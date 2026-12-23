@@ -151,11 +151,16 @@ final class TrinoSqlCompatibility {
                     + ") END;",
             "CREATE OR REPLACE MACRO json_parse(s) AS json(s);",
             "CREATE OR REPLACE MACRO json_format(j) AS CAST(json(j) AS VARCHAR);",
-            "CREATE OR REPLACE MACRO json_size(j, p) AS CAST(CASE WHEN json_extract(j, " + JSON_PATH + ") IS NULL"
-                    + " THEN NULL WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'ARRAY'"
-                    + " THEN json_array_length(j, " + JSON_PATH + ")"
-                    + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
-                    + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
+            // How many elements a JSON array has, or members an object; 0 for a scalar.
+            "CREATE OR REPLACE MACRO floci_json_count(j) AS CAST(CASE WHEN j IS NULL THEN NULL"
+                    + " WHEN json_type(j) = 'ARRAY' THEN json_array_length(j)"
+                    + " WHEN json_type(j) = 'OBJECT' THEN len(json_keys(j)) ELSE 0 END AS BIGINT);",
+            "CREATE OR REPLACE MACRO json_size(j, p) AS floci_json_count(json_extract(j, " + JSON_PATH + "));",
+            // DuckDB's own cardinality takes a map alone, and no function that counts without a conversion binds for
+            // both an array and a map, so the value is counted as JSON. Trino takes nothing but those two.
+            "CREATE OR REPLACE MACRO cardinality(x) AS CASE WHEN typeof(x) LIKE '%]' OR typeof(x) LIKE 'MAP(%'"
+                    + " OR typeof(x) = '\"NULL\"' THEN " + let("floci_v", "to_json(x)", "floci_json_count(floci_v)")
+                    + " ELSE error('Unexpected parameters (' || typeof(x) || ') for function cardinality') END;",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
             "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
                     + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
@@ -2250,7 +2255,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** The words, quoted names, literals and other characters of {@code sql} before {@code end}, comments aside. */
-    private static List<Span> tokens(String sql, int end) {
+    static List<Span> tokens(String sql, int end) {
         List<Span> tokens = new ArrayList<>();
         int i = 0;
         while (i < end) {
@@ -2305,7 +2310,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** The token in upper case when it is a bare word, empty otherwise. */
-    private static String word(String sql, Span token) {
+    static String word(String sql, Span token) {
         char first = sql.charAt(token.start());
         return isIdentifierChar(first) && !Character.isDigit(first)
                 ? sql.substring(token.start(), token.end()).toUpperCase(Locale.ROOT)
@@ -2313,7 +2318,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** Whether the token is a bare word or a quoted identifier. */
-    private static boolean isName(String sql, Span token) {
+    static boolean isName(String sql, Span token) {
         char first = sql.charAt(token.start());
         return first == '"' || first == '`' || !word(sql, token).isEmpty();
     }
@@ -2374,7 +2379,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** A stretch of a statement's text, from {@code start} to just before {@code end}. */
-    private record Span(int start, int end) {
+    record Span(int start, int end) {
     }
 
     /** An expression giving an instant, and one giving the zone it is to be written in. */

@@ -94,6 +94,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnPr
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
@@ -112,6 +113,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
@@ -190,6 +192,7 @@ import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
@@ -335,6 +338,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheService elastiCacheService;
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
+        private MwaaService mwaaService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
         private CloudMapService cloudMapService;
@@ -481,6 +485,7 @@ final class CfnProvisionerFixture {
             }
             if (iamService != null) {
                 discovered.add(new IamRoleCfnProvisioner(iamService));
+                discovered.add(new IamServiceLinkedRoleCfnProvisioner(iamService));
                 discovered.add(new IamUserCfnProvisioner(iamService));
                 discovered.add(new IamAccessKeyCfnProvisioner(iamService));
                 discovered.add(new IamInstanceProfileCfnProvisioner(iamService));
@@ -644,6 +649,9 @@ final class CfnProvisionerFixture {
             }
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
+            }
+            if (mwaaService != null) {
+                discovered.add(new MwaaCfnProvisioner(mwaaService));
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService));
@@ -1060,6 +1068,11 @@ final class CfnProvisionerFixture {
 
         public Builder elastiCacheServerless(ElastiCacheServerlessService s) {
             this.elastiCacheServerlessService = s;
+            return this;
+        }
+
+        public Builder mwaaService(MwaaService s) {
+            this.mwaaService = s;
             return this;
         }
 

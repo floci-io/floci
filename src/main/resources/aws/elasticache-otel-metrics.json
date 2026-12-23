@@ -3,7 +3,7 @@
     "page": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/otel-metrics-reference.html",
     "nodeTypesPage": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html",
     "generator": "tools/aws/regen_elasticache_otel_metrics.py",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-22",
     "note": "The instrumentation scope ElastiCache emits its OpenTelemetry metrics under, each metric with its tier, type, unit, the INFO field it is collected from (null for a host metric and where the page gives none) and its additional attributes, each named and, where the page fixes it, with its value, and the values each attribute takes, copied as the page gives them; and the baseline bandwidth in Gbps of each node type the node types page lists for Valkey."
   },
   "scope": {"name": "cloudwatch.aws/elasticache", "version": "1.0.0"},
@@ -163,7 +163,7 @@
     "cache.m4.xlarge": 0.75,
     "cache.m4.2xlarge": 1.0,
     "cache.m4.4xlarge": 2.0,
-    "cache.m4.10xlarge": 5.0,
+    "cache.m4.10xlarge": 10,
     "cache.t4g.micro": 0.064,
     "cache.t4g.small": 0.128,
     "cache.t4g.medium": 0.256,

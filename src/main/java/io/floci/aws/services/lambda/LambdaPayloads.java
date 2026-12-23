@@ -2,9 +2,9 @@ package io.floci.aws.services.lambda;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Jackson2Values;
 
 import java.io.IOException;
 
@@ -39,23 +39,7 @@ public final class LambdaPayloads {
 
     private static String firstValueProblem(byte[] payload) throws IOException {
         try (JsonParser parser = JACKSON2.createParser(payload)) {
-            JsonToken token = parser.nextToken();
-            if (token == null) {
-                return "No payload content found";
-            }
-            int depth = 0;
-            do {
-                if (token == JsonToken.VALUE_STRING) {
-                    // The parser decodes a string only when asked, and a malformed one must still fail.
-                    parser.getText();
-                } else if (token.isStructStart()) {
-                    depth++;
-                } else if (token.isStructEnd()) {
-                    depth--;
-                }
-                token = depth > 0 ? parser.nextToken() : null;
-            } while (token != null);
-            return null;
+            return Jackson2Values.readFirst(parser) ? null : "No payload content found";
         }
     }
 }

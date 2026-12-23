@@ -201,6 +201,51 @@ class OpenSearchServiceTest {
     }
 
     @Test
+    void createDomainAnswersWhileItsImageIsDownloadedAndADeleteMeanwhileRemovesIt() throws Exception {
+        CountDownLatch downloaded = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloaded.await(10, TimeUnit.SECONDS));
+
+        Domain domain = service.createDomain("pulled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        assertTrue(domain.isProcessing());
+        when(domainManager.isReady(any())).thenReturn(true);
+        service.pollReadiness();
+        assertTrue(service.describeDomain("pulled-domain", US_EAST_1).isProcessing(), "nothing runs for it yet");
+        service.deleteDomain("pulled-domain", US_EAST_1);
+        downloaded.countDown();
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> service.findDomain("pulled-domain", US_EAST_1).isEmpty());
+        verify(domainManager, Mockito.never()).tryRestartDomain(any());
+    }
+
+    @Test
+    void createDomainWhoseImageCannotBeDownloadedLeavesNoDomain() {
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenThrow(new IllegalStateException("no such image"));
+
+        service.createDomain("unpulled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> service.findDomain("unpulled-domain", US_EAST_1).isEmpty());
+        verify(domainManager).removeDomainStorage(any());
+    }
+
+    @Test
+    void createDomainIsReadyOnceItsImageIsDownloaded() {
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        when(domainManager.isReady(any())).thenReturn(true);
+
+        service.createDomain("pulled-ready", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> {
+            service.pollReadiness();
+            return !service.describeDomain("pulled-ready", US_EAST_1).isProcessing();
+        });
+    }
+
+    @Test
     void createDomainWhoseContainerFailedToStartCanBeRetried() {
         when(domainManager.tryStartDomain(any()))
                 .thenThrow(new IllegalStateException("container failed to start"))
@@ -807,6 +852,21 @@ class OpenSearchServiceTest {
     }
 
     /** A domain stored in {@code account} and {@code region} whose record names the container it ran on. */
+    // Catches: a lookup outside a request that reads the request's account instead of the one it is given, so an AMP
+    // scraper of one account would collect from another's domain, or miss its own.
+    @Test
+    void aDomainIsFoundByItsArnInTheAccountGivenRatherThanTheRequests() {
+        Domain home = storedDomain("logs", ACCOUNT, US_EAST_1);
+        Domain away = storedDomain("logs", OTHER_ACCOUNT, US_EAST_1);
+
+        assertEquals(OTHER_ACCOUNT, service.findDomainForAccount(OTHER_ACCOUNT, away.getArn()).orElseThrow()
+                .getAccountId());
+        assertEquals(ACCOUNT, service.findDomainForAccount(ACCOUNT, home.getArn()).orElseThrow().getAccountId());
+        assertTrue(service.findDomainForAccount(ACCOUNT, away.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainForAccount(OTHER_ACCOUNT, home.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainByArn(away.getArn()).isEmpty(), "the request's account is " + ACCOUNT);
+    }
+
     private Domain storedDomain(String name, String account, String region) {
         Domain domain = new Domain();
         domain.setDomainName(name);

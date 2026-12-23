@@ -5,11 +5,28 @@
       "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html",
       "https://docs.aws.amazon.com/step-functions/latest/dg/call-https-apis.md",
       "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-access-cross-acct-resources.md",
-      "https://docs.aws.amazon.com/step-functions/latest/dg/tutorial-access-cross-acct-resources.md"
+      "https://docs.aws.amazon.com/step-functions/latest/dg/tutorial-access-cross-acct-resources.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/integrate-optimized.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/service-integration-iam-templates.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/iam-policies-eg-dist-map.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-athena.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-batch.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-bedrock.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-codebuild.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-ecs.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-eks.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-eks.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-glue.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-databrew.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-mediaconvert.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-sagemaker.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-stepfunctions.md"
     ],
     "fetcher": "tools/aws/fetch_stepfunctions_task_permissions.py",
-    "retrieved": "2026-12-21",
-    "note": "Each optimized integration's table of service integration APIs and the operations each calls, the permissions an HTTP Task needs with the policy and field examples the guide gives, and the trust policy of a role a task assumes, from the Step Functions developer guide."
+    "retrieved": "2026-12-22",
+    "note": "Each optimized integration's table of service integration APIs and the operations each calls, the permissions an HTTP Task needs with the policy and field examples the guide gives, the trust policy of a role a task assumes, the policies of each integration supporting Run a Job with what a .sync task's additional permissions are for, and the policies of a Distributed Map state, from the Step Functions developer guide."
   },
   "integrations": [
     {
@@ -261,6 +278,2792 @@
           }
         }
       }
+    }
+  ],
+  "syncTasks": {
+    "polling": {
+      "sentence": "Polling requires permission for `Describe` or `Get` API actions.",
+      "named": [
+        "Describe",
+        "Get"
+      ]
+    },
+    "events": {
+      "sentence": "Events are routed to Step Functions by EventBridge with a managed rule, so the role requires permissions for `events:PutTargets`, `events:PutRule`, and `events:DescribeRule`.",
+      "named": [
+        "events:PutTargets",
+        "events:PutRule",
+        "events:DescribeRule"
+      ]
+    },
+    "cancelling": {
+      "sentence": "Cancelling a task requires permission to `Cancel`, `Stop`, `Terminate`, or `Delete` API actions,",
+      "named": [
+        "Cancel",
+        "Stop",
+        "Terminate",
+        "Delete"
+      ]
+    },
+    "integrations": [
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-athena.md",
+        "service": "athena",
+        "sync": [
+          "startQueryExecution"
+        ],
+        "policies": [
+          {
+            "heading": "`StartQueryExecution`",
+            "api": "StartQueryExecution",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "athena:startQueryExecution",
+                  "athena:stopQueryExecution",
+                  "athena:getQueryExecution",
+                  "athena:getDataCatalog",
+                  "athena:GetWorkGroup",
+                  "athena:BatchGetQueryExecution",
+                  "athena:GetQueryResults",
+                  "athena:ListQueryExecutions"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/myWorkGroup",
+                  "arn:aws:athena:us-east-1:123456789012:datacatalog/*"
+                ]
+              },
+              {
+                "actions": [
+                  "s3:GetBucketLocation",
+                  "s3:GetObject",
+                  "s3:ListBucket",
+                  "s3:ListBucketMultipartUploads",
+                  "s3:ListMultipartUploadParts",
+                  "s3:AbortMultipartUpload",
+                  "s3:CreateBucket",
+                  "s3:PutObject"
+                ],
+                "resources": [
+                  "arn:aws:s3:::*"
+                ]
+              },
+              {
+                "actions": [
+                  "glue:CreateDatabase",
+                  "glue:GetDatabase",
+                  "glue:GetDatabases",
+                  "glue:UpdateDatabase",
+                  "glue:DeleteDatabase",
+                  "glue:CreateTable",
+                  "glue:UpdateTable",
+                  "glue:GetTable",
+                  "glue:GetTables",
+                  "glue:DeleteTable",
+                  "glue:BatchDeleteTable",
+                  "glue:BatchCreatePartition",
+                  "glue:CreatePartition",
+                  "glue:UpdatePartition",
+                  "glue:GetPartition",
+                  "glue:GetPartitions",
+                  "glue:BatchGetPartition",
+                  "glue:DeletePartition",
+                  "glue:BatchDeletePartition"
+                ],
+                "resources": [
+                  "arn:aws:glue:us-east-1:123456789012:catalog",
+                  "arn:aws:glue:us-east-1:123456789012:database/*",
+                  "arn:aws:glue:us-east-1:123456789012:table/*",
+                  "arn:aws:glue:us-east-1:123456789012:userDefinedFunction/*"
+                ]
+              },
+              {
+                "actions": [
+                  "lakeformation:GetDataAccess"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartQueryExecution`",
+            "api": "StartQueryExecution",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "athena:startQueryExecution",
+                  "athena:getDataCatalog"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/myWorkGroup",
+                  "arn:aws:athena:us-east-1:123456789012:datacatalog/*"
+                ]
+              },
+              {
+                "actions": [
+                  "s3:GetBucketLocation",
+                  "s3:GetObject",
+                  "s3:ListBucket",
+                  "s3:ListBucketMultipartUploads",
+                  "s3:ListMultipartUploadParts",
+                  "s3:AbortMultipartUpload",
+                  "s3:CreateBucket",
+                  "s3:PutObject"
+                ],
+                "resources": [
+                  "arn:aws:s3:::*"
+                ]
+              },
+              {
+                "actions": [
+                  "glue:CreateDatabase",
+                  "glue:GetDatabase",
+                  "glue:GetDatabases",
+                  "glue:UpdateDatabase",
+                  "glue:DeleteDatabase",
+                  "glue:CreateTable",
+                  "glue:UpdateTable",
+                  "glue:GetTable",
+                  "glue:GetTables",
+                  "glue:DeleteTable",
+                  "glue:BatchDeleteTable",
+                  "glue:BatchCreatePartition",
+                  "glue:CreatePartition",
+                  "glue:UpdatePartition",
+                  "glue:GetPartition",
+                  "glue:GetPartitions",
+                  "glue:BatchGetPartition",
+                  "glue:DeletePartition",
+                  "glue:BatchDeletePartition"
+                ],
+                "resources": [
+                  "arn:aws:glue:us-east-1:123456789012:catalog",
+                  "arn:aws:glue:us-east-1:123456789012:database/*",
+                  "arn:aws:glue:us-east-1:123456789012:table/*",
+                  "arn:aws:glue:us-east-1:123456789012:userDefinedFunction/*"
+                ]
+              },
+              {
+                "actions": [
+                  "lakeformation:GetDataAccess"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartQueryExecution`",
+            "api": "StartQueryExecution",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "athena:startQueryExecution",
+                  "athena:stopQueryExecution",
+                  "athena:getQueryExecution",
+                  "athena:getDataCatalog",
+                  "athena:GetWorkGroup",
+                  "athena:BatchGetQueryExecution",
+                  "athena:GetQueryResults",
+                  "athena:ListQueryExecutions"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/*",
+                  "arn:aws:athena:us-east-1:123456789012:datacatalog/*"
+                ]
+              },
+              {
+                "actions": [
+                  "s3:GetBucketLocation",
+                  "s3:GetObject",
+                  "s3:ListBucket",
+                  "s3:ListBucketMultipartUploads",
+                  "s3:ListMultipartUploadParts",
+                  "s3:AbortMultipartUpload",
+                  "s3:CreateBucket",
+                  "s3:PutObject"
+                ],
+                "resources": [
+                  "arn:aws:s3:::*"
+                ]
+              },
+              {
+                "actions": [
+                  "glue:CreateDatabase",
+                  "glue:GetDatabase",
+                  "glue:GetDatabases",
+                  "glue:UpdateDatabase",
+                  "glue:DeleteDatabase",
+                  "glue:CreateTable",
+                  "glue:UpdateTable",
+                  "glue:GetTable",
+                  "glue:GetTables",
+                  "glue:DeleteTable",
+                  "glue:BatchDeleteTable",
+                  "glue:BatchCreatePartition",
+                  "glue:CreatePartition",
+                  "glue:UpdatePartition",
+                  "glue:GetPartition",
+                  "glue:GetPartitions",
+                  "glue:BatchGetPartition",
+                  "glue:DeletePartition",
+                  "glue:BatchDeletePartition"
+                ],
+                "resources": [
+                  "arn:aws:glue:us-east-1:123456789012:catalog",
+                  "arn:aws:glue:us-east-1:123456789012:database/*",
+                  "arn:aws:glue:us-east-1:123456789012:table/*",
+                  "arn:aws:glue:us-east-1:123456789012:userDefinedFunction/*"
+                ]
+              },
+              {
+                "actions": [
+                  "lakeformation:GetDataAccess"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartQueryExecution`",
+            "api": "StartQueryExecution",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "athena:startQueryExecution",
+                  "athena:getDataCatalog"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/*",
+                  "arn:aws:athena:us-east-1:123456789012:datacatalog/*"
+                ]
+              },
+              {
+                "actions": [
+                  "s3:GetBucketLocation",
+                  "s3:GetObject",
+                  "s3:ListBucket",
+                  "s3:ListBucketMultipartUploads",
+                  "s3:ListMultipartUploadParts",
+                  "s3:AbortMultipartUpload",
+                  "s3:CreateBucket",
+                  "s3:PutObject"
+                ],
+                "resources": [
+                  "arn:aws:s3:::*"
+                ]
+              },
+              {
+                "actions": [
+                  "glue:CreateDatabase",
+                  "glue:GetDatabase",
+                  "glue:GetDatabases",
+                  "glue:UpdateDatabase",
+                  "glue:DeleteDatabase",
+                  "glue:CreateTable",
+                  "glue:UpdateTable",
+                  "glue:GetTable",
+                  "glue:GetTables",
+                  "glue:DeleteTable",
+                  "glue:BatchDeleteTable",
+                  "glue:BatchCreatePartition",
+                  "glue:CreatePartition",
+                  "glue:UpdatePartition",
+                  "glue:GetPartition",
+                  "glue:GetPartitions",
+                  "glue:BatchGetPartition",
+                  "glue:DeletePartition",
+                  "glue:BatchDeletePartition"
+                ],
+                "resources": [
+                  "arn:aws:glue:us-east-1:123456789012:catalog",
+                  "arn:aws:glue:us-east-1:123456789012:database/*",
+                  "arn:aws:glue:us-east-1:123456789012:table/*",
+                  "arn:aws:glue:us-east-1:123456789012:userDefinedFunction/*"
+                ]
+              },
+              {
+                "actions": [
+                  "lakeformation:GetDataAccess"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StopQueryExecution`",
+            "api": "StopQueryExecution",
+            "statements": [
+              {
+                "actions": [
+                  "athena:stopQueryExecution"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`GetQueryExecution`",
+            "api": "GetQueryExecution",
+            "statements": [
+              {
+                "actions": [
+                  "athena:getQueryExecution"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`GetQueryResults`",
+            "api": "GetQueryResults",
+            "statements": [
+              {
+                "actions": [
+                  "athena:getQueryResults"
+                ],
+                "resources": [
+                  "arn:aws:athena:us-east-1:123456789012:workgroup/*"
+                ]
+              },
+              {
+                "actions": [
+                  "s3:GetObject"
+                ],
+                "resources": [
+                  "arn:aws:s3:::*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-batch.md",
+        "service": "batch",
+        "sync": [
+          "submitJob"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "batch:SubmitJob",
+                  "batch:DescribeJobs",
+                  "batch:TerminateJob"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForBatchJobsRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "batch:SubmitJob"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-bedrock.md",
+        "service": "bedrock",
+        "sync": [],
+        "policies": [
+          {
+            "heading": "IAM policy example to access a specific foundation model using InvokeModel",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:InvokeModel"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example to access a specific provisioned model using InvokeModel",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:InvokeModel"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/c2oi931ulksx"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "Full access IAM policy example to use InvokeModel",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:InvokeModel"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example to access a specific foundation model as a base model",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1",
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRole"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example to access a specific custom model as a base model",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRoleName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "Full access IAM policy example to use CreateModelCustomizationJob.sync",
+            "api": "CreateModelCustomizationJob",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRole"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example to access a specific foundation model using CreateModelCustomizationJob.sync",
+            "api": "CreateModelCustomizationJob",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1",
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock:GetModelCustomizationJob",
+                  "bedrock:StopModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRole"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example to access a custom model using CreateModelCustomizationJob.sync",
+            "api": "CreateModelCustomizationJob",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock:GetModelCustomizationJob",
+                  "bedrock:StopModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRole"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "Full access IAM policy example to use CreateModelCustomizationJob.sync",
+            "api": "CreateModelCustomizationJob",
+            "statements": [
+              {
+                "actions": [
+                  "bedrock:CreateModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1::foundation-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:custom-model/*",
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock:GetModelCustomizationJob",
+                  "bedrock:StopModelCustomizationJob"
+                ],
+                "resources": [
+                  "arn:aws:bedrock:us-east-1:123456789012:model-customization-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRole"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-codebuild.md",
+        "service": "codebuild",
+        "sync": [],
+        "policies": [
+          {
+            "heading": null,
+            "statements": [
+              {
+                "actions": [
+                  "sns:Publish"
+                ],
+                "resources": [
+                  "arn:aws:sns:us-east-1:123456789012:StepFunctionsSample-CodeBuildExecution1111-2222-3333-wJalrXUtnFEMI-SNSTopic-bPxRfiCYEXAMPLEKEY"
+                ]
+              },
+              {
+                "actions": [
+                  "codebuild:StartBuild",
+                  "codebuild:StopBuild",
+                  "codebuild:BatchGetBuilds",
+                  "codebuild:BatchGetReports"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventForCodeBuildStartBuildRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuild`",
+            "api": "StartBuild",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuild",
+                  "codebuild:StopBuild",
+                  "codebuild:BatchGetBuilds"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventForCodeBuildStartBuildRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuild`",
+            "api": "StartBuild",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuild"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuild`",
+            "api": "StartBuild",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuild",
+                  "codebuild:StopBuild",
+                  "codebuild:BatchGetBuilds"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:*:project/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventForCodeBuildStartBuildRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuild`",
+            "api": "StartBuild",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuild"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:*:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StopBuild`",
+            "api": "StopBuild",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StopBuild"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StopBuild`",
+            "api": "StopBuild",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StopBuild"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:*:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`BatchDeleteBuilds`",
+            "api": "BatchDeleteBuilds",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:BatchDeleteBuilds"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`BatchDeleteBuilds`",
+            "api": "BatchDeleteBuilds",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:BatchDeleteBuilds"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:*:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`BatchGetReports`",
+            "api": "BatchGetReports",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:BatchGetReports"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:report-group/myReportName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`BatchGetReports`",
+            "api": "BatchGetReports",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:BatchGetReports"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:*:report-group/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuildBatch`",
+            "api": "StartBuildBatch",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuildBatch",
+                  "codebuild:StopBuildBatch",
+                  "codebuild:BatchGetBuildBatches"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventForCodeBuildStartBuildBatchRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuildBatch`",
+            "api": "StartBuildBatch",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuildBatch`",
+            "api": "StartBuildBatch",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuildBatch",
+                  "codebuild:StopBuildBatch",
+                  "codebuild:BatchGetBuildBatches"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventForCodeBuildStartBuildBatchRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StartBuildBatch`",
+            "api": "StartBuildBatch",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StartBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StopBuildBatch`",
+            "api": "StopBuildBatch",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StopBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`StopBuildBatch`",
+            "api": "StopBuildBatch",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:StopBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`RetryBuildBatch`",
+            "api": "RetryBuildBatch",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:RetryBuildBatch",
+                  "codebuild:StopBuildBatch",
+                  "codebuild:BatchGetBuildBatches"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`RetryBuildBatch`",
+            "api": "RetryBuildBatch",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:RetryBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`RetryBuildBatch`",
+            "api": "RetryBuildBatch",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:RetryBuildBatch",
+                  "codebuild:StopBuildBatch",
+                  "codebuild:BatchGetBuildBatches"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`RetryBuildBatch`",
+            "api": "RetryBuildBatch",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:RetryBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`DeleteBuildBatch`",
+            "api": "DeleteBuildBatch",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:DeleteBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/myProjectName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`DeleteBuildBatch`",
+            "api": "DeleteBuildBatch",
+            "statements": [
+              {
+                "actions": [
+                  "codebuild:DeleteBuildBatch"
+                ],
+                "resources": [
+                  "arn:aws:codebuild:us-east-1:123456789012:project/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-ecs.md",
+        "service": "ecs",
+        "sync": [
+          "runTask"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "ecs:RunTask"
+                ],
+                "resources": [
+                  "arn:aws:ecs:us-east-1:111122223333:task-definition/taskDefinition:revisionNumber"
+                ]
+              },
+              {
+                "actions": [
+                  "ecs:StopTask",
+                  "ecs:DescribeTasks"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:111122223333:rule/StepFunctionsGetEventsForECSTaskRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "ecs:RunTask",
+                  "ecs:StopTask",
+                  "ecs:DescribeTasks"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:111122223333:rule/StepFunctionsGetEventsForECSTaskRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "ecs:RunTask"
+                ],
+                "resources": [
+                  "arn:aws:ecs:us-east-1:111122223333:task-definition/taskDefinition:revisionNumber"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "ecs:RunTask"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-eks.md",
+        "service": "eks",
+        "sync": [
+          "createCluster",
+          "createFargateProfile",
+          "createNodegroup",
+          "deleteCluster",
+          "deleteFargateProfile",
+          "deleteNodegroup",
+          "runJob"
+        ],
+        "policies": [
+          {
+            "heading": "`CreateCluster`",
+            "api": "CreateCluster",
+            "statements": [
+              {
+                "actions": [
+                  "eks:CreateCluster"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "eks:DescribeCluster",
+                  "eks:DeleteCluster"
+                ],
+                "resources": [
+                  "arn:aws:eks:us-east-1:444455556666:cluster/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::444455556666:role/StepFunctionsSample-EKSClusterManag-EKSServiceRole-ANPAJ2UCCR6DPCEXAMPLE"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "eks.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "`CreateNodeGroup`",
+            "api": "CreateNodeGroup",
+            "statements": [
+              {
+                "actions": [
+                  "ec2:DescribeSubnets",
+                  "eks:CreateNodegroup"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "eks:DescribeNodegroup",
+                  "eks:DeleteNodegroup"
+                ],
+                "resources": [
+                  "arn:aws:eks:us-east-1:444455556666:nodegroup/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:GetRole",
+                  "iam:ListAttachedRolePolicies"
+                ],
+                "resources": [
+                  "arn:aws:iam::444455556666:role/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::444455556666:role/StepFunctionsSample-EKSClusterMan-NodeInstanceRole-ANPAJ2UCCR6DPCEXAMPLE"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "eks.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "`DeleteCluster`",
+            "api": "DeleteCluster",
+            "statements": [
+              {
+                "actions": [
+                  "eks:DeleteCluster",
+                  "eks:DescribeCluster"
+                ],
+                "resources": [
+                  "arn:aws:eks:us-east-1:444455556666:cluster/ExampleCluster"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`DeleteNodegroup`",
+            "api": "DeleteNodegroup",
+            "statements": [
+              {
+                "actions": [
+                  "eks:DeleteNodegroup",
+                  "eks:DescribeNodegroup"
+                ],
+                "resources": [
+                  "arn:aws:eks:us-east-1:444455556666:nodegroup/ExampleCluster/ExampleNodegroup/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr.md",
+        "service": "elasticmapreduce",
+        "sync": [
+          "addStep",
+          "createCluster",
+          "terminateCluster"
+        ],
+        "policies": [
+          {
+            "heading": "`addStep`",
+            "api": "addStep",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:AddJobFlowSteps",
+                  "elasticmapreduce:DescribeStep",
+                  "elasticmapreduce:CancelSteps"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/clusterId"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`addStep`",
+            "api": "addStep",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:AddJobFlowSteps",
+                  "elasticmapreduce:DescribeStep",
+                  "elasticmapreduce:CancelSteps"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:*:*:cluster/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`cancelStep`",
+            "api": "cancelStep",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:CancelSteps"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/myCluster-id"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`cancelStep`",
+            "api": "cancelStep",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:CancelSteps"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:*:*:cluster/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`createCluster`",
+            "api": "createCluster",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:RunJobFlow",
+                  "elasticmapreduce:DescribeCluster",
+                  "elasticmapreduce:TerminateJobFlows"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRoleName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`setClusterTerminationProtection`",
+            "api": "setClusterTerminationProtection",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:SetTerminationProtection"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/myCluster-id"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`setClusterTerminationProtection`",
+            "api": "setClusterTerminationProtection",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:SetTerminationProtection"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:*:*:cluster/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`modifyInstanceFleetByName`",
+            "api": "modifyInstanceFleetByName",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:ModifyInstanceFleet",
+                  "elasticmapreduce:ListInstanceFleets"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/myCluster-id"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`modifyInstanceFleetByName`",
+            "api": "modifyInstanceFleetByName",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:ModifyInstanceFleet",
+                  "elasticmapreduce:ListInstanceFleets"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:*:*:cluster/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`modifyInstanceGroupByName`",
+            "api": "modifyInstanceGroupByName",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:ModifyInstanceGroups",
+                  "elasticmapreduce:ListInstanceGroups"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/myCluster-id"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`modifyInstanceGroupByName`",
+            "api": "modifyInstanceGroupByName",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:ModifyInstanceGroups",
+                  "elasticmapreduce:ListInstanceGroups"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`terminateCluster`",
+            "api": "terminateCluster",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:TerminateJobFlows",
+                  "elasticmapreduce:DescribeCluster"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/myCluster-id"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`terminateCluster`",
+            "api": "terminateCluster",
+            "statements": [
+              {
+                "actions": [
+                  "elasticmapreduce:TerminateJobFlows",
+                  "elasticmapreduce:DescribeCluster"
+                ],
+                "resources": [
+                  "arn:aws:elasticmapreduce:*:*:cluster/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-eks.md",
+        "service": "emr-containers",
+        "sync": [
+          "deleteVirtualCluster",
+          "startJobRun"
+        ],
+        "policies": [],
+        "permissionsAt": "To learn about configuring IAM permissions when using Step Functions with other AWS services, see [How Step Functions generates IAM policies for integrated services](service-integration-iam-templates.md)."
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.md",
+        "service": "emr-serverless",
+        "sync": [
+          "cancelJobRun",
+          "createApplication",
+          "deleteApplication",
+          "startApplication",
+          "startJobRun",
+          "stopApplication"
+        ],
+        "policies": [
+          {
+            "heading": "IAM policy example for CreateApplication",
+            "api": "CreateApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CreateApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/*"
+                ]
+              },
+              {
+                "actions": [
+                  "emr-serverless:GetApplication",
+                  "emr-serverless:DeleteApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:CreateServiceLinkedRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/aws-service-role/ops.emr-serverless.amazonaws.com/AWSServiceRoleForAmazonEMRServerless*"
+                ],
+                "conditions": {
+                  "StringLike": {
+                    "iam:AWSServiceName": "ops.emr-serverless.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for CreateApplication",
+            "api": "CreateApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CreateApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:CreateServiceLinkedRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/aws-service-role/ops.emr-serverless.amazonaws.com/AWSServiceRoleForAmazonEMRServerless*"
+                ],
+                "conditions": {
+                  "StringLike": {
+                    "iam:AWSServiceName": "ops.emr-serverless.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartApplication",
+            "api": "StartApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartApplication",
+                  "emr-serverless:GetApplication",
+                  "emr-serverless:StopApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartApplication",
+            "api": "StartApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartApplication",
+            "api": "StartApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartApplication",
+                  "emr-serverless:GetApplication",
+                  "emr-serverless:StopApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartApplication",
+            "api": "StartApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StopApplication",
+            "api": "StopApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StopApplication",
+                  "emr-serverless:GetApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StopApplication",
+            "api": "StopApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StopApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StopApplication",
+            "api": "StopApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StopApplication",
+                  "emr-serverless:GetApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StopApplication",
+            "api": "StopApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StopApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for DeleteApplication",
+            "api": "DeleteApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:DeleteApplication",
+                  "emr-serverless:GetApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for DeleteApplication",
+            "api": "DeleteApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:DeleteApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for DeleteApplication",
+            "api": "DeleteApplication",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:DeleteApplication",
+                  "emr-serverless:GetApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessApplicationRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for DeleteApplication",
+            "api": "DeleteApplication",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:DeleteApplication"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartJobRun",
+            "api": "StartJobRun",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/jobExecutionRoleArn"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "emr-serverless.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "emr-serverless:GetJobRun",
+                  "emr-serverless:CancelJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId/jobruns/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessJobRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartJobRun",
+            "api": "StartJobRun",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/jobExecutionRoleArn"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "emr-serverless.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartJobRun",
+            "api": "StartJobRun",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartJobRun",
+                  "emr-serverless:GetJobRun",
+                  "emr-serverless:CancelJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/jobExecutionRoleArn"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "emr-serverless.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessJobRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for StartJobRun",
+            "api": "StartJobRun",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:StartJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/jobExecutionRoleArn"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "emr-serverless.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for CancelJobRun",
+            "api": "CancelJobRun",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CancelJobRun",
+                  "emr-serverless:GetJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId/jobruns/jobRunId"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessJobRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for CancelJobRun",
+            "api": "CancelJobRun",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CancelJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/applicationId/jobruns/jobRunId"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for CancelJobRun",
+            "api": "CancelJobRun",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CancelJobRun",
+                  "emr-serverless:GetJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForEMRServerlessJobRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "IAM policy example for CancelJobRun",
+            "api": "CancelJobRun",
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "emr-serverless:CancelJobRun"
+                ],
+                "resources": [
+                  "arn:aws:emr-serverless:us-east-1:123456789012:/applications/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-glue.md",
+        "service": "glue",
+        "sync": [
+          "startJobRun"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "glue:StartJobRun",
+                  "glue:GetJobRun",
+                  "glue:GetJobRuns",
+                  "glue:BatchStopJobRun"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "glue:StartJobRun"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-databrew.md",
+        "service": "databrew",
+        "sync": [
+          "startJobRun"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "databrew:startJobRun",
+                  "databrew:listJobRuns",
+                  "databrew:stopJobRun"
+                ],
+                "resources": [
+                  "arn:aws:databrew:us-east-1:123456789012:job/*"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "databrew:startJobRun"
+                ],
+                "resources": [
+                  "arn:aws:databrew:us-east-1:123456789012:job/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-mediaconvert.md",
+        "service": "mediaconvert",
+        "sync": [
+          "createJob"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "mediaconvert:CreateJob"
+                ],
+                "resources": [
+                  "arn:aws:mediaconvert:us-east-1:123456789012:queues/*",
+                  "arn:aws:mediaconvert:us-east-1:123456789012:jobTemplates/*",
+                  "arn:aws:mediaconvert:us-east-1:123456789012:presets/*"
+                ]
+              },
+              {
+                "actions": [
+                  "mediaconvert:GetJob",
+                  "mediaconvert:CancelJob"
+                ],
+                "resources": [
+                  "arn:aws:mediaconvert:us-east-1:123456789012:jobs/*"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "aws:ResourceTag/ManagedByService": "AWSStepFunctions"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRoleName"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": [
+                      "mediaconvert.amazonaws.com"
+                    ]
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForMediaConvertJobRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Request Response",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "mediaconvert:CreateJob"
+                ],
+                "resources": [
+                  "arn:aws:mediaconvert:us-east-1:123456789012:queues/*",
+                  "arn:aws:mediaconvert:us-east-1:123456789012:jobTemplates/*",
+                  "arn:aws:mediaconvert:us-east-1:123456789012:presets/*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/myRoleName"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": [
+                      "mediaconvert.amazonaws.com"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-sagemaker.md",
+        "service": "sagemaker",
+        "sync": [
+          "createLabelingJob",
+          "createProcessingJob",
+          "createTrainingJob",
+          "createTransformJob"
+        ],
+        "policies": [
+          {
+            "heading": "`CreateTrainingJob`",
+            "api": "CreateTrainingJob",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTrainingJob",
+                  "sagemaker:DescribeTrainingJob",
+                  "sagemaker:StopTrainingJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:training-job/myJobName*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForSageMakerTrainingJobsRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTrainingJob`",
+            "api": "CreateTrainingJob",
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTrainingJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:training-job/myJobName*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTrainingJob`",
+            "api": "CreateTrainingJob",
+            "tab": ".sync or .waitForTaskToken",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTrainingJob",
+                  "sagemaker:DescribeTrainingJob",
+                  "sagemaker:StopTrainingJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:training-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForSageMakerTrainingJobsRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTrainingJob`",
+            "api": "CreateTrainingJob",
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTrainingJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:training-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTransformJob`",
+            "api": "CreateTransformJob",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTransformJob",
+                  "sagemaker:DescribeTransformJob",
+                  "sagemaker:StopTransformJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:transform-job/myJobName*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForSageMakerTransformJobsRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTransformJob`",
+            "api": "CreateTransformJob",
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTransformJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:transform-job/myJobName*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTransformJob`",
+            "api": "CreateTransformJob",
+            "tab": "Run a Job (.sync)",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTransformJob",
+                  "sagemaker:DescribeTransformJob",
+                  "sagemaker:StopTransformJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:transform-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForSageMakerTransformJobsRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": "`CreateTransformJob`",
+            "api": "CreateTransformJob",
+            "tab": "Request Response and Callback (.waitForTaskToken)",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "sagemaker:CreateTransformJob"
+                ],
+                "resources": [
+                  "arn:aws:sagemaker:us-east-1:123456789012:transform-job/*"
+                ]
+              },
+              {
+                "actions": [
+                  "sagemaker:ListTags",
+                  "sagemaker:AddTags"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "iam:PassRole"
+                ],
+                "resources": [
+                  "arn:aws:iam::123456789012:role/MyExampleRole"
+                ],
+                "conditions": {
+                  "StringEquals": {
+                    "iam:PassedToService": "sagemaker.amazonaws.com"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-stepfunctions.md",
+        "service": "states",
+        "sync": [
+          "startExecution"
+        ],
+        "policies": [
+          {
+            "heading": null,
+            "statements": [
+              {
+                "actions": [
+                  "states:StartExecution"
+                ],
+                "resources": [
+                  "arn:aws:states:us-east-1:123456789012:stateMachine:myStateMachineName"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Synchronous",
+            "pattern": "sync",
+            "statements": [
+              {
+                "actions": [
+                  "states:StartExecution"
+                ],
+                "resources": [
+                  "arn:aws:states:us-east-1:123456789012:stateMachine:stateMachineName"
+                ]
+              },
+              {
+                "actions": [
+                  "states:DescribeExecution",
+                  "states:StopExecution"
+                ],
+                "resources": [
+                  "arn:aws:states:us-east-1:123456789012:execution:myStateMachineName:*"
+                ]
+              },
+              {
+                "actions": [
+                  "events:PutTargets",
+                  "events:PutRule",
+                  "events:DescribeRule"
+                ],
+                "resources": [
+                  "arn:aws:events:us-east-1:123456789012:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule"
+                ]
+              }
+            ]
+          },
+          {
+            "heading": null,
+            "tab": "Asynchronous",
+            "pattern": "other",
+            "statements": [
+              {
+                "actions": [
+                  "states:StartExecution"
+                ],
+                "resources": [
+                  "arn:aws:states:us-east-1:123456789012:stateMachine:myStateMachineName"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "distributedMap": [
+    {
+      "section": "Example of IAM policy for running a Distributed Map state",
+      "statements": [
+        {
+          "actions": [
+            "states:StartExecution"
+          ],
+          "resources": [
+            "arn:aws:states:us-east-1:123456789012:stateMachine:myStateMachineName"
+          ]
+        },
+        {
+          "actions": [
+            "states:DescribeExecution"
+          ],
+          "resources": [
+            "arn:aws:states:us-east-1:123456789012:execution:myStateMachineName:*"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Example of IAM policy for redriving a Distributed Map",
+      "statements": [
+        {
+          "actions": [
+            "states:RedriveExecution"
+          ],
+          "resources": [
+            "arn:aws:states:us-east-2:123456789012:execution:myStateMachineName/myMapRunLabel:*"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Example of IAM policy for writing data to an Amazon S3 bucket",
+      "statements": [
+        {
+          "actions": [
+            "s3:PutObject",
+            "s3:GetObject",
+            "s3:ListMultipartUploadParts",
+            "s3:AbortMultipartUpload"
+          ],
+          "resources": [
+            "arn:aws:s3:::amzn-s3-demo-destination-bucket/csvJobs/*"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Example of IAM policy for writing data to an Amazon S3 bucket",
+      "heading": "IAM permissions for AWS KMS key encrypted Amazon S3 bucket",
+      "statements": [
+        {
+          "actions": [
+            "kms:Decrypt",
+            "kms:Encrypt",
+            "kms:GenerateDataKey"
+          ],
+          "resources": [
+            "arn:aws:kms:us-east-1:123456789012:key/111aa2bb-333c-4d44-5555-a111bb2c33dd"
+          ]
+        }
+      ]
     }
   ]
 }

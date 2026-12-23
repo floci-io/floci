@@ -1,5 +1,7 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -9,17 +11,22 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.function.BiFunction;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Athena runs a DDL statement against the Glue Data Catalog with the caller's identity, so under IAM enforcement the
@@ -37,6 +44,9 @@ class AthenaGluePermissionsIntegrationTest {
 
     @TestHTTPResource("/")
     static URI baseUri;
+
+    @Inject
+    IamEnforcementFilter enforcement;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -156,6 +166,74 @@ class AthenaGluePermissionsIntegrationTest {
         glue("GetTable", "{\"DatabaseName\":\"" + existing + "\",\"Name\":\"orders\"}").statusCode(400);
     }
 
+    @Test
+    void ddlNeedsToBeAllowedToWriteItsResultAndChangesNothingWithoutIt() {
+        String database = "perm_db_" + suffix();
+        String bucket = "athena-perm-results-" + suffix();
+        String glue = allow(new String[]{"glue:GetDatabase", "glue:CreateDatabase"}, GLUE + "catalog",
+                GLUE + "database/" + database);
+        User user = user("athena-perm-result");
+        user.policy(ATHENA + "," + glue);
+
+        JsonPath failed = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        String id = failed.getString("QueryExecution.QueryExecutionId");
+        assertEquals("FAILED", failed.getString("QueryExecution.Status.State"));
+        assertEquals("Insufficient permissions to execute the query. User: arn:aws:iam::000000000000:user/"
+                + user.name() + " is not authorized to perform: s3:PutObject on resource: arn:aws:s3:::" + bucket
+                + "/ddl/" + id + ".txt because no identity-based policy allows the s3:PutObject action ",
+                failed.getString("QueryExecution.Status.StateChangeReason"));
+        // Naming the bucket Floci writes to by default is a location like any other.
+        assertEquals("FAILED", user.run("CREATE DATABASE " + database, null, "s3://floci-athena-results/private/")
+                .getString("QueryExecution.Status.State"));
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        user.policy(ATHENA + "," + glue + "," + allow(new String[]{"s3:PutObject"}, "arn:aws:s3:::" + bucket + "/ddl/*"));
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        assertEquals("SUCCEEDED", user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/")
+                .getString("QueryExecution.Status.State"));
+    }
+
+    @Test
+    void aGrantOnTheOutputBucketsTagsLetsDdlWriteItsResult() {
+        String database = "perm_db_" + suffix();
+        String bucket = "athena-perm-tags-" + suffix();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> s3().when().delete("/" + bucket).then().statusCode(204));
+        s3().body("<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .when().put("/" + bucket + "?tagging").then().statusCode(204);
+        s3().body("<AbacStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></AbacStatus>")
+                .when().put("/" + bucket + "?abac").then().statusCode(200);
+        String glue = allow(new String[]{"glue:GetDatabase", "glue:CreateDatabase"}, GLUE + "catalog",
+                GLUE + "database/" + database);
+        User user = user("athena-perm-tags");
+        user.policy(ATHENA + "," + glue + ",{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        JsonPath created = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
+                created.getString("QueryExecution.Status.StateChangeReason"));
+        String location = created.getString("QueryExecution.ResultConfiguration.OutputLocation");
+        s3().when().delete(location.substring("s3:/".length())).then().statusCode(204);
+    }
+
+    /** A {@code CREATE TABLE AS} learns its partitions while it runs, so it checks their folders then. */
+    @Test
+    void theCallersPermissionsAreStillCheckedAfterItsRequestWasAnswered() {
+        User user = user("athena-perm-later");
+        user.policy(allow(new String[]{"s3:PutObject"}, "arn:aws:s3:::data/t/*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"arn:aws:s3:::data/t/region=eu/*\"}");
+        BiFunction<String, String, Optional<String>> check = RequestScopes.callAsCaller("000000000000", "us-east-1",
+                user.accessKeyId(), null, enforcement::serviceRequestCheck);
+
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::data/t/region=us/f").isEmpty());
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::data/t/region=eu/f").orElseThrow()
+                .contains("explicit deny"));
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::other/f").isPresent());
+    }
+
     /** A Glue database the admin creates for one test, deleted afterwards. */
     private String database() {
         String database = "perm_db_" + suffix();
@@ -173,6 +251,10 @@ class AthenaGluePermissionsIntegrationTest {
     private static String allow(String[] actions, String... resources) {
         return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":[\""
                 + String.join("\",\"", resources) + "\"]}";
+    }
+
+    private static RequestSpecification s3() {
+        return given().header("Authorization", auth(ADMIN, "s3")).contentType("application/xml");
     }
 
     private static ValidatableResponse glue(String operation, String body) {
@@ -199,9 +281,15 @@ class AthenaGluePermissionsIntegrationTest {
 
         /** As {@link #run(String)}, with {@code database} as the query's context database when given. */
         JsonPath run(String query, String database) {
+            return run(query, database, null);
+        }
+
+        /** As {@link #run(String, String)}, with the query's result going to {@code output} when given. */
+        JsonPath run(String query, String database, String output) {
             String context = database == null ? "" : ",\"QueryExecutionContext\":{\"Database\":\"" + database + "\"}";
+            String result = output == null ? "" : ",\"ResultConfiguration\":{\"OutputLocation\":\"" + output + "\"}";
             String id = athena("StartQueryExecution", "{\"QueryString\":\"" + query.replace("\"", "\\\"") + "\""
-                    + context + "}").statusCode(200).extract().path("QueryExecutionId");
+                    + context + result + "}").statusCode(200).extract().path("QueryExecutionId");
             return athena("GetQueryExecution", "{\"QueryExecutionId\":\"" + id + "\"}").statusCode(200).extract()
                     .jsonPath();
         }

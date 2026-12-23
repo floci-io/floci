@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
@@ -20,15 +21,20 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -311,6 +317,59 @@ class EksAutoModeComputeTest {
     }
 
     @Test
+    void aNodesDataVolumeTakesItsNodeClassesEphemeralStorage() {
+        lists.put("nodeclasses", """
+                {"items": [{"metadata": {"name": "default"}, "spec": {"role": "auto-node",
+                  "subnetSelectorTerms": [{"id": "subnet-a"}], "securityGroupSelectorTerms": [{"id": "sg-cluster"}],
+                  "ephemeralStorage": {"size": "1536Gi", "iops": 6000, "throughput": 250,
+                    "kmsKeyID": "arn:aws:kms:us-east-1:000000000000:key/abc"}}}]}""");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        ArgumentCaptor<List<LaunchTemplateData.BlockDeviceMapping>> devices = ArgumentCaptor.forClass(List.class);
+        verify(ec2).runInstances(any(), any(), any(), anyInt(), anyInt(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                devices.capture(), anyBoolean(), any(), any());
+        assertEquals(List.of("/dev/xvdb gp3 1536GiB 6000/250 encrypted kms=arn:aws:kms:us-east-1:000000000000:key/abc"
+                        + " deleteOnTermination=true"),
+                devices.getValue().stream().map(EksAutoModeComputeTest::described).toList());
+    }
+
+    /**
+     * A size is in GiB, rounded up. The NodeClass kind takes Gi, G, Ti and T up to 64T (59605 GiB), so none overflows;
+     * one Floci can't read counts as unset.
+     */
+    @ParameterizedTest
+    @CsvSource({"100Gi, 100", "100G, 94", "2Ti, 2048", "64T, 59605", "lots, 80"})
+    void aDataVolumesSizeIsItsQuantityInGibRoundedUp(String size, int gib) {
+        JsonNode nodeClass = JacksonConfig.jsonMapper().readTree("{\"ephemeralStorage\": {\"size\": \"" + size + "\"}}");
+
+        assertEquals(gib, EksAutoModeCompute.dataVolume(nodeClass).getEbs().getVolumeSize());
+    }
+
+    /** The data volume's defaults are the ones the bundled NodeClass kind gives a NodeClass without them. */
+    @Test
+    void aDataVolumesDefaultsAreTheNodeClassKinds() throws Exception {
+        String manifest;
+        try (InputStream in = EksAutoModeCompute.class.getResourceAsStream("/eks/auto-mode-compute.yaml")) {
+            manifest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        // Only the kind's own document: the others hold placeholders Floci fills in before applying them.
+        String document = Arrays.stream(manifest.split("\n---\n"))
+                .filter(part -> part.contains("\n  name: nodeclasses.eks.amazonaws.com\n")).findFirst().orElseThrow();
+        JsonNode storage = new YAMLMapper().readTree(document).path("spec").path("versions").path(0).path("schema")
+                .path("openAPIV3Schema").path("properties").path("spec").path("properties").path("ephemeralStorage");
+        JsonNode defaults = JacksonConfig.jsonMapper().readTree("""
+                {"size": "%s", "iops": %d, "throughput": %d}""".formatted(EksAutoModeCompute.DEFAULT_EPHEMERAL_SIZE,
+                EksAutoModeCompute.DEFAULT_EPHEMERAL_IOPS, EksAutoModeCompute.DEFAULT_EPHEMERAL_THROUGHPUT));
+
+        assertEquals(defaults, storage.path("default"));
+        for (String field : List.of("size", "iops", "throughput")) {
+            assertEquals(defaults.path(field), storage.path("properties").path(field).path("default"), field);
+        }
+    }
+
+    @Test
     void aLaterPassSeesAnImageThatCanNowRegisterWorkers() {
         Ec2ImageCatalog.CatalogImage image = EksAmiReleaseVersions.recommendedImage(imageCatalog,
                 EksService.DEFAULT_K8S_VERSION, "AL2023_x86_64_STANDARD").orElseThrow();
@@ -339,12 +398,16 @@ class EksAutoModeComputeTest {
         ArgumentCaptor<List<Tag>> tags = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> profile = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<List<LaunchTemplateData.BlockDeviceMapping>> devices = ArgumentCaptor.forClass(List.class);
         // The EKS optimized AL2023 x86_64 image of the cluster's version, from the bundled catalog.
         verify(ec2).runInstances(eq(REGION), eq("ami-0abcdef1234567891"), eq("c7a.large"), eq(1), eq(1), isNull(),
                 groups.capture(), eq("subnet-a"), anyString(), tags.capture(), userData.capture(), profile.capture(),
                 isNull(), isNull(), eq(0), isNull(), isNull(), isNull(), anyString(), eq(false), isNull(), isNull(),
-                isNull(), eq(false), isNull(), isNull());
+                devices.capture(), eq(false), isNull(), isNull());
         assertEquals(List.of("sg-cluster"), groups.getValue());
+        // A NodeClass without ephemeralStorage gets Auto Mode's default data volume beside the image's root.
+        assertEquals(List.of("/dev/xvdb gp3 80GiB 3000/125 encrypted kms=null deleteOnTermination=true"),
+                devices.getValue().stream().map(EksAutoModeComputeTest::described).toList());
         // A managed instance, hidden from list and filter calls by default, as Auto Mode's are.
         verify(ec2).setInstanceOperator(eq(REGION), eq("i-1"), argThat(operator -> operator.isManaged()
                 && "eks.amazonaws.com".equals(operator.getPrincipal()) && operator.isHiddenByDefault()));
@@ -1965,7 +2028,7 @@ class EksAutoModeComputeTest {
 
         verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), isNull(), anyList(),
                 eq("subnet-b"), anyString(), anyList(), anyString(), anyString(), isNull(), isNull(), eq(0), isNull(),
-                isNull(), isNull(), anyString(), eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull());
+                isNull(), isNull(), anyString(), eq(false), isNull(), isNull(), anyList(), eq(false), isNull(), isNull());
     }
 
     /**
@@ -1989,6 +2052,13 @@ class EksAutoModeComputeTest {
     /** Verifies that no instance was launched. */
     private void verifyNoInstanceLaunched() {
         runInstancesWithAnyArguments(verify(ec2, never()), null);
+    }
+
+    private static String described(LaunchTemplateData.BlockDeviceMapping mapping) {
+        LaunchTemplateData.Ebs ebs = mapping.getEbs();
+        return mapping.getDeviceName() + " " + ebs.getVolumeType() + " " + ebs.getVolumeSize() + "GiB " + ebs.getIops()
+                + "/" + ebs.getThroughput() + (Boolean.TRUE.equals(ebs.getEncrypted()) ? " encrypted" : "")
+                + " kms=" + ebs.getKmsKeyId() + " deleteOnTermination=" + ebs.getDeleteOnTermination();
     }
 
     private static Cluster cluster(String name) {

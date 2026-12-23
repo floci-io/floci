@@ -18,6 +18,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -220,6 +221,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final VerificationCodeService verificationCodeService;
     private final CognitoMessageDispatcher messageDispatcher;
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
+    private final CognitoSesIdentityAccess sesIdentityAccess;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
     private final Object[] userLocks = newUserLockStripes();
@@ -258,7 +260,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public CognitoService(StorageFactory storageFactory, EmulatorConfig emulatorConfig,
             RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
             SesService sesService, SnsService snsService, KmsService kmsService, Clock clock,
-            TlsCertificateManager certificateManager) {
+            TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("cognito", "cognito-pools.json",
                         new TypeReference<Map<String, UserPool>>() {}),
@@ -288,7 +290,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 certificateManager,
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
-                new CustomSenderCodeEncryptor(kmsService)
+                new CustomSenderCodeEncryptor(kmsService),
+                new CognitoSesIdentityAccess(serviceCallAuthorizer)
         );
     }
 
@@ -436,6 +439,35 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Clock clock,
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor) {
+        this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
+                revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, lambdaService,
+                acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
+                enforceTokenValidityLimits, customSenderCodeEncryptor, new CognitoSesIdentityAccess(null));
+    }
+
+    /**
+     * As above, with what decides whether a user pool may send as Amazon Cognito from the SES identity its email
+     * configuration names. The constructors above check the identity's Region alone, as with IAM enforcement off.
+     */
+    CognitoService(StorageBackend<String, UserPool> poolStore,
+            StorageBackend<String, UserPoolClient> clientStore,
+            StorageBackend<String, ResourceServer> resourceServerStore,
+            StorageBackend<String, UserPoolDomain> domainStore,
+            StorageBackend<String, IdentityProvider> identityProviderStore,
+            StorageBackend<String, CognitoUser> userStore,
+            StorageBackend<String, CognitoGroup> groupStore,
+            StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
+            StorageBackend<String, CognitoAuthEvent> authEventStore,
+            String baseUrl,
+            String cloudFrontDomainSuffix,
+            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            VerificationCodeService verificationCodeService,
+            CognitoMessageDispatcher messageDispatcher,
+            TlsCertificateManager certificateManager,
+            Clock clock,
+            boolean enforceTokenValidityLimits,
+            CustomSenderCodeEncryptor customSenderCodeEncryptor,
+            CognitoSesIdentityAccess sesIdentityAccess) {
         this.poolStore = poolStore;
         this.authEventStore = authEventStore;
         this.clock = clock;
@@ -454,6 +486,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.verificationCodeService = verificationCodeService;
         this.messageDispatcher = messageDispatcher;
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
+        this.sesIdentityAccess = sesIdentityAccess;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
         this.authFlowHandler = new CognitoAuthFlowHandler(this, lambdaService, regionResolver, clock);
@@ -479,6 +512,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
         requireCustomSenderKey(pool, true, region);
+        sesIdentityAccess.check(request, pool.getArn());
 
         ensureSigningKeyId(pool);
         ensureRefreshTokenSecret(pool);
@@ -529,6 +563,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if (request.get("PoolName") instanceof String poolName && !poolName.isBlank()) {
                 updatedPool.setName(poolName);
             }
+            sesIdentityAccess.check(request, updatedPool.getArn());
 
             updatedPool.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             poolStore.put(id, updatedPool);
@@ -7245,23 +7280,26 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void ensureAliasAvailable(UserPool pool, CognitoUser currentUser,
                                       String attributeName, String value) {
+        if (isAliasTaken(pool, currentUser, attributeName, value)) {
+            throw new AwsException("AliasExistsException",
+                    "An account with the given " + attributeName + " already exists", 400);
+        }
+    }
+
+    private boolean isAliasTaken(UserPool pool, CognitoUser currentUser, String attributeName, String value) {
         boolean aliasAttribute = pool.getAliasAttributes().contains(attributeName);
         boolean usernameAttribute = pool.getUsernameAttributes().contains(attributeName);
         if (!aliasAttribute && !usernameAttribute) {
-            return;
+            return false;
         }
 
         String prefix = pool.getId() + "::";
-        boolean conflict = userStore.scan(key -> key.startsWith(prefix)).stream()
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
                 .filter(candidate -> !candidate.getUsername().equals(currentUser.getUsername()))
                 .filter(candidate -> matchesSignInAttribute(pool, attributeName, value,
                         candidate.getAttributes().get(attributeName)))
                 .anyMatch(candidate -> !aliasAttribute
                         || isActiveAliasAttribute(candidate, attributeName));
-        if (conflict) {
-            throw new AwsException("AliasExistsException",
-                    "An account with the given " + attributeName + " already exists", 400);
-        }
     }
 
     private void ensureVerificationWiring() {
@@ -7372,6 +7410,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String code;
         try {
             code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, Duration.ofMinutes(5));
+            verificationCodeService.bindDestination(pool.getId(), user.getUsername(), purpose, destination);
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user, deliveryMedium,
                     "CustomEmailSender_Authentication", purpose, code, null)) {
                 messageDispatcher.dispatch(pool, user, purpose, code, List.of(deliveryMedium), customMessageResponse);
@@ -7400,11 +7439,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return details;
     }
 
-    /** Consumes a USER_AUTH EMAIL_OTP/SMS_OTP code, translating a wrong/expired code to the AWS shape. */
-    void consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
+    /**
+     * Consumes a USER_AUTH EMAIL_OTP/SMS_OTP or message MFA code, translating a wrong/expired code to the
+     * AWS shape, and returns the address or number the code was sent to.
+     */
+    String consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
         ensureVerificationWiring();
         try {
-            verificationCodeService.consume(userPoolId, username, purpose, code);
+            return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -7786,11 +7828,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    /** After an SMS or email MFA code, AWS marks the attribute it went to as verified. */
-    void markAttributeVerified(String poolId, String username, String attributeName) {
+    /**
+     * After an SMS or email code, for MFA or passwordless sign-in, AWS marks its attribute as verified.
+     * The flag is set only while the attribute still holds the value the code was sent to, and not when
+     * another user already signs in with that value.
+     */
+    void markAttributeVerified(String poolId, String username, String attributeName, String destination) {
         synchronized (userLock(poolId, username)) {
             CognitoUser user = adminGetUser(poolId, username);
-            if (!"true".equals(user.getAttributes().get(attributeName + "_verified"))) {
+            if (destination != null && destination.equals(user.getAttributes().get(attributeName))
+                    && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
+                    && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
                 user.getAttributes().put(attributeName + "_verified", "true");
                 user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
                 userStore.put(userKey(poolId, user.getUsername()), user);

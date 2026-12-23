@@ -688,6 +688,16 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
+     * The checks the call cancelling a {@code .sync} task's job needs, {@code <namespace>:<Operation>} with the request
+     * it sends, as the same call made directly does ({@link #requestChecks}): Step Functions makes it as the role the
+     * task's calls run as. An operation the tables do not read needs nothing.
+     */
+    static List<Permission> cancelling(String operation, JsonNode request, StateMachine machine,
+                                       StoredResourceArns stored, RequestLookups lookups) {
+        return requestChecks(operation, request, machine, stored, lookups);
+    }
+
+    /**
      * {@code DescribeRegions}, checked as the vendored request resources check the same call made directly: it acts
      * on no resource type, so on any resource.
      */

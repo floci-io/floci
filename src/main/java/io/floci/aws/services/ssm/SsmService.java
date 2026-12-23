@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -92,10 +93,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
-    private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
+    // The SSM model sets no length on Value. The limits are 4 KB Standard and 8 KB Advanced, see
+    // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
+    // The unit is characters: the AWS error messages say "4096 characters" and "8192 characters", as a
+    // maintainer confirmed, so a multibyte value is counted by code points, not UTF-8 bytes.
+    private static final int STANDARD_TIER_MAX_VALUE_CHARS = 4096;
+    private static final int ADVANCED_TIER_MAX_VALUE_CHARS = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -123,7 +130,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      */
     private static final Map<String, String> SERVICE_SETTING_DEFAULTS = Map.of(
             "/ssm/documents/console/public-sharing-permission", "Enable",
-            "/ssm/parameter-store/default-parameter-tier", "Standard",
+            DEFAULT_PARAMETER_TIER_SETTING, "Standard",
             "/ssm/parameter-store/high-throughput-enabled", "false",
             "/ssm/managed-instance/activation-tier", "standard",
             "/ssm/managed-instance/default-ec2-instance-management-role", "$None"
@@ -328,24 +335,26 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                dataType, lastModifiedUser, region);
+                dataType, lastModifiedUser, region, true);
     }
 
     /**
      * Overwrites a parameter under the name it is stored with, without the name trimming and validation
      * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
+     * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
+     * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, String tier, List<JsonNode> policies, String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, null, region);
+                null, null, region, false);
     }
 
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -390,7 +399,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, dataType, lastModifiedUser, region);
+                    tier, policies, dataType, lastModifiedUser, region, enforceValueLimit);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -400,7 +409,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -432,15 +441,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         } else {
             parameter.setPolicies(policies.isEmpty() ? null : List.copyOf(policies));
         }
+        if (tier == null) {
+            // UpdateServiceSetting stores any text, so only a tier name counts as the account's default.
+            String accountDefault = getServiceSetting(DEFAULT_PARAMETER_TIER_SETTING, region).getSettingValue();
+            // An overwrite keeps its stored tier, except that Intelligent-Tiering upgrades a Standard parameter
+            // that needs it.
+            if (PARAMETER_TIERS.contains(accountDefault)
+                    && (existing == null || "Intelligent-Tiering".equals(accountDefault))) {
+                tier = accountDefault;
+            }
+        }
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
-                    || value.getBytes(StandardCharsets.UTF_8).length > STANDARD_TIER_MAX_VALUE_BYTES;
+                    || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
         // or asks for Intelligent-Tiering.
         parameter.setTier(tier != null ? tier : existing != null ? tierOf(existing) : "Standard");
+        if (enforceValueLimit) {
+            rejectValueOverTierLimit(parameter.getTier(), value);
+        }
         parameter.setArn(parameterArn(name, region));
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
@@ -950,6 +972,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     /** The account the current request acts in; parameter storage is partitioned by it. */
     String accountId() {
         return regionResolver.getAccountId();
+    }
+
+    private static int characterCount(String value) {
+        return value.codePointCount(0, value.length());
+    }
+
+    private static void rejectValueOverTierLimit(String tier, String value) {
+        boolean advanced = "Advanced".equals(tier);
+        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_CHARS : STANDARD_TIER_MAX_VALUE_CHARS;
+        if (characterCount(value) > limit) {
+            throw new AwsException("ValidationException", advanced
+                    ? "The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                            + " parameter value of " + limit + " characters."
+                    : "Standard tier parameters support a maximum parameter value of " + limit
+                            + " characters. To create a larger parameter value, upgrade the parameter to use"
+                            + " the advanced-parameter tier. For more information, see"
+                            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+                            + "parameter-store-advanced-parameters.html", 400);
+        }
     }
 
     /** Parameters stored before Floci kept a tier are Standard, as AWS defaults them. */
@@ -2003,9 +2044,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String complianceSeverity,
             Map<String, String> tags,
             String region) {
+        return createAssociation(name, associationName, documentVersion, instanceId, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, false, tags, region);
+    }
+
+    public synchronized SsmAssociation createAssociation(
+            String name,
+            String associationName,
+            String documentVersion,
+            String instanceId,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            boolean applyOnlyAtCronInterval,
+            Map<String, String> tags,
+            String region) {
         validateTagKeys(tags);
         SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
+        validateScheduleAndCronFlag(scheduleExpression, applyOnlyAtCronInterval);
 
         if (instanceId != null && !instanceId.isBlank()) {
             boolean duplicate = listAssociations(region).stream()
@@ -2038,15 +2098,19 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         association.setMaxErrors(maxErrors);
         association.setMaxConcurrency(maxConcurrency);
         association.setComplianceSeverity(complianceSeverity);
+        association.setApplyOnlyAtCronInterval(applyOnlyAtCronInterval);
         association.setAssociationVersion("1");
         association.setTags(tags);
-        // Real SSM starts an association at "Pending" and transitions it to "Success"/"Failed" once
-        // its execution engine runs it. This emulator has no execution engine, so it reports
-        // "Success" immediately rather than modeling a state that would never change on its own.
-        association.setStatus(new SsmAssociation.AssociationStatus("Success", "Success", now, null));
-        association.setOverview(new SsmAssociation.AssociationOverview("Success", "Success"));
+        if (applyOnlyAtCronInterval) {
+            association.setStatus(new SsmAssociation.AssociationStatus("Pending", "Pending", now, null));
+            association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Pending"));
+        } else {
+            association.setStatus(new SsmAssociation.AssociationStatus("Success", "Success", now, null));
+            association.setOverview(new SsmAssociation.AssociationOverview("Success", "Success"));
+            association.setLastExecutionDate(now);
+        }
         association.setCreatedDate(now);
-        association.setLastExecutionDate(now);
+        association.setLastUpdateAssociationDate(now);
 
         associationStore.put(regionKey(region, associationId), association);
         LOG.infov("Created association {0} ({1}) for document {2} in region {3}",
@@ -2065,6 +2129,22 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String maxConcurrency,
             String complianceSeverity,
             String region) {
+        return updateAssociation(associationId, associationName, documentVersion, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, null, region);
+    }
+
+    public synchronized SsmAssociation updateAssociation(
+            String associationId,
+            String associationName,
+            String documentVersion,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
+            String region) {
         String storageKey = regionKey(region, associationId);
         SsmAssociation association = associationStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("AssociationDoesNotExist",
@@ -2074,21 +2154,100 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             validateDocumentVersion(associatedDocument(association.getName(), region), documentVersion);
         }
 
-        if (associationName != null) association.setAssociationName(associationName);
-        if (documentVersion != null) association.setDocumentVersion(documentVersion);
-        if (targets != null) association.setTargets(targets);
-        if (parameters != null) association.setParameters(parameters);
-        if (scheduleExpression != null) association.setScheduleExpression(scheduleExpression);
-        if (maxErrors != null) association.setMaxErrors(maxErrors);
-        if (maxConcurrency != null) association.setMaxConcurrency(maxConcurrency);
-        if (complianceSeverity != null) association.setComplianceSeverity(complianceSeverity);
+        String effectiveSchedule = scheduleExpression != null ? scheduleExpression : association.getScheduleExpression();
+        boolean effectiveApplyOnlyAtCron = applyOnlyAtCronInterval != null
+                ? applyOnlyAtCronInterval : association.isApplyOnlyAtCronInterval();
+        validateScheduleAndCronFlag(effectiveSchedule, effectiveApplyOnlyAtCron);
+
+        if (associationName != null) {
+            association.setAssociationName(associationName);
+        }
+        if (documentVersion != null) {
+            association.setDocumentVersion(documentVersion);
+        }
+        if (targets != null) {
+            association.setTargets(targets);
+        }
+        if (parameters != null) {
+            association.setParameters(parameters);
+        }
+        if (scheduleExpression != null) {
+            association.setScheduleExpression(scheduleExpression);
+        }
+        if (maxErrors != null) {
+            association.setMaxErrors(maxErrors);
+        }
+        if (maxConcurrency != null) {
+            association.setMaxConcurrency(maxConcurrency);
+        }
+        if (complianceSeverity != null) {
+            association.setComplianceSeverity(complianceSeverity);
+        }
+        if (applyOnlyAtCronInterval != null) {
+            association.setApplyOnlyAtCronInterval(applyOnlyAtCronInterval);
+        }
 
         long currentVersion = parseAssociationVersion(association.getAssociationVersion());
         association.setAssociationVersion(String.valueOf(currentVersion + 1));
+        association.setLastUpdateAssociationDate(Instant.now());
 
         associationStore.put(storageKey, association);
         LOG.infov("Updated association {0} in region {1}", associationId, region);
         return association;
+    }
+
+    synchronized void saveAssociation(SsmAssociation association, String region) {
+        if (association == null || association.getAssociationId() == null) {
+            return;
+        }
+        associationStore.put(regionKey(region, association.getAssociationId()), association);
+    }
+
+    record StoredAssociation(String accountId, String region, SsmAssociation association) {}
+
+    List<StoredAssociation> listAllStoredAssociations() {
+        List<StoredAssociation> result = new ArrayList<>();
+        if (associationStore instanceof AccountAwareStorageBackend<SsmAssociation> aware) {
+            for (AccountAwareStorageBackend.AccountEntry<SsmAssociation> entry : aware.scanAllAccountEntries(k -> true)) {
+                String region = regionFromKey(entry.key());
+                if (region != null && entry.value() != null) {
+                    result.add(new StoredAssociation(entry.accountId(), region, entry.value()));
+                }
+            }
+            return result;
+        }
+        String accountId = regionResolver != null ? regionResolver.getAccountId() : "000000000000";
+        for (String key : associationStore.keys()) {
+            String region = regionFromKey(key);
+            if (region != null) {
+                associationStore.get(key).ifPresent(assoc -> result.add(new StoredAssociation(accountId, region, assoc)));
+            }
+        }
+        return result;
+    }
+
+    private static String regionFromKey(String storageKey) {
+        if (storageKey == null) {
+            return null;
+        }
+        int sep = storageKey.indexOf("::");
+        return sep > 0 ? storageKey.substring(0, sep) : null;
+    }
+
+    private static void validateScheduleAndCronFlag(String scheduleExpression, boolean applyOnlyAtCronInterval) {
+        if (!applyOnlyAtCronInterval) {
+            return;
+        }
+        if (scheduleExpression == null || !ScheduleExpressionParser.isCronExpression(scheduleExpression)) {
+            throw new AwsException("InvalidSchedule",
+                    "ApplyOnlyAtCronInterval can only be enabled with a cron schedule expression.", 400);
+        }
+        try {
+            ScheduleExpressionParser.validate(scheduleExpression);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InvalidSchedule",
+                    "Invalid cron schedule expression: " + e.getMessage(), 400);
+        }
     }
 
     private static long parseAssociationVersion(String version) {

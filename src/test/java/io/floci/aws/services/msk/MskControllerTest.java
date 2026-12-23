@@ -2,17 +2,21 @@ package io.floci.aws.services.msk;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskConfiguration;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.when;
 
@@ -85,5 +89,36 @@ class MskControllerTest {
         assertEquals(1, configurations.size());
         assertNotNull(configurations.get(0).get("latestRevision"));
         assertEquals(1L, ((ConfigurationRevision) configurations.get(0).get("latestRevision")).getRevision());
+    }
+
+    // Catches: a ListNodes view an SDK cannot read: a broker without its name or type, an absent address sent as
+    // null, or a time in a shape the string member does not take.
+    @Test
+    @SuppressWarnings("unchecked")
+    void listNodesReportsEachBrokersNodeInfo() {
+        MskCluster cluster = new MskCluster("arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-1", "orders",
+                "3.6.0");
+        BrokerNodeGroupInfo nodeGroup = new BrokerNodeGroupInfo();
+        nodeGroup.setInstanceType("express.m7g.large");
+        cluster.setBrokerNodeGroupInfo(nodeGroup);
+        when(mskService.listNodes(cluster.getClusterArn(), 1, null)).thenReturn(new PaginatedResult<>(List.of(
+                new MskService.BrokerNode(cluster, 1, "subnet-a", "b-1.orders.x.c1.kafka.us-east-1.amazonaws.com",
+                        null)), "token-2"));
+
+        Map<String, Object> response = entityOf(controller.listNodes(cluster.getClusterArn(), "1", null));
+
+        assertEquals("token-2", response.get("nextToken"));
+        Map<String, Object> node = ((List<Map<String, Object>>) response.get("nodeInfoList")).getFirst();
+        assertEquals("BROKER", node.get("nodeType"));
+        assertEquals("express.m7g.large", node.get("instanceType"));
+        assertEquals(DateTimeFormatter.ISO_INSTANT.format(cluster.getCreationTime()), node.get("addedToClusterTime"));
+        Map<String, Object> broker = (Map<String, Object>) node.get("brokerNodeInfo");
+        assertEquals(1, broker.get("brokerId"));
+        assertEquals("subnet-a", broker.get("clientSubnet"));
+        assertEquals(List.of("b-1.orders.x.c1.kafka.us-east-1.amazonaws.com"), broker.get("endpoints"));
+        assertEquals("EXPRESS", broker.get("brokerNodeType"));
+        assertFalse(broker.containsKey("clientVpcIpAddress"), "a broker not served in its VPC has no address");
+        assertFalse(broker.containsKey("attachedENIId"));
+        assertFalse(node.containsKey("nodeARN"));
     }
 }

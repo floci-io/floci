@@ -99,7 +99,7 @@ AWS::EC2::NetworkAclEntry	Id	CidrBlock,Egress,Icmp,Ipv6CidrBlock,NetworkAclId,Po
 AWS::EC2::PrefixList	Arn,OwnerId,PrefixListId,Version	AddressFamily,Entries,MaxEntries,PrefixListName,Tags
 AWS::EC2::Route	CidrBlock	CarrierGatewayId,CoreNetworkArn,DestinationCidrBlock,DestinationIpv6CidrBlock,DestinationPrefixListId,EgressOnlyInternetGatewayId,GatewayId,InstanceId,LocalGatewayId,NatGatewayId,NetworkInterfaceId,OdbNetworkArn,RouteTableId,TransitGatewayId,VpcEndpointId,VpcPeeringConnectionId
 AWS::EC2::RouteTable	RouteTableId	Tags,VpcId
-AWS::EC2::SecurityGroup	GroupId,Id	GroupDescription,GroupName,SecurityGroupEgress,SecurityGroupIngress,Tags,VpcId
+AWS::EC2::SecurityGroup	GroupId,Id	GroupDescription,GroupName,MaxRules,SecurityGroupEgress,SecurityGroupIngress,Tags,VpcId
 AWS::EC2::SecurityGroupEgress	Id	CidrIp,CidrIpv6,Description,DestinationPrefixListId,DestinationSecurityGroupId,FromPort,GroupId,IpProtocol,ToPort
 AWS::EC2::SecurityGroupIngress	Id	CidrIp,CidrIpv6,Description,FromPort,GroupId,GroupName,IpProtocol,SourcePrefixListId,SourceSecurityGroupId,SourceSecurityGroupName,SourceSecurityGroupOwnerId,ToPort
 AWS::EC2::Subnet	BlockPublicAccessStates,Ipv6CidrBlocks,NetworkAclAssociationId,SubnetId	AssignIpv6AddressOnCreation,AvailabilityZone,AvailabilityZoneId,CidrBlock,EnableDns64,EnableLniAtDeviceIndex,Ipv4IpamPoolId,Ipv4NetmaskLength,Ipv6CidrBlock,Ipv6IpamPoolId,Ipv6Native,Ipv6NetmaskLength,MapPublicIpOnLaunch,OutpostArn,PrivateDnsNameOptionsOnLaunch,Tags,VpcId
@@ -154,6 +154,7 @@ AWS::IAM::InstanceProfile	Arn	InstanceProfileName,Path,Roles
 AWS::IAM::ManagedPolicy	AttachmentCount,CreateDate,DefaultVersionId,IsAttachable,PermissionsBoundaryUsageCount,PolicyArn,PolicyId,UpdateDate	Description,Groups,ManagedPolicyName,Path,PolicyDocument,Roles,Users
 AWS::IAM::Policy	Id	Groups,PolicyDocument,PolicyName,Roles,Users
 AWS::IAM::Role	Arn,RoleId	AssumeRolePolicyDocument,Description,ManagedPolicyArns,MaxSessionDuration,MaxSigninSessionDuration,Path,PermissionsBoundary,Policies,RoleName,Tags
+AWS::IAM::ServiceLinkedRole	RoleName	AWSServiceName,CustomSuffix,Description
 AWS::IAM::User	Arn	Groups,LoginProfile,ManagedPolicyArns,Path,PermissionsBoundary,Policies,Tags,UserName
 AWS::IoT::Authorizer	Arn	AuthorizerFunctionArn,AuthorizerName,EnableCachingForHttp,SigningDisabled,Status,Tags,TokenKeyName,TokenSigningPublicKeys
 AWS::IoT::DomainConfiguration	Arn,DomainType,ServerCertificates	ApplicationProtocol,AuthenticationType,AuthorizerConfig,ClientCertificateConfig,DomainConfigurationName,DomainConfigurationStatus,DomainName,ServerCertificateArns,ServerCertificateConfig,ServiceType,Tags,TlsConfig,ValidationCertificateArn
@@ -182,6 +183,7 @@ AWS::Lambda::WebFunctionRevision	CreatedAt,FunctionArn,RevisionArn,RevisionId,St
 AWS::Logs::LogGroup	Arn,LogGroupArn	BearerTokenAuthenticationEnabled,DataProtectionPolicy,DeletionProtectionEnabled,FieldIndexPolicies,KmsKeyId,LogGroupClass,LogGroupName,ResourcePolicyDocument,RetentionInDays,Tags
 AWS::Logs::LogStream		LogGroupName,LogStreamName
 AWS::Logs::MetricFilter		ApplyOnTransformedLogs,EmitSystemFieldDimensions,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,MetricTransformations
+AWS::MWAA::Environment	Arn,CeleryExecutorQueue,DatabaseVpcEndpointService,WebserverUrl,WebserverVpcEndpointService	AirflowConfigurationOptions,AirflowVersion,DagS3Path,EndpointManagement,EnvironmentClass,ExecutionRoleArn,IdentityCenterConfiguration,KmsKey,LoggingConfiguration,MaxWebservers,MaxWorkers,MinWebservers,MinWorkers,Name,NetworkConfiguration,PluginsS3ObjectVersion,PluginsS3Path,RequirementsS3ObjectVersion,RequirementsS3Path,Schedulers,SourceBucketArn,StartupScriptS3ObjectVersion,StartupScriptS3Path,Tags,Teams,WebserverAccessMode,WeeklyMaintenanceWindowStart,WorkerReplacementStrategy
 AWS::ObservabilityAdmin::TelemetryEnrichment	Status	Scope
 AWS::Organizations::Account	AccountId,Arn,JoinedMethod,JoinedTimestamp,Paths,State,Status	AccountName,Email,ParentIds,RoleName,Tags
 AWS::Organizations::Organization	Arn,Id,ManagementAccountArn,ManagementAccountEmail,ManagementAccountId,RootId	FeatureSet

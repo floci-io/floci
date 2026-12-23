@@ -644,18 +644,22 @@ resources, so the elements an identity statement must carry are not asked of one
 on `PutUserPolicy`, `PutGroupPolicy` and `PutRolePolicy`, is held to that grammar under the identity
 validator's one sentence for both cases, `Syntax errors in policy.`, and to the values the policy
 language defines: a `Version` outside `2012-10-17` and `2008-10-17` answers that same sentence, a
-statement whose `Effect` is not literally `Allow` or `Deny` answers `The policy failed legacy
-parsing`, an action that no vendor prefaces answers `Actions/Conditions must be prefaced by a
+statement whose `Effect` is a string no effect spells in any case, such as `"Maybe"`, answers
+`Syntax errors in policy.`, an action that no vendor prefaces answers `Actions/Conditions must be prefaced by a
 vendor, e.g., iam, sdb, ec2, etc.`, and a resource named neither by ARN nor by `*` answers
 `Resource <value> must be in ARN format or "*".` A value that is no string names the text of that value, as the `Version` and the
 `Effect` already do, so `"Resource": 123` answers that sentence exactly as `"Resource": "123"`
 does; an element carrying null names nothing, which is the element's own case rather than a value
 to read. A managed policy, on `CreatePolicy` and `CreatePolicyVersion`, is held to those and
 to its statements' own elements besides, `Policy statement must contain actions.` and `Policy
-statement must contain resources.`, where a statement that is no object at all is the syntax case
-rather than a missing element. One clause the two validators do not word alike: an `Effect` the
-language does not define answers `The policy failed legacy parsing` on an inline write and
-`Syntax errors in policy.` on a managed one, so the sentence follows the validator that read it.
+statement must contain resources.`. A `Statement` that is a string, a number or null, rather than a
+statement object or a list of them, is the syntax case rather than a missing element, for an inline
+policy as much as a managed one; an empty list is refused the same way, but only on a managed
+policy, since an inline one with no statements is accepted. `Effect` is the one element the two
+validators still word differently, for a case variant and for a value that is no string: a string
+neither spells, such as `"Maybe"`, answers `Syntax errors in policy.` on both, while `"allow"`,
+`"deny"` or `true` answers that same sentence on a managed policy but keeps answering
+`The policy failed legacy parsing` on an inline write.
 
 An action is prefaced when it carries a service namespace before a colon, whatever the name after it
 spells: `s3:*` and `iam:*AccessKey*` are the reference's own examples, and the bare `*`, which
@@ -3033,9 +3037,21 @@ is checked on what the table reads from it, as for the other services it reads. 
 name, its ARN, a partial ARN (`123456789012:function:my-function`, its Region optional) or its resource
 part (`function:my-function`) is the function of that name, an ARN keeping its account and Region beside
 the caller's function of that name. A version or alias written into the name is part of the function
-checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias only for the provisioned
-concurrency operations, which the Service Reference gives the function's version and alias; for an
-operation it gives the function alone, the function is checked as its name gives it. `AddPermission`'s
+checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias for the provisioned
+concurrency operations, which the Service Reference gives the function's version and alias, and for
+the operations the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
+Conditions sections of policies"), where botocore documents `Qualifier` as naming it: `AddPermission`,
+`RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
+`ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
+operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
+`function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
+checked on it, whatever `Qualifier` gives, as the guide has a request name one "by passing a version ARN
+or alias ARN in the GetFunction `FunctionName` parameter, or by setting a value in the GetFunction
+`Qualifier` parameter" (the table's `unqualified` alias and version): a name and a `Qualifier` that agree
+are checked once, on the alias or version, as on AWS. A pair that disagrees is checked on the name's
+before Lambda refuses it with 400 `InvalidParameterValueException`, which AWS returns before it authorizes
+the call. For any other operation the reference gives the function alone, the function is checked as its
+name gives it. `AddPermission`'s
 `SourceAccount` is the account of its `SourceArn`, not the function's. An action on a running MicroVM is
 checked against the image Lambda says the caller's MicroVM runs, and a durable execution callback
 against the execution its callback belongs to ("Lambda authorizes callback requests against the ARN of
@@ -3436,8 +3452,10 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Attributes:** `GetObjectAttributes` needs `s3:GetObject` and `s3:GetObjectAttributes`, as its
   API reference says.
 - **Copying:** `CopyObject` and `UploadPartCopy` also need `s3:GetObject` on the source object, or
-  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as their API references say. It
-  is checked against the request's credential, a presigned URL's included. A `CopyObject` under the `COPY`
+  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as the S3 user guide's permissions table gives
+  them ("Required if you want to copy an object from the source bucket without specifying versionId in the
+  request"), which the generated IAM table holds for each copy. It is checked against the request's credential, a
+  presigned URL's included. A `CopyObject` under the `COPY`
   annotation directive, which one naming none is under ("If this header isn't specified, COPY is the default
   behavior."), also needs `s3:GetObjectAnnotation` on the source and `s3:PutObjectAnnotation` on the destination,
   as its API reference says, when the source has annotations to carry over. Each read of the source, its data and
@@ -3449,8 +3467,10 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   where it reads the source, against IAM and against the bucket policy.
 - **Encryption keys:** an operation reading or writing an object encrypted with an AWS KMS customer managed key
   also needs the KMS action the S3 user guide's permissions table marks conditionally required for it, on that
-  key: `kms:GenerateDataKey` for `PutObject`, `CopyObject`'s destination, `CreateMultipartUpload`, `UploadPart`
-  and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
+  key: `kms:GenerateDataKey` for `PutObject` (a browser POST too, which the table serves as `PutObject`, the
+  operation whose request headers the POST Object page says its form fields are, checked against the form's
+  credential), `CopyObject`'s destination, `CreateMultipartUpload`,
+  `UploadPart` and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
   `SelectObjectContent`, `ListParts`, `CompleteMultipartUpload` and a copy's source. They are the table's
   `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
   `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
@@ -3466,9 +3486,16 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   vendors the guide's sentences. The key's own
   keys, its `aws:ResourceTag/<key>` among them, are read as for a request naming the key directly. The key
   is the one the request's `x-amz-server-side-encryption-aws-kms-key-id` names, else the bucket's default
-  encryption's, for a write, and the one the object or upload recorded for the rest. A name that is no ARN is read
+  encryption's, for a write, and the one the object or upload recorded for the rest. A write using SSE-KMS or
+  DSSE-KMS under neither naming a key is encrypted with the AWS managed key the user guide gives ("If an AWS KMS key
+  Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's default encryption
+  configuration, the AWS managed key (aws/s3) from the uploading account is used for encryption and required for
+  decryption"), which the generated table holds as `defaultKmsKey`, the alias botocore's KMS model says an alias
+  name is written as (`alias/aws/s3`); the same fetcher vendors that sentence. A name that is no ARN is read
   in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
-  the requester's account", an upload's in its initiator's and an object's in its owner's. An AWS managed key is
+  the requester's account", an upload's in its initiator's and an object's in the account that wrote it (its
+  owner's, for one written before Floci recorded its writer), so another account reading an object written under
+  the writer's AWS managed key is refused, as that key's policy admits only its own account. An AWS managed key is
   decided as any key, by its key policy, whose statement lets every principal of its account use it through the
   service that created it ([AWS Managed Keys](kms.md#aws-managed-keys)); a disabled key is refused, and a key KMS
   holds nothing under is left to S3, as with IAM enforcement off. Parameter Store's four reads have one each for
@@ -6071,6 +6098,20 @@ Service Authorization Reference gives the action. A `modelId` naming a model or 
 check. The two sentences and the member of each request are vendored in
 `tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
 generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
+
+## Amazon Bedrock guardrails applied during inference
+
+The Bedrock user guide gives "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation" and
+"bedrock:GetGuardrail – Required to use a guardrail during model invocation". So a `Converse`, `ConverseStream`,
+`InvokeModel` or `InvokeModelWithResponseStream` request naming a guardrail (`guardrailConfig.guardrailIdentifier`, or
+the `X-Amzn-Bedrock-GuardrailIdentifier` header) also needs both actions on that guardrail, read as
+`bedrock:GuardrailIdentifier` reads it: an ID is the ARN of the caller's guardrail of that ID in the request's Region.
+The operations are those the guardrail condition key page says apply a guardrail. A request naming no guardrail needs
+neither. The check is made whether or not Floci applies the guardrail
+(`FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED`), as authorization reads the request alone. The sentences are
+vendored in `tools/aws/sources/bedrock-guardrail-permissions.json` (`tools/aws/fetch_bedrock_guardrail_permissions.py`),
+and the generator reads them, with the guardrail condition key page's operations, into the `companions` section
+(`keyResource`).
 
 ## Amazon Bedrock stored responses
 

@@ -1062,6 +1062,21 @@ public class IamConditionContextResolver {
                 : Objects.requireNonNullElse(arnOf.apply(value), value)).toList();
     }
 
+    /**
+     * The ARNs of the resource {@code key} holds for {@code operation} ({@link RequestConditionKeys#placedResource}),
+     * read from {@code values} as the key reads them; empty where the request names none.
+     */
+    static List<String> placedResourceArns(String operation, String key, Function<String, List<String>> values,
+                                           String partition, String region, String accountId) {
+        RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(operation, key);
+        if (placed == null) {
+            return List.of();
+        }
+        return placedValues(values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
+                placed.type(), id, partition, region, accountId)).stream()
+                .filter(value -> !value.isBlank()).distinct().toList();
+    }
+
     /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
     private record EntryConditions(Set<String> keys, List<Map<String, List<String>>> each) {
     }
@@ -1890,7 +1905,7 @@ public class IamConditionContextResolver {
         if (!lambdaWebService.isResolvable()) {
             return null;
         }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         String endpointArn = RequestResources.of(action, ctx, regionResolver.partitionForRegion(region), region,
                         requestContext.getAccountId(), null, IamActionRegistry.pathLabels("lambda", ctx)).stream()
                 .filter(arn -> arn.contains("/endpoint/")).findFirst().orElse("");
@@ -2572,7 +2587,7 @@ public class IamConditionContextResolver {
     }
 
     private String requestRegion() {
-        return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        return RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
     }
 
     /**
@@ -2968,8 +2983,7 @@ public class IamConditionContextResolver {
      * never runs on the enforcement hot path.
      */
     private TableDefinition describeTargetTable(String tableName) {
-        return describeTable(tableName, requestContext.getRegion() == null
-                ? config.defaultRegion() : requestContext.getRegion());
+        return describeTable(tableName, RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion()));
     }
 
     /** The table of {@code tableName} in {@code region} of the request's account; null for none. */

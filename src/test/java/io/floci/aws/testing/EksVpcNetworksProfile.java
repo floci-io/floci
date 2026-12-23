@@ -27,16 +27,18 @@ public final class EksVpcNetworksProfile implements QuarkusTestProfile {
 
     @Override
     public Map<String, String> getConfigOverrides() {
-        return Map.of("floci.services.ec2.mock", "false",
-                "floci.services.ec2.vpc-networks.enabled", "true",
-                "floci.network.security-group-enforcement.enabled", "false",
-                "floci.services.eks.mock", "false",
-                "floci.services.msk.mock", "false",
-                "floci.docker.resource-namespace", "eks-private-it",
-                "quarkus.http.test-port", String.valueOf(TEST_PORT),
-                "quarkus.http.port", String.valueOf(TEST_PORT),
-                "floci.port", String.valueOf(TEST_PORT),
-                "floci.base-url", "http://localhost:" + TEST_PORT);
+        return Map.ofEntries(
+                Map.entry("floci.services.ec2.mock", "false"),
+                Map.entry("floci.services.ec2.vpc-networks.enabled", "true"),
+                Map.entry("floci.network.security-group-enforcement.enabled", "false"),
+                Map.entry("floci.services.eks.mock", "false"),
+                Map.entry("floci.services.msk.mock", "false"),
+                Map.entry("floci.services.opensearch.mock", "false"),
+                Map.entry("floci.docker.resource-namespace", "eks-private-it"),
+                Map.entry("quarkus.http.test-port", String.valueOf(TEST_PORT)),
+                Map.entry("quarkus.http.port", String.valueOf(TEST_PORT)),
+                Map.entry("floci.port", String.valueOf(TEST_PORT)),
+                Map.entry("floci.base-url", "http://localhost:" + TEST_PORT));
     }
 
     private static int freePort() {

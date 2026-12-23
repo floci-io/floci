@@ -4,21 +4,26 @@ import com.github.dockerjava.api.DockerClient;
 import org.junit.jupiter.api.Assumptions;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 /** Probe that lets Docker-backed integration tests skip themselves when no daemon answers. */
 public final class DockerAvailability {
 
-    private static final long PROBE_TIMEOUT_SECONDS = 10;
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(30);
 
     private DockerAvailability() {
     }
 
-    /** True when {@code docker info} succeeds within the probe timeout. */
+    /** True when the Docker server answers a version request within the probe timeout. */
     public static boolean isAvailable() throws InterruptedException {
+        return isAvailable("docker", PROBE_TIMEOUT);
+    }
+
+    static boolean isAvailable(String docker, Duration timeout) throws InterruptedException {
         Process process;
         try {
-            process = new ProcessBuilder("docker", "info")
+            process = new ProcessBuilder(docker, "version", "--format", "{{.Server.Version}}")
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
@@ -26,11 +31,13 @@ public final class DockerAvailability {
             // The Docker CLI is optional on development machines.
             return false;
         }
-        if (!process.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            return false;
+        try {
+            return process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS) && process.exitValue() == 0;
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
         }
-        return process.exitValue() == 0;
     }
 
     /** True when the daemon Floci itself talks to, through {@code dockerClient}, answers a ping. */

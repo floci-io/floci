@@ -214,17 +214,18 @@ Floci supports the EKS cluster addon management plane for AWS SDKs and Terraform
 ### Supported operations
 
 - **Creation**: `CreateAddon` creates an addon on an ACTIVE cluster. Supported addons are `vpc-cni`, `coredns`, `kube-proxy`, `eks-pod-identity-agent`, `aws-ebs-csi-driver`, and `amazon-cloudwatch-observability`. If `addonVersion` is omitted, the default version compatible with the cluster Kubernetes version is resolved automatically. Referenced `serviceAccountRoleArn` must exist in IAM. Idempotency is supported via `clientRequestToken`.
-- **Retrieval**: `DescribeAddon` returns the complete addon resource shape, including ARN, cluster name, version, status (`ACTIVE`), health issues, tags, service account role ARN, configuration values, pod identity associations, owner, and publisher.
+- **Retrieval**: `DescribeAddon` returns the complete addon resource shape, including ARN, cluster name, version, status (`ACTIVE`; `CREATING` for `vpc-cni` until the node serves the ENIConfig kind), health issues, tags, service account role ARN, configuration values, pod identity associations, owner, and publisher.
 - **Listing**: `ListAddons` lists installed addon names with pagination (`maxResults` and `nextToken`).
 - **Updating**: `UpdateAddon` updates the addon version, configuration values, service account role ARN, or resolve-conflicts strategy. It returns an `Update` tracking object and updates the addon metadata.
 - **Update tracking**: `DescribeUpdate` describes the status of an addon update (such as an in-place addon version update queried by Terraform).
 - **Deletion**: `DeleteAddon` marks the addon as `DELETING` and removes it from the cluster. Deleting a cluster automatically cleans up all associated addons.
 - **Pod Identity Agent**: while `eks-pod-identity-agent` is installed, `169.254.170.23:80` answers in the cluster container and on its worker nodes, as described under [Credential endpoint](#credential-endpoint). EKS Auto Mode's nodes answer without it.
+- **VPC CNI custom networking**: while `vpc-cni` is installed, the `eniconfigs.crd.k8s.amazonaws.com` kind is installed in the cluster, as the add-on's manifest does on AWS, so a chart that creates `ENIConfig` objects applies. `CreateAddon` answers `CREATING` while the cluster has a node, and `DescribeAddon` moves the add-on to `ACTIVE` once the node serves the kind (a few seconds); `UpdateAddon` keeps it `CREATING` until then. If copying the manifest into the node failed, `DescribeAddon` tries again while the add-on is `CREATING`. `DeleteAddon` without `preserve` removes the kind again. A kind left by `preserve` is not kept when the node starts again.
 - **Supported versions**: `DescribeAddonVersions` queries the addon version catalog with optional filtering by `addonName` and `kubernetesVersion`, supporting pagination. As in AWS, a `kubernetesVersion` filter also limits each version's `compatibilities` to that Kubernetes version. The catalog in `src/main/resources/eks/addon-versions.json` holds the parts of AWS's `DescribeAddonVersions` answer that Floci serves, for every Kubernetes version Floci can run; `make eks-addons-sync` regenerates it from `DescribeAddonVersions` with any AWS account's credentials.
 
 ### Metadata recording only
 
-Addons in Floci are recorded metadata only. Creating or updating an addon does not install or reconcile Kubernetes DaemonSets, Deployments, or custom resources inside the cluster container. The one effect inside it is the Pod Identity address of `eks-pod-identity-agent`, which Floci forwards itself rather than by running the agent.
+Addons in Floci are recorded metadata only. Creating or updating an addon does not install or reconcile Kubernetes DaemonSets, Deployments, or custom resources inside the cluster container. The effects inside it are the Pod Identity address of `eks-pod-identity-agent`, which Floci forwards itself rather than by running the agent, and the `ENIConfig` kind of `vpc-cni`.
 
 ## Cluster security group
 
@@ -520,6 +521,15 @@ launches nodes on AWS. Floci checks every 10 seconds.
   tags Auto Mode sets (measured): `eks:eks-cluster-name` and `aws:eks:cluster-name`, `eks:kubernetes-node-pool-name`,
   `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
   AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
+- **Data volume.** Beside the image's root volume, the instance gets the NodeClass's `ephemeralStorage` as its data
+  volume at `/dev/xvdb`, as Auto Mode's launch templates map it (measured): an encrypted gp3 volume of its `size`
+  (rounded up to whole GiB), `iops` and `throughput` (80 GiB, 3000 and 125 when unset), with its `kmsKeyID` when
+  given, deleted with the instance. The NodeClass kind refuses an `ephemeralStorage` outside Auto Mode's limits with
+  the patterns, bounds and defaults of AWS's own NodeClass kind: a `size` of 1 to 59000Gi, 64000G, 58Ti or 64T, `iops`
+  of 3000 to 80000 and `throughput` of 125 to 2000. Where Floci backs EBS volumes with block devices (see
+  [EC2](ec2.md)), the node finds it as a block device before its user data runs, and formats and mounts it itself, as
+  Auto Mode's own image does, so its containers, images and pod data take that volume's size rather than the host's
+  disk.
 - **Image.** The EKS optimized Amazon Linux 2023 image of the cluster's Kubernetes version and the node's
   architecture, the one a managed node group of that version runs. AWS runs its own EKS Auto Mode image, which Floci
   doesn't have. When the [image catalog](ec2.md) maps that image to one whose `kubeletRegistersNode` is on, pods

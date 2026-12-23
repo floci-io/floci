@@ -75,6 +75,35 @@ class ApsScraperControllerTest {
         Mockito.verifyNoInteractions(service);
     }
 
+    // Catches: an OpenSearch exporter whose domain ARN the model refuses reaching the service, which would accept the
+    // scraper and fail it later as a domain that does not exist.
+    @Test
+    void anOpenSearchExporterNeedsADomainArnOfTheModelsPattern() {
+        for (Map<String, Object> exporter : List.<Map<String, Object>>of(Map.of(),
+                Map.of("domainArn", ""), Map.of("domainArn", "arn:aws:es:us-east-1:000000000000:collection/logs"))) {
+            AwsException refused = assertThrows(AwsException.class, () -> controller.createScraper(
+                    Mockito.mock(HttpHeaders.class), withOpenSearchExporter(exporter)), exporter.toString());
+
+            assertEquals("ValidationException", refused.getErrorCode(), exporter.toString());
+            assertEquals("FIELD_VALIDATION_FAILED", refused.getExtendedData().get("reason"), exporter.toString());
+        }
+        Mockito.verifyNoInteractions(service);
+
+        Scraper created = new Scraper();
+        created.setScraperId("s-1");
+        created.setArn("arn:aws:aps:us-east-1:000000000000:scraper/s-1");
+        created.setStatus("CREATING");
+        when(service.createScraper(eq("us-east-1"), any())).thenReturn(created);
+        assertEquals(202, controller.createScraper(Mockito.mock(HttpHeaders.class), withOpenSearchExporter(
+                Map.of("domainArn", "arn:aws:es:us-east-1:000000000000:domain/logs"))).getStatus());
+    }
+
+    private static Map<String, Object> withOpenSearchExporter(Map<String, Object> configuration) {
+        Map<String, Object> request = new HashMap<>(request(CONFIGURATION));
+        request.put("exporters", List.of(Map.of("openSearchConfiguration", configuration)));
+        return request;
+    }
+
     @Test
     void aLoggingDestinationWithoutCloudWatchLogsIsAValidationException() {
         for (Map<String, Object> destination : List.<Map<String, Object>>of(Map.of(),

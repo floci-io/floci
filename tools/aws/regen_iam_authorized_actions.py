@@ -409,6 +409,10 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
 PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
+# The Amazon Cognito developer guide's sentences on the sending authorization policy an SES identity a user pool sends
+# from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
+# them. The Regions are read by the names partitions.json gives.
+COGNITO_SES_SENDERS = REPO_ROOT / "tools/aws/sources/cognito-ses-senders.json"
 # The EventBridge user guide's pages on a Custom Event Bus subscriber's targets, with what its delivery role needs on
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
@@ -446,6 +450,11 @@ BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permiss
 # it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
 # tools/aws/fetch_bedrock_prompt_permissions.py copies them.
 BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
+# The actions the Amazon Bedrock user guide gives as required to apply and to use a guardrail during model invocation,
+# as tools/aws/fetch_bedrock_guardrail_permissions.py copies them, and the key holding the ARN of the guardrail each
+# inference request names, with those requests, as tools/aws/fetch_bedrock_guardrail_conditions.py copies it.
+BEDROCK_GUARDRAIL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-permissions.json"
+BEDROCK_GUARDRAIL_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json"
 # The requests the Instance Scheduler on AWS implementation guide says were refused for a permission, each with the
 # operation and the action missing, as tools/aws/fetch_instance_scheduler_permissions.py copies them.
 INSTANCE_SCHEDULER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/instance-scheduler-permissions.json"
@@ -552,6 +561,21 @@ MEASURED_BY_MODEL: dict[tuple[str, str, str], tuple[str, str]] = {
         f"the Service Authorization Reference's Amazon S3 actions table ({_S3_ACTIONS_TABLE}) gives "
         "s3:GetAccountPublicAccessBlock 'Grants permission to retrieve the PublicAccessBlock configuration for an AWS "
         "account' and links it to https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_GetPublicAccessBlock.html"),
+}
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS answers where its API reference says nothing: SelectObjectContent's page gives no sentence on a read of a
+# missing object, but AWS answers one AccessDenied unless the caller may also list the bucket, as the API reference
+# says of GetObject's. Each entry is AWS's answer to a probe run against AWS and published with its results in a Floci
+# pull request, linked. An entry is refused without a link, for an operation or action the Service Reference does not
+# list, on a resource type it does not give the action, or for an operation the API reference gives (`missing_object`).
+# ---------------------------------------------------------------------------------------------------------------------
+_MISSING_OBJECT_PROBE = "https://github.com/floci-io/floci/pull/10601"
+MEASURED_MISSING_OBJECT: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("s3", "SelectObjectContent"): (
+        "s3:ListBucket", "bucket",
+        f"measured on AWS in us-east-2 on 2026-12-09 and published in {_MISSING_OBJECT_PROBE}: a SelectObjectContent "
+        "of a missing key, or of one whose current version is a delete marker, answered AccessDenied to a role its "
+        "identity policy allowed the read without s3:ListBucket, and NoSuchKey to one also allowed s3:ListBucket"),
 }
 MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
     ("s3", operation): ("versionId", f"s3:{operation}", f"s3:{version}",
@@ -1141,6 +1165,24 @@ def post_object(documents: list[dict], source: dict | None) -> list[str]:
     return sorted(actions)
 
 
+def post_object_fields(documents: list[dict], source: dict | None) -> str | None:
+    """The operation a browser POST upload is served as, `s3:<operation>`: the one whose request headers the POST Object
+    page says the form's fields are ("Parameters that are passed to PUT through HTTP headers are instead passed as form
+    fields to POST", each field described by the API reference page of PutObject), so the requests S3 makes for that
+    operation as its caller are made for the POST's too. None where the reference gives no S3 document; an operation
+    the reference does not list for S3 fails the generation."""
+    if not source:
+        return None
+    s3 = next((document for document in documents if document.get("Name") == "s3"), None)
+    if s3 is None:
+        return None
+    operation = source["postObject"].get("fields")
+    if operation not in {listed.get("Name") for listed in s3.get("Operations") or []}:
+        raise ValueError(f"the S3 POST Object page says its form fields are the request headers of {operation}, an "
+                         f"operation the Service Reference does not list for S3")
+    return f"s3:{operation}"
+
+
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
     """The vendored statements letting a service act on a resource, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -1172,6 +1214,183 @@ def service_grants(documents: list[dict], source: dict | None) -> dict[str, dict
                 f"{namespace}:{each}" for each in matched)
     return {service: {namespace: sorted(actions) for namespace, actions in sorted(namespaces.items())}
             for service, namespaces in sorted(found.items())}
+
+
+def _granted_actions(by_name: dict[str, dict], actions: list[str], where: str) -> list[str] | None:
+    """`actions` as the reference spells them, in their order, a wildcard standing for every action of its namespace
+    it matches in the reference's order; none when the reference gives no document of a namespace they name. An action
+    the reference does not list fails the generation, `where` naming the page that gives it."""
+    spelled: list[str] = []
+    for action in actions:
+        namespace, name = action.split(":", 1)
+        document = by_name.get(namespace.lower())
+        if document is None:
+            return None
+        matched = [entry["Name"] for entry in document.get("Actions") or []
+                   if fnmatch.fnmatchcase(entry.get("Name", "").lower(), name.lower())]
+        if not matched:
+            raise ValueError(f"{where} allows {action}, which the reference does not list")
+        spelled.extend(f"{namespace.lower()}:{each}" for each in matched
+                       if f"{namespace.lower()}:{each}" not in spelled)
+    return spelled
+
+
+def _every_statement_allows(statements: list[list[str]]) -> list[str]:
+    """The actions every one of `statements` allows, in the order of the first: a guide giving several statements a
+    resource's policy may hold for the same call publishes each as enough, so the call needs no more than what they all
+    allow."""
+    return [action for action in statements[0] if all(action in statement for statement in statements[1:])]
+
+
+def _grants_by_namespace(by_name: dict[str, dict], grants: list[dict]) -> dict[str, list[list[str]]]:
+    """The actions of each statement of `grants`, spelled as the reference lists them, by the namespace they name."""
+    found: dict[str, list[list[str]]] = {}
+    for grant in grants:
+        spelled = _granted_actions(by_name, grant["actions"], grant["page"])
+        for namespace in dict.fromkeys(action.split(":", 1)[0] for action in spelled or []):
+            found.setdefault(namespace, []).append([action for action in spelled
+                                                    if action.startswith(namespace + ":")])
+    return found
+
+
+def service_shape_grants(documents: list[dict], source: dict | None,
+                         models: dict[str, dict] | None = None) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """The actions a resource's policy must allow a service for what one of its own requests' structures names, by the
+    service, the botocore shape and the namespace of the resource: what every statement allowing the service on a page
+    the shape's documentation links allows in that namespace (`_every_statement_allows`). botocore's S3Action, a
+    receipt rule's write to an S3 bucket, links "Giving permissions to Amazon SES for email receiving", whose bucket
+    statement allows ses.amazonaws.com s3:PutObject and whose key statements allow it kms:GenerateDataKey* (with
+    kms:Decrypt for a bucket encrypting at rest) and kms:GenerateDataKey and kms:Decrypt: S3Action needs s3:PutObject
+    and kms:GenerateDataKey. The shapes read are those of the clients the reference lists the service's operations for
+    (`models` gives each client's botocore model, read from botocore unless given); a page is matched by its address,
+    an anchor aside."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    by_page: dict[str, dict[str, list[dict]]] = {}
+    for grant in source["grants"]:
+        by_page.setdefault(grant["service"], {}).setdefault(grant["page"], []).append(grant)
+    found: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for service, pages in sorted(by_page.items()):
+        document = by_name.get(service)
+        if document is None:
+            continue
+        clients = sorted({client for operation in document.get("Operations") or []
+                          for client in _sdk_clients(service, operation)})
+        if models is None:
+            data, _ = resolve_botocore_data(None)
+            client_models = {client: load_model(latest_model_dir(data, client)) for client in clients
+                             if (data / client).is_dir() and latest_version(data / client) is not None}
+        else:
+            client_models = {client: models[client] for client in clients if client in models}
+        for client in clients:
+            for shape, definition in sorted((client_models.get(client) or {}).get("shapes", {}).items()):
+                linked = {link.split("#", 1)[0] for link in re.findall(r'href="([^"]+)"',
+                                                                         definition.get("documentation") or "")}
+                grants = [grant for page in sorted(linked & set(pages)) for grant in pages[page]]
+                for namespace, statements in sorted(_grants_by_namespace(by_name, grants).items()):
+                    needed = found.setdefault(service, {}).setdefault(shape, {})
+                    needed[namespace] = _every_statement_allows(
+                        ([needed[namespace]] if namespace in needed else []) + statements)
+    # Statements that allow nothing in common give the shape no need in that namespace.
+    kept = {service: {shape: {namespace: actions for namespace, actions in namespaces.items() if actions}
+                      for shape, namespaces in shapes.items() if any(namespaces.values())}
+            for service, shapes in found.items()}
+    return {service: shapes for service, shapes in kept.items() if shapes}
+
+
+def topic_key_grants(documents: list[dict], source: dict | None) -> dict[str, list[str]]:
+    """The actions the key encrypting an SNS topic must allow a service publishing to it, by the service: what the SNS
+    developer guide's statement for AWS services publishing to an encrypted topic allows, and what the statements of
+    the page its table links for the service ("for exact details in each case") allow the service in the namespace of
+    that statement's actions as well (`_every_statement_allows`), in the order of the service's own. SES's page allows kms:GenerateDataKey and
+    kms:Decrypt, SNS's kms:GenerateDataKey* and kms:Decrypt: SES needs kms:GenerateDataKey and kms:Decrypt, the
+    actions SES names when it refuses a topic whose key does not allow them."""
+    topic_keys = (source or {}).get("topicKeys")
+    if not topic_keys:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    generic = _granted_actions(by_name, topic_keys["actions"], topic_keys["page"])
+    if generic is None:
+        return {}
+    namespaces = sorted({action.split(":", 1)[0] for action in generic})
+    found: dict[str, list[str]] = {}
+    for listed in topic_keys["sources"]:
+        for service in listed["principals"]:
+            own = [grant for grant in source["grants"] if grant["service"] == service
+                   and grant["page"] == listed["page"]]
+            by_namespace = _grants_by_namespace(by_name, own)
+            statements = [actions for namespace in namespaces for actions in by_namespace.get(namespace, [])]
+            needed = _every_statement_allows(statements + [generic])
+            if needed:
+                found[service] = needed
+    return dict(sorted(found.items()))
+
+
+def _source_type(by_name: dict[str, dict], arns: list[str]) -> tuple[str, list[str]] | None:
+    """The one resource type of the reference whose ARN formats describe every one of `arns`, with those formats;
+    none when they name no namespace the reference has, or fit several types or none."""
+    fits = []
+    for arn in arns:
+        document = by_name.get(arn.split(":")[2]) if arn.count(":") >= 5 else None
+        fits.append({(document["Name"], each.get("Name")) for each in (document or {}).get("Resources") or []
+                     if any(_fits(arn, arn_format) for arn_format in each.get("ARNFormats") or [])})
+    fitting = set.intersection(*fits) if fits else set()
+    if len(fitting) != 1:
+        return None
+    namespace, kind = fitting.pop()
+    return kind, next(each.get("ARNFormats") for each in by_name[namespace].get("Resources") or []
+                      if each.get("Name") == kind)
+
+
+def service_role_grants(documents: list[dict], source: dict | None) -> dict[str, dict[str, dict]]:
+    """The actions a role a service assumes needs on a resource, by the service, by what the service assumes the
+    role for and by the namespace of the resource, each with the resource type of the reference and its ARN formats:
+    what every statement of the roles' policies the service's guide gives (`rolePolicies`) allows on resources of that
+    type (`_every_statement_allows`). What the service assumes a role for is the type of the `aws:SourceArn` the
+    role's trust names, which a guide gives each role it documents: the SES developer guide's Amazon Data Firehose
+    destination role, trusted for a configuration set, may firehose:PutRecordBatch on its delivery stream; its receipt
+    rule S3 action role is trusted for a receipt rule, Mail Manager's rule action roles for a Mail Manager rule set.
+    A role whose trust names no source, or one of several types or none, gives none. A statement's type is the one,
+    among those the reference gives its actions, every resource it names fits; one naming none, or fitting several or
+    none, gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    typed: dict[str, dict[str, dict[str, dict[str, list[list[str]]]]]] = {}
+    sources: dict[str, list[str]] = {}
+    for policy in source.get("rolePolicies") or []:
+        found = _source_type(by_name, policy.get("sources") or [])
+        if found is None:
+            continue
+        sources[found[0]] = found[1]
+        for namespace, statements in _grants_by_namespace(by_name, [policy]).items():
+            resources = by_name[namespace].get("Resources") or []
+            for actions in statements:
+                given = {resource.get("Name") for action in actions
+                         for resource in (_action_and_types(by_name, action)[0] or {}).get("Resources") or []}
+                fits = [{each.get("Name") for each in resources if each.get("Name") in given
+                         and any(_fits(arn, arn_format) for arn_format in each.get("ARNFormats") or [])}
+                        for arn in policy["resources"]]
+                fitting = set.intersection(*fits) if fits else set()
+                if len(fitting) == 1:
+                    typed.setdefault(policy["service"], {}).setdefault(found[0], {}).setdefault(
+                        namespace, {}).setdefault(fitting.pop(), []).append(actions)
+    found_grants: dict[str, dict[str, dict]] = {}
+    for service, by_source in sorted(typed.items()):
+        for source_type, namespaces in sorted(by_source.items()):
+            # Statements that allow nothing in common give the role no need on that type.
+            grants = {namespace: kinds for namespace, kinds in (
+                (namespace, [{"type": kind, "arnFormats": next(each.get("ARNFormats") for each in
+                                                               by_name[namespace].get("Resources") or []
+                                                               if each.get("Name") == kind),
+                              "actions": _every_statement_allows(statements)}
+                             for kind, statements in sorted(kinds.items()) if _every_statement_allows(statements)])
+                for namespace, kinds in sorted(namespaces.items())) if kinds}
+            if grants:
+                found_grants.setdefault(service, {})[source_type] = {"arnFormats": sources[source_type],
+                                                                     "grants": grants}
+    return found_grants
 
 
 def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
@@ -1222,6 +1441,13 @@ def load_ssm_secret_references(source: Path = SSM_SECRET_REFERENCES) -> dict:
 def load_elbv2_access_log_delivery(source: Path = ELBV2_ACCESS_LOG_DELIVERY) -> dict:
     """The vendored Application Load Balancers guide's access log bucket policies and legacy accounts. The file is
     required: without it a load balancer's access logs would be written whatever the bucket's policy says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_cognito_ses_senders(source: Path = COGNITO_SES_SENDERS) -> dict:
+    """The vendored Amazon Cognito developer guide's sentences on the sending authorization policy a user pool's SES
+    identity needs. The file is required: without it a user pool would send as Cognito from any identity, whatever its
+    policy says."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -2186,6 +2412,49 @@ def bedrock_prompt_companions(documents: list[dict], source: dict | None,
     return found
 
 
+def bedrock_guardrail_companions(documents: list[dict], source: dict | None,
+                                 keys: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a model invocation applying a guardrail needs beside its own, from the Amazon Bedrock user guide's
+    prerequisites (`source`, `BEDROCK_GUARDRAIL_PERMISSIONS`): "bedrock:ApplyGuardrail – Required to apply a guardrail
+    during model invocation" and "bedrock:GetGuardrail – Required to use a guardrail during model invocation". Each
+    operation the guardrail condition key page says applies a guardrail (`keys`, `BEDROCK_GUARDRAIL_CONDITION_KEYS`)
+    needs each of them on the guardrail its request names, the resource of the key the page gives as that guardrail's
+    ARN (`keyResource`), which the request condition key table places in the operation's request, and nothing when the
+    request names none. An action the reference does not list, a key of a type the reference does not give an action,
+    an operation the page names that the reference does not list, or one the reference lists an action for that the
+    page names no guardrail in, fails the generation."""
+    if not source:
+        return {}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for named in (each["action"] for each in source["actions"]):
+        namespace = named.split(":", 1)[0]
+        document = next((each for each in documents if each.get("Name") == namespace), None)
+        if document is None:
+            raise ValueError(f"the Amazon Bedrock user guide names {named}, but the reference gives no document for "
+                             f"its namespace")
+        listed = _listed_action(document, namespace, named, "the Amazon Bedrock user guide's prerequisites")
+        action = f"{namespace}:{listed['Name']}"
+        types = {resource["Name"] for resource in listed.get("Resources") or []}
+        held = [entry for entry in (keys or {}).get("keys", []) if entry.get("type") in types]
+        if len(held) != 1:
+            raise ValueError(f"the guardrail condition key page gives {len(held)} keys holding the ARN of a type the "
+                             f"reference gives {action}, not one")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        unlisted = sorted(set(held[0]["operations"]) - set(operations))
+        if unlisted:
+            raise ValueError(f"the guardrail condition key page names a guardrail in the requests of {unlisted}, which "
+                             f"the reference lists no operation for")
+        for name, operation in operations.items():
+            if name != listed["Name"] and name not in held[0]["operations"] \
+                    and (namespace, listed["Name"]) in _authorized_actions(namespace, operation):
+                raise ValueError(f"the reference lists {action} for {name}, whose request the guardrail condition key "
+                                 f"page names no guardrail in")
+        for name in held[0]["operations"]:
+            _companion_entry(found, namespace, name, {"action": action, "keyResource": held[0]["key"],
+                                                      "callerPolicyWhenChained": False})
+    return found
+
+
 def _name_words(name: str) -> list[str]:
     """A member's, an action's or an operation's name as its words, lowercased: `mutualTlsAuthentication` is mutual,
     tls, authentication; `PATCH` is one word."""
@@ -2913,13 +3182,16 @@ GOVERNANCE_ROW_RE = re.compile(r"\bgovernance mode\b")
 GOVERNANCE_MEMBER_RE = re.compile(r"\bGovernance-(?:mode|type)\b")
 
 
-def missing_object(documents: list[dict], permissions: dict | None) -> dict[str, dict[str, str]]:
+def missing_object(documents: list[dict], permissions: dict | None,
+                   measured: dict[tuple[str, str], tuple[str, str, str]] | None = None) -> dict[str, dict[str, str]]:
     """The action that lets a read of a missing object be told apart, by operation, from the vendored S3 API reference
     (`permissions`, `load_s3_api_permissions`): "If the object that you request doesn't exist, the error that Amazon S3
     returns depends on whether you also have the s3:ListBucket permission. If you have the s3:ListBucket permission on
     the bucket, Amazon S3 returns an HTTP status code 404 Not Found error." The action must be one the Service
     Reference lists, on the resource type the page names, and the operation one it lists; a page giving an operation
-    two such actions fails rather than choosing one. A namespace the reference documents do not hold is left out."""
+    two such actions fails rather than choosing one. A namespace the reference documents do not hold is left out.
+    `measured` (`MEASURED_MISSING_OBJECT`, unless given) adds what AWS answers for an operation the page says nothing
+    of, held to the same checks."""
     by_name = {document.get("Name"): document for document in documents}
     found: dict[str, dict[str, str]] = {}
     for each in (permissions or {}).get("missingObjectPermissions") or []:
@@ -2940,7 +3212,56 @@ def missing_object(documents: list[dict], permissions: dict | None) -> dict[str,
             raise ValueError(f"the S3 API reference gives {each['operation']} two actions telling a missing object "
                              f"apart")
         operations[each["operation"]] = each["action"]
+    for (namespace, operation), (action, resource, evidence) in (
+            MEASURED_MISSING_OBJECT if measured is None else measured).items():
+        if namespace not in by_name:
+            continue
+        if "https://" not in evidence:
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation} with no link to its evidence")
+        if operation in found.get(namespace, {}):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation}, which the S3 API reference gives: take it "
+                             f"out")
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or resource not in kinds or not action.startswith(namespace + ":"):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation} {action} on the {resource}, but the Service "
+                             f"Reference gives it the resource types {kinds}")
+        if not any(each.get("Name") == operation for each in by_name[namespace].get("Operations") or []):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation}, which the Service Reference does not list")
+        found.setdefault(namespace, {})[operation] = action
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str, dict[str, str]]]:
+    """The read each S3 operation that copies an object needs on its source, from the S3 user guide's Either row
+    (`page`, `load_s3_required`) whose sentences say the copy reads "from the source bucket": "Required if you want to
+    copy an object from the source bucket without specifying versionId in the request" for `without`, the action of a
+    copy of the source's current version, and "... a specific version of an object from the source bucket by specifying
+    versionId in the request" for `with`, that of a copy naming one. A row naming the source in one sentence and not the
+    other, or giving no such choice, or an action or operation the Service Reference does not list, fails the
+    generation. Without the S3 reference document there is none."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    listed = {action.get("Name") for action in reference.get("Actions") or []}
+    operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    found: dict[str, dict[str, str]] = {}
+    for heading, entry in (page or {}).items():
+        head = LEVEL_RE.match(heading)
+        sentences = entry.get("either", {}).get("sentences", {})
+        sourced = [bool(COPY_SOURCE_RE.search(sentence)) for sentence in sentences.values()]
+        if head is None or head.group(2) or not any(sourced):
+            continue
+        choice = version_choice(entry)
+        if not all(sourced) or choice is None:
+            raise ValueError(f"the S3 user guide's Either row of {heading} names the source bucket, but gives no "
+                             f"choice of the source's version: {sorted(sentences.values())}")
+        unlisted = [action for action in (choice["without"], choice["with"])
+                    if not action.startswith("s3:") or action.split(":", 1)[1] not in listed]
+        if unlisted or head.group(1) not in operations:
+            raise ValueError(f"the S3 user guide gives s3:{head.group(1)} the source reads {choice}, but the Service "
+                             f"Reference does not list {unlisted or 'the operation'}")
+        found[head.group(1)] = {"without": choice["without"], "with": choice["with"]}
+    return {"s3": dict(sorted(found.items()))} if found else {}
 
 
 def governance_bypass(documents: list[dict], page: dict | None, permissions: dict | None,
@@ -2990,6 +3311,96 @@ def governance_bypass(documents: list[dict], page: dict | None, permissions: dic
                          f"user guide row on governance mode reads")
     return {"s3": found} if found else {}
 
+
+# botocore's S3 model on the operations only the bucket owner's account may call. Each such operation's page says "the
+# calling identity must both have the GetBucketPolicy permissions on the specified bucket and belong to the bucket
+# owner's account", what a caller outside it gets ("If you have the correct permissions, but you're not using an
+# identity that belongs to the bucket owner's account, Amazon S3 returns a 405 Method Not Allowed error"), and which of
+# them the owner's root calls past its bucket policy ("the root principal in a bucket owner's Amazon Web Services
+# account can perform the GetBucketPolicy, PutBucketPolicy, and DeleteBucketPolicy API actions, even if their bucket
+# policy explicitly denies the root principal's access").
+OWNER_ACCOUNT_RE = re.compile(r"must both have the (\w+) permissions on the specified bucket and belong to the bucket "
+                              r"owner's account")
+OUTSIDE_OWNER_ACCOUNT_RE = re.compile(r"not using an identity that belongs to the bucket owner's account, Amazon S3 "
+                                      r"returns an? (\d{3}) ([A-Z][a-z]+(?: [A-Z][a-z]+)*) error")
+ROOT_PAST_POLICY_RE = re.compile(r"the root principal in a bucket owner's Amazon Web Services account can perform the "
+                                 r"(.+?) API actions, even if their bucket policy explicitly denies the root "
+                                 r"principal's access")
+
+
+def _documentation_text(documentation: str) -> str:
+    """botocore's HTML documentation as the sentences it reads, tags gone and spaces as written."""
+    text = " ".join(re.sub(r"<[^>]+>", " ", documentation).replace("\u2019", "'").split())
+    return re.sub(r"\s+([,.;:])", r"\1", text)
+
+
+def owner_account(documents: list[dict], model: dict | None = None) -> dict[str, dict[str, dict]]:
+    """The S3 operations botocore's S3 `model` (`s3_model`, unless given) says only an identity in the bucket owner's
+    account may call, by operation: the action they need (the one the sentence names, which the Service Reference has
+    to list among the operation's), the status and error code a caller with the permission outside the owner's
+    account is refused with, and whether the owner's root calls the operation past its bucket policy. An operation
+    whose page names an action other than its own, gives no refusal, or a root sentence naming an operation without
+    the owner's-account sentence, is refused."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "s3"))
+    authorized = {operation.get("Name"): {f"{service}:{each}" for service, each in _authorized_actions("s3", operation)}
+                  for operation in reference.get("Operations") or []}
+    found: dict[str, dict] = {}
+    past_policy: dict[str, list[str]] = {}
+    for name, operation in sorted(model.get("operations", {}).items()):
+        text = _documentation_text(operation.get("documentation", ""))
+        roots = [sorted(set(re.findall(r"\b[A-Z][A-Za-z]+\b", match.group(1))))
+                 for match in ROOT_PAST_POLICY_RE.finditer(text)]
+        if roots:
+            past_policy[name] = roots[0]
+            if any(each != roots[0] for each in roots):
+                raise ValueError(f"botocore's {name} names the operations the bucket owner's root calls past its "
+                                 f"bucket policy twice, differently")
+        owned = {match.group(1) for match in OWNER_ACCOUNT_RE.finditer(text)}
+        if not owned:
+            continue
+        refusals = {(int(match.group(1)), match.group(2).replace(" ", ""))
+                    for match in OUTSIDE_OWNER_ACCOUNT_RE.finditer(text)}
+        action = f"s3:{next(iter(owned))}"
+        if owned != {name} or action not in authorized.get(name, set()):
+            raise ValueError(f"botocore says {name} needs {sorted(owned)} from the bucket owner's account, which is "
+                             f"not the action the Service Reference lists for it")
+        if len(refusals) != 1:
+            raise ValueError(f"botocore says only the bucket owner's account may call {name}, and gives "
+                             f"{sorted(refusals)} for a caller outside it: not one refusal")
+        status, code = next(iter(refusals))
+        found[name] = {"action": action, "outside": {"status": status, "code": code}, "rootPastPolicy": False}
+    named = {each for operations in past_policy.values() for each in operations}
+    if named - set(found):
+        raise ValueError(f"botocore says the bucket owner's root calls {sorted(named - set(found))} past its bucket "
+                         f"policy, which no owner's-account sentence names")
+    for name in named:
+        found[name]["rootPastPolicy"] = True
+    return {"s3": found} if found else {}
+
+# botocore's S3 model on the operations no anonymous request may call: "Amazon S3 Select does not support anonymous
+# access." (SelectObjectContent), "Anonymous requests are never allowed to create buckets." (CreateBucket).
+ANONYMOUS_REFUSED_RE = re.compile(r"\bdoes not support anonymous access\.|\bAnonymous requests are never allowed\b")
+
+
+def anonymous_refused(documents: list[dict], model: dict | None = None) -> dict[str, list[str]]:
+    """The S3 operations botocore's S3 `model` (`s3_model`, unless given) says refuse every anonymous request, by
+    namespace. An operation the Service Reference does not list for S3 fails the generation."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "s3"))
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    found = sorted(name for name, operation in model.get("operations", {}).items()
+                   if ANONYMOUS_REFUSED_RE.search(_documentation_text(operation.get("documentation", ""))))
+    if set(found) - listed:
+        raise ValueError(f"botocore says {sorted(set(found) - listed)} refuse anonymous requests, which the Service "
+                         f"Reference does not list for S3")
+    return {"s3": found} if found else {}
 
 # The words a conditionally required row of the S3 user guide names the key a KMS action is needed for with ("Required
 # if you want to encrypt an object with an AWS KMS customer managed key"), and those naming the source a copy reads.
@@ -3233,6 +3644,94 @@ def load_balancer_log_delivery(documents: list[dict], source: dict, partitions: 
     return {"service": regional[0]["service"], "action": action, "legacyAccounts": dict(sorted(accounts.items()))}
 
 
+def cognito_ses_senders(documents: list[dict], source: dict, partitions: dict) -> dict:
+    """What the policy of the SES identity a user pool sends from must allow Amazon Cognito, by the user pool's Region,
+    as the Amazon Cognito developer guide gives it (`source`, `load_cognito_ses_senders`): the member and value a user
+    pool sets to send as Cognito from that identity ("Complete this step only if you ... set EmailSendingAccount to
+    COGNITO_DEFAULT"), and for each Region of its Regions table, the service principal the policy must allow, the
+    actions it must allow it and the Regions the identity may be in. A Region one of whose SES Regions is its own gets
+    the global principal and its statement ("If your User pool Region matches at least one value in Amazon SES Region,
+    configure your sending authorization policy with the global service principal"); one marked with the Region option
+    the guide gives the Regional principal for gets that principal, the example Region of its statement replaced with
+    the Region's ID ("Replace the example Region identifier me-central-1 with the required Region ID"), and that
+    statement. A Region whose row marks one of its SES Regions with the table's footnote also takes, as `anyRegion`,
+    the Region element of the ARN format the footnote gives a custom FROM address in ("Used in user pools with the
+    default email configuration. ... To use a custom FROM address, configure EmailConfiguration with a SourceArn
+    parameter in the format arn:${Partition}:ses:*:${Account}:identity/${IdentityName}"), and the section names the
+    member and the structure it is in (`sourceArn`, `configuration`). Under `other`, the same for a user pool sending with its own SES configuration, in each Region marked
+    as the guide's example of it is ("With the Amazon SES email configuration of DEVELOPER in these Regions, you must
+    use a verified identity in the first listed Region and configure it to trust the Amazon Cognito service principal
+    in the user pool Region. For example, in a user pool in Middle East (UAE), configure a verified identity in Europe
+    (Frankfurt) to trust cognito-idp.me-central-1.amazonaws.com."): the Regional principal and its statement, the
+    identity in the SES Region at the place the example's is. Each action is spelled as the reference lists it; none
+    when the reference gives no document of SES. A Region the guide names that partitions.json does not, a row the
+    guide gives no principal for, or an example that is not the Regional principal of its user pool's Region fails
+    the generation."""
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["page"]
+    codes = {_unaccented(region["description"]): region["id"] for partition in partitions["partitions"]
+             for region in partition["regions"] if region.get("description")}
+
+    def code(name: str) -> str:
+        if _unaccented(name) not in codes:
+            raise ValueError(f"{page} names the Region {name!r}, which partitions.json does not")
+        return codes[_unaccented(name)]
+
+    def principal(statement: dict, which: str) -> str:
+        if len(statement["principals"]) != 1:
+            raise ValueError(f"{page} gives the {which} statement {len(statement['principals'])} principals, not one")
+        return statement["principals"][0]
+
+    global_principal = principal(source["global"]["statement"], "global")
+    global_actions = _granted_actions(by_name, source["global"]["statement"]["actions"], page)
+    regional = source["regional"]
+    template = principal(regional["statement"], "Regional")
+    regional_actions = _granted_actions(by_name, regional["statement"]["actions"], page)
+    if global_actions is None or regional_actions is None:
+        return {}
+    if template.count(regional["example"]) != 1:
+        raise ValueError(f"{page} gives the Regional principal {template}, which does not name its example Region "
+                         f"{regional['example']} once")
+    note = source["footnote"]
+    any_region = note["format"].split(":")[3] if note["format"].count(":") >= 5 else ""
+    if not any_region:
+        raise ValueError(f"{page}'s footnote gives the format {note['format']}, which is no ARN")
+    rows = {code(row["region"]): row for row in source["regions"]}
+    regions = {}
+    for region, row in rows.items():
+        ses = [code(each) for each in row["ses"]]
+        if region in ses:
+            regions[region] = {"principal": global_principal, "actions": global_actions, "ses": ses}
+        elif row["option"] == regional["option"]:
+            regions[region] = {"principal": template.replace(regional["example"], region),
+                               "actions": regional_actions, "ses": ses}
+        else:
+            raise ValueError(f"{page} gives the user pool Region {row['region']} no service principal: its SES Regions "
+                             f"leave it out and it is not marked {regional['option']}")
+        if row["marked"]:
+            regions[region]["anyRegion"] = any_region
+    example = source["other"]["example"]
+    pool = code(example["pool"])
+    if pool not in rows or example["ses"] not in rows[pool]["ses"]:
+        raise ValueError(f"{page}'s example of a user pool in {example['pool']} using an identity in {example['ses']} "
+                         f"is not a row of its Regions table")
+    if example["principal"] != template.replace(regional["example"], pool):
+        raise ValueError(f"{page}'s example of a user pool in {example['pool']} trusts {example['principal']}, not "
+                         f"the Regional principal of its Region")
+    place = rows[pool]["ses"].index(example["ses"])
+    marked = {region: row for region, row in rows.items() if row["option"] == rows[pool]["option"]}
+    short = [row["region"] for row in marked.values() if len(row["ses"]) <= place]
+    if short:
+        raise ValueError(f"{page} lists fewer SES Regions for {short} than its example of a user pool in "
+                         f"{example['pool']} picks from")
+    other = {region: {"principal": template.replace(regional["example"], region), "actions": regional_actions,
+                      "ses": [code(row["ses"][place])]} for region, row in marked.items()}
+    return {"member": source["when"]["member"], "value": source["when"]["value"],
+            "configuration": note["configuration"], "sourceArn": note["member"],
+            "regions": dict(sorted(regions.items())),
+            "other": {"value": source["other"]["value"], "regions": dict(sorted(other.items()))}}
+
+
 # The sentence of a target's page saying what the delivery role needs on the target, as against what it also needs on a
 # key encrypting it ("If the queue is encrypted with a customer managed key, the role also needs ...").
 TARGET_GRANT_RE = re.compile(r"^The role needs ")
@@ -3412,15 +3911,142 @@ def _stepfunctions_context(by_name: dict[str, dict], source: dict, key: str, act
 def stepfunctions_tasks(documents: list[dict], source: dict) -> dict:
     """What a Step Functions task needs, from the developer guide (`source`, `load_stepfunctions_task_permissions`):
     the operations each optimized integration's API calls (`_stepfunctions_calls`), what an HTTP Task is checked for
-    (`_stepfunctions_http`), and the condition keys Step Functions gives the request assuming a task's role
-    (`_stepfunctions_assumed_role`). Nothing without the reference's `states`; anything the guide gives that the
-    reference does not bear out fails rather than dropping a check."""
+    (`_stepfunctions_http`), the condition keys Step Functions gives the request assuming a task's role
+    (`_stepfunctions_assumed_role`), what a .sync task's polling, events and cancelling need
+    (`_stepfunctions_sync`), and what a Distributed Map state needs (`_stepfunctions_distributed_map`). Nothing without
+    the reference's `states`; anything the guide gives that the reference does not bear out fails rather than dropping
+    a check."""
     by_name = {document.get("Name"): document for document in documents}
     if "states" not in by_name:
         return {}
-    return {"calls": _stepfunctions_calls(by_name, source["integrations"]),
+    calls = _stepfunctions_calls(by_name, source["integrations"])
+    return {"calls": calls,
             "http": _stepfunctions_http(by_name, source["httpTask"]),
-            "assumedRole": _stepfunctions_assumed_role(by_name, source["assumedRoles"])}
+            "assumedRole": _stepfunctions_assumed_role(by_name, source["assumedRoles"]),
+            "sync": _stepfunctions_sync(by_name, source["syncTasks"], calls),
+            "distributedMap": _stepfunctions_distributed_map(by_name, source["distributedMap"])}
+
+
+def _reference_action(by_name: dict[str, dict], action: str) -> str | None:
+    """`action` as the reference spells it, none where the reference does not list it: IAM reads an action's prefix
+    and name ignoring case ("The prefix and the action name are case insensitive"), so a guide's
+    `athena:startQueryExecution` is the reference's `athena:StartQueryExecution`."""
+    namespace, _, short = action.partition(":")
+    names = [each.get("Name") for each in (by_name.get(namespace.lower()) or {}).get("Actions") or []
+             if str(each.get("Name")).lower() == short.lower()]
+    return f"{namespace.lower()}:{names[0]}" if len(names) == 1 else None
+
+
+def _stepfunctions_sync(by_name: dict[str, dict], source: dict, calls: dict[str, list[str]]) -> dict[str, dict]:
+    """What a .sync task of each API needs besides its own call, keyed by that call's action
+    (`ecs:RunTask`): the additional actions of the policy the API's integration page gives for Run a Job ("Tasks that
+    use the Run a Job (.sync) pattern require additional permissions for monitoring and receiving a response"), those
+    of the API's own namespace the guide's sentences say polling and cancelling need by their verbs ("Polling requires
+    permission for `Describe` or `Get` API actions", "Cancelling a task requires permission to `Cancel`, `Stop`,
+    `Terminate`, or `Delete` API actions"), a verb being a word of the action's name, and the actions events need
+    ("so the role requires permissions for `events:PutTargets`, `events:PutRule`, and `events:DescribeRule`").
+
+    A policy is the API's its heading names, or, under no such heading, the one API the page's task state resources
+    name with `.sync`; a page giving a policy per pattern gives Run a Job's under a tab naming it, and one giving none
+    gives one policy for every pattern. The additional actions are those it grants that the API's other patterns'
+    policies do not, nor the API's own call: the action named as the API, or the operations the guide's table of the
+    integration gives it (`addStep`, `AddJobFlowSteps`). An API whose policy needs nothing more is left out; an action
+    the reference does not list fails. A page giving no policy has to say where its permissions are, as EMR on EKS's
+    does, and gives nothing."""
+    polling, cancelling = set(source["polling"]["named"]), set(source["cancelling"]["named"])
+    events = [_reference_action(by_name, action) for action in source["events"]["named"]]
+    if None in events:
+        raise ValueError(f"the Step Functions guide says events need {source['events']['named']}, which the reference "
+                         f"does not all list")
+    found: dict[str, dict] = {}
+    for page in source["integrations"]:
+        namespace = page["service"]
+        if not page["policies"]:
+            if not page.get("permissionsAt"):
+                raise ValueError(f"{page['page']} gives its .sync APIs {page['sync']} no policy, and does not say "
+                                 f"where their permissions are")
+            continue
+        tabbed = any("pattern" in policy for policy in page["policies"])
+        by_api: dict[str, dict[str, list[dict]]] = {}
+        for policy in page["policies"]:
+            apis = [policy["api"]] if "api" in policy else page["sync"]
+            pattern = policy.get("pattern", None if tabbed else "sync")
+            if len(apis) == 1 and pattern is not None:
+                by_api.setdefault(apis[0], {"sync": [], "other": []})[pattern].append(policy)
+        for api, patterns in sorted(by_api.items()):
+            granted = {pattern: [action for policy in policies for statement in policy["statements"]
+                                 for action in statement["actions"]] for pattern, policies in patterns.items()}
+            own = sorted({action.lower() for action in granted["sync"] + granted["other"]
+                          if action.lower() == f"{namespace}:{api}".lower()}) \
+                or [operation.lower() for operation in calls.get(f"{namespace}:{api}", [])]
+            if len(own) != 1:
+                if not own and not granted["sync"]:
+                    continue
+                if len(own) > 1 and not set(map(str.lower, granted["sync"])) - set(own):
+                    continue
+                raise ValueError(f"{page['page']} gives {api} policies whose own call is {own or 'none'}, not one "
+                                 f"action")
+            other = {action.lower() for action in granted["other"]}
+            additional = sorted({action.lower() for action in granted["sync"]} - other - set(own))
+            needs: dict[str, list[str]] = {"poll": [], "cancel": [], "events": []}
+            for action in additional:
+                listed = _reference_action(by_name, action)
+                own_namespace = action.split(":", 1)[0] == namespace
+                if listed is None and (own_namespace or action.split(":", 1)[0] == events[0].split(":", 1)[0]):
+                    raise ValueError(f"{page['page']} grants {api} {action}, which the reference does not list")
+                words = set(re.findall(r"[A-Z][a-z]+", listed.split(":", 1)[1])) if listed else set()
+                kinds = ([kind for kind, verbs in (("poll", polling), ("cancel", cancelling)) if words & verbs]
+                         if own_namespace else []) + (["events"] if listed in events else [])
+                if len(kinds) > 1:
+                    raise ValueError(f"{page['page']} grants {api} {action}, which the guide's verbs make both "
+                                     f"{kinds}")
+                if kinds:
+                    needs[kinds[0]].append(listed)
+            if any(needs.values()):
+                key = _reference_action(by_name, own[0])
+                if key is None or key in found:
+                    raise ValueError(f"{page['page']} gives {api} the own call {own[0]}, which the reference does "
+                                     f"not list or another API has")
+                found[key] = {kind: sorted(set(actions)) for kind, actions in needs.items()}
+    return dict(sorted(found.items()))
+
+
+# The purpose of the guide's policy "for running a Distributed Map state", which Floci reads a Map Run's checks from.
+DISTRIBUTED_MAP_RUN = "running"
+
+
+def _stepfunctions_distributed_map(by_name: dict[str, dict], policies: list[dict]) -> dict[str, list[dict]]:
+    """What a Distributed Map state needs, by what the guide's heading of each policy says it is for ("Example of IAM
+    policy for running a Distributed Map state", running; redriving; "writing data to an Amazon S3 bucket", writing,
+    with the key's policy below it): each action the policy grants with the resource type of the reference, among
+    those it gives the action, that every resource it is granted on fits (`arn:aws:states:...:stateMachine:...`,
+    statemachine). An action or a resource the reference does not bear out fails."""
+    found: dict[str, list[dict]] = {}
+    for policy in policies:
+        purpose = re.match(r"^Example of IAM policy for (?P<purpose>[a-z]+) ", policy["section"])
+        if purpose is None:
+            raise ValueError(f"the Step Functions guide gives a Distributed Map policy under '{policy['section']}', "
+                             f"which says no purpose")
+        for statement in policy["statements"]:
+            for action in statement["actions"]:
+                listed = _reference_action(by_name, action)
+                types = _action_and_types(by_name, listed)[1] if listed else []
+                namespace = (listed or "").split(":", 1)[0]
+                # The types each resource fits: one fitting none leaves none for the statement.
+                fits = [{each.get("Name") for each in (by_name.get(namespace) or {}).get("Resources") or []
+                         if each.get("Name") in types
+                         and any(_fits(resource, arn_format) for arn_format in each.get("ARNFormats") or [])}
+                        for resource in statement.get("resources") or []]
+                fitting = set.intersection(*fits) if fits else set()
+                if listed is None or len(fitting) != 1:
+                    raise ValueError(f"the Step Functions guide grants a Distributed Map {action} on "
+                                     f"{statement.get('resources')}, which fits {sorted(fitting) or 'none'} of the "
+                                     f"reference's types for it, not one")
+                found.setdefault(purpose.group("purpose"), []).append({"action": listed, "type": fitting.pop()})
+    if not found.get(DISTRIBUTED_MAP_RUN):
+        raise ValueError(f"the Step Functions guide gives no policy for {DISTRIBUTED_MAP_RUN} a Distributed Map state, "
+                         f"which Floci checks a Map Run's start of its children against")
+    return dict(sorted(found.items()))
 
 
 def _stepfunctions_calls(by_name: dict[str, dict], integrations: list[dict]) -> dict[str, list[str]]:
@@ -3568,6 +4194,39 @@ def _option_member(model: dict, operation: str, option: str) -> str | None:
     return taking[0] if taking else None
 
 
+# botocore's KMS model on the name an alias is written under: CreateAlias's AliasName, "This value must begin with
+# alias/ followed by a name, such as alias/ExampleAlias".
+ALIAS_PREFIX_RE = re.compile(r"This value must begin with (?P<prefix>alias/) followed by a name\b")
+
+
+def default_kms_key(context: dict | None = None, kms_model: dict | None = None) -> dict[str, str]:
+    """The KMS key S3 encrypts a write under where neither the request nor the bucket's default encryption names one,
+    by namespace, as the S3 user guide's page on SSE-KMS says (`context`, `load_s3_encryption_context`): "If an AWS
+    KMS key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's default
+    encryption configuration, the AWS managed key (aws/s3) from the uploading account is used for encryption and
+    required for decryption." It is written as the alias botocore's KMS model (`kms_model`, unless given) says an
+    alias name is ("This value must begin with alias/ followed by a name"), found in the account of the caller writing,
+    the uploading one. A page naming the key in another account, a model without the alias sentence, or a vendored
+    page that is missing or says nothing of it is refused: without the key, a write naming none would go unchecked."""
+    if context is None:
+        context = load_s3_encryption_context()
+    default = (context or {}).get("defaultKey")
+    if default is None:
+        raise ValueError(f"{S3_ENCRYPTION_CONTEXT.relative_to(REPO_ROOT)} gives no AWS managed key a write naming none "
+                         f"is encrypted under (run tools/aws/fetch_s3_encryption_context.py)")
+    if default.get("account") != "uploading":
+        raise ValueError(f"the S3 user guide puts the AWS managed key of a write naming none in the "
+                         f"{default.get('account')} account, not the uploading one")
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "kms"))
+    operation = kms_model.get("operations", {}).get("CreateAlias", {})
+    request = kms_model.get("shapes", {}).get(operation.get("input", {}).get("shape"), {})
+    prefix = ALIAS_PREFIX_RE.search(_documentation_text(
+        request.get("members", {}).get("AliasName", {}).get("documentation", "")))
+    if prefix is None:
+        raise ValueError("botocore's KMS model no longer says what an alias name begins with")
+    return {"s3": prefix.group("prefix") + default["alias"]}
+
 def _forwarded_context(namespace: str, operation: str, context: dict | None,
                        requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict | None:
     """The encryption context S3 sends with `operation` of `namespace` (`forwarded`), none where the vendored page is
@@ -3611,6 +4270,7 @@ def companions(documents: list[dict], page: dict | None,
                endpoints: dict | None = None, s3_page: dict | None = None, together: dict | None = None,
                placements: dict[str, dict[str, dict[str, str]]] | None = None, reranking: dict | None = None,
                scopes: dict | None = None, prompts: dict | None = None,
+               guardrails: tuple[dict, dict] | None = None,
                models: dict[str, dict] | None = None, apigateway: dict | None = None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
@@ -3635,7 +4295,9 @@ def companions(documents: list[dict], page: dict | None,
     from the Amazon Bedrock user guide, what a request naming a reranker model needs (`reranking`,
     `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`), what a caller needs at the organization and
     project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`) and what a request invoking a
-    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
+    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`) and
+    what one applying a guardrail needs (`guardrails`, `BEDROCK_GUARDRAIL_PERMISSIONS` and
+    `BEDROCK_GUARDRAIL_CONDITION_KEYS`, `bedrock_guardrail_companions`). And
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
     `renamed`: `apigateway_companions`). And the actions a guide's troubleshooting says a request was refused for not
@@ -3657,6 +4319,7 @@ def companions(documents: list[dict], page: dict | None,
     for namespace, operations in [*bedrock_reranking_companions(documents, reranking, models).items(),
                                   *bedrock_scope_companions(documents, scopes, models).items(),
                                   *bedrock_prompt_companions(documents, prompts, models).items(),
+                                  *bedrock_guardrail_companions(documents, *(guardrails or (None, None))).items(),
                                   *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
                                                          models)[0].items(),
                                   *refused_companions(documents, refusals, models).items(),
@@ -4049,6 +4712,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
         scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
         prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS),
+        guardrails=(load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS),
+                    load_bedrock_permissions(BEDROCK_GUARDRAIL_CONDITION_KEYS)),
         apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
@@ -4398,7 +5063,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
                                        load_endpoint_permissions())
     sections = vendored_sections(documents, page, models, query, renamed, load_s3_api_permissions())
-    post = post_object(documents, load_s3_post_object_permissions())
+    post_object_permissions = load_s3_post_object_permissions()
+    post = post_object(documents, post_object_permissions)
+    post_fields = post_object_fields(documents, post_object_permissions)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -4419,6 +5086,10 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "conditionallyRequired": conditionally_required(documents, page),
         "governanceBypass": governance_bypass(documents, page, load_s3_api_permissions()),
         "missingObject": missing_object(documents, load_s3_api_permissions()),
+        "copySource": copy_source(documents, page),
+        "ownerAccount": owner_account(documents),
+        "anonymousRefused": anonymous_refused(documents),
+        "defaultKmsKey": default_kms_key(),
         "settingHeaders": setting_headers(documents, page, load_s3_api_permissions(),
                                           conditionally_required(documents, page)),
         "forwarded": {**forwarded(documents, page),
@@ -4428,9 +5099,14 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
+        **({"postObjectFields": post_fields} if post_fields else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
+        "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+        "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
+        "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
+        "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
@@ -4578,10 +5254,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     for namespace, operations in (document.get("companions") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for companion in (needed if isinstance(needed, list) else [None]):
-                # A companion a request member or the resource's record sets may carry no key into the session; one
-                # an identity provider sets always does.
-                carries = isinstance(companion, dict) and ("carried" in companion
-                                                           or not {"member", "always", "held"} & set(companion))
+                # A companion a request member, a key's resource or the resource's record sets may carry no key into
+                # the session; one an identity provider sets always does.
+                carries = isinstance(companion, dict) and ("carried" in companion or not {
+                    "member", "always", "held", "keyResource"} & set(companion))
                 # One checked on `*` alone may be another namespace's: CodeArtifact's GetAuthorizationToken needs
                 # sts:GetServiceBearerToken; so may one checked on what the request names, of that namespace's types:
                 # a Data API request needs secretsmanager:GetSecretValue on the secret it names.
@@ -4689,10 +5365,50 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for namespace, actions in namespaces.items()):
             problems.append(f"serviceGrants {service} is not the actions a resource's policy allows the service, by "
                             f"the resource's namespace")
+    for service, shapes in (document.get("serviceShapeGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(shapes, dict) \
+                or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", shape) and isinstance(namespaces, dict) and namespaces
+                           and all(NAMESPACE_RE.match(namespace) and isinstance(actions, list) and actions
+                                   and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
+                                           for action in actions)
+                                   for namespace, actions in namespaces.items())
+                           for shape, namespaces in shapes.items()):
+            problems.append(f"serviceShapeGrants {service} is not the actions a resource's policy allows the service "
+                            f"for what a botocore shape names, by the resource's namespace")
+    for service, actions in (document.get("topicKeyGrants") or {}).items():
+        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", service) or not isinstance(actions, list) or not actions \
+                or not all(ACTION_RE.match(str(action)) for action in actions) \
+                or len({str(action).split(":", 1)[0] for action in actions}) != 1:
+            problems.append(f"topicKeyGrants {service} is not the actions, of one namespace, a topic's key allows a "
+                            f"service publishing to it")
+    def _role_grants(namespaces) -> bool:
+        return isinstance(namespaces, dict) and bool(namespaces) and all(
+            NAMESPACE_RE.match(namespace) and isinstance(kinds, list) and kinds
+            and all(isinstance(kind, dict) and set(kind) == {"type", "arnFormats", "actions"}
+                    and _arn_formats(kind["arnFormats"]) and isinstance(kind["actions"], list) and kind["actions"]
+                    and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
+                            for action in kind["actions"])
+                    for kind in kinds)
+            for namespace, kinds in namespaces.items())
+
+    def _arn_formats(formats) -> bool:
+        return isinstance(formats, list) and bool(formats) and all(str(arn).startswith("arn:") for arn in formats)
+
+    for service, by_source in (document.get("serviceRoleGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(by_source, dict) or not by_source \
+                or not all(isinstance(role, dict) and set(role) == {"arnFormats", "grants"}
+                           and _arn_formats(role["arnFormats"]) and _role_grants(role["grants"])
+                           for role in by_source.values()):
+            problems.append(f"serviceRoleGrants {service} is not the actions a role the service assumes needs, by what "
+                            f"it assumes the role for, the namespace and resource type")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
         problems.append("postObject is not the actions a browser POST upload is checked as")
+    post_fields = document.get("postObjectFields")
+    if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
+                                        and post_fields.startswith("s3:")):
+        problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \
@@ -4712,6 +5428,28 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                             and re.fullmatch(r"\d{12}", str(account))
                                             for region, account in delivery["legacyAccounts"].items())):
         problems.append("loadBalancerLogDelivery is not a service principal, an action and an account by Region")
+    senders = document.get("cognitoSesSenders")
+
+    def senders_by_region(regions) -> bool:
+        return isinstance(regions, dict) and bool(regions) and all(
+            re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", str(region)) and isinstance(sender, dict)
+            and set(sender) - {"anyRegion"} == {"principal", "actions", "ses"}
+            and sender.get("anyRegion", "*") != ""
+            and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", str(sender["principal"]))
+            and isinstance(sender["actions"], list) and sender["actions"]
+            and all(ACTION_RE.match(str(action)) for action in sender["actions"])
+            and isinstance(sender["ses"], list) and sender["ses"]
+            and all(re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", str(each)) for each in sender["ses"])
+            for region, sender in regions.items())
+    if senders and (not isinstance(senders, dict)
+                    or set(senders) != {"member", "value", "configuration", "sourceArn", "regions", "other"}
+                    or not all(NAME_RE.match(str(senders.get(key))) for key in ("member", "configuration", "sourceArn"))
+                    or not senders.get("value")
+                    or not senders_by_region(senders.get("regions"))
+                    or not isinstance(senders.get("other"), dict) or set(senders["other"]) != {"value", "regions"}
+                    or not senders["other"].get("value") or not senders_by_region(senders["other"].get("regions"))):
+        problems.append("cognitoSesSenders is not a sending account with the principal, actions and SES Regions of "
+                        "each user pool Region")
     for namespace, operations in (document.get("settingHeaders") or {}).items():
         if not isinstance(operations, dict) or not all(
                 NAME_RE.match(str(operation)) and isinstance(entries, list) and entries and all(
@@ -4726,6 +5464,30 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 NAME_RE.match(str(operation)) and str(action).startswith(namespace + ":") and ACTION_RE.match(str(action))
                 for operation, action in operations.items()):
             problems.append(f"missingObject {namespace} is not the action telling a missing object apart by operation")
+    for namespace, operations in (document.get("copySource") or {}).items():
+        if not isinstance(operations, dict) or not all(
+                NAME_RE.match(str(operation)) and isinstance(reads, dict) and set(reads) == {"without", "with"}
+                and all(str(action).startswith(namespace + ":") and ACTION_RE.match(str(action))
+                        for action in reads.values())
+                for operation, reads in operations.items()):
+            problems.append(f"copySource {namespace} is not the source reads of a copy by operation")
+    for namespace, operations in (document.get("ownerAccount") or {}).items():
+        if not isinstance(operations, dict) or not all(
+                NAME_RE.match(str(operation)) and isinstance(rule, dict)
+                and set(rule) == {"action", "outside", "rootPastPolicy"}
+                and str(rule["action"]).startswith(namespace + ":") and ACTION_RE.match(str(rule["action"]))
+                and isinstance(rule["outside"], dict) and set(rule["outside"]) == {"status", "code"}
+                and isinstance(rule["outside"]["status"], int) and 400 <= rule["outside"]["status"] < 500
+                and re.fullmatch(r"[A-Z][A-Za-z]+", str(rule["outside"]["code"]))
+                and isinstance(rule["rootPastPolicy"], bool)
+                for operation, rule in operations.items()):
+            problems.append(f"ownerAccount {namespace} is not the owner's-account rule by operation")
+    for namespace, alias in (document.get("defaultKmsKey") or {}).items():
+        if not re.fullmatch(r"alias/[A-Za-z0-9/_-]+", str(alias)):
+            problems.append(f"defaultKmsKey {namespace} is not a KMS alias name")
+    for namespace, operations in (document.get("anonymousRefused") or {}).items():
+        if not isinstance(operations, list) or not all(NAME_RE.match(str(operation)) for operation in operations):
+            problems.append(f"anonymousRefused {namespace} is not a list of operations")
     delivery = document.get("subscriberDelivery")
     if delivery is not None and (not isinstance(delivery, dict) or set(delivery) != {"targets", "deadLetter"}
                                  or not ACTION_RE.match(str(delivery.get("deadLetter")))
@@ -4750,8 +5512,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     tasks = document.get("stepFunctionsTasks")
     if tasks not in (None, {}) and not _stepfunctions_tasks_hold(tasks):
         problems.append("stepFunctionsTasks is not the operations each integration API calls, the checks of an HTTP "
-                        "Task, each on a resource type with the fields its keys are read from, and the keys a task's "
-                        "role is assumed with, each the ARN of a resource type")
+                        "Task, each on a resource type with the fields its keys are read from, the keys a task's "
+                        "role is assumed with, each the ARN of a resource type, what a .sync task's polling, events "
+                        "and cancelling need by its own call, and what a Distributed Map needs by purpose, each an "
+                        "action on a resource type")
     claims = document.get("webIdentityClaims")
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
@@ -4936,11 +5700,20 @@ def _web_identity_session_holds(session: object) -> bool:
 
 def _stepfunctions_tasks_hold(tasks: object) -> bool:
     """Whether a Step Functions task's needs are the operations of the same namespace each integration API calls, the
-    checks of an HTTP Task, each an action on a resource type with the field each of its keys is read from, and the
-    action a task's role is assumed with, each of its keys the ARN of a namespace's resource type."""
-    if not isinstance(tasks, dict) or set(tasks) != {"calls", "http", "assumedRole"}:
+    checks of an HTTP Task, each an action on a resource type with the field each of its keys is read from, the action
+    a task's role is assumed with, each of its keys the ARN of a namespace's resource type, what a .sync task needs
+    besides its own call (`_stepfunctions_sync_hold`), and what a Distributed Map needs, by purpose, each an action on
+    a resource type."""
+    if not isinstance(tasks, dict) or set(tasks) != {"calls", "http", "assumedRole", "sync", "distributedMap"}:
         return False
-    calls, http, role = tasks["calls"], tasks["http"], tasks["assumedRole"]
+    calls, http, role, purposes = tasks["calls"], tasks["http"], tasks["assumedRole"], tasks["distributedMap"]
+    if not _stepfunctions_sync_hold(tasks["sync"]) or not isinstance(purposes, dict) \
+            or DISTRIBUTED_MAP_RUN not in purposes or list(purposes) != sorted(purposes) or not all(
+                re.match(r"^[a-z]+$", str(purpose)) and isinstance(checks, list) and checks and all(
+                    isinstance(check, dict) and set(check) == {"action", "type"}
+                    and ACTION_RE.match(str(check["action"])) and RESOURCE_TYPE_RE.match(str(check["type"]))
+                    for check in checks) for purpose, checks in purposes.items()):
+        return False
     api_re = re.compile(r"^[a-z0-9][a-z0-9-]*:[a-z][A-Za-z0-9]*$")
     if not isinstance(calls, dict) or not calls or list(calls) != sorted(calls) or not all(
             api_re.match(str(api)) and isinstance(operations, list) and operations
@@ -4962,6 +5735,18 @@ def _stepfunctions_tasks_hold(tasks: object) -> bool:
             CONDITION_KEY_RE.match(str(key)) and isinstance(arn, dict) and set(arn) == {"namespace", "type"}
             and NAMESPACE_RE.match(str(arn["namespace"])) and RESOURCE_TYPE_RE.match(str(arn["type"]))
             for key, arn in keys.items())
+
+
+def _stepfunctions_sync_hold(sync: object) -> bool:
+    """Whether what a .sync task needs is a sorted map from its own call's action to the actions, sorted, its polling
+    and its cancelling need of the same namespace, and those its events need, one of the three at least."""
+    return isinstance(sync, dict) and bool(sync) and list(sync) == sorted(sync) and all(
+        ACTION_RE.match(str(own)) and isinstance(needs, dict) and set(needs) == {"poll", "cancel", "events"}
+        and any(needs.values()) and all(
+            isinstance(actions, list) and actions == sorted(set(actions))
+            and all(ACTION_RE.match(str(action)) for action in actions) for actions in needs.values())
+        and all(action.split(":", 1)[0] == own.split(":", 1)[0] for action in needs["poll"] + needs["cancel"])
+        for own, needs in sync.items())
 
 
 def _web_identity_claims_hold(claims: object) -> bool:
@@ -4991,6 +5776,11 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
         return companion["always"] is True and "carried" not in companion
     if fields == {"always", "anyResource", "keys"}:
         return companion["always"] is True and _anywhere_holds(companion)
+    # One checked on the resource a key of the namespace holds the ARN of, where the request names it (a Converse
+    # applying a guardrail needs bedrock:ApplyGuardrail on it).
+    if fields == {"keyResource"}:
+        return "carried" not in companion and str(companion["keyResource"]).startswith(namespace + ":") \
+            and bool(CONDITION_KEY_RE.match(str(companion["keyResource"])))
     # One a member of the request sets, at a path into its body or in a label of its URI, to one of some values where
     # it names any, checked on `*` (a Bedrock organization's storage needs organizations:DescribeOrganization), or on
     # the resources of `types` the members `on` name, at paths into the body or labels of the URI (a RetrieveAndGenerate
@@ -5357,6 +6147,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_elbv2_access_log_delivery.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_cognito_ses_senders
+                if fetch_cognito_ses_senders.stale(load_cognito_ses_senders(),
+                                                   fetch_cognito_ses_senders.fetch_url(fetch_cognito_ses_senders.PAGE)):
+                    print(f"error: {COGNITO_SES_SENDERS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_cognito_ses_senders.PAGE} does (run tools/aws/fetch_cognito_ses_senders.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_eventbridgev2_target_permissions
                 if fetch_eventbridgev2_target_permissions.stale(load_eventbridgev2_target_permissions()):
                     print(f"error: {EVENTBRIDGEV2_TARGET_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
@@ -5470,14 +6268,18 @@ def main(argv: list[str] | None = None) -> int:
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
             prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
+            guardrail_permissions = load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS)
             if args.source_dir is None:
+                import fetch_bedrock_guardrail_permissions
                 import fetch_bedrock_prompt_permissions
                 import fetch_bedrock_reranking_permissions
                 import fetch_bedrock_scope_permissions
                 for vendored_source, fetcher, path in (
                         (reranking_permissions, fetch_bedrock_reranking_permissions, BEDROCK_RERANKING_PERMISSIONS),
                         (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS),
-                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS)):
+                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS),
+                        (guardrail_permissions, fetch_bedrock_guardrail_permissions,
+                         BEDROCK_GUARDRAIL_PERMISSIONS)):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -5511,11 +6313,17 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as e:
             # The gate could not run, which CI has to tell apart from having found something
             # invented. ValueError covers a malformed or truncated response as well.
-            print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
+            print(f"error: could not read or validate an IAM authorized actions source: {e}", file=sys.stderr)
             return 2
         untrue, added = verify_against(vendored, upstream)
         named = vendored_sections(documents, page, models, query, upstream, s3_api_permissions)
         post = post_object(documents, post_object_permissions)
+        try:
+            post_fields = post_object_fields(documents, post_object_permissions)
+        except ValueError as e:
+            # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         sections = {**named,
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
@@ -5527,6 +6335,10 @@ def main(argv: list[str] | None = None) -> int:
                     "conditionallyRequired": conditionally_required(documents, page),
                     "governanceBypass": governance_bypass(documents, page, s3_api_permissions),
                     "missingObject": missing_object(documents, s3_api_permissions),
+                    "copySource": copy_source(documents, page),
+                    "ownerAccount": owner_account(documents),
+                    "anonymousRefused": anonymous_refused(documents),
+                    "defaultKmsKey": default_kms_key(encryption_context),
                     "settingHeaders": setting_headers(documents, page, s3_api_permissions,
                                                       conditionally_required(documents, page)),
                     "forwarded": {**forwarded(documents, page),
@@ -5536,9 +6348,14 @@ def main(argv: list[str] | None = None) -> int:
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
+                    **({"postObjectFields": post_fields} if post_fields else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
+                    "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+                    "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
+                    "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
+                    "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
                     "executionRole": execution_role(documents, stepfunctions_permissions),

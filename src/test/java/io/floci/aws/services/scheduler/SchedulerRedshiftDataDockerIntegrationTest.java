@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -70,8 +71,8 @@ class SchedulerRedshiftDataDockerIntegrationTest {
     private boolean clusterCreated;
 
     @BeforeAll
-    void createCluster() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for this test");
+    void createCluster() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for this test");
         RestAssuredJsonUtils.configureAwsContentTypes();
         redshift.createCluster(CLUSTER_ID, "dc2.large", "admin", "Secret123");
         clusterCreated = true;
@@ -153,16 +154,5 @@ class SchedulerRedshiftDataDockerIntegrationTest {
                 scopedSchedulerService, scheduleInvoker, sqsService, config, new RegionResolver(config));
         testDispatchers.add(dispatcher);
         return dispatcher;
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception ignored) {
-            // No docker binary or daemon: the test is skipped through the assumption, not failed.
-            return false;
-        }
     }
 }

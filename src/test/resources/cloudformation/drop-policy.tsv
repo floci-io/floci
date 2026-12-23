@@ -216,6 +216,7 @@ AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
 AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone
 AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
 AWS::SNS::Topic	FifoTopic	create-only
+AWS::SNS::Topic	KmsMasterKeyId	clear	remove the attribute only when the stack drops the key on the same topic
 AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
 AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
 AWS::SNS::Topic	TopicName	create-only

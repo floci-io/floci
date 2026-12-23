@@ -111,6 +111,19 @@ class RequestResourcesTest {
     }
 
     /**
+     * A check on a type the table checks unqualified names the ARN without its qualifier, as a state machine's version
+     * ARN names the state machine; another namespace's type, or none, leaves it as it is.
+     */
+    @Test
+    void anArnIsCheckedAsItsTypeNamesIt() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertEquals(machine, RequestResources.checkedAs("states", "statemachine", machine + ":3"));
+        assertEquals(machine, RequestResources.checkedAs("states", "statemachine", machine));
+        assertEquals(machine + ":3", RequestResources.checkedAs("lambda", "statemachine", machine + ":3"));
+        assertNull(RequestResources.checkedAs("states", "statemachine", null));
+    }
+
+    /**
      * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
      * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
      * table reads nothing of.

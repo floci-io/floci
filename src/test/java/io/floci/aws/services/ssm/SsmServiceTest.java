@@ -235,6 +235,78 @@ class SsmServiceTest {
     }
 
     @Test
+    void putParameterCountsTheValueLimitInCharacters() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/ok", "\u00e9" + "a".repeat(4095), "String", null, false, region);
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/over", "\u00e9" + "a".repeat(4096), "String", null, false, region));
+        assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    @Test
+    void putParameterWithoutTierTakesTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        ssmService.putParameter("/limit/default-adv", "a".repeat(5000), "String", null, false, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/default-adv", region).getTier());
+    }
+
+    @Test
+    void putParameterWithoutTierKeepsTheAdvancedLimitOfTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-adv-over", "a".repeat(8193), "String", null, false, region));
+        assertEquals("The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                + " parameter value of 8192 characters.", ex.getMessage());
+    }
+
+    @Test
+    void putParameterWithoutTierIsStandardOnceTheDefaultTierSettingIsReset() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        ssmService.resetServiceSetting("/ssm/parameter-store/default-parameter-tier", region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-std", "a".repeat(5000), "String", null, false, region));
+    }
+
+    @Test
+    void overwriteWithoutTierUpgradesAStandardParameterWhenTheDefaultIsIntelligentTiering() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-up", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-up", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/it-up", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierStaysStandardWhenTheDefaultIsIntelligentTieringAndTheValueFits() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-small", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-small", "w", "String", null, true, region);
+        assertEquals("Standard", ssmService.getParameter("/limit/it-small", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierKeepsAnAdvancedParameterWhenTheDefaultIsStandard() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv-keep", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv-keep", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/adv-keep", region).getTier());
+    }
+
+    @Test
+    void putParameterOverwriteKeepsTheAdvancedLimit() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv", "a".repeat(8192), "String", null, true, region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/adv", "a".repeat(8193), "String", null, true, region));
+        assertEquals(2, ssmService.getParameter("/limit/adv", region).getVersion());
+    }
+
+    @Test
     void putParameterOverwrite() {
         String region = "eu-west-1";
         ssmService.putParameter("/app/key", "v1", "String", null, false, region);
@@ -373,6 +445,17 @@ class SsmServiceTest {
         assertEquals("v2", restored.getValue());
         assertEquals("restored", restored.getDescription());
         assertThrows(AwsException.class, () -> ssmService.getParameter("/legacy name", "us-east-1"));
+    }
+
+    @Test
+    void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
+        String oversized = "a".repeat(4097);
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, "us-east-1");
+        long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
+                "us-east-1");
+
+        assertEquals(2L, version);
+        assertEquals(oversized, ssmService.getParameter("/legacy/big", "us-east-1").getValue());
     }
 
     @Test

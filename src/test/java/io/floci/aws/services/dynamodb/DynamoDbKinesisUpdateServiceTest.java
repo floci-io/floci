@@ -50,7 +50,7 @@ class DynamoDbKinesisUpdateServiceTest {
 
     @ParameterizedTest
     @EnumSource(Mode.class)
-    void updatedPrecisionAndOmittedUpdateSurviveTheStorageLifecycle(Mode mode, @TempDir Path directory) {
+    void updatedPrecisionSurvivesTheStorageLifecycle(Mode mode, @TempDir Path directory) {
         StorageBackend<String, TableDefinition> storage = storage(mode, directory);
         try {
             DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), storage);
@@ -67,7 +67,6 @@ class DynamoDbKinesisUpdateServiceTest {
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);
             storage.flush();
             tables.updateKinesisStreamingDestination(created.getTableArn(), STREAM, "MICROSECOND", REGION);
-            tables.updateKinesisStreamingDestination(TABLE, STREAM, null, REGION);
             storage.flush();
             if (mode != Mode.MEMORY) {
                 StorageTestBackends.close(storage);

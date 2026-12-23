@@ -54,6 +54,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -85,17 +86,18 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbItemUpdate.setMemberKey;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.instantOf;
 
@@ -133,7 +135,7 @@ public class DynamoDbService {
     private final Executor exportExecutor;
     // Items stored per table: storageKey -> Map<itemKey, item>
     // itemKey is "pk" or "pk#sk" depending on table schema
-    private final ConcurrentHashMap<String, ConcurrentSkipListMap<String, JsonNode>> itemsByTable = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DynamoDbTableItems> itemsByTable = new ConcurrentHashMap<>();
 
     // transactWriteItems relies on the re-entrancy of these locks so the inner put/update/delete
     // calls do not deadlock after the outer transaction already took each participant's lock.
@@ -474,7 +476,7 @@ public class DynamoDbService {
 
     private void rekeyPointInTimeChanges(Map<String, TableDefinition> persistedTables) {
         persistedTables.forEach((scopedKey, table) -> {
-            ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedKey);
+            DynamoDbTableItems items = itemsByTable.get(scopedKey);
             pointInTimeRecovery.rekey(scopedKey, items == null ? List.of() : items.values(),
                     item -> buildItemKeyFromNode(item, table.getPartitionKeyName(), table.getSortKeyName()),
                     item -> olderItemKey(item, table.getPartitionKeyName(), table.getSortKeyName()));
@@ -488,7 +490,7 @@ public class DynamoDbService {
         // region::tableName" key format itemsByTable expects.
         if (itemStore instanceof AccountAwareStorageBackend<Map<String, JsonNode>> aware) {
             aware.scanAllAccountsRaw().forEach((rawKey, items) -> {
-                ConcurrentSkipListMap<String, JsonNode> rekeyed = rekeyPersistedItems(persistedTables.get(rawKey), items);
+                DynamoDbTableItems rekeyed = rekeyPersistedItems(persistedTables.get(rawKey), items);
                 itemsByTable.put(rawKey, rekeyed);
                 int slash = rawKey.indexOf('/');
                 if (aware.writesEntries() && slash > 0 && !rekeyed.keySet().equals(items.keySet())) {
@@ -518,12 +520,12 @@ public class DynamoDbService {
         return persistedTables;
     }
 
-    private ConcurrentSkipListMap<String, JsonNode> rekeyPersistedItems(
+    private DynamoDbTableItems rekeyPersistedItems(
             TableDefinition table, Map<String, JsonNode> persistedItems) {
         if (table == null) {
-            return new ConcurrentSkipListMap<>(persistedItems);
+            return new DynamoDbTableItems(persistedItems);
         }
-        ConcurrentSkipListMap<String, JsonNode> rekeyedItems = new ConcurrentSkipListMap<>();
+        DynamoDbTableItems rekeyedItems = new DynamoDbTableItems();
         for (JsonNode item : persistedItems.values()) {
             rekeyedItems.put(buildItemKeyFromNode(
                     item, table.getPartitionKeyName(), table.getSortKeyName()), item);
@@ -542,7 +544,7 @@ public class DynamoDbService {
 
     private void persistItems(String storageKey) {
         if (itemStore == null) return;
-        ConcurrentSkipListMap<String, JsonNode> items = currentItems(storageKey, false);
+        DynamoDbTableItems items = currentItems(storageKey, false);
         if (items != null) {
             itemStore.put(storageKey, itemsForStorage(items));
         } else {
@@ -560,7 +562,7 @@ public class DynamoDbService {
             persistItems(storageKey);
             return;
         }
-        ConcurrentSkipListMap<String, JsonNode> items = currentItems(storageKey, false);
+        DynamoDbTableItems items = currentItems(storageKey, false);
         if (items == null) {
             itemStore.delete(storageKey);
             return;
@@ -862,7 +864,7 @@ public class DynamoDbService {
             }
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
-            itemsByTable.put(scopedItemsKey(storageKey), new ConcurrentSkipListMap<>());
+            itemsByTable.put(scopedItemsKey(storageKey), new DynamoDbTableItems());
             table.setTableStatus(initialStatus);
             tableStore.put(storageKey, table);
         }
@@ -1012,7 +1014,7 @@ public class DynamoDbService {
         settleVectorIndexes(storageKey, table);
 
         // Update dynamic counts
-        ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items != null) {
             table.setItemCount(items.size());
         }
@@ -1129,7 +1131,7 @@ public class DynamoDbService {
      */
     public List<JsonNode> liveItems(TableDefinition table, String region) {
         String storageKey = regionKey(region, table.getTableName());
-        ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
             return List.of();
         }
@@ -1696,7 +1698,7 @@ public class DynamoDbService {
                                   String region, String returnValuesOnConditionCheckFailure,
                                   boolean shouldPersist,
                                   Consumer<Runnable> deferredStreamEvents,
-                                  Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems,
+                                  Map<String, DynamoDbTableItems> stagedItems,
                                   Consumer<JsonNode> existingItemCheck,
                                   boolean singleItemWrite) {
         String canonicalTableName = canonicalTableName(region, tableName);
@@ -1714,7 +1716,7 @@ public class DynamoDbService {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            ConcurrentSkipListMap<String, JsonNode> tableItems = itemsFor(storageKey, stagedItems, true);
+            DynamoDbTableItems tableItems = itemsFor(storageKey, stagedItems, true);
 
             JsonNode existing = tableItems.get(itemKey);
 
@@ -1764,7 +1766,7 @@ public class DynamoDbService {
         TableDefinition table = requireActiveTable(storageKey);
 
         String itemKey = buildItemKey(table, key, true);
-        ConcurrentSkipListMap<String, JsonNode> items = currentItems(storageKey, false);
+        DynamoDbTableItems items = currentItems(storageKey, false);
         if (items == null) {
             LOG.tracev("Got item from {0}: key={1} item=<not found>", canonicalTableName, itemKey);
             return null;
@@ -1824,7 +1826,7 @@ public class DynamoDbService {
                                          String region, String returnValuesOnConditionCheckFailure,
                                          boolean shouldPersist,
                                          Consumer<Runnable> deferredStreamEvents,
-                                         Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems,
+                                         Map<String, DynamoDbTableItems> stagedItems,
                                          Consumer<JsonNode> existingItemCheck,
                                          boolean singleItemWrite) {
         String canonicalTableName = canonicalTableName(region, tableName);
@@ -1837,7 +1839,7 @@ public class DynamoDbService {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            ConcurrentSkipListMap<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
+            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, false);
             if (existingItemCheck != null) {
                 existingItemCheck.accept(items == null ? null : items.get(itemKey));
             }
@@ -1963,7 +1965,7 @@ public class DynamoDbService {
                                              String returnValuesOnConditionCheckFailure,
                                              boolean shouldPersist,
                                              Consumer<Runnable> deferredStreamEvents,
-                                             Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems,
+                                             Map<String, DynamoDbTableItems> stagedItems,
                                              UpdateSizeRule sizeRule,
                                              Consumer<JsonNode> existingItemCheck,
                                              boolean singleItemWrite) {
@@ -1991,7 +1993,7 @@ public class DynamoDbService {
             if (singleItemWrite) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
-            ConcurrentSkipListMap<String, JsonNode> items = itemsFor(storageKey, stagedItems, true);
+            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, true);
 
             // Get existing item or create new one from key
             JsonNode existing = items.get(itemKey);
@@ -2010,10 +2012,11 @@ public class DynamoDbService {
                 item = (ObjectNode) key.deepCopy();
             }
 
-            ArrayList<String> touchedPaths = new ArrayList<String>();
+            List<List<Object>> touchedPaths = new ArrayList<>();
             // Apply UpdateExpression (modern format: "SET #n = :val, age = :age REMOVE attr")
             if (updateExpression != null) {
-                applyUpdateExpression(item, updateExpression, expressionAttrNames, expressionAttrValues, touchedPaths);
+                touchedPaths.addAll(applyUpdateExpression(item, updateExpression, expressionAttrNames,
+                        expressionAttrValues, existing != null));
             }
             // Apply attribute updates (legacy format: AttributeUpdates)
             else if (attributeUpdates != null && attributeUpdates.isObject()) {
@@ -2021,7 +2024,7 @@ public class DynamoDbService {
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
                     String attrName = entry.getKey();
-                    touchedPaths.add(attrName);
+                    touchedPaths.add(List.of(attrName));
                     JsonNode update = entry.getValue();
                     String action = update.has("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
                     JsonNode value = update.get("Value");
@@ -2116,8 +2119,7 @@ public class DynamoDbService {
                             && !attributeUpdates.isEmpty()))
                     && item.size() == key.size();
             if (storesNothing) {
-                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item, updateExpression,
-                        expressionAttrNames));
+                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item));
             }
 
             if (stagedItems == null) {
@@ -2149,24 +2151,18 @@ public class DynamoDbService {
                 streamEvent.run();
             }
 
-            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item, updateExpression,
-                    expressionAttrNames));
+            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item));
         });
     }
 
-    private List<TouchedPath> touchedOf(List<String> touchedPaths, JsonNode existing, JsonNode item,
-                                        String updateExpression, JsonNode expressionAttrNames) {
+    private List<TouchedPath> touchedOf(List<List<Object>> touchedPaths, JsonNode existing, JsonNode item) {
         List<TouchedPath> touched = new ArrayList<>();
-        for (String path : touchedPaths) {
-            List<Object> tokens = pathTokens(path, updateExpression, expressionAttrNames);
+        for (List<Object> tokens : touchedPaths) {
             touched.add(new TouchedPath(tokens,
-                    existing == null ? null : valueAtTokens(existing, tokens), valueAtTokens(item, tokens)));
+                    existing == null ? null : DynamoDbItemUpdate.valueAt(existing, tokens),
+                    DynamoDbItemUpdate.valueAt(item, tokens)));
         }
         return touched;
-    }
-
-    private List<Object> pathTokens(String path, String updateExpression, JsonNode expressionAttrNames) {
-        return updateExpression != null ? parsePath(path, expressionAttrNames) : List.<Object>of(path);
     }
 
     static final int MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -2201,15 +2197,21 @@ public class DynamoDbService {
                 table, accessPath, keyConditions, keyConditionExpression, filterExpression,
                 null, exprAttrNames, expressionAttrValues);
         validateExclusiveStartKeyWithinQuery(exclusiveStartKey, table, accessPath, keyConditions,
-                keyConditionExpression, expressionAttrValues, exprAttrNames);
+                keyConditionExpression, expressionAttrValues, exprAttrNames, !Boolean.FALSE.equals(scanIndexForward));
         String pkName = accessPath.partitionKeyName();
         List<String> pkNames = accessPath.partitionKeyNames();
         String skName = accessPath.sortKeyName();
         List<String> sortKeyNames = accessPath.sortKeyNames();
 
-        ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
             return new QueryResult(List.of(), 0, 0, null, 0, fetchItems ? List.of(0L) : List.of());
+        }
+
+        if (accessPath.isGlobalSecondaryIndex()) {
+            return queryIndex(items, table, accessPath, keyConditions, keyConditionExpression, expressionAttrValues,
+                    exprAttrNames, filterExpression, limit, !Boolean.FALSE.equals(scanIndexForward),
+                    exclusiveStartKey, maxBytes);
         }
 
         List<JsonNode> results = new ArrayList<>();
@@ -2296,17 +2298,54 @@ public class DynamoDbService {
         }
         int scannedCount = evaluatedItems.size();
 
-        // Parse only when there is an item to evaluate: an expression is still only read when an item reaches it.
-        if (filterExpression != null && !evaluatedItems.isEmpty()) {
-            ExpressionEvaluator.Expr filter = ExpressionEvaluator.parse(filterExpression);
-            evaluatedItems = evaluatedItems.stream()
-                    .filter(item -> ExpressionEvaluator.evaluate(filter, item, exprAttrNames, expressionAttrValues))
-                    .toList();
-        }
+        evaluatedItems = filtered(evaluatedItems, filterExpression, exprAttrNames, expressionAttrValues);
 
         LOG.tracev("Query on {0}: returned={1} scanned={2}",
                 canonicalTableName, evaluatedItems.size(), scannedCount);
         return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, accSize, fetchedBytes);
+    }
+
+    private QueryResult queryIndex(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
+                                   JsonNode keyConditions, String keyConditionExpression,
+                                   JsonNode exprAttrValues, JsonNode exprAttrNames, String filterExpression,
+                                   Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes) {
+        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
+                exprAttrNames, exprAttrValues);
+        String hash = DynamoDbKeyHash.hex(partitionKey, accessPath.partitionKeyNames());
+        DynamoDbGsiRows.Row start = keyRangeStart(hash, partitionKey, accessPath, keyConditions, keyConditionExpression,
+                exprAttrNames, exprAttrValues, forward);
+        DynamoDbGsiRows.Row end = DynamoDbGsiRows.Row.position(hash, partitionKey, !forward);
+        Predicate<JsonNode> matches =
+                keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
+        DynamoDbGsiRows.Page page = readIndex(items, table, accessPath, index -> index.read(
+                exclusiveStartKey == null ? start : index.after(exclusiveStartKey, forward), end, forward, matches,
+                item -> readItemSize(item, accessPath, table),
+                limit != null && limit > 0 ? limit : Integer.MAX_VALUE, maxBytes));
+
+        List<JsonNode> read = page.rows().stream().map(DynamoDbGsiRows.Row::item).toList();
+        // A page that ends on the last match has no cursor when the partition holds a row after it.
+        boolean full = (limit != null && limit > 0 && limit <= read.size()) || maxBytes <= page.bytes();
+        JsonNode lastEvaluatedKey = full && !read.isEmpty() && (page.next() == null || page.nextMatches())
+                ? buildKeyNode(table, read.getLast(), accessPath) : null;
+        return new QueryResult(filtered(read, filterExpression, exprAttrNames, exprAttrValues), read.size(),
+                page.bytes(), lastEvaluatedKey, page.bytes(), List.of());
+    }
+
+    private static <T> T readIndex(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
+                                   Function<DynamoDbGsiRows, T> read) {
+        return items.readIndex(DynamoDbGsiRows.Key.of(accessPath), () -> new DynamoDbGsiRows(table, accessPath), read);
+    }
+
+    // Parse only when there is an item to evaluate: an expression is still only read when an item reaches it.
+    private static List<JsonNode> filtered(List<JsonNode> items, String filterExpression, JsonNode exprAttrNames,
+                                           JsonNode exprAttrValues) {
+        if (filterExpression == null || items.isEmpty()) {
+            return items;
+        }
+        ExpressionEvaluator.Expr filter = ExpressionEvaluator.parse(filterExpression);
+        return items.stream()
+                .filter(item -> ExpressionEvaluator.evaluate(filter, item, exprAttrNames, exprAttrValues))
+                .toList();
     }
 
     // Order by the full (possibly composite) sort key, comparing each attribute in key-schema
@@ -2386,15 +2425,18 @@ public class DynamoDbService {
                     + segmentCount + " Segment: " + segmentIndex, 400);
         }
 
-        ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
-            items = new ConcurrentSkipListMap<>();
+            items = new DynamoDbTableItems();
         }
 
         Comparator<JsonNode> order = itemOrder(table, accessPath);
-        Iterator<DynamoDbScanRows.Row> rows = DynamoDbScanRows.of(items, accessPath, order, segmentStart, segmentEnd,
-                exclusiveStartKey, exclusiveStartKey == null ? null
-                        : buildItemKeyFromNode(exclusiveStartKey, table.getPartitionKeyName(), table.getSortKeyName()));
+        int maxRows = limit != null && limit > 0 ? limit : Integer.MAX_VALUE;
+        Iterator<DynamoDbScanRows.Row> rows = accessPath.isGlobalSecondaryIndex()
+                ? indexRows(items, table, accessPath, segmentStart, segmentEnd, exclusiveStartKey, maxRows)
+                : DynamoDbScanRows.of(items, accessPath, order, segmentStart, segmentEnd,
+                        exclusiveStartKey, exclusiveStartKey == null ? null : buildItemKeyFromNode(
+                                exclusiveStartKey, table.getPartitionKeyName(), table.getSortKeyName()));
         Map<Integer, Long> bytesByPartition = new HashMap<>();
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
@@ -2445,11 +2487,16 @@ public class DynamoDbService {
             // physical partition holds an item past the segment: AWS then returns no cursor.
             if ((limit != null && limit > 0 && totalScanned >= limit) || MAX_RESPONSE_BYTES <= accSize) {
                 stoppedHash = row.hash();
-                boolean segmentEnded = !rows.hasNext() && segmentIndex < segmentCount - 1
-                        && DynamoDbScanRows.of(items, accessPath, order,
-                                DynamoDbKeyHash.rangeStart(segmentIndex + 1, segmentCount),
-                                DynamoDbKeyHash.rangeEnd(DynamoDbKeyHash.rangeOf(stoppedHash, partitions), partitions),
-                                null, null).hasNext();
+                boolean segmentEnded = false;
+                if (!rows.hasNext() && segmentIndex < segmentCount - 1) {
+                    String nextStart = DynamoDbKeyHash.rangeStart(segmentIndex + 1, segmentCount);
+                    String partitionEnd = DynamoDbKeyHash.rangeEnd(
+                            DynamoDbKeyHash.rangeOf(stoppedHash, partitions), partitions);
+                    segmentEnded = (accessPath.isGlobalSecondaryIndex()
+                            ? indexRows(items, table, accessPath, nextStart, partitionEnd, null, 1)
+                            : DynamoDbScanRows.of(items, accessPath, order, nextStart, partitionEnd, null, null))
+                            .hasNext();
+                }
                 if (!segmentEnded) {
                     lastEvaluatedKey = buildKeyNode(table, item, accessPath);
                 }
@@ -2471,6 +2518,20 @@ public class DynamoDbService {
                     .forEach(partition -> fetchedBytes.add(0L));
         }
         return new ScanResult(results, totalScanned, readBytes, lastEvaluatedKey, fetchedBytes);
+    }
+
+    /** The rows of one Scan page of a global secondary index and the row after them, read at one point in time. */
+    private Iterator<DynamoDbScanRows.Row> indexRows(DynamoDbTableItems items, TableDefinition table,
+                                                     DynamoDbAccessPath accessPath, String firstHash, String lastHash,
+                                                     JsonNode exclusiveStartKey, int maxRows) {
+        if (lastHash.compareTo(firstHash) < 0) {
+            return Collections.emptyIterator();
+        }
+        return DynamoDbScanRows.of(readIndex(items, table, accessPath, index -> index.read(
+                exclusiveStartKey != null ? index.after(exclusiveStartKey, true)
+                        : DynamoDbGsiRows.Row.position(firstHash, JsonNodeFactory.instance.objectNode(), true),
+                DynamoDbGsiRows.Row.position(lastHash, JsonNodeFactory.instance.objectNode(), false), true, item -> true,
+                item -> readItemSize(item, accessPath, table), maxRows, MAX_RESPONSE_BYTES)));
     }
 
     // A read served by a KEYS_ONLY or INCLUDE index is sized on the projection the
@@ -2530,6 +2591,7 @@ public class DynamoDbService {
     public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems) {}
 
     public BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region) {
+        requireBatchWriteCount(requestItems);
         // Pre-validate all write requests before applying any mutation to memory or streams
         Map<String, Set<String>> requestedItemKeys = new HashMap<>();
         for (Map.Entry<String, List<JsonNode>> entry : requestItems.entrySet()) {
@@ -2565,11 +2627,6 @@ public class DynamoDbService {
             }
         }
 
-        long writeCount = requestItems.values().stream().mapToLong(List::size).sum();
-        if (writeCount > 25) {
-            throw new AwsException("ValidationException", "Too many items requested for the BatchWriteItem call", 400);
-        }
-
         // A store that writes single items saves each one inside its item lock, as PutItem does: a
         // pass after the locks are released could read an item, lose the race to a concurrent
         // write of the same key, and then save the stale copy over it. A whole-table store is
@@ -2598,6 +2655,11 @@ public class DynamoDbService {
             }
         }
         return new BatchWriteResult(Map.of());
+    }
+
+    static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
+        DynamoDbBatchRequestItems.requireCount(requestItems.values().stream().mapToInt(List::size).sum(), 25,
+                "BatchWriteItem");
     }
 
     public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys) {}
@@ -2719,11 +2781,11 @@ public class DynamoDbService {
 
             List<Runnable> pendingStreamEvents = new ArrayList<>();
             Set<String> affectedStorageKeys = new LinkedHashSet<>();
-            Map<String, ConcurrentSkipListMap<String, JsonNode>> staged = new HashMap<>();
+            Map<String, DynamoDbTableItems> staged = new HashMap<>();
             for (TransactParticipant participant : toAcquire.keySet()) {
-                ConcurrentSkipListMap<String, JsonNode> stagedTable =
-                        staged.computeIfAbsent(participant.storageKey(), ignored -> new ConcurrentSkipListMap<>());
-                ConcurrentSkipListMap<String, JsonNode> live = itemsByTable.get(scopedItemsKey(participant.storageKey()));
+                DynamoDbTableItems stagedTable =
+                        staged.computeIfAbsent(participant.storageKey(), ignored -> new DynamoDbTableItems());
+                DynamoDbTableItems live = itemsByTable.get(scopedItemsKey(participant.storageKey()));
                 if (live != null) {
                     JsonNode existing = live.get(participant.itemKey());
                     if (existing != null) {
@@ -2790,9 +2852,9 @@ public class DynamoDbService {
             // Each participant remains protected by the locks acquired above. Only participant
             // entries are committed, so concurrent writes to other items are never overwritten.
             for (TransactParticipant participant : toAcquire.keySet()) {
-                ConcurrentSkipListMap<String, JsonNode> live = itemsByTable.computeIfAbsent(
-                        scopedItemsKey(participant.storageKey()), ignored -> new ConcurrentSkipListMap<>());
-                ConcurrentSkipListMap<String, JsonNode> stagedTable = staged.get(participant.storageKey());
+                DynamoDbTableItems live = itemsByTable.computeIfAbsent(
+                        scopedItemsKey(participant.storageKey()), ignored -> new DynamoDbTableItems());
+                DynamoDbTableItems stagedTable = staged.get(participant.storageKey());
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
                 if (value != before) {
@@ -2862,7 +2924,7 @@ public class DynamoDbService {
     }
 
     private static List<JsonNode> stagedImages(List<TransactParticipant> participants,
-                                               Map<String, ConcurrentSkipListMap<String, JsonNode>> staged) {
+                                               Map<String, DynamoDbTableItems> staged) {
         List<JsonNode> images = new ArrayList<>();
         for (TransactParticipant participant : participants) {
             images.add(participant == null ? null : staged.get(participant.storageKey()).get(participant.itemKey()));
@@ -3031,7 +3093,7 @@ public class DynamoDbService {
 
     private TransactionCanceledException.CancellationReason transactItemValidationFailure(
             JsonNode transactItem, String region,
-            Map<String, ConcurrentSkipListMap<String, JsonNode>> staged) {
+            Map<String, DynamoDbTableItems> staged) {
         try {
             validateTransactItem(transactItem, region, staged);
             return null;
@@ -3047,7 +3109,7 @@ public class DynamoDbService {
 
     private TransactionCanceledException.CancellationReason evaluateTransactCondition(
             JsonNode transactItem, String region,
-            Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems) {
+            Map<String, DynamoDbTableItems> stagedItems) {
         JsonNode target;
         if (transactItem.has("Put")) {
             target = transactItem.get("Put");
@@ -3079,7 +3141,7 @@ public class DynamoDbService {
         TableDefinition table = requireActiveTable(storageKey);
 
         String itemKey = buildItemKey(table, key);
-        ConcurrentSkipListMap<String, JsonNode> tableItems = itemsFor(storageKey, stagedItems, false);
+        DynamoDbTableItems tableItems = itemsFor(storageKey, stagedItems, false);
         JsonNode existing = tableItems != null ? tableItems.get(itemKey) : null;
 
         try {
@@ -3124,7 +3186,7 @@ public class DynamoDbService {
     }
 
     private void validateTransactItem(JsonNode transactItem, String region,
-                                      Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems) {
+                                      Map<String, DynamoDbTableItems> stagedItems) {
         if (transactItem.has("Put")) {
             JsonNode put = transactItem.get("Put");
             String tableName = canonicalTableName(region, JsonNodes.asText(put.path("TableName")));
@@ -3159,7 +3221,7 @@ public class DynamoDbService {
                 throw new AwsException("ValidationException", "Key is required for Update", 400);
             }
             String itemKey = buildItemKey(table, key, true);
-            ConcurrentSkipListMap<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
+            DynamoDbTableItems items = itemsFor(storageKey, stagedItems, false);
             JsonNode existing = items != null ? items.get(itemKey) : null;
             ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
 
@@ -3170,7 +3232,7 @@ public class DynamoDbService {
                 if (!updateExpression.isEmpty()) {
                     DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, exprAttrNames);
                 }
-                applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues);
+                applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues, existing != null);
             }
             validateKeyNotModified(table, key, item);
             requireItemNestingWithinLimit(item);
@@ -3407,7 +3469,12 @@ public class DynamoDbService {
 
         for (String indexName : gsiDeletes) {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
+            table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
+        }
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
+        if (!gsiDeletes.isEmpty() && items != null) {
+            items.dropIndexes();
         }
 
         boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
@@ -3677,6 +3744,13 @@ public class DynamoDbService {
             }
         }
         table.setReplicaRegions(replicas);
+        if (removeRegions != null) {
+            for (String removed : removeRegions) {
+                table.getReplicaReadCapacity().remove(removed);
+                table.getReplicaTableClasses().remove(removed);
+                table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
+            }
+        }
         // Adding a replica turns the table into a global table, whose home region is the one the
         // update runs in. Once set it stays, matching AWS keeping the table a global table. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
@@ -3745,6 +3819,17 @@ public class DynamoDbService {
                 .toList();
         applyReplicaUpdates(globalTableName, adds, List.of(), region);
         return ensureGlobalTable(globalTableName, region);
+    }
+
+    /** Changes what a global table keeps for its replicas outside the home region, and stores it. */
+    TableDefinition updateReplicaSettings(String globalTableName, String region,
+                                          Consumer<TableDefinition> change) {
+        synchronized (tableControlLock(globalTableName, region)) {
+            TableDefinition table = describeGlobalTable(globalTableName, region);
+            change.accept(table);
+            tableStore.put(regionKey(region, canonicalTableName(region, globalTableName)), table);
+            return table;
+        }
     }
 
     /** DescribeGlobalTable. A table that is not a global table has no description to give. */
@@ -4113,7 +4198,7 @@ public class DynamoDbService {
                     + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
                     + canonicalTableName + "'", 400);
         }
-        ConcurrentSkipListMap<String, JsonNode> liveItems = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
         List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
                 liveItems != null ? liveItems : Map.of(), time,
                 (itemKey, read) -> withItemLock(storageKey, itemKey, read));
@@ -4213,7 +4298,7 @@ public class DynamoDbService {
 
     record ExpiredTableScan(String rawKey, String accountId, String storageKey, String region,
                              TableDefinition table, List<String> itemKeys,
-                             ConcurrentSkipListMap<String, JsonNode> items) {}
+                             DynamoDbTableItems items) {}
 
     /** The TTL sweep also removes the system backups past their expiry. */
     void deleteExpiredItems() {
@@ -4238,7 +4323,7 @@ public class DynamoDbService {
             if (!table.isTtlActive()) {
                 continue;
             }
-            ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(rawKey);
+            DynamoDbTableItems items = itemsByTable.get(rawKey);
             if (items == null) {
                 continue;
             }
@@ -4262,7 +4347,7 @@ public class DynamoDbService {
     void deleteScannedItems(List<ExpiredTableScan> scans) {
         int totalDeleted = 0;
         for (ExpiredTableScan scan : scans) {
-            ConcurrentSkipListMap<String, JsonNode> items = scan.items();
+            DynamoDbTableItems items = scan.items();
 
             int deletedForTable = 0;
             // A store that writes single entries drops each item under its item lock, so a write
@@ -4737,182 +4822,17 @@ public class DynamoDbService {
 
     // --- UpdateExpression parsing ---
 
-    private void applyUpdateExpression(ObjectNode item, String expression,
-                                        JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        applyUpdateExpression(item, expression, exprAttrNames, exprAttrValues, new ArrayList<>());
-    }
-
-    // Every action's target path is added to touched, which UPDATED_NEW and UPDATED_OLD read.
-    private void applyUpdateExpression(ObjectNode item, String expression,
-                                        JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                        List<String> touched) {
-        // Parse SET and REMOVE clauses from expressions like:
-        // "SET #n = :newName, age = :newAge REMOVE oldField"
+    private List<List<Object>> applyUpdateExpression(ObjectNode item, String expression, JsonNode exprAttrNames,
+                                                     JsonNode exprAttrValues, boolean itemExisted) {
         if (expression.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid UpdateExpression: The expression can not be empty;", 400);
         }
-        // AWS tokenizes UpdateExpression whitespace-insensitively, so collapse runs of
-        // whitespace (newlines, tabs, multiple spaces) so clause-keyword dispatch and the
-        // comma-separated action parsing below work regardless of formatting. Normalize
-        // before the reserved-word check too: its function-call lookahead skips only
-        // literal spaces, so on a raw "if_not_exists\n(...)" it would read the function
-        // name as a bare identifier instead.
-        String remaining = expression.trim().replaceAll("\\s+", " ");
-        DynamoDbReservedWords.check(remaining, "UpdateExpression");
-        requireSectionsUsedOnce(remaining);
-
-        while (!remaining.isEmpty()) {
-            String upper = remaining.toUpperCase();
-            if (upper.startsWith("SET ")) {
-                remaining = remaining.substring(4).trim();
-                remaining = applySetClause(item, remaining, exprAttrNames, exprAttrValues, touched);
-            } else if (upper.startsWith("REMOVE ")) {
-                remaining = remaining.substring(7).trim();
-                remaining = applyRemoveClause(item, remaining, exprAttrNames, touched);
-            } else if (upper.startsWith("ADD ")) {
-                remaining = remaining.substring(4).trim();
-                remaining = applyAddClause(item, remaining, exprAttrNames, exprAttrValues, touched);
-            } else if (upper.startsWith("DELETE ")) {
-                remaining = remaining.substring(7).trim();
-                remaining = applyDeleteClause(item, remaining, exprAttrNames, exprAttrValues, touched);
-            } else {
-                // Unknown keyword — syntax error
-                String[] parts = remaining.split("\\s+", 3);
-                String token = parts[0];
-                String near = parts.length >= 2
-                        ? (token + " " + parts[1]).substring(0, Math.min(token.length() + 1 + parts[1].length(), 20))
-                        : token;
-                throw new AwsException("ValidationException",
-                        "Invalid UpdateExpression: Syntax error; token: \"" + token + "\", near: \"" + near + "\"", 400);
-            }
-        }
-    }
-
-    private String applySetClause(ObjectNode item, String clause,
-                                   JsonNode exprAttrNames, JsonNode exprAttrValues, List<String> touched) {
-        // Parse comma-separated assignments: "attr = :val, #name = :val2"
-        // Stop when we hit another clause keyword (REMOVE, ADD, DELETE) or end
-        LOG.debugv("applySetClause: clause={0}, exprAttrNames={1}, exprAttrValues={2}",
-                   clause, exprAttrNames, exprAttrValues);
-
-        // Snapshot the item before applying any assignments so cross-attribute
-        // references within the same SET expression (e.g. "SET b = a, a = :v")
-        // resolve to pre-update values, matching real DynamoDB semantics
-        // (actions are applied atomically and attribute references read original values).
-        ObjectNode snapshot = item.deepCopy();
-
-        while (!clause.isEmpty()) {
-            String upper = clause.toUpperCase();
-            if (upper.startsWith("REMOVE ") || upper.startsWith("ADD ") || upper.startsWith("DELETE ")) {
-                break;
-            }
-
-            // Parse "attrPath = valueExpr"
-            int eqIdx = clause.indexOf('=');
-            if (eqIdx < 0) break;
-
-            String attrPath = clause.substring(0, eqIdx).trim();
-            touched.add(attrPath);
-
-            String rest = clause.substring(eqIdx + 1).trim();
-
-            // Find the value placeholder or expression
-            // IMPORTANT: Check for clause keywords FIRST, then commas
-            // This ensures we don't include REMOVE/ADD/DELETE clauses in value parts
-            String valuePart;
-            int nextClause = findNextClauseKeyword(rest);
-            int commaIdx = findNextComma(rest);
-
-            // If there's a clause keyword, use the earlier of comma or keyword
-            if (nextClause >= 0 && (commaIdx < 0 || nextClause < commaIdx)) {
-                valuePart = rest.substring(0, nextClause).trim();
-                rest = rest.substring(nextClause).trim();
-            } else if (commaIdx >= 0) {
-                valuePart = rest.substring(0, commaIdx).trim();
-                rest = rest.substring(commaIdx + 1).trim();
-            } else {
-                valuePart = rest.trim();
-                rest = "";
-            }
-
-            // Strip balanced outer parentheses so producers that wrap the RHS
-            // (e.g. ElectroDB emits "SET c = (c - :v)") behave the same as the
-            // unwrapped form. DynamoDB grammar accepts parentheses around any
-            // SET-action RHS.
-            valuePart = stripOuterParens(valuePart);
-
-            // Resolve the value
-            // Check for arithmetic expressions (operand + operand, operand - operand)
-            // before handling individual expression types, since the left operand can be
-            // a function like if_not_exists(...).
-            //
-            // RHS reads use `snapshot` (pre-update item state) so multiple comma-separated
-            // assignments behave atomically: each clause sees the original values, not the
-            // intermediate state produced by previous clauses in the same expression.
-            int arithmeticIdx = findArithmeticOperator(valuePart);
-            if (arithmeticIdx >= 0) {
-                String leftExpr = valuePart.substring(0, arithmeticIdx).trim();
-                char operator = valuePart.charAt(arithmeticIdx);
-                String rightExpr = valuePart.substring(arithmeticIdx + 1).trim();
-                JsonNode leftVal = typedOperand(snapshot, leftExpr, "N", exprAttrNames, exprAttrValues);
-                JsonNode rightVal = typedOperand(snapshot, rightExpr, "N", exprAttrNames, exprAttrValues);
-                try {
-                    BigDecimal left = new BigDecimal(JsonNodes.asText(leftVal.get("N")));
-                    BigDecimal right = new BigDecimal(JsonNodes.asText(rightVal.get("N")));
-                    BigDecimal result = (operator == '+') ? left.add(right) : left.subtract(right);
-                    DynamoDbNumberUtils.checkArithmeticResult(result);
-                    ObjectNode numNode = JsonNodeFactory.instance.objectNode();
-                    numNode.put("N", result.toPlainString());
-                    setValueAtPath(item, attrPath, numNode, exprAttrNames);
-                } catch (NumberFormatException e) {
-                    throw new AwsException("ValidationException",
-                            "The parameter cannot be converted to a numeric value", 400);
-                }
-            } else if (startsWithFunctionCall(valuePart, "if_not_exists")) {
-                JsonNode resolved = evaluateSetExpr(snapshot, valuePart, exprAttrNames, exprAttrValues);
-                if (resolved != null) {
-                    setValueAtPath(item, attrPath, resolved, exprAttrNames);
-                }
-            } else if (startsWithFunctionCall(valuePart.toLowerCase(), "list_append")) {
-                int open = valuePart.indexOf('(');
-                int close = valuePart.lastIndexOf(')');
-                if (open >= 0 && close > open) {
-                    String inner = valuePart.substring(open + 1, close);
-                    int commaPos = findNextComma(inner);
-                    if (commaPos >= 0) {
-                        String arg1 = inner.substring(0, commaPos).trim();
-                        String arg2 = inner.substring(commaPos + 1).trim();
-                        JsonNode list1 = typedOperand(snapshot, arg1, "L", exprAttrNames, exprAttrValues);
-                        JsonNode list2 = typedOperand(snapshot, arg2, "L", exprAttrNames, exprAttrValues);
-                        ArrayNode merged =
-                                JsonNodeFactory.instance.arrayNode();
-                        list1.get("L").forEach(merged::add);
-                        list2.get("L").forEach(merged::add);
-                        ObjectNode result =
-                                JsonNodeFactory.instance.objectNode();
-                        result.set("L", merged);
-                        setValueAtPath(item, attrPath, result, exprAttrNames);
-                    }
-                }
-            } else if (valuePart.startsWith(":") && exprAttrValues != null) {
-                JsonNode value = exprAttrValues.get(valuePart);
-                LOG.debugv("applySetClause: looked up valuePart={0} in exprAttrValues, got value={1}",
-                           valuePart, value);
-                if (value != null) {
-                    setValueAtPath(item, attrPath, value, exprAttrNames);
-                    LOG.debugv("applySetClause: set attrPath={0} to value={1}", attrPath, value);
-                } else {
-                    LOG.debugv("applySetClause: value was null for valuePart={0}, NOT setting attribute", valuePart);
-                }
-            } else if (!valuePart.isEmpty()) {
-                setValueAtPath(item, attrPath, evaluateSetExpr(snapshot, valuePart, exprAttrNames, exprAttrValues),
-                        exprAttrNames);
-            }
-
-            clause = rest;
-        }
-        return clause;
+        // The reserved word check's function-call lookahead skips only literal spaces.
+        String normalized = expression.trim().replaceAll("\\s+", " ");
+        DynamoDbReservedWords.check(normalized, "UpdateExpression");
+        requireSectionsUsedOnce(normalized);
+        return DynamoDbItemUpdate.apply(item, expression, exprAttrNames, exprAttrValues, itemExisted);
     }
 
     /** Removes parentheses around the whole operand, so "(c - :v)" reads as "c - :v" and "(a) - (b)" stays. */
@@ -4930,328 +4850,6 @@ public class DynamoDbService {
             s = s.substring(1, s.length() - 1).trim();
         }
         return s;
-    }
-
-    private JsonNode evaluateSetExpr(ObjectNode item, String operand,
-                                     JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        String expr = stripOuterParens(operand);
-        if (startsWithFunctionCall(expr.toLowerCase(), "if_not_exists")) {
-            String[] args = extractFunctionArgs(expr);
-            if (args.length == 2) {
-                String checkAttr = stripOuterParens(args[0]);
-                if (hasValueAtPath(item, checkAttr, exprAttrNames)) {
-                    return getValueAtPath(item, checkAttr, exprAttrNames);
-                }
-                return evaluateSetExpr(item, args[1], exprAttrNames, exprAttrValues);
-            }
-            return null;
-        } else if (expr.startsWith(":") && exprAttrValues != null) {
-            return exprAttrValues.get(expr);
-        }
-        JsonNode value = getValueAtPath(item, expr, exprAttrNames);
-        if (value == null) {
-            throw UpdateOperandException.absentAttribute();
-        }
-        return value;
-    }
-
-    private JsonNode typedOperand(ObjectNode item, String operand, String type,
-                                  JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        JsonNode value = evaluateSetExpr(item, operand, exprAttrNames, exprAttrValues);
-        if (value == null || !value.has(type)) {
-            throw UpdateOperandException.incorrectType();
-        }
-        return value;
-    }
-
-    private String applyRemoveClause(ObjectNode item, String clause, JsonNode exprAttrNames,
-                                     List<String> touched) {
-        List<String> paths = new ArrayList<>();
-        while (!clause.isEmpty()) {
-            String upper = clause.toUpperCase();
-            if (upper.startsWith("SET ") || upper.startsWith("ADD ") || upper.startsWith("DELETE ")) {
-                break;
-            }
-
-            // Split on the earlier of the next clause keyword or the next comma.
-            // Prefer the keyword when it comes first so intra-clause commas in a
-            // following clause (e.g. "REMOVE a SET b = :b, c = :c") don't bleed
-            // into this helper's attribute parsing.
-            int commaIdx = findNextComma(clause);
-            int nextClause = findNextClauseKeyword(clause);
-            String attrPart;
-            if (nextClause >= 0 && (commaIdx < 0 || nextClause < commaIdx)) {
-                attrPart = clause.substring(0, nextClause).trim();
-                clause = clause.substring(nextClause).trim();
-            } else if (commaIdx >= 0) {
-                attrPart = clause.substring(0, commaIdx).trim();
-                clause = clause.substring(commaIdx + 1).trim();
-            } else {
-                attrPart = clause.trim();
-                clause = "";
-            }
-
-            touched.add(attrPart);
-            paths.add(attrPart);
-        }
-        // Every action addresses the item as it was before the update, so a list loses its later
-        // indexes first and an earlier removal never shifts the element a later one names.
-        paths.sort(Comparator.comparing((String path) -> parsePath(path, exprAttrNames), DynamoDbService::removalOrder));
-        for (String path : paths) {
-            removeValueAtPath(item, path, exprAttrNames);
-        }
-        return clause;
-    }
-
-    /** Orders parsed paths so that, within one list, a higher index sorts first. */
-    private static int removalOrder(List<Object> left, List<Object> right) {
-        for (int i = 0; i < Math.min(left.size(), right.size()); i++) {
-            Object a = left.get(i);
-            Object b = right.get(i);
-            int order;
-            if (a instanceof Long x && b instanceof Long y) {
-                order = Long.compare(y, x);
-            } else if (a instanceof String x && b instanceof String y) {
-                order = x.compareTo(y);
-            } else {
-                order = a instanceof Long ? -1 : 1;
-            }
-            if (order != 0) {
-                return order;
-            }
-        }
-        return Integer.compare(right.size(), left.size());
-    }
-
-    private String applyAddClause(ObjectNode item, String clause,
-                                  JsonNode exprAttrNames, JsonNode exprAttrValues, List<String> touched) {
-        while (!clause.isEmpty()) {
-            String upper = clause.toUpperCase();
-            if (upper.startsWith("SET ") || upper.startsWith("REMOVE ") || upper.startsWith("DELETE ")) {
-                break;
-            }
-
-            // Parse "attr :val"
-            String[] parts = clause.split("\\s+", 3);
-            if (parts.length < 2) break;
-
-            String attrPath = parts[0];
-            touched.add(attrPath);
-            String valuePlaceholder = parts[1].replaceAll(",.*", "").trim();
-
-            if (valuePlaceholder.startsWith(":") && exprAttrValues != null) {
-                JsonNode addValue = exprAttrValues.get(valuePlaceholder);
-                if (addValue != null) {
-                    JsonNode existingValue = getValueAtPath(item, attrPath, exprAttrNames);
-                    JsonNode newValue = applyAddOperation(existingValue, addValue);
-                    setValueAtPath(item, attrPath, newValue, exprAttrNames);
-                }
-            }
-
-            // Advance past this assignment. Prefer the next clause keyword when
-            // it precedes the next comma so intra-clause commas in a following
-            // SET (e.g. "ADD a :v SET b = :b, c = :c") don't swallow the keyword.
-            int commaIdx = findNextComma(clause);
-            int nextClause = findNextClauseKeyword(clause);
-            if (nextClause >= 0 && (commaIdx < 0 || nextClause < commaIdx)) {
-                clause = clause.substring(nextClause).trim();
-            } else if (commaIdx >= 0) {
-                clause = clause.substring(commaIdx + 1).trim();
-            } else {
-                clause = "";
-            }
-        }
-        return clause;
-    }
-
-    /**
-     * Implements DynamoDB ADD operation semantics:
-     * - For numbers (N): adds the value to the existing number, or sets it if attribute doesn't exist
-     * - For sets (SS, NS, BS): adds elements to the existing set, or creates the set if it doesn't exist
-     */
-    private JsonNode applyAddOperation(JsonNode existingValue, JsonNode addValue) {
-        requireSameTypeAsOperand(existingValue, addValue, List.of("N", "SS", "NS", "BS"));
-        ObjectNode result = JsonNodeFactory.instance.objectNode();
-
-        // Handle number addition
-        if (addValue.has("N")) {
-            String addNumStr = JsonNodes.asText(addValue.get("N"));
-            if (existingValue == null || !existingValue.has("N")) {
-                // Attribute doesn't exist — set to the add value
-                return addValue;
-            }
-            // Add the numbers
-            String existingNumStr = JsonNodes.asText(existingValue.get("N"));
-            try {
-                BigDecimal existingNum = new BigDecimal(existingNumStr);
-                BigDecimal addNum = new BigDecimal(addNumStr);
-                BigDecimal sum = existingNum.add(addNum);
-                DynamoDbNumberUtils.checkArithmeticResult(sum);
-                result.put("N", sum.toPlainString());
-                return result;
-            } catch (NumberFormatException e) {
-                // Fall back to just setting the value
-                return addValue;
-            }
-        }
-
-        // Handle string set (SS) addition
-        if (addValue.has("SS")) {
-            if (existingValue == null || !existingValue.has("SS")) {
-                return addValue;
-            }
-            Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("SS").forEach(n -> combined.add(JsonNodes.asText(n)));
-            addValue.get("SS").forEach(n -> combined.add(JsonNodes.asText(n)));
-            ArrayNode arrayNode = result.putArray("SS");
-            combined.forEach(arrayNode::add);
-            return result;
-        }
-
-        // Handle number set (NS) addition
-        if (addValue.has("NS")) {
-            if (existingValue == null || !existingValue.has("NS")) {
-                return addValue;
-            }
-            Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
-            addValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
-            ArrayNode arrayNode = result.putArray("NS");
-            combined.forEach(arrayNode::add);
-            return result;
-        }
-
-        // Handle binary set (BS) addition
-        if (addValue.has("BS")) {
-            if (existingValue == null || !existingValue.has("BS")) {
-                return addValue;
-            }
-            Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("BS").forEach(n -> combined.add(JsonNodes.asText(n)));
-            addValue.get("BS").forEach(n -> combined.add(JsonNodes.asText(n)));
-            ArrayNode arrayNode = result.putArray("BS");
-            combined.forEach(arrayNode::add);
-            return result;
-        }
-
-        // Unsupported type for ADD — just set the value
-        return addValue;
-    }
-
-    private String applyDeleteClause(ObjectNode item, String clause,
-                                     JsonNode exprAttrNames, JsonNode exprAttrValues, List<String> touched) {
-        while (!clause.isEmpty()) {
-            String upper = clause.toUpperCase();
-            if (upper.startsWith("SET ") || upper.startsWith("REMOVE ") || upper.startsWith("ADD ") || upper.startsWith("DELETE ")) {
-                break;
-            }
-
-            // Parse "attr :val"
-            String[] parts = clause.split("\\s+", 3);
-            if (parts.length < 2) break;
-
-            String attrPath = parts[0];
-            touched.add(attrPath);
-            String valuePlaceholder = parts[1].replaceAll(",.*", "").trim();
-
-            if (valuePlaceholder.startsWith(":") && exprAttrValues != null) {
-                JsonNode deleteValue = exprAttrValues.get(valuePlaceholder);
-                if (deleteValue != null) {
-                    JsonNode existingValue = getValueAtPath(item, attrPath, exprAttrNames);
-                    if (existingValue != null) {
-                        JsonNode newValue = applyDeleteOperation(existingValue, deleteValue);
-                        if (newValue == null) {
-                            removeValueAtPath(item, attrPath, exprAttrNames);
-                        } else {
-                            setValueAtPath(item, attrPath, newValue, exprAttrNames);
-                        }
-                    }
-                }
-            }
-
-            // Advance past this assignment. Prefer the next clause keyword when
-            // it precedes the next comma so intra-clause commas in a following
-            // SET (e.g. "DELETE s :v SET b = :b, c = :c") don't swallow the keyword.
-            int commaIdx = findNextComma(clause);
-            int nextClause = findNextClauseKeyword(clause);
-            if (nextClause >= 0 && (commaIdx < 0 || nextClause < commaIdx)) {
-                clause = clause.substring(nextClause).trim();
-            } else if (commaIdx >= 0) {
-                clause = clause.substring(commaIdx + 1).trim();
-            } else {
-                clause = "";
-            }
-        }
-        return clause;
-    }
-
-    private static void requireSameTypeAsOperand(JsonNode existingValue, JsonNode operand, List<String> types) {
-        for (String type : types) {
-            if (operand.has(type) && existingValue != null && !existingValue.has(type)) {
-                throw UpdateOperandException.incorrectType();
-            }
-        }
-    }
-
-    /**
-     * Implements DynamoDB DELETE operation semantics:
-     * removes the specified elements from a set attribute (SS, NS, BS).
-     * Returns null if the resulting set is empty (caller should remove the attribute).
-     * Returns the existing value unchanged if the value to delete isn't a set.
-     */
-    private JsonNode applyDeleteOperation(JsonNode existingValue, JsonNode deleteValue) {
-        requireSameTypeAsOperand(existingValue, deleteValue, List.of("SS", "NS", "BS"));
-        ObjectNode result = JsonNodeFactory.instance.objectNode();
-
-        if (deleteValue.has("SS") && existingValue.has("SS")) {
-            Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("SS").forEach(n -> toRemove.add(JsonNodes.asText(n)));
-            List<String> remaining = new ArrayList<>();
-            existingValue.get("SS").forEach(n -> {
-                if (!toRemove.contains(JsonNodes.asText(n))) remaining.add(JsonNodes.asText(n));
-            });
-            if (remaining.isEmpty()) return null;
-            ArrayNode arrayNode = result.putArray("SS");
-            remaining.forEach(arrayNode::add);
-            return result;
-        }
-
-        if (deleteValue.has("NS") && existingValue.has("NS")) {
-            Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("NS").forEach(n -> toRemove.add(setMemberKey("NS", n)));
-            List<String> remaining = new ArrayList<>();
-            existingValue.get("NS").forEach(n -> {
-                String member = setMemberKey("NS", n);
-                if (!toRemove.contains(member)) {
-                    remaining.add(member);
-                }
-            });
-            if (remaining.isEmpty()) return null;
-            ArrayNode arrayNode = result.putArray("NS");
-            remaining.forEach(arrayNode::add);
-            return result;
-        }
-
-        if (deleteValue.has("BS") && existingValue.has("BS")) {
-            Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("BS").forEach(n -> toRemove.add(JsonNodes.asText(n)));
-            List<String> remaining = new ArrayList<>();
-            existingValue.get("BS").forEach(n -> {
-                if (!toRemove.contains(JsonNodes.asText(n))) remaining.add(JsonNodes.asText(n));
-            });
-            if (remaining.isEmpty()) return null;
-            ArrayNode arrayNode = result.putArray("BS");
-            remaining.forEach(arrayNode::add);
-            return result;
-        }
-
-        // DELETE on non-set types or mismatched set types is a no-op per DynamoDB spec
-        return existingValue;
-    }
-
-    /** Set members compare as text, except number-set members, which compare by numeric value. */
-    private static String setMemberKey(String setType, JsonNode member) {
-        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(JsonNodes.asText(member)) : JsonNodes.asText(member);
     }
 
     String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
@@ -5289,328 +4887,13 @@ public class DynamoDbService {
                     int close = rest.indexOf(']', p);
                     if (close < 0) break;
 
-                    String indexText = rest.substring(p + 1, close);
-
-                    final long index;
-                    try {
-                        index = Long.parseLong(indexText);
-                    } catch (NumberFormatException e) {
-                        throw new AwsException(
-                                "ValidationException",
-                                "Invalid list index: " + indexText,
-                                400);
-                    }
-
-                    if (index < 0 || index > MAX_DYNAMODB_LIST_INDEX) {
-                        throw SmithyValidationErrors.validationException(
-                                "Invalid UpdateExpression: "
-                                        + "List index is not within the allowable range; index: ["
-                                        + indexText
-                                        + "]. The maximum allowed index is 4294967294");
-                    }
-
-                    tokens.add(index);
+                    String indexText = rest.substring(p + 1, close).trim();
+                    tokens.add(new BigInteger(indexText).longValue());
                     p = close + 1;
                 }
             }
         }
         return tokens;
-    }
-    /**
-     * Replaces the element at idx when the index is within the list bounds;
-     * otherwise appends the value to the end of the list.
-    */
-
-    private void setOrAppend(ArrayNode arr, long idx, JsonNode value) {
-        if (idx < arr.size()) {
-            arr.set((int) idx, value);
-        } else {
-            arr.add(value);
-        }
-    }
-
-    private static void setAndSort(ObjectNode map, String attr, JsonNode value) {
-        map.set(attr, value);
-        DynamoDbMapOrder.sortKeys(map);
-    }
-
-    private static void removeAndSort(ObjectNode map, String attr) {
-        map.remove(attr);
-        DynamoDbMapOrder.sortKeys(map);
-    }
-
-    private static void sortWalked(List<ObjectNode> maps) {
-        for (ObjectNode map : maps) {
-            DynamoDbMapOrder.sortKeys(map);
-        }
-    }
-
-    private void setValueAtPath(ObjectNode item, String path, JsonNode source, JsonNode exprAttrNames) {
-        List<Object> tokens = parsePath(path, exprAttrNames);
-        if (tokens.isEmpty()) return;
-        // A map sorted later in place must not be shared with another attribute or a request value.
-        JsonNode value = source.deepCopy();
-
-        if (tokens.size() == 1) {
-            if (tokens.get(0) instanceof String attrName) {
-                item.set(attrName, value);
-            }
-            return;
-        }
-
-        JsonNode container = item;
-        List<ObjectNode> walked = new ArrayList<>();
-
-        for (int i = 0; i < tokens.size() - 1; i++) {
-            Object tok = tokens.get(i);
-            Object nextTok = tokens.get(i + 1);
-            boolean last = (i == tokens.size() - 2);
-
-            if (tok instanceof String attrName) {
-                if (!(container instanceof ObjectNode obj)) return;
-
-                JsonNode child = obj.get(attrName);
-
-                if (last) {
-                    if (nextTok instanceof String finalAttr) {
-                        // AWS requires every intermediate of a document path to already
-                        // exist as the right type; only the final element may be new.
-                        if (child == null || !child.has("M")) {
-                            throw new AwsException(
-                                    "ValidationException",
-                                    "The document path provided in the update expression is invalid for update",
-                                    400);
-                        }
-                        setAndSort((ObjectNode) child.get("M"), finalAttr, value);
-                        sortWalked(walked);
-                    } else if (nextTok instanceof Long finalIdx) {
-                        if (child == null || !child.has("L")) {
-                            throw new AwsException(
-                                    "ValidationException",
-                                    "The document path provided in the update expression is invalid for update",
-                                    400);
-                        }
-
-                        setOrAppend((ArrayNode) child.get("L"), finalIdx, value);
-                        sortWalked(walked);
-                    }
-
-                    return;
-                }
-
-                if (nextTok instanceof String) {
-                    if (child == null || !child.has("M")) {
-                        throw new AwsException(
-                                "ValidationException",
-                                "The document path provided in the update expression is invalid for update",
-                                400);
-                    }
-                    container = child.get("M");
-                    walked.add((ObjectNode) container);
-
-                } else if (nextTok instanceof Long) {
-                    if (child == null || !child.has("L")) {
-                        throw new AwsException(
-                                "ValidationException",
-                                "The document path provided in the update expression is invalid for update",
-                                400);
-                    }
-
-                    container = child.get("L");
-                }
-
-            } else if (tok instanceof Long listIdx) {
-                if (!(container instanceof ArrayNode arr)) return;
-
-                if (listIdx >= arr.size()) {
-                    throw new AwsException(
-                            "ValidationException",
-                            "The document path provided in the update expression is invalid for update",
-                            400);
-                }
-
-                JsonNode element = arr.get(listIdx.intValue());
-
-                if (last) {
-                    if (nextTok instanceof String finalAttr) {
-                        if (!element.has("M")) {
-                            throw new AwsException(
-                                    "ValidationException",
-                                    "The document path provided in the update expression is invalid for update",
-                                    400);
-                        }
-
-                        setAndSort((ObjectNode) element.get("M"), finalAttr, value);
-                        sortWalked(walked);
-
-                    } else if (nextTok instanceof Long finalIdx) {
-                        if (!element.has("L")) {
-                            throw new AwsException(
-                                    "ValidationException",
-                                    "The document path provided in the update expression is invalid for update",
-                                    400);
-                        }
-
-                        setOrAppend((ArrayNode) element.get("L"), finalIdx, value);
-                        sortWalked(walked);
-                    }
-
-                    return;
-                }
-
-                if (nextTok instanceof String) {
-                    if (!element.has("M")) {
-                        throw new AwsException(
-                                "ValidationException",
-                                "The document path provided in the update expression is invalid for update",
-                                400);
-                    }
-
-                    container = element.get("M");
-                    walked.add((ObjectNode) container);
-
-                } else if (nextTok instanceof Long) {
-                    if (!element.has("L")) {
-                        throw new AwsException(
-                                "ValidationException",
-                                "The document path provided in the update expression is invalid for update",
-                                400);
-                    }
-
-                    container = element.get("L");
-                }
-            }
-        }
-    }
-
-    private JsonNode getValueAtPath(JsonNode item, String path, JsonNode exprAttrNames) {
-        return valueAtTokens(item, parsePath(path, exprAttrNames));
-    }
-
-    private JsonNode valueAtTokens(JsonNode item, List<Object> tokens) {
-        if (tokens.isEmpty()) return null;
-        JsonNode current = item;
-        for (int i = 0; i < tokens.size(); i++) {
-            if (current == null) return null;
-            Object tok = tokens.get(i);
-            boolean isLast = (i == tokens.size() - 1);
-            if (tok instanceof String attrName) {
-                JsonNode child = current.get(attrName);
-                if (child == null) return null;
-                if (isLast) return child;
-                Object nextTok = tokens.get(i + 1);
-                if (nextTok instanceof String) {
-                    if (!child.has("M")) return null;
-                    current = child.get("M");
-                } else if (nextTok instanceof Long) {
-                    if (!child.has("L")) return null;
-                    current = child.get("L");
-                } else return null;
-            } else if (tok instanceof Long listIdx) {
-                if (!current.isArray() || listIdx >= current.size()) return null;
-                JsonNode element = current.get(listIdx.intValue());
-                if (element == null) return null;
-                if (isLast) return element;
-                Object nextTok = tokens.get(i + 1);
-                if (nextTok instanceof String) {
-                    if (!element.has("M")) return null;
-                    current = element.get("M");
-                } else if (nextTok instanceof Long) {
-                    if (!element.has("L")) return null;
-                    current = element.get("L");
-                } else return null;
-            }
-        }
-        return current;
-    }
-
-    private boolean hasValueAtPath(JsonNode item, String path, JsonNode exprAttrNames) {
-        return getValueAtPath(item, path, exprAttrNames) != null;
-    }
-
-    private void removeValueAtPath(ObjectNode item, String path, JsonNode exprAttrNames) {
-        List<Object> tokens = parsePath(path, exprAttrNames);
-        if (tokens.isEmpty()) return;
-
-        if (tokens.size() == 1) {
-            if (tokens.get(0) instanceof String attrName) {
-                item.remove(attrName);
-            }
-            return;
-        }
-
-        JsonNode container = item;
-        List<ObjectNode> walked = new ArrayList<>();
-
-        for (int i = 0; i < tokens.size() - 1; i++) {
-            Object tok = tokens.get(i);
-            Object nextTok = tokens.get(i + 1);
-            boolean last = (i == tokens.size() - 2);
-
-            if (tok instanceof String attrName) {
-                if (!(container instanceof ObjectNode obj)) return;
-
-                JsonNode child = obj.get(attrName);
-
-                if (last) {
-                    if (nextTok instanceof String finalAttr) {
-                        if (child == null || !child.has("M")) return;
-                        removeAndSort((ObjectNode) child.get("M"), finalAttr);
-                        sortWalked(walked);
-                    } else if (nextTok instanceof Long finalIdx) {
-                        if (child == null || !child.has("L")) return;
-
-                        ArrayNode lArr = (ArrayNode) child.get("L");
-                        if (finalIdx < lArr.size()) {
-                            lArr.remove(finalIdx.intValue());
-                        }
-                        sortWalked(walked);
-                    }
-                    return;
-                }
-
-                if (nextTok instanceof String) {
-                    if (child == null || !child.has("M")) return;
-                    container = child.get("M");
-                    walked.add((ObjectNode) container);
-                } else if (nextTok instanceof Long) {
-                    if (child == null || !child.has("L")) return;
-                    container = child.get("L");
-                }
-
-            } else if (tok instanceof Long listIdx) {
-                if (!(container instanceof ArrayNode arr)) return;
-                if (listIdx >= arr.size()) return;
-
-                JsonNode element = arr.get(listIdx.intValue());
-
-                if (last) {
-                    if (nextTok instanceof String finalAttr) {
-                        if (!element.has("M")) return;
-                        removeAndSort((ObjectNode) element.get("M"), finalAttr);
-                        sortWalked(walked);
-                    } else if (nextTok instanceof Long finalIdx) {
-                        if (!element.has("L")) return;
-
-                        ArrayNode lArr = (ArrayNode) element.get("L");
-                        if (finalIdx < lArr.size()) {
-                            lArr.remove(finalIdx.intValue());
-                        }
-                        sortWalked(walked);
-                    }
-                    return;
-                }
-
-                if (nextTok instanceof String) {
-                    if (!element.has("M")) return;
-                    container = element.get("M");
-                    walked.add((ObjectNode) container);
-                } else if (nextTok instanceof Long) {
-                    if (!element.has("L")) return;
-                    container = element.get("L");
-                }
-            }
-        }
     }
 
     static void requireSectionsUsedOnce(String expression) {
@@ -5739,20 +5022,6 @@ public class DynamoDbService {
                 && value.substring(functionName.length()).stripLeading().startsWith("(");
     }
 
-    private String[] extractFunctionArgs(String funcCall) {
-        int open = funcCall.indexOf('(');
-        int close = funcCall.lastIndexOf(')');
-        if (open >= 0 && close > open) {
-            String inner = funcCall.substring(open + 1, close);
-            String[] args = inner.split(",", 2);
-            for (int i = 0; i < args.length; i++) {
-                args[i] = args[i].trim();
-            }
-            return args;
-        }
-        return new String[]{funcCall};
-    }
-
     // --- Helper methods ---
 
     private static String regionKey(String region, String tableName) {
@@ -5767,22 +5036,22 @@ public class DynamoDbService {
         return regionResolver.getAccountId() + "/" + storageKey;
     }
 
-    private ConcurrentSkipListMap<String, JsonNode> currentItems(String storageKey, boolean create) {
+    private DynamoDbTableItems currentItems(String storageKey, boolean create) {
         return itemsFor(storageKey, null, create);
     }
 
-    private ConcurrentSkipListMap<String, JsonNode> itemsFor(
+    private DynamoDbTableItems itemsFor(
             String storageKey,
-            Map<String, ConcurrentSkipListMap<String, JsonNode>> stagedItems,
+            Map<String, DynamoDbTableItems> stagedItems,
             boolean create) {
         if (stagedItems != null) {
             if (create) {
-                return stagedItems.computeIfAbsent(storageKey, ignored -> new ConcurrentSkipListMap<>());
+                return stagedItems.computeIfAbsent(storageKey, ignored -> new DynamoDbTableItems());
             }
             return stagedItems.get(storageKey);
         }
         return create
-                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> new ConcurrentSkipListMap<>())
+                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> new DynamoDbTableItems())
                 : itemsByTable.get(scopedItemsKey(storageKey));
     }
 
@@ -6208,7 +5477,13 @@ public class DynamoDbService {
             }
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
-            case "BEGINS_WITH" -> actual != null && compareValue != null && actual.startsWith(compareValue);
+            case "BEGINS_WITH" -> {
+                if (attrValue != null && compareAttr != null && attrValue.has("B") && compareAttr.has("B")) {
+                    yield ExpressionEvaluator.startsWith(
+                            DynamoDbKeyHash.bytesOf(attrValue), DynamoDbKeyHash.bytesOf(compareAttr));
+                }
+                yield actual != null && compareValue != null && actual.startsWith(compareValue);
+            }
             case "CONTAINS" -> attrValue != null && compareAttr != null
                     && ExpressionEvaluator.contains(attrValue, compareAttr);
             case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
@@ -6259,26 +5534,95 @@ public class DynamoDbService {
     private void validateExclusiveStartKeyWithinQuery(JsonNode exclusiveStartKey, TableDefinition table,
                                                       DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                                       String keyConditionExpression, JsonNode expressionAttrValues,
-                                                      JsonNode expressionAttrNames) {
+                                                      JsonNode expressionAttrNames, boolean forward) {
         if (exclusiveStartKey == null || exclusiveStartKey.isNull()) {
             return;
         }
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
 
-        boolean withinBounds = keyConditionExpression != null
-                ? ExpressionEvaluator.matches(keyConditionExpression, exclusiveStartKey,
-                        expressionAttrNames, expressionAttrValues)
-                : keyConditions.properties().stream().allMatch(entry ->
-                        matchesKeyCondition(exclusiveStartKey.get(entry.getKey()), entry.getValue()));
-        if (!withinBounds) {
-            throw new AwsException("ValidationException",
-                    "The provided starting key is outside query boundaries based on provided condition", 400);
+        String sortKey = accessPath.sortKeyName();
+        if (!accessPath.isIndex() && sortKey == null) {
+            throw unusableStartKey("The provided exclusive start key is invalid");
+        }
+        ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues);
+        boolean inPartition = compareKeyAttributes(exclusiveStartKey, partitionKey,
+                accessPath.partitionKeyNames()) == 0;
+        boolean sortKeyCondition = accessPath.sortKeyNames().stream().anyMatch(name -> keyConditions != null
+                ? keyConditions.has(name)
+                : DynamoDbAccessPathValidator.hasSortKeyCondition(keyConditionExpression, expressionAttrNames, name));
+        if (!sortKeyCondition) {
+            if (!inPartition) {
+                throw unusableStartKey(
+                        "The provided starting key is outside query boundaries based on provided conditions");
+            }
+            return;
+        }
+        // AWS checks the sort key condition before the partition.
+        ObjectNode inQueriedPartition = ((ObjectNode) exclusiveStartKey).deepCopy();
+        inQueriedPartition.setAll(partitionKey);
+        if (!keyConditionMatcher(keyConditions, keyConditionExpression, expressionAttrNames, expressionAttrValues)
+                .test(inQueriedPartition)) {
+            throw outsideSortKeyCondition();
+        }
+        boolean first = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues, !forward);
+        boolean last = endsAt(exclusiveStartKey, accessPath, keyConditions, keyConditionExpression,
+                expressionAttrNames, expressionAttrValues, forward);
+        if (last && !first) {
+            throw outsideSortKeyCondition();
+        }
+        if (!inPartition) {
+            throw unusableStartKey("The query can return at most one row and cannot be restarted");
+        }
+        if (last) {
+            throw unusableStartKey("The provided exclusive start key is invalid");
         }
     }
 
-    private Collection<JsonNode> queryCandidates(ConcurrentSkipListMap<String, JsonNode> items,
+    private static boolean endsAt(JsonNode key, DynamoDbAccessPath accessPath, JsonNode keyConditions,
+                                  String keyConditionExpression, JsonNode exprAttrNames, JsonNode exprAttrValues,
+                                  boolean forward) {
+        JsonNode end = keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression, exprAttrNames,
+                exprAttrValues, forward);
+        return end != null
+                && ExpressionEvaluator.compareAttributeValues(key.get(accessPath.sortKeyName()), end) == 0;
+    }
+
+    private static AwsException outsideSortKeyCondition() {
+        return unusableStartKey("The provided starting key does not match the range key predicate");
+    }
+
+    private static AwsException unusableStartKey(String message) {
+        return new AwsException("ValidationException", message, 400);
+    }
+
+    private static ObjectNode queriedPartitionKey(DynamoDbAccessPath accessPath, JsonNode keyConditions,
+                                                  String keyConditionExpression, JsonNode exprAttrNames,
+                                                  JsonNode exprAttrValues) {
+        ObjectNode partitionKey = JsonNodeFactory.instance.objectNode();
+        for (String name : accessPath.partitionKeyNames()) {
+            partitionKey.set(name, keyConditionExpression != null
+                    ? DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
+                            keyConditionExpression, exprAttrNames, exprAttrValues, name)
+                    : comparisonAttribute(keyConditions.get(name)));
+        }
+        return partitionKey;
+    }
+
+    private Predicate<JsonNode> keyConditionMatcher(JsonNode keyConditions, String keyConditionExpression,
+                                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
+        if (keyConditionExpression != null) {
+            ExpressionEvaluator.Expr condition = ExpressionEvaluator.parse(keyConditionExpression);
+            return item -> ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues);
+        }
+        return item -> keyConditions.properties().stream().allMatch(condition ->
+                matchesKeyCondition(item.get(condition.getKey()), condition.getValue()));
+    }
+
+    private Collection<JsonNode> queryCandidates(DynamoDbTableItems items,
                                                 DynamoDbAccessPath accessPath, JsonNode partitionKeyValue) {
-        if (accessPath.isGlobalSecondaryIndex() || partitionKeyValue == null) {
+        if (partitionKeyValue == null) {
             return items.values();
         }
         String pkName = accessPath.partitionKeyName();
@@ -6340,7 +5684,38 @@ public class DynamoDbService {
         };
     }
 
-    private List<JsonNode> queryWithExpression(ConcurrentSkipListMap<String, JsonNode> items,
+    /** The position a Query of an index reads from: its first match in read order comes next, if it has any. */
+    private static DynamoDbGsiRows.Row keyRangeStart(String hash, ObjectNode partitionKey,
+                                                     DynamoDbAccessPath accessPath,
+                                                     JsonNode keyConditions, String keyConditionExpression,
+                                                     JsonNode exprAttrNames, JsonNode exprAttrValues,
+                                                     boolean forward) {
+        ObjectNode key = partitionKey.deepCopy();
+        boolean inclusive = true;
+        for (String name : accessPath.sortKeyNames()) {
+            DynamoDbAccessPathValidator.KeyBound bound = keyConditionExpression != null
+                    ? DynamoDbAccessPathValidator.keyConditionStart(
+                            keyConditionExpression, exprAttrNames, exprAttrValues, name, forward)
+                    : legacyKeyConditionStart(keyConditions.get(name), forward);
+            if (bound == null) {
+                break;
+            }
+            key.set(name, bound.value());
+            inclusive = bound.inclusive();
+        }
+        return DynamoDbGsiRows.Row.position(hash, key, inclusive == forward);
+    }
+
+    private static DynamoDbAccessPathValidator.KeyBound legacyKeyConditionStart(JsonNode condition, boolean forward) {
+        if (condition == null) {
+            return null;
+        }
+        JsonNode values = condition.path("AttributeValueList");
+        return DynamoDbAccessPathValidator.keyConditionStart(
+                JsonNodes.asText(condition.path("ComparisonOperator")), values.get(0), values.get(1), forward);
+    }
+
+    private List<JsonNode> queryWithExpression(DynamoDbTableItems items,
                                                 DynamoDbAccessPath accessPath,
                                                 String partitionKeyValuePlaceholder,
                                                 String expression,
@@ -6635,7 +6010,7 @@ public class DynamoDbService {
             exportStore.put(exportArn, desc);
         }
 
-        ConcurrentSkipListMap<String, JsonNode> tableItems = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
         Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
         List<JsonNode> snapshot = incrementalExport
                 ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
@@ -6957,7 +6332,7 @@ public class DynamoDbService {
     }
 
     private TableBackup backupOf(String storageKey, TableDefinition table, String backupArn, Instant now) {
-        ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         List<JsonNode> snapshot = new ArrayList<>();
         if (items != null) {
             items.values().forEach(item -> snapshot.add(item.deepCopy()));
@@ -7064,7 +6439,7 @@ public class DynamoDbService {
         String storageKey = regionKey(region, tableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(tableName));
-        ConcurrentSkipListMap<String, JsonNode> restored = new ConcurrentSkipListMap<>();
+        DynamoDbTableItems restored = new DynamoDbTableItems();
         for (JsonNode item : items) {
             restored.put(buildItemKey(table, item), item.deepCopy());
         }
@@ -7310,7 +6685,7 @@ public class DynamoDbService {
         }
     }
 
-    private static void requireNotCreatingOrDeleting(TableDefinition table) {
+    static void requireNotCreatingOrDeleting(TableDefinition table) {
         if ("CREATING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
                     RESOURCE_IN_USE + "Table is being created: "

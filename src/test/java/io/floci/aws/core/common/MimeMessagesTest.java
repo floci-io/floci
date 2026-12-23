@@ -10,6 +10,8 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -74,6 +76,39 @@ class MimeMessagesTest {
     void headerBytesSpreadAcrossPartsOverTheMessageBudgetAreRefused() {
         // 4 parts of 300 such fields: about 1.08 MB in all, with no part near its own limits.
         assertThrows(IOException.class, () -> MimeMessages.parse(stream(partsWithHeaders(4, 300, 890))));
+    }
+
+    /**
+     * The first instance of each header asked for, its name matched in any case, from a raw message base64-encoded
+     * or plain: SES "uses only the first instance" of an X-header.
+     */
+    @Test
+    void firstHeadersGivesTheFirstInstanceOfEachHeaderAskedFor() {
+        String raw = "x-ses-source-arn: arn:a\r\nX-SES-SOURCE-ARN: arn:b\r\nX-SES-FROM-ARN:  arn:c \r\n"
+                + "Subject: s\r\n\r\nbody";
+        String encoded = Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+        for (String message : List.of(raw, encoded)) {
+            assertEquals(List.of("arn:a", "arn:c"),
+                    MimeMessages.firstHeaders(message, List.of("X-SES-SOURCE-ARN", "X-SES-FROM-ARN")));
+        }
+        assertEquals(List.of("arn:c"),
+                MimeMessages.firstHeaders(raw, List.of("X-SES-RETURN-PATH-ARN", "X-SES-FROM-ARN")));
+    }
+
+    /**
+     * Only the message's own header block is read: a header of a part, or a blank one, gives nothing, and so does a
+     * header block the parser refuses, or no message at all.
+     */
+    @Test
+    void firstHeadersReadsTheHeaderBlockAloneAndGivesNothingItCannotRead() {
+        String inPart = "Content-Type: multipart/mixed; boundary=b\r\nX-SES-FROM-ARN:\r\n\r\n--b\r\n"
+                + "X-SES-SOURCE-ARN: arn:a\r\n\r\nx\r\n--b--\r\n";
+        List<String> names = List.of("X-SES-SOURCE-ARN", "X-SES-FROM-ARN");
+        assertEquals(List.of(), MimeMessages.firstHeaders(inPart, names));
+        assertEquals(List.of(), MimeMessages.firstHeaders("X-SES-SOURCE-ARN: " + "a".repeat(20_000)
+                + "\r\n\r\nbody", names));
+        assertEquals(List.of(), MimeMessages.firstHeaders("", names));
+        assertEquals(List.of(), MimeMessages.firstHeaders(null, names));
     }
 
     private static String partsWithHeaders(int parts, int fieldsPerPart, int valueLength) {

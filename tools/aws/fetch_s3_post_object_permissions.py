@@ -9,6 +9,11 @@ Amazon S3 user guide's ACL overview maps each ACL permission to the access polic
 bucket and on an object ("Mapping of ACL permissions and access policy permissions"): WRITE on a bucket is
 s3:PutObject. Every row of that table is vendored, a permission the table defines as others (FULL_CONTROL, "Equivalent
 to granting READ, WRITE, READ_ACP, and WRITE_ACP ACL permissions") as theirs together.
+
+The POST Object page also says whose request headers its form fields are: "Parameters that are passed to PUT through
+HTTP headers are instead passed as form fields to POST", each field its Form Fields section describes by the API
+reference page it links to ("For more information, see PutObject"). That operation is vendored as the POST's
+`fields`, the one whose request the upload is served as.
 """
 from __future__ import annotations
 
@@ -35,6 +40,10 @@ ACTION_RE = re.compile(r"s3:[A-Za-z]+")
 PERMISSION_RE = re.compile(r"[A-Z][A-Z_]*")
 EQUIVALENT_RE = re.compile(r"Equivalent to granting (?P<permissions>[A-Z_, ]+?(?:,? and [A-Z_]+)?) ACL permissions\.")
 NOT_APPLICABLE = "Not applicable"
+FIELDS_SENTENCE = ("Parameters that are passed to PUT through HTTP headers are instead passed as form fields to POST")
+FORM_FIELDS_RE = re.compile(r"<h(?P<level>[1-6])[^>]*>\s*Form Fields\s*</h(?P=level)>")
+HEADING_RE = re.compile(r"<h(?P<level>[1-6])[^>]*>")
+API_LINK_RE = re.compile(r'href="[^"]*/API/API_(?P<operation>[A-Za-z0-9]+)\.html"')
 
 
 def read_access(page: str) -> dict[str, str]:
@@ -44,6 +53,26 @@ def read_access(page: str) -> dict[str, str]:
         raise ValueError(f"{POST_PAGE} says the access adding an object needs {len(found)} times, not once: its "
                          f"wording changed")
     return {"permission": found[0].group("permission"), "on": found[0].group("on")}
+
+
+def read_fields(page: str) -> str:
+    """The operation whose request headers the POST Object page says its form fields are: the one API reference page
+    its Form Fields section links its fields to, where the page says parameters passed to PUT as headers are passed to
+    POST as form fields."""
+    if text(page).count(FIELDS_SENTENCE) != 1:
+        raise ValueError(f"{POST_PAGE} no longer says once that PUT's header parameters are POST's form fields: its "
+                         f"wording changed")
+    heading = FORM_FIELDS_RE.search(page)
+    if heading is None:
+        raise ValueError(f"{POST_PAGE} has no Form Fields section: its layout changed")
+    level = int(heading.group("level"))
+    end = next((match.start() for match in HEADING_RE.finditer(page, heading.end())
+                if int(match.group("level")) <= level), len(page))
+    operations = sorted({match.group("operation") for match in API_LINK_RE.finditer(page[heading.end():end])})
+    if len(operations) != 1:
+        raise ValueError(f"{POST_PAGE}'s Form Fields section links its fields to {operations or 'no'} API reference "
+                         f"page, not one operation: its layout changed")
+    return operations[0]
 
 
 def _cell_actions(cell: str) -> list[str] | None:
@@ -99,7 +128,8 @@ def read_acl_permissions(page: str) -> dict[str, dict[str, list[str]]]:
 
 
 def build(fetch) -> dict:
-    post_object = read_access(fetch(POST_PAGE))
+    post_page = fetch(POST_PAGE)
+    post_object = {**read_access(post_page), "fields": read_fields(post_page)}
     acl_permissions = read_acl_permissions(fetch(ACL_PAGE))
     if post_object["permission"] not in acl_permissions:
         raise ValueError(f"{POST_PAGE} says adding an object needs {post_object['permission']} access, which "
@@ -110,7 +140,7 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, "
-                    "and each ACL permission with the access policy permissions it maps to on a bucket and on an "
+                    "the operation whose request headers its form fields are, and each ACL permission with the access policy permissions it maps to on a bucket and on an "
                     "object.",
         },
         "postObject": post_object,

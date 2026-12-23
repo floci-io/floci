@@ -27,6 +27,11 @@ public interface CfnResourceProvisioner {
 
     Set<String> resourceTypes();
 
+    /** Opt in only when creation may overlap other independent resources in the same stack. */
+    default boolean createsInParallel(String resourceType) {
+        return false;
+    }
+
     /** GetAtt attributes the registry schema types as integers, by resource type. */
     default Map<String, Set<String>> integerAttributes() {
         return Map.of();

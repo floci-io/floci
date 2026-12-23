@@ -30,6 +30,12 @@ public class BackupTagHandler implements TagHandler {
         return "Tags";
     }
 
+    /** A successful TagResource answers 200 with an empty body on every Backup resource, as AWS does (probed). */
+    @Override
+    public int tagResourceSuccessStatus() {
+        return 200;
+    }
+
     /**
      * A Backup resource's tags are checked as AWS checked them on a vault, a backup plan, a framework and a report
      * plan alike (probed): a member of the wrong JSON type first, as its deserializer refuses it, then a missing or

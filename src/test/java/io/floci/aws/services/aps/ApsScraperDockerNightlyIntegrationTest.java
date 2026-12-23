@@ -7,6 +7,8 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.msk.MskDnsRecordSource;
+import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksVpcNetworksProfile;
@@ -16,6 +18,7 @@ import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.awaitility.core.ConditionTimeoutException;
@@ -31,8 +34,10 @@ import software.amazon.awssdk.services.amp.model.ScraperComponentType;
 import software.amazon.awssdk.services.amp.model.ScraperDescription;
 import software.amazon.awssdk.services.amp.model.ScraperStatusCode;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.ClusterStatus;
+import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -52,7 +57,10 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A scraper of a real cluster, as AWS runs one: a k3s cluster with private endpoint access in a VPC, a workspace on a
@@ -63,8 +71,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code COLLECTOR} events. Deleting the scraper removes its collector. A scraper of such a cluster writing to the
  * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
  * scraped names. A scraper of a VPC source with a managed Kafka exporter runs kafka_exporter beside its collector
- * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics. It pulls k3s, Cortex,
- * Prometheus, the collector, kafka_exporter and Redpanda, so it runs with the nightly checks.
+ * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics; one scraping an open
+ * monitoring cluster's brokers at their addresses in their subnets writes each broker's node exporter metrics; one
+ * with a managed OpenSearch exporter runs elasticsearch_exporter against an OpenSearch domain's node, and writes its
+ * metrics under the guide's {@code opensearch_} names. It pulls k3s, Cortex, Prometheus, the collector,
+ * kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter and OpenSearch, so it runs with the
+ * nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -114,9 +126,18 @@ class ApsScraperDockerNightlyIntegrationTest {
               - job_name: kafka-exporter
             """;
 
+    /** The managed OpenSearch exporter's job, which has no targets of its own: "you do not specify scrape targets". */
+    private static final String OPENSEARCH_CONFIGURATION = """
+            global:
+              scrape_interval: 30s
+            scrape_configs:
+              - job_name: opensearch-exporter
+            """;
+
     @TestHTTPResource("/")
     URI endpoint;
     @Inject DockerClient docker;
+    @Inject MskDnsRecordSource dnsRecordSource;
 
     @BeforeEach
     void requireImages() {
@@ -127,6 +148,8 @@ class ApsScraperDockerNightlyIntegrationTest {
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cloudwatch-collector-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.kafka-exporter-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.msk.default-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.msk.node-exporter-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.ec2.socat-image");
     }
 
     @Test
@@ -327,7 +350,8 @@ class ApsScraperDockerNightlyIntegrationTest {
                 showingTheCollectorsLog(scraperId, () -> {
                     await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
                             .pollInterval(Duration.ofSeconds(5))
-                            .untilAsserted(() -> assertThat(up(workspaceId, KafkaExporter.JOB), hasItem("1")));
+                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.KAFKA.job()),
+                                    hasItem("1")));
                     await("the group's live member").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
                             .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
                                     "/workspaces/" + workspaceId,
@@ -356,6 +380,209 @@ class ApsScraperDockerNightlyIntegrationTest {
                     }
                 }
             }
+        }
+    }
+
+    // Catches: open monitoring's node exporter not served at the brokers' addresses in their subnets, so a scraper in
+    // the VPC reaches no broker, the names ListNodes reports not answering those addresses, or a deleted cluster
+    // leaving its relays holding the subnets.
+    @Test
+    void aScraperOfAVpcSourceWritesTheNodeExporterMetricsOfEachBrokerOfAnOpenMonitoringCluster() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.185.0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                List<String> subnetIds = new ArrayList<>();
+                for (String cidr : List.of("10.185.1.0/24", "10.185.2.0/24")) {
+                    String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock(cidr)).subnet().subnetId();
+                    cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+                    subnetIds.add(subnetId);
+                }
+                String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("collector-" + suffix)
+                        .description("AMP collector")).groupId();
+                cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
+
+                String clusterArn = given().contentType("application/json")
+                        .body("{\"clusterName\": \"aps-node-" + suffix + "\", \"kafkaVersion\": \"3.6.0\", "
+                                + "\"numberOfBrokerNodes\": 2, \"brokerNodeGroupInfo\": {"
+                                + "\"instanceType\": \"kafka.m5.large\", \"clientSubnets\": [\"" + subnetIds.get(0)
+                                + "\", \"" + subnetIds.get(1) + "\"]}, \"openMonitoring\": {\"prometheus\": {"
+                                + "\"nodeExporter\": {\"enabledInBroker\": true}}}}")
+                        .when().post("/v1/clusters")
+                        .then().statusCode(200)
+                        .extract().path("clusterArn");
+                cleanup.add(() -> given().delete("/v1/clusters/{clusterArn}", clusterArn));
+                await("MSK cluster ACTIVE").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> "ACTIVE".equals(given().get("/v1/clusters/{clusterArn}", clusterArn)
+                                .then().extract().path("clusterInfo.state")));
+
+                JsonPath nodes = given().get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+                        .then().statusCode(200).extract().jsonPath();
+                assertEquals(subnetIds, nodes.getList("nodeInfoList.brokerNodeInfo.clientSubnet"));
+                List<String> addresses = nodes.getList("nodeInfoList.brokerNodeInfo.clientVpcIpAddress");
+                assertThat(addresses.get(0), startsWith("10.185.1."));
+                assertThat(addresses.get(1), startsWith("10.185.2."));
+                String secondBroker = nodes.getString("nodeInfoList[1].brokerNodeInfo.endpoints[0]");
+                // Containers resolve these names through Floci's DNS server, which tests run natively do not serve
+                // them, so the names are asked of the record source it consults.
+                assertEquals(List.of(addresses.get(1)),
+                        dnsRecordSource.resolveAuthoritative(secondBroker, 1).orElseThrow().addresses());
+                assertEquals(addresses, dnsRecordSource.resolveAuthoritative(
+                        secondBroker.substring("b-2.".length()), 1).orElseThrow().addresses());
+                assertThrows(Ec2Exception.class, () -> ec2.deleteSubnet(r -> r.subnetId(subnetIds.get(1))),
+                        "a broker's address holds its subnet");
+
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-node-nightly-" + suffix))
+                        .workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String configuration = """
+                        global:
+                          scrape_interval: 30s
+                        scrape_configs:
+                          - job_name: msk-node
+                            static_configs:
+                              - targets: ['%s:11002', '%s:11002']
+                        """.formatted(addresses.get(0), addresses.get(1));
+                String scraperId = amp.createScraper(r -> r.alias("nightly-node-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(configuration)))
+                        .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetIds.get(0)).securityGroupIds(groupId)))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+
+                showingTheCollectorsLog(scraperId, () -> {
+                    await("both brokers' node exporters up").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertEquals(List.of("1", "1"), up(workspaceId, "msk-node")));
+                    await("the brokers' CPU").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId, "node_cpu_seconds_total{job=\"msk-node\"}"),
+                                    not(empty())));
+                });
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                given().delete("/v1/clusters/{clusterArn}", clusterArn).then().statusCode(200);
+                assertTrue(dnsRecordSource.resolveAuthoritative(secondBroker, 1).isEmpty(),
+                        "a deleted cluster's names are forgotten");
+                ec2.deleteSubnet(r -> r.subnetId(subnetIds.get(1)));
+            } finally {
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort, as the deletions before it may have taken it already.
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void aScraperOfAVpcSourceWritesTheOpenSearchExportersMetricsUnderTheGuidesNames() {
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.opensearch-exporter-image");
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint);
+             OpenSearchClient openSearch = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, region,
+                     endpoint)) {
+            Throwable failure = null;
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.185.0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.185.1.0/24")).subnet()
+                        .subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+                String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("collector-" + suffix)
+                        .description("AMP collector")).groupId();
+                cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
+
+                String domainName = "aps-os-" + suffix;
+                String domainArn = openSearch.createDomain(r -> r.domainName(domainName)
+                        .engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+                        .vpcOptions(v -> v.subnetIds(subnetId).securityGroupIds(groupId))).domainStatus().arn();
+                cleanup.add(() -> openSearch.deleteDomain(r -> r.domainName(domainName)));
+                await("OpenSearch domain ready").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> !openSearch.describeDomain(r -> r.domainName(domainName)).domainStatus()
+                                .processing());
+
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-opensearch-nightly-" + suffix))
+                        .workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String scraperId = amp.createScraper(r -> r.alias("nightly-opensearch-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(
+                                SdkBytes.fromUtf8String(OPENSEARCH_CONFIGURATION)))
+                        .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetId).securityGroupIds(groupId)))
+                        .exporters(e -> e.openSearchConfiguration(o -> o.domainArn(domainArn)))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+                assertThat("the collector and its exporter", collectors(scraperId), hasSize(2));
+
+                showingTheCollectorsLog(scraperId, () -> {
+                    await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
+                                    hasItem("1")));
+                    await("the domain's node, under the guide's name").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"),
+                                    hasItem("1")));
+                    assertThat("no metric keeps the exporter's own name", values(given().header("Authorization",
+                            APS), "/workspaces/" + workspaceId, "{__name__=~\"elasticsearch_.+\"}"), empty());
+                });
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                cleanup.removeLast(); // The scraper's own step, which would find nothing left to delete.
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                assertThat(collectors(scraperId), empty());
+            } catch (RuntimeException | Error e) {
+                failure = e;
+                throw e;
+            } finally {
+                cleanUp(cleanup, failure);
+            }
+        }
+    }
+
+    /**
+     * Runs the cleanup {@code steps} in reverse, each whatever the ones before it did. A step that fails fails the test
+     * once all have run, or, when the test failed already ({@code failure}), is added to that failure, which stays the
+     * one reported.
+     */
+    private static void cleanUp(List<Runnable> steps, Throwable failure) {
+        RuntimeException failed = null;
+        for (Runnable step : steps.reversed()) {
+            try {
+                step.run();
+            } catch (RuntimeException e) {
+                if (failure != null) {
+                    failure.addSuppressed(e);
+                } else if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
         }
     }
 

@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -40,11 +42,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -771,5 +775,60 @@ class RedpandaManagerTest {
 
         verify(lifecycleManager).stopAndRemove("container-id", null);
         verify(portAllocator).release(54321);
+    }
+
+    @Test
+    void aMonitoredClusterAlsoWaitsForItsNodeExporterImage() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        lenient().when(lifecycleManager.needsImagePull("prom/node-exporter:v1.13.1")).thenReturn(true);
+        MskCluster cluster = newCluster();
+        assertFalse(manager.needsImagePull(cluster));
+
+        cluster.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
+
+        assertTrue(manager.needsImagePull(cluster));
+        manager.pullImages(cluster);
+        verify(lifecycleManager).pullImage("prom/node-exporter:v1.13.1");
+    }
+
+    // Catches: a node exporter on its own network, where the broker's address does not reach it, on another port than
+    // MSK's open monitoring serves it on, or labelled so it is taken for the broker.
+    @Test
+    void theNodeExporterAnswersOnTheBrokersAddressOnOpenMonitoringsPort() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("exporter-1", Map.of()));
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+
+        assertEquals("exporter-1", manager.startNodeExporter(cluster));
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        ContainerSpec spec = specCaptor.getValue();
+        assertEquals("prom/node-exporter:v1.13.1", spec.image());
+        assertEquals("container:broker-1", spec.networkMode());
+        assertEquals(List.of("--web.listen-address=:11002"), spec.cmd());
+        assertEquals("node-exporter", spec.labels().get(ContainerStorageHelper.COMPONENT_LABEL));
+        verify(lifecycleManager).removeIfExists("floci-aws-msk-abc123-node-exporter");
+    }
+
+    // Catches: a broker removed from under the node exporter sharing its network namespace, or the exporter left behind.
+    @Test
+    void stopContainerRemovesTheNodeExporterBeforeTheBroker() {
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+        cluster.setNodeExporterContainerId("exporter-1");
+        cluster.setBootstrapBrokers("localhost:54321");
+
+        manager.stopContainer(cluster);
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
+        order.verify(lifecycleManager).stopAndRemove("broker-1", null);
+        assertNull(cluster.getNodeExporterContainerId());
     }
 }

@@ -19,7 +19,10 @@ CONTEXT = page(
     "You can optionally provide an additional encryption context pair by using the "
     "<code>x-amz-server-side-encryption-context</code> header in an <code>s3:PutObject</code> request.",
     "When it processes your PUT request, Amazon S3 appends the default encryption context of "
-    "<code>aws:s3:arn</code> to the one that you provide.")
+    "<code>aws:s3:arn</code> to the one that you provide.",
+    "If an AWS KMS key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's "
+    "default encryption configuration, the AWS managed key (<code>aws/s3</code>) from the uploading account is used "
+    "for encryption and required for decryption.")
 BUCKET_KEY = page(
     "Regardless of your S3 Bucket Key setting, you can include the "
     "<code>x-amz-server-side-encryption-bucket-key-enabled</code> header with a <code>true</code> or "
@@ -44,11 +47,14 @@ def test_each_sentence_is_copied_with_what_it_names():
     assert (built["encoding"]["encoding"], built["encoding"]["document"]) == ("Base64", "JSON")
     assert built["bucketKeyHeader"]["header"] == "x-amz-server-side-encryption-bucket-key-enabled"
     assert built["bucketKeyRule"]["element"] == "BucketKeyEnabled"
+    assert (built["defaultKey"]["alias"], built["defaultKey"]["account"]) == ("aws/s3", "uploading")
 
 
 @pytest.mark.parametrize("pages", [
     # The ARN without an S3 Bucket Key, nowhere.
     {**PAGES, f.CONTEXT_PAGE: CONTEXT.replace("without enabling", "with")},
+    # The AWS managed key a write naming none is encrypted under, nowhere.
+    {**PAGES, f.CONTEXT_PAGE: CONTEXT.replace("from the uploading account", "from the bucket owner's account")},
     # The key of the pair, nowhere.
     {**PAGES, f.CONTEXT_PAGE: CONTEXT.replace("appends the default", "adds the default")},
     # The header choosing a Bucket Key, said twice in different words.

@@ -875,6 +875,16 @@ public class GlueService {
         LOG.infov("Deleted Glue Table: {0}.{1}", databaseName, tableName);
     }
 
+    /**
+     * Deletes {@code created}, a table its creator has to take back, unless another caller has dropped it since: a
+     * table of the same name created after it stays.
+     */
+    public synchronized void deleteCreatedTable(String databaseName, Table created) {
+        tableStore.get(tableKey(databaseName, created.getName()))
+                .filter(held -> Objects.equals(held.getCreateTime(), created.getCreateTime()))
+                .ifPresent(held -> deleteTable(databaseName, held.getName()));
+    }
+
     public List<BatchDeleteTableError> batchDeleteTables(String databaseName, List<String> tableNames) {
         validateRequired(tableNames, "TablesToDelete");
         if (tableNames.size() > MAX_BATCH_DELETE_TABLES) {

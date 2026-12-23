@@ -33,6 +33,13 @@ class S3AnonymousIamEnforcementIntegrationTest {
 
     private static final String ROOT = auth("test", "s3");
     private static final String BODY = "private body";
+    private static final String SELECT = """
+            <SelectObjectContentRequest>
+              <Expression>SELECT * FROM S3Object</Expression>
+              <InputSerialization><CSV><FileHeaderInfo>NONE</FileHeaderInfo></CSV></InputSerialization>
+              <OutputSerialization><CSV /></OutputSerialization>
+            </SelectObjectContentRequest>
+            """;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -121,6 +128,29 @@ class S3AnonymousIamEnforcementIntegrationTest {
             .statusCode(200)
             .body(equalTo(BODY));
         given().body("anonymous").when().put("/" + bucket + "/anonymous.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /**
+     * A bucket policy allowing everyone {@code s3:GetObject} serves an anonymous GetObject, but not an anonymous
+     * SelectObjectContent, which its botocore page refuses every anonymous request: "Amazon S3 Select does not support
+     * anonymous access."
+     */
+    @Test
+    void aBucketPolicyAllowingEveryoneServesNoAnonymousSelect() {
+        String bucket = bucketHoldingAnObject();
+        given().header("Authorization", ROOT).when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        putBucketPolicy(bucket, publicRead(bucket));
+
+        given().when().get("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(200)
+            .body(equalTo(BODY));
+        given().contentType("application/xml").body(SELECT)
+        .when()
+            .post("/" + bucket + "/object.txt?select&select-type=2")
         .then()
             .statusCode(403)
             .body("Error.Code", equalTo("AccessDenied"));

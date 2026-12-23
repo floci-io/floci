@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -10,6 +12,8 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -36,6 +40,10 @@ import java.util.stream.Collectors;
  * oldest versions to stay under IAM's five-version cap) and principals no longer listed are detached,
  * matching CloudFormation. A failure mid-update restores the version and attachment state this pass
  * changed rather than leaving the policy half-migrated.
+ *
+ * <p>{@code Path} and {@code Description} are create-only, so an update that changes either one while
+ * keeping {@code ManagedPolicyName} is refused, as CloudFormation refuses it for any custom-named
+ * resource.
  */
 @ApplicationScoped
 public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
@@ -60,11 +68,21 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         if (policyName == null || policyName.isBlank()) {
             policyName = ctx.generatePhysicalName(r.getLogicalId(), 128, false);
         }
+        String declaredPath = ctx.resolveOptionalWritten(props, "Path");
+        String path = declaredPath == null ? "/" : declaredPath;
+        String description = ctx.resolveOptionalWritten(props, "Description");
         String document = ctx.resolvePolicyDocument(props);
+        checkCreateRequest(policyName, path, description, document);
         List<String> roleNames = ctx.resolveStringList(props, "Roles");
         List<String> userNames = ctx.resolveStringList(props, "Users");
         List<String> groupNames = ctx.resolveStringList(props, "Groups");
         String existingArn = r.getPhysicalId();
+        // Compared by name alone: a stack provisioned before Path was applied owns its policy at "/".
+        boolean keepsPolicyName = AwsArnUtils.isArn(existingArn)
+                && policyName.equals(AwsArnUtils.parse(existingArn).resourceId());
+        if (keepsPolicyName && ctx.changes(TYPE, props).requiresReplacement()) {
+            throw CfnExceptions.customNamedReplacement(policyName);
+        }
 
         // Check every declared target before creating a policy or publishing a new version.
         List<IamRole> declaredRoles = roleNames.stream().map(iamService::getRole).toList();
@@ -88,7 +106,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousUserTargetIds = r.getAttributes().get("ManagedPolicyUserTargetIds");
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
         try {
-            policy = iamService.createPolicy(policyName, "/", null, document, Map.of());
+            policy = iamService.createPolicy(policyName, path, description, document, Map.of());
             createdPolicy = true;
         } catch (AwsException e) {
             // Stack UPDATE with an unchanged policy name: the policy this stack provisioned on a
@@ -96,9 +114,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             // updates the policy in place (a new default version) rather than replacing it. Only
             // adopt when the existing physical id is this exact policy: a collision with a policy
             // some other stack owns must still fail like AWS does.
-            boolean stackAlreadyOwnsPolicy = existingArn != null
-                    && existingArn.endsWith(":policy/" + policyName);
-            if (!stackAlreadyOwnsPolicy || !"EntityAlreadyExists".equals(e.getErrorCode())) {
+            if (!keepsPolicyName || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
             policy = iamService.getPolicy(existingArn);
@@ -224,6 +240,18 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                     prunedVersionsForRollback);
             throw failure;
         }
+    }
+
+    /** Holds the template's values to the constraints IAM declares for {@code CreatePolicy}. */
+    private static void checkCreateRequest(String policyName, String path, String description, String document) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("PolicyName", policyName);
+        params.putSingle("PolicyDocument", document);
+        params.putSingle("Path", path);
+        if (description != null) {
+            params.putSingle("Description", description);
+        }
+        IamRequestShapes.check("CreatePolicy", params);
     }
 
     /**

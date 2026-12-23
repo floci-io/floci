@@ -10,6 +10,8 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +26,7 @@ import java.util.function.UnaryOperator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -717,6 +720,28 @@ class SqsCfnProvisionerTest {
     void deleteQueueDelegatesToService() {
         provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1");
         verify(sqs).deleteQueue("http://q/url", "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"})
+    void deletingAMissingQueueCompletes(String errorCode) {
+        doThrow(new AwsException(errorCode, "Queue missing", 400))
+                .when(sqs).deleteQueue("http://q/url", "us-east-1");
+
+        provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1");
+
+        verify(sqs).deleteQueue("http://q/url", "us-east-1");
+    }
+
+    @Test
+    void deletingAQueuePropagatesOtherSqsErrors() {
+        AwsException throttled = new AwsException("RequestThrottled", "Too many requests", 400);
+        doThrow(throttled).when(sqs).deleteQueue("http://q/url", "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1"));
+
+        assertSame(throttled, failure);
     }
 
     @Test

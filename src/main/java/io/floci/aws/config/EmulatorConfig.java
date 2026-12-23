@@ -1118,6 +1118,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String kafkaExporterImage();
 
         /**
+         * The elasticsearch_exporter image a scraper's managed OpenSearch exporter runs, started with the collector
+         * of a scraper that has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+         */
+        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0")
+        String opensearchExporterImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
@@ -2025,6 +2033,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
+
+        /**
+         * The Prometheus node exporter a cluster's brokers run on port 11002 when its open monitoring enables
+         * {@code nodeExporter}, as MSK's Open Monitoring does. Env: FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
+         */
+        @WithDefault("prom/node-exporter:v1.13.1")
+        String nodeExporterImage();
 
         @WithDefault("9300")
         int kafkaHostPortBase();
@@ -5196,13 +5211,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Airflow versions environments may request. Combined with the image tag
          *  {@code apache/airflow:<version>-<pythonTag>}, where the Python tag matches the
          *  version real Amazon MWAA runs for that Airflow version: see
-         *  {@code MwaaEnvironmentManager.pythonTagFor}. The default is every Airflow 2.x version
+         *  {@code MwaaEnvironmentManager.pythonTagFor}. The default is every Airflow version
          *  Amazon MWAA offers, plus 2.10.5, 2.9.3 and 2.8.4, which Floci offered first. */
-        @WithDefault("2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2")
+        @WithDefault("3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2")
         List<String> supportedVersions();
 
-        /** Airflow version used when {@code CreateEnvironment} omits {@code AirflowVersion}. */
-        @WithDefault("2.10.5")
+        /** Airflow version used when {@code CreateEnvironment} omits {@code AirflowVersion}: the latest one Amazon
+         *  MWAA offers, as there. When {@link #supportedVersions} leaves it out, the latest one listed. */
+        @WithDefault("3.3.1")
         String defaultVersion();
 
         /** Base port of the web/CLI proxy port range. First environment gets this port. */
@@ -5385,6 +5401,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * RDS's {@code InsufficientDBInstanceCapacity}). A service not listed is not limited; none is by default.
          */
         Map<String, Integer> serviceMaxContainers();
+
+        /**
+         * The memory limit of each container a service runs, in MiB, keyed by its {@code io.floci.service} label
+         * ({@code rds}, {@code msk}, {@code mwaa}, {@code emr}, ...), so one container that grows is killed alone rather
+         * than by the Docker host running out of memory. A container whose request sets its own limit, such as a Lambda
+         * function's or an ECS task's, keeps it. A service not listed is not limited; none is by default.
+         */
+        Map<String, Integer> serviceMemoryMb();
 
         /**
          * Milliseconds between the reads of a long-lived service container's log (a database, a broker, a

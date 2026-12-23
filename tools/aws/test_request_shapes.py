@@ -37,6 +37,7 @@ import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_memorydb_shapes
+import regen_mwaa_shapes
 import regen_secretsmanager_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
@@ -495,6 +496,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
+     {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
@@ -570,6 +573,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
+    regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
@@ -839,6 +843,18 @@ def test_payment_cryptography_shapes_name_its_model_and_its_control_plane_action
     operations = json.loads(regen_payment_cryptography_shapes.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert "TagResource" in operations
     assert "UpdateAlias" in operations
+
+
+def test_mwaa_shapes_take_every_partition_and_region():
+    doc = json.loads(regen_mwaa_shapes.OUTPUT.read_text())
+    role, bucket, key = (doc["shapes"][name]["pattern"] for name in ("IamRoleArn", "S3BucketArn", "KmsKey"))
+
+    for partition, region in (("aws", "us-east-1"), ("aws-cn", "cn-north-1"), ("aws-us-gov", "us-gov-west-1"),
+                              ("aws-iso-b", "us-isob-east-1"), ("aws-eusc", "eusc-de-east-1")):
+        assert re.fullmatch(role, f"arn:{partition}:iam::123456789012:role/mwaa")
+        assert re.fullmatch(bucket, f"arn:{partition}:s3:::bucket")
+        assert re.fullmatch(key, f"arn:{partition}:kms:{region}:123456789012:alias/mwaa")
+    assert not re.fullmatch(role, "arn:other:iam::123456789012:role/mwaa")
 
 
 def test_payment_cryptography_shapes_widen_the_partition_the_model_writes():

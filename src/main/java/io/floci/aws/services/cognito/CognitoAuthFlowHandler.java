@@ -670,7 +670,7 @@ final class CognitoAuthFlowHandler {
     /**
      * Emails {@code username} a code, as answering SELECT_CHALLENGE with EMAIL_OTP does, and returns
      * the USER_AUTH session that {@link #completeManagedLoginEmailOtp} answers. A user who is unknown,
-     * cannot sign in, or has no verified email gets a session that no code completes, and no message,
+     * cannot sign in, or has no email address gets a session that no code completes, and no message,
      * so the page answers every username alike. Asking again before a new code may be sent gets a
      * session for the code already sent.
      */
@@ -696,7 +696,7 @@ final class CognitoAuthFlowHandler {
 
     /**
      * The user {@code username} names when an emailed code may sign them in, or null for a user who is
-     * unknown, cannot sign in, or has no verified email.
+     * unknown, cannot sign in, or has no email address.
      */
     private CognitoUser emailOtpRecipient(UserPool pool, String username) {
         CognitoUser user;
@@ -732,7 +732,8 @@ final class CognitoAuthFlowHandler {
         }
         // The code store redeems a code once, so of the requests answering this session, or another of the
         // user's sessions, with the code at once, one gets past here and the rest get CodeMismatchException.
-        service.consumeSignInOtp(pool.getId(), state.username(), VerificationCode.Purpose.EMAIL_OTP, code);
+        String destination = service.consumeSignInOtp(pool.getId(), state.username(),
+                VerificationCode.Purpose.EMAIL_OTP, code);
         // RespondToAuthChallenge may have spent the session since it was found. The code is what signs in;
         // removing the session only stops it being answered again.
         synchronized (userAuthSessionLock) {
@@ -743,6 +744,8 @@ final class CognitoAuthFlowHandler {
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
             throw new AwsException("NotAuthorizedException", MANAGED_LOGIN_NEW_PASSWORD, 400);
         }
+        service.markAttributeVerified(pool.getId(), state.username(), "email", destination);
+        user = service.adminGetUser(pool.getId(), state.username());
         firePostAuthentication(pool, client, user, Map.of(), false);
         return user;
     }
@@ -1295,8 +1298,11 @@ final class CognitoAuthFlowHandler {
         validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requireSignInEligible(user);
-        service.consumeSignInOtp(pool.getId(), user.getUsername(),
+        String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
                 isEmail ? VerificationCode.Purpose.EMAIL_OTP : VerificationCode.Purpose.SMS_OTP, code);
+        service.markAttributeVerified(pool.getId(), user.getUsername(), isEmail ? "email" : "phone_number",
+                destination);
+        user = service.adminGetUser(pool.getId(), user.getUsername());
 
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
             return buildNewPasswordRequiredChallenge(pool, client, user);
@@ -1483,7 +1489,15 @@ final class CognitoAuthFlowHandler {
         return available;
     }
 
-    /** The set of USER_AUTH challenges this user currently qualifies for. */
+    private static boolean hasContact(CognitoUser user, String attributeName) {
+        String value = user.getAttributes().get(attributeName);
+        return value != null && !value.isBlank();
+    }
+
+    /**
+     * The set of USER_AUTH challenges this user currently qualifies for. A code goes to an unverified email
+     * address or phone number too, and answering it verifies the attribute.
+     */
     private List<String> availableUserAuthChallenges(CognitoUser user) {
         List<String> available = new ArrayList<>();
         if (hasPassword(user)) {
@@ -1493,10 +1507,10 @@ final class CognitoAuthFlowHandler {
             available.add("PASSWORD_SRP");
         }
         if (service.verificationServicesConfigured()) {
-            if (hasVerifiedAttribute(user, "email")) {
+            if (hasContact(user, "email")) {
                 available.add("EMAIL_OTP");
             }
-            if (hasVerifiedAttribute(user, "phone_number")) {
+            if (hasContact(user, "phone_number")) {
                 available.add("SMS_OTP");
             }
         }
@@ -2660,12 +2674,13 @@ final class CognitoAuthFlowHandler {
         }
         CognitoUser user = service.adminGetUser(pool.getId(), state.username());
         requireSignInEligible(user);
-        service.consumeSignInOtp(pool.getId(), user.getUsername(),
+        String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
                 sms ? VerificationCode.Purpose.SMS_MFA : VerificationCode.Purpose.EMAIL_MFA, code);
         if (!mfaSessions.remove(session, state)) {
             throw new AwsException("NotAuthorizedException", "Session not found", 400);
         }
-        service.markAttributeVerified(pool.getId(), user.getUsername(), sms ? "phone_number" : "email");
+        service.markAttributeVerified(pool.getId(), user.getUsername(), sms ? "phone_number" : "email",
+                destination);
         user = service.adminGetUser(pool.getId(), user.getUsername());
         Map<String, String> metadata = clientMetadata != null && !clientMetadata.isEmpty()
                 ? clientMetadata : state.clientMetadata();

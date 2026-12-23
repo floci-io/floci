@@ -23,7 +23,8 @@ class ApsPrometheusApisTest {
         assertEquals(Set.of("RemoteWrite", "QueryMetrics", "GetSeries", "GetLabels", "GetMetricMetadata", "ListRules",
                         "ListAlerts", "CreateAlertManagerAlerts", "ListAlertManagerAlerts", "ListAlertManagerAlertGroups",
                         "ListAlertManagerReceivers", "GetAlertManagerStatus", "ListAlertManagerSilences",
-                        "PutAlertManagerSilences", "GetAlertManagerSilence", "DeleteAlertManagerSilence"),
+                        "PutAlertManagerSilences", "GetAlertManagerSilence", "DeleteAlertManagerSilence",
+                        "PreviewAnomalyDetector"),
                 Set.copyOf(apis.routes().stream().map(ApsPrometheusApis.Route::api).toList()));
         assertEquals("RemoteWrite", apis.route("POST", WORKSPACE + "/api/v1/remote_write").orElseThrow().api());
         assertEquals("QueryMetrics", apis.route("POST", WORKSPACE + "/api/v1/query_range").orElseThrow().api());
@@ -97,8 +98,11 @@ class ApsPrometheusApisTest {
     }
 
     @Test
-    void cortexServesEveryRouteOfTheTable() {
+    void cortexServesEveryRouteOfTheTableButThePreviewWhichFlociAnswers() {
         for (ApsPrometheusApis.Route route : ApsPrometheusApis.table().routes()) {
+            if (route.path().equals(ApsAnomalyDetectorPreviewController.ROUTE)) {
+                continue;
+            }
             String below = route.path().substring("/workspaces/{workspaceId}/".length());
             String cortexPath = CortexSidecarClient.cortexPath(below);
             assertTrue(cortexPath.startsWith("/api/v1/push") || cortexPath.startsWith("/prometheus/api/v1/")

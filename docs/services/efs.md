@@ -29,6 +29,9 @@ The EFS emulator provides a metadata control plane for file systems, mount targe
 | `CreateAccessPoint` | - |
 | `DescribeAccessPoints` | - |
 | `DeleteAccessPoint` | - |
+| `CreateReplicationConfiguration` | - |
+| `DescribeReplicationConfigurations` | - |
+| `DeleteReplicationConfiguration` | - |
 | `PutFileSystemPolicy` | - |
 | `DescribeFileSystemPolicy` | - |
 | `DeleteFileSystemPolicy` | - |
@@ -37,6 +40,10 @@ The EFS emulator provides a metadata control plane for file systems, mount targe
 | `PutLifecycleConfiguration` | - |
 | `DescribeLifecycleConfiguration` | - |
 <!-- floci:actions:end -->
+
+### Replication
+
+A replication configuration names one source and one destination file system, and a file system is part of only one. The destination is an existing file system whose replication overwrite protection is `DISABLED`, or, when `CreateReplicationConfiguration` names none, a new file system in the destination Region, which is encrypted with the Region's default key unless the request names one. The destination goes to `REPLICATING` and its status is `ENABLED` at once; floci copies no data. `DeleteReplicationConfiguration` (and deleting either file system) ends the configuration and puts the destination's protection back to `ENABLED`; while it is a destination, `UpdateFileSystemProtection` refuses to change its protection with `ReplicationAlreadyExists`. A file system is named by its ID or by its ARN, which must be of this account and Region. `DescribeReplicationConfigurations` finds a configuration through its source or its destination.
 
 ## CloudFormation
 

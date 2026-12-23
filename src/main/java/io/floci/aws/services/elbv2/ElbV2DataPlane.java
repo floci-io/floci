@@ -313,7 +313,11 @@ public class ElbV2DataPlane implements Resettable {
 
     record ListenerBinding(int port, String host, String loadBalancerArn,
                            boolean secure, Set<String> certificateHosts, List<CertificateMaterial> certificates,
-                           boolean tcp) {}
+                           boolean tcp) {
+        boolean dedicatedOnly() {
+            return secure && tcp;
+        }
+    }
 
     static void validateConfiguration(EmulatorConfig.ElbV2ServiceConfig config) {
         if (config.maxHealthCheckIntervalMillis() < 0) {
@@ -387,7 +391,9 @@ public class ElbV2DataPlane implements Resettable {
                             BooleanSupplier publication, Supplier<List<Rule>> rules,
                             Function<Supplier<Boolean>, Boolean> admission) {
         boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null
-                && servesOnFlociAddress(listener.getProtocol());
+                && (servesOnFlociAddress(listener.getProtocol())
+                || ("TLS".equalsIgnoreCase(listener.getProtocol()) && listener.getDefaultCertificate() != null
+                && elbV2Service.hasNetworkNodes(region, listener.getLoadBalancerArn())));
         // Certificate ownership and material resolution must precede every port gate.
         ListenerBinding prepared = live ? binding(listener, region) : null;
         String arn = listener.getListenerArn();
@@ -421,7 +427,7 @@ public class ElbV2DataPlane implements Resettable {
                         () -> compileRules(rules.get()), publication, true);
             });
         });
-        if (applied && live && !stopping) {
+        if (applied && live && !prepared.dedicatedOnly() && !stopping) {
             ensureReleaseHandlerRegistered();
             onPort(prepared.port(), state -> {
                 if (!stopping && listenerBindings.containsKey(arn)) {
@@ -457,7 +463,9 @@ public class ElbV2DataPlane implements Resettable {
         ruleChains.remove(arn);
         listenerRegions.remove(arn);
         listenerBindings.remove(arn, expected);
-        removePortBinding(arn, expected);
+        if (!expected.dedicatedOnly()) {
+            removePortBinding(arn, expected);
+        }
         closeDedicatedSocket(arn);
     }
 
@@ -497,9 +505,9 @@ public class ElbV2DataPlane implements Resettable {
             restoreReservation(arn, expected, prepared);
             throw failure;
         }
-        if (expected != null) {
+        if (expected != null && !expected.dedicatedOnly()) {
             removeHostBindings(arn, expected);
-            if (expected.port() != prepared.port()) {
+            if (prepared.dedicatedOnly() || expected.port() != prepared.port()) {
                 removePortBinding(arn, expected);
             }
         }
@@ -510,6 +518,9 @@ public class ElbV2DataPlane implements Resettable {
             ruleChains.put(arn, new AtomicReference<>(compiled.get()));
         }
         listenerRegions.put(arn, region);
+        if (prepared.dedicatedOnly()) {
+            return true;
+        }
         if (conflictsWithServedListener(prepared.port(), prepared.tcp(), arn)) {
             LOG.warnv("ELBv2 listener {0} on port {1} is registered but serves no traffic on Floci''s address: a TCP "
                     + "listener needs a dedicated local port and another listener already serves it. It takes over "
@@ -521,7 +532,7 @@ public class ElbV2DataPlane implements Resettable {
         warnOnSharedPort(prepared, peers);
         addHostBindings(arn, prepared);
         promoteParkedListeners(prepared.port());
-        if (expected != null && expected.port() == prepared.port()
+        if (expected != null && !expected.dedicatedOnly() && expected.port() == prepared.port()
                 && (expected.secure() != prepared.secure() || expected.tcp() != prepared.tcp())) {
             restartPortServer(prepared.port());
         } else {
@@ -582,7 +593,7 @@ public class ElbV2DataPlane implements Resettable {
 
     /**
      * The port of the listener's own socket, which the relays of its load balancer's nodes forward to: started on a
-     * free port on first use, and again on another when the listener changes between TCP, HTTP and HTTPS; an HTTPS
+     * free port on first use, and again on another when the listener changes between TCP, TLS, HTTP and HTTPS; a secure
      * socket serves the listener's current certificates. A port {@code taken} answers for, as one a relay Docker did
      * not remove still forwards to, is passed over. The socket closes when the listener goes.
      *
@@ -642,13 +653,15 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private DedicatedSocket listenDedicated(String listenerArn, ListenerBinding binding) {
+        boolean secure = binding.secure();
         if (binding.tcp()) {
-            NetServer server = vertx.createNetServer(new NetServerOptions()
-                    .setHost("0.0.0.0").setPort(0).setTcpKeepAlive(true));
+            NetServerOptions options = new NetServerOptions().setHost("0.0.0.0").setPort(0).setTcpKeepAlive(true);
+            ReloadingKeyManager keyManager = configureDedicatedTls(options, binding);
+            NetServer server = vertx.createNetServer(options);
             server.connectHandler(socket -> {
                 socket.pause();
                 socket.exceptionHandler(err -> socket.close());
-                RoutedListener listener = routedListener(listenerArn);
+                RoutedListener listener = routedListener(listenerArn, true, secure);
                 if (listener == null) {
                     socket.close();
                     return;
@@ -656,24 +669,17 @@ public class ElbV2DataPlane implements Resettable {
                 relayTcpConnection(socket, listener);
             });
             int port = awaitListening(server.listen().map(NetServer::actualPort), server::close);
-            return new DedicatedSocket(port, false, true, server::close, null, binding.certificates());
+            return new DedicatedSocket(port, binding.secure(), true, server::close, keyManager, binding.certificates());
         }
         HttpServerOptions options = new HttpServerOptions()
                 .setHost("0.0.0.0")
                 .setPort(0)
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
-        ReloadingKeyManager keyManager = null;
-        if (binding.secure()) {
-            keyManager = new ReloadingKeyManager(
-                    new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(binding.certificates())));
-            options.setSsl(true)
-                    .setSslEngineOptions(new JdkSSLEngineOptions())
-                    .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
-        }
+        ReloadingKeyManager keyManager = configureDedicatedTls(options, binding);
         HttpServer server = vertx.createHttpServer(options);
         server.requestHandler(req -> {
-            RoutedListener listener = routedListener(listenerArn);
+            RoutedListener listener = routedListener(listenerArn, false, secure);
             if (listener == null) {
                 req.response().setStatusCode(502).end("No listener");
                 return;
@@ -698,12 +704,25 @@ public class ElbV2DataPlane implements Resettable {
         }
     }
 
+    private ReloadingKeyManager configureDedicatedTls(NetServerOptions options, ListenerBinding binding) {
+        if (!binding.secure()) {
+            return null;
+        }
+        ReloadingKeyManager keyManager = new ReloadingKeyManager(
+                new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(binding.certificates())));
+        options.setSsl(true)
+                .setSslEngineOptions(new JdkSSLEngineOptions())
+                .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+        return keyManager;
+    }
+
     /** The listener as its own socket serves it: its current rules, region and certificates. */
-    private RoutedListener routedListener(String listenerArn) {
+    private RoutedListener routedListener(String listenerArn, boolean tcp, boolean secure) {
         ListenerBinding binding = listenerBindings.get(listenerArn);
         AtomicReference<List<CompiledRule>> chain = ruleChains.get(listenerArn);
         String region = listenerRegions.get(listenerArn);
-        if (binding == null || chain == null || region == null) {
+        if (binding == null || chain == null || region == null
+                || binding.tcp() != tcp || binding.secure() != secure) {
             return null;
         }
         return new RoutedListener(listenerArn, region, chain.get(), binding.certificateHosts());
@@ -779,7 +798,8 @@ public class ElbV2DataPlane implements Resettable {
     private boolean promoteParkedListeners(int port) {
         Set<String> served = Set.copyOf(listenersByHostAndPort.getOrDefault(port, Map.of()).values());
         List<String> parked = listenerBindings.entrySet().stream()
-                .filter(entry -> entry.getValue().port() == port && !served.contains(entry.getKey())
+                .filter(entry -> !entry.getValue().dedicatedOnly() && entry.getValue().port() == port
+                        && !served.contains(entry.getKey())
                         && ruleChains.containsKey(entry.getKey()) && listenerRegions.containsKey(entry.getKey()))
                 .map(Map.Entry::getKey)
                 .sorted()
@@ -1015,6 +1035,11 @@ public class ElbV2DataPlane implements Resettable {
         relayTcpConnection(socket, routing.listeners().values().iterator().next());
     }
 
+    private static boolean supportsTlsTermination(TargetGroup group) {
+        return "TCP".equalsIgnoreCase(group.getProtocol())
+                && ("instance".equals(group.getTargetType()) || "ip".equals(group.getTargetType()));
+    }
+
     private void relayTcpConnection(NetSocket socket, RoutedListener listener) {
         Action action = listener.chain().stream().map(rule -> rule.action)
                 .filter(candidate -> candidate != null && "forward".equals(candidate.getType()))
@@ -1023,6 +1048,12 @@ public class ElbV2DataPlane implements Resettable {
         TargetGroup tg = tgArn == null ? null
                 : asOwner(listener.arn(), () -> elbV2Service.getTargetGroup(listener.region(), tgArn));
         if (tg == null || "lambda".equals(tg.getTargetType())) {
+            socket.close();
+            return;
+        }
+        if (socket.isSsl() && !supportsTlsTermination(tg)) {
+            LOG.debugv("ELBv2 TLS listener {0} cannot forward to target group {1} with protocol {2} and type {3}",
+                    listener.arn(), tgArn, tg.getProtocol(), tg.getTargetType());
             socket.close();
             return;
         }
@@ -1073,7 +1104,7 @@ public class ElbV2DataPlane implements Resettable {
     private void clearPortBindings(int port) {
         listenersByHostAndPort.remove(port);
         for (Map.Entry<String, ListenerBinding> entry : listenerBindings.entrySet()) {
-            if (entry.getValue().port() == port) {
+            if (!entry.getValue().dedicatedOnly() && entry.getValue().port() == port) {
                 // Retain the old binding claim until its metadata is gone. A publisher on
                 // another port cannot install the same listener's new metadata in between.
                 ruleChains.remove(entry.getKey());
@@ -1128,7 +1159,7 @@ public class ElbV2DataPlane implements Resettable {
                 addCertificateHosts(hosts, replacement);
             }
             return new ListenerBinding(peer.port(), peer.host(), peer.loadBalancerArn(), true,
-                    Set.copyOf(hosts), List.copyOf(material), false);
+                    Set.copyOf(hosts), List.copyOf(material), peer.tcp());
         });
         dedicatedSockets.forEach((arn, socket) -> {
             ListenerBinding served = listenerBindings.get(arn);
@@ -1141,7 +1172,8 @@ public class ElbV2DataPlane implements Resettable {
     private ListenerBinding binding(Listener listener, String region) {
         LoadBalancer loadBalancer = elbV2Service.getLoadBalancer(region, listener.getLoadBalancerArn());
         String host = loadBalancer != null ? normalizeHost(loadBalancer.getDnsName()) : listener.getLoadBalancerArn();
-        boolean secure = "HTTPS".equalsIgnoreCase(listener.getProtocol());
+        boolean tls = "TLS".equalsIgnoreCase(listener.getProtocol());
+        boolean secure = tls || "HTTPS".equalsIgnoreCase(listener.getProtocol());
         Set<String> hosts = new LinkedHashSet<>();
         List<CertificateMaterial> certificates = new ArrayList<>();
         if (secure) {
@@ -1165,7 +1197,7 @@ public class ElbV2DataPlane implements Resettable {
             }
         }
         return new ListenerBinding(listener.getPort(), host, listener.getLoadBalancerArn(),
-                secure, Set.copyOf(hosts), List.copyOf(certificates), "TCP".equalsIgnoreCase(listener.getProtocol()));
+                secure, Set.copyOf(hosts), List.copyOf(certificates), tls || "TCP".equalsIgnoreCase(listener.getProtocol()));
     }
 
     public void requireCompatibleListenerProtocol(String listenerArn, int port, String protocol) {

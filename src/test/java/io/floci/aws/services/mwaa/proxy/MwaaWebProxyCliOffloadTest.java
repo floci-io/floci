@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(ParallelLocks.PORTS)
 class MwaaWebProxyCliOffloadTest {
 
-    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused");
+    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused", "2.10.5");
 
     private Vertx vertx;
     // A field, not a local: since Vert.x 5 a Cleaner can close a client nothing references mid-request.

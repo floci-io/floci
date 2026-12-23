@@ -1,0 +1,20 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_guardrail_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "The actions the prerequisites for model inference give as required to apply and to use a guardrail during model invocation, each with their sentence."
+  },
+  "actions": [
+    {
+      "action": "bedrock:ApplyGuardrail",
+      "sentence": "bedrock:ApplyGuardrail \u2013 Required to apply a guardrail during model invocation."
+    },
+    {
+      "action": "bedrock:GetGuardrail",
+      "sentence": "bedrock:GetGuardrail \u2013 Required to use a guardrail during model invocation."
+    }
+  ]
+}

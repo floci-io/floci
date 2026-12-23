@@ -1,10 +1,16 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.QueryRequests;
+import io.floci.aws.testing.SignedIamUsers;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+
+import java.net.URI;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -12,6 +18,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * MWAA REST flow against {@code floci.services.mwaa.mock=true} (see test {@code application.yml}),
@@ -24,6 +31,9 @@ class MwaaIntegrationTest {
 
     private static final String JSON = "application/json";
     private static final String ENV = "mwaa-it-env";
+
+    @TestHTTPResource("/")
+    URI endpoint;
 
     private static String createBody(String extraFields) {
         return "{\"ExecutionRoleArn\":\"arn:aws:iam::000000000000:role/mwaa-execution-role\","
@@ -53,7 +63,7 @@ class MwaaIntegrationTest {
                 .then().statusCode(200)
                 .body("Environment.Name", equalTo(ENV))
                 .body("Environment.Status", equalTo("AVAILABLE"))
-                .body("Environment.AirflowVersion", equalTo("2.10.5"))
+                .body("Environment.AirflowVersion", equalTo("3.3.1"))
                 .body("Environment.WebserverUrl", notNullValue())
                 .body("Environment.NetworkConfiguration.SubnetIds", hasItem("subnet-1"));
     }
@@ -74,6 +84,93 @@ class MwaaIntegrationTest {
                 .when().get("/environments")
                 .then().statusCode(200)
                 .body("Environments", hasItem(ENV));
+    }
+
+    @Test
+    @Order(4)
+    void listEnvironmentsTakesAPageSizeAndAToken() {
+        String second = "mwaa-it-page";
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/" + second)
+                .then().statusCode(200);
+
+        String token = given().queryParam("MaxResults", 1)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments.size()", equalTo(1))
+                .body("NextToken", notNullValue())
+                .extract().path("NextToken");
+        given().queryParam("MaxResults", 25).queryParam("NextToken", token)
+                .when().get("/environments")
+                .then().statusCode(200)
+                .body("Environments", hasItem(second));
+        for (String size : new String[] {"0", "26", "many"}) {
+            given().queryParam("MaxResults", size)
+                    .when().get("/environments")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().when().delete("/environments/" + second).then().statusCode(200);
+    }
+
+    @Test
+    @Order(4)
+    void aRequestThatBreaksTheModelsConstraintsIsRefused() {
+        String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
+                createBody("\"MaxWorkers\":\"ten\"")};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().put("/environments/mwaa-it-invalid")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/1-starts-with-a-digit")
+                .then().statusCode(400)
+                .body("message", containsString("'name'"));
+        given().contentType(JSON).body("{\"Schedulers\":6}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("'schedulers'"));
+        given().contentType(JSON)
+                .when().get("/environments/mwaa-it-invalid")
+                .then().statusCode(404);
+    }
+
+    @Test
+    @Order(4)
+    void webServerCountsTheMaintenanceWindowAndFileVersionsAreKeptAndUpdated() {
+        String name = "mwaa-it-counts";
+        given().contentType(JSON).body(createBody(
+                        "\"MinWebservers\":3,\"MaxWebservers\":4,\"WeeklyMaintenanceWindowStart\":\"TUE:03:30\","
+                                + "\"PluginsS3Path\":\"plugins.zip\",\"PluginsS3ObjectVersion\":\"p1\","
+                                + "\"RequirementsS3ObjectVersion\":\"r1\",\"StartupScriptS3ObjectVersion\":\"s1\""))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(4))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("TUE:03:30"));
+
+        given().contentType(JSON).body("{\"PluginsS3ObjectVersion\":\"p2\",\"MaxWebservers\":5,\"WeeklyMaintenanceWindowStart\":\"SUN:22:00\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(200);
+        given().contentType(JSON).body("{\"WeeklyMaintenanceWindowStart\":\"SUN:22:15\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(5))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("SUN:22:00"))
+                .body("Environment.PluginsS3ObjectVersion", equalTo("p2"))
+                .body("Environment.RequirementsS3ObjectVersion", equalTo("r1"))
+                .body("Environment.StartupScriptS3ObjectVersion", equalTo("s1"));
+
+        given().when().delete("/environments/" + name).then().statusCode(200);
     }
 
     @Test
@@ -148,6 +245,75 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(7)
+    void aWebLoginTokenNamesTheIdentityThatAskedForIt() throws Exception {
+        assertEquals("root", iamIdentity("test"));
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "mwaa-login-")) {
+            assertEquals("user/" + user.name(), iamIdentity(user.accessKeyId()));
+        }
+
+        String role = "mwaa-login-" + UUID.randomUUID().toString().substring(0, 8);
+        QueryRequests.request("test", "iam", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"*\"},\"Action\":\"sts:AssumeRole\"}]}")
+                .when().post("/").then().statusCode(200);
+        try {
+            String session = QueryRequests.request("test", "sts", "AssumeRole")
+                    .formParam("RoleArn", "arn:aws:iam::000000000000:role/" + role)
+                    .formParam("RoleSessionName", "your-name")
+                    .when().post("/").then().statusCode(200)
+                    .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
+            assertEquals("assumed-role/" + role + "/your-name", iamIdentity(session));
+        } finally {
+            QueryRequests.request("test", "iam", "DeleteRole").formParam("RoleName", role)
+                    .when().post("/").then().statusCode(200);
+        }
+    }
+
+    private static String iamIdentity(String accessKeyId) {
+        return given().contentType(JSON)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + accessKeyId
+                        + "/20261022/us-east-1/airflow/aws4_request, SignedHeaders=host, Signature=abc")
+                .when().post("/webtoken/" + ENV)
+                .then().statusCode(200)
+                .extract().path("IamIdentity");
+    }
+
+    @Test
+    @Order(8)
+    void invokeRestApiValidatesItsInputAndNeedsAnAirflow() {
+        String valid = "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":{\"paused\":false}}";
+        String[] invalid = {"{\"Method\":\"GET\"}", "{\"Path\":\"/dags\"}", "{\"Path\":\"\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/" + "d".repeat(64) + "\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"HEAD\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":[1]}"};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().post("/restapi/" + ENV)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().contentType(JSON).body("{\"Method\":\"HEAD\"}")
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(400)
+                .body("message", equalTo("2 validation errors detected: Value null at 'path' failed to satisfy "
+                        + "constraint: Member must not be null; Value 'HEAD' at 'method' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [GET, PUT, POST, PATCH, DELETE]"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/mwaa-it-missing")
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", containsString("mock mode"));
+    }
+
+    @Test
     @Order(9)
     void deleteEnvironment() {
         given().contentType(JSON)
@@ -162,8 +328,8 @@ class MwaaIntegrationTest {
     @Test
     @Order(10)
     void everySupportedAirflowVersionRoundTrips() {
-        String[] versions = {"2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1", "2.9.3", "2.9.2", "2.8.4", "2.8.1",
-                "2.7.2"};
+        String[] versions = {"3.3.1", "3.2.1", "3.0.6", "2.11.2", "2.11.0", "2.10.5", "2.10.3", "2.10.1",
+                "2.9.3", "2.9.2", "2.8.4", "2.8.1", "2.7.2"};
         for (String version : versions) {
             String name = "mwaa-it-v" + version.replace(".", "");
             given().contentType(JSON)

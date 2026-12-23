@@ -157,6 +157,15 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code arn} is one an ARN format of the Service Reference describes
+     * ({@code arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}}), its partition one
+     * nonempty field, its Region and account each one field, and every other variable a nonempty value.
+     */
+    public static boolean describes(String format, String arn) {
+        return arn != null && RequestResourceMembers.pattern(format).matcher(arn).matches();
+    }
+
+    /**
      * The ARN formats AWS publishes for the resource types an operation acts on, as
      * {@code <namespace>:<Operation>}, with the variables the published formats carry
      * ({@code arn:${Partition}:ssm:${Region}:${Account}:parameter/${FullName}}), each once and in the order the
@@ -1056,6 +1065,16 @@ public final class RequestResources {
         return format != null && arn != null && format.pattern().matcher(arn).matches();
     }
 
+    /**
+     * {@code arn} as a check on a resource of {@code type} of {@code namespace} names it: without its qualifier for a
+     * type the table checks unqualified (a state machine's version ARN names the state machine), else as it is.
+     */
+    public static String checkedAs(String namespace, String type, String arn) {
+        RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of()).get(type);
+        return format == null || arn == null ? arn : format.checked(arn);
+    }
+
     /** Whether the Service Reference gives {@code namespace} each of {@code types}, by its ARN format. */
     public static boolean hasTypes(String namespace, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats().get(namespace);
@@ -1151,7 +1170,7 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String named : values(form, body, resource.arn())) {
+                for (String named : arnValues(operation, form, body, resource.arn())) {
                     if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
@@ -2785,6 +2804,38 @@ public final class RequestResources {
         } else {
             fromWire(sent, sentUnder, form, field, wire, sentKey + ".", formKey + ".");
         }
+    }
+
+    /**
+     * The values of the member {@code member} an ARN of {@code operation} is read from; for a request leaving it out,
+     * the first instance of each header of its raw message standing in for it, where the table gives any
+     * ({@link RequestResourceMembers.HeaderArn}): SES v2's {@code FromEmailAddressIdentityArn} has two,
+     * {@code X-SES-SOURCE-ARN} and {@code X-SES-FROM-ARN}, each naming an identity the send uses. A member such a
+     * header stands in for is left out where the request gives it nothing but a JSON null or blank values, as the send
+     * reads it, taking the header's ARN in place of one it has no non-blank value of.
+     */
+    private static List<String> arnValues(String operation, Map<String, String> form, JsonNode body,
+                                          RequestResourceMembers.Member member) {
+        List<String> values = values(form, body, member);
+        Map<RequestResourceMembers.Member, List<String>> headersIn = new LinkedHashMap<>();
+        for (RequestResourceMembers.HeaderArn header : RequestResourceMembers.table().headerArns()
+                .getOrDefault(operation, List.of())) {
+            if (header.arn().equals(member)) {
+                headersIn.computeIfAbsent(header.in(), in -> new ArrayList<>()).add(header.header());
+            }
+        }
+        boolean nulled = form.isEmpty() && body != null && member.field() == null
+                && body.path(member.name()).isNull();
+        if (headersIn.isEmpty() || !nulled && values.stream().anyMatch(value -> !value.isBlank())) {
+            return values;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        headersIn.forEach((in, headers) -> {
+            for (String raw : values(form, body, in)) {
+                named.addAll(MimeMessages.firstHeaders(raw, headers));
+            }
+        });
+        return List.copyOf(named);
     }
 
     /**

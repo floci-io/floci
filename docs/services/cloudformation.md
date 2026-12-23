@@ -243,7 +243,7 @@ cross-resource references.
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
-| IAM | `Role`, `User` (template `LoginProfile` and `PermissionsBoundary` are ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile` |
+| IAM | `Role`, `User` (template `LoginProfile` and `PermissionsBoundary` are ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile`, `ServiceLinkedRole` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
 | IAM Identity Center | `Instance` |
 | SSM | `Parameter` |
@@ -282,6 +282,7 @@ cross-resource references.
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
 | EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
+| Managed Workflows for Apache Airflow (MWAA) | `Environment` (created and updated through the Amazon MWAA API, each step waiting for the environment to be `AVAILABLE`, and deleted once it is gone; a new `Name` replaces it; an update changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path` or `StartupScriptS3Path` fails, as Floci's `UpdateEnvironment` does not take them) |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |
@@ -586,6 +587,8 @@ status, named with its stack or by its ARN alone; a `StackName` that names no st
 
 ## Lambda Stack Updates
 
+Creating a function under a name that already exists fails the resource. Rollback leaves the original function intact.
+
 `AWS::Lambda::Function` resources are reconciled during `UpdateStack` in the same shape as CloudFormation/CDK deployments:
 
 - A no-op redeploy keeps the existing physical function name and does not call Lambda update APIs, so warm containers can be reused.
@@ -596,6 +599,21 @@ status, named with its stack or by its ARN alone; a `StackName` that names no st
 - S3-backed code stays linked through `S3Bucket` / `S3Key`, so Lambda's reactive S3 sync continues to work for functions created by CloudFormation or CDK.
 - Hot-reload code (`S3Bucket: hot-reload`) is compared by host path: the same path is a no-op, a different path updates the bind mount in place.
 - `Tags` are applied when the function is created, including a replacement function. On `UpdateStack` the template's tags are applied and only the keys the previous template set and the new one drops are removed, so a tag added outside the template is kept, as in AWS.
+
+## SAM Web Functions
+
+`AWS::Serverless::WebFunction` with logical ID `App` creates the Lambda Web
+Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
+`!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
+to `prod` in the home Region and routes all traffic to the new revision.
+If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
+`AWSLambdaBasicExecutionRole` managed policy.
+
+Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
+`Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
+supply a map value but not the whole `CodeUri`. Floci does not package local paths
+or expand replica Region groups. The transform uses the existing Lambda Web
+resources and does not implement all SAM property validation.
 
 ## SAM layers
 
@@ -1418,9 +1436,13 @@ reports, and the stack rolls back:
 `{"setup":"done"}`, and works in an output. `Ref` returns the stack's ARN followed by the handle's
 logical id, `arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>/<Handle>`, as on AWS.
 
-Floci creates a stack's resources one at a time. A wait condition starts only once no other resource
-is ready to create, so a resource that sends the signal is created first even without a `DependsOn`
-between them, as when AWS creates them side by side. Of two wait conditions ready at once, one whose
+During stack creation, a Lambda function starts as soon as the resources it references exist, up to
+four creates at a time per stack. Every other resource still starts after all those ordered before it.
+Use `DependsOn` when a function names a resource by a plain string. Stack updates run sequentially.
+
+A wait condition starts only once no other resource is running or ready to create. A resource that
+sends the signal is created first even without a `DependsOn` between them, as when AWS creates them
+side by side. Of two wait conditions ready at once, one whose
 handle is named by a resource still to be created, a signaller waiting on the other wait condition,
 waits second. A waiting stack does not hold back other stacks' operations. `DeleteStack` during the
 wait, of the stack or of a stack it is nested in, ends it with `Resource creation cancelled` and then

@@ -2,17 +2,16 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html",
-      "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
-      "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
-      "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
       "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
-      "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html"
+      "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-21",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them."
+    "retrieved": "2026-12-22",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists."
   },
   "grants": [
     {
@@ -23,105 +22,6 @@
       ],
       "resources": [
         "arn:aws:sns:us-east-1:111122223333:TOPIC-NAME"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
-      "service": "ses",
-      "actions": [
-        "sns:Publish"
-      ],
-      "resources": [
-        "arn:aws:sns:us-east-1:111122223333:topic_name"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
-      "service": "ses",
-      "actions": [
-        "kms:GenerateDataKey",
-        "kms:Decrypt"
-      ],
-      "resources": [
-        "*"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
-      "service": "ses",
-      "actions": [
-        "sns:Publish"
-      ],
-      "resources": [
-        "arn:aws:sns:us-east-1:111122223333:topic_name"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "sts:AssumeRole"
-      ],
-      "resources": []
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "s3:PutObject"
-      ],
-      "resources": [
-        "arn:aws:s3:::amzn-s3-demo-bucket/*"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "kms:GenerateDataKey*"
-      ],
-      "resources": [
-        "*"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "kms:Decrypt",
-        "kms:GenerateDataKey*"
-      ],
-      "resources": [
-        "*"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "lambda:InvokeFunction"
-      ],
-      "resources": []
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "SNS:Publish"
-      ],
-      "resources": [
-        "arn:aws:sns:us-east-1:111122223333:topic_name"
-      ]
-    },
-    {
-      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
-      "service": "ses",
-      "actions": [
-        "kms:GenerateDataKey",
-        "kms:Decrypt"
-      ],
-      "resources": [
-        "*"
       ]
     },
     {
@@ -204,6 +104,597 @@
       "resources": [
         "arn:aws:lambda:us-east-2:123456789012:function:my-function"
       ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:ses-events-example_com"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-list-management.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging",
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey*",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-authorization-policy-examples.html",
+      "service": "cognito-idp",
+      "actions": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
+      ],
+      "resources": [
+        "arn:aws:ses:us-east-1:888888888888:identity/example.com"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "SNS:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-firehose.html",
+      "service": "ses",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
     }
-  ]
+  ],
+  "rolePolicies": [
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging",
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:DescribeKey",
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/MyKmsKeyArnID"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::MyDestinationBucketName"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:888888888888:key/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "workmail:DeliverToMailbox"
+      ],
+      "resources": [
+        "arn:aws:workmail:us-east-1:888888888888:organization/MyWorkMailOrganizationID>"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
+      ],
+      "resources": [
+        "arn:aws:ses:us-east-1:888888888888:identity/example.com",
+        "arn:aws:ses:us-east-1:888888888888:configuration-set/my-configuration-set"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "qbusiness:BatchPutDocument"
+      ],
+      "resources": [
+        "arn:aws:qbusiness:us-east-1:888888888888:application/ApplicationID/index/IndexID"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*",
+        "kms:Encrypt",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:888888888888:key/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:888888888888:MySnsTopic"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*",
+        "kms:Encrypt",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:888888888888:key/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "ses:SendBounce"
+      ],
+      "resources": [
+        "arn:aws:ses:us-east-1:123456789012:identity/*"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-policies.html",
+      "service": "ses",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-east-1:123456789012:function:MyFunction"
+      ],
+      "sources": [
+        "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sources": [
+        "arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:my-topic"
+      ],
+      "sources": [
+        "arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1::111122223333:key/key-id"
+      ],
+      "sources": [
+        "arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-firehose.html",
+      "service": "ses",
+      "actions": [
+        "firehose:PutRecordBatch"
+      ],
+      "resources": [
+        "arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"
+      ],
+      "sources": [
+        "arn:aws:ses:delivery-region:111122223333:configuration-set/configuration-set-name"
+      ]
+    }
+  ],
+  "topicKeys": {
+    "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html#compatibility-with-aws-services",
+    "actions": [
+      "kms:GenerateDataKey*",
+      "kms:Decrypt"
+    ],
+    "sources": [
+      {
+        "principals": [
+          "cloudwatch"
+        ],
+        "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/DeveloperGuide/"
+      },
+      {
+        "principals": [
+          "events"
+        ],
+        "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-what-is.html"
+      },
+      {
+        "principals": [
+          "codecommit"
+        ],
+        "page": "https://docs.aws.amazon.com/codecommit/latest/userguide/how-to-notify-sns.html"
+      },
+      {
+        "principals": [
+          "dms"
+        ],
+        "page": "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Events.html"
+      },
+      {
+        "principals": [
+          "ds"
+        ],
+        "page": "https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_enable_notifications.html"
+      },
+      {
+        "principals": [
+          "dynamodb"
+        ],
+        "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.cluster-management.html"
+      },
+      {
+        "principals": [
+          "redshift"
+        ],
+        "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-event-notifications.html"
+      },
+      {
+        "principals": [
+          "events.rds"
+        ],
+        "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Events.html"
+      },
+      {
+        "principals": [
+          "glacier"
+        ],
+        "page": "https://docs.aws.amazon.com/amazonglacier/latest/dev/configuring-notifications.html"
+      },
+      {
+        "principals": [
+          "ses"
+        ],
+        "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html"
+      },
+      {
+        "principals": [
+          "s3"
+        ],
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/ways-to-add-notification-config-to-bucket.html"
+      },
+      {
+        "principals": [
+          "importexport"
+        ],
+        "page": "https://docs.aws.amazon.com/snowball/latest/api-reference/API_Notification.html"
+      },
+      {
+        "principals": [
+          "ssm-incidents",
+          "ssm-contacts"
+        ],
+        "page": "https://docs.aws.amazon.com/incident-manager/latest/userguide/chat.html"
+      }
+    ]
+  }
 }

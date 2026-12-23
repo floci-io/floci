@@ -43,6 +43,8 @@ public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
     private static final String SSE_TYPE_KMS = "KMS";
+    // AWS says "enable" on Disable and Update too.
+    private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
     static final List<String> SSE_TYPES = List.of("AES256", "KMS");
     private static final String CURRENT_WARM_REASON =
@@ -138,11 +140,7 @@ public class NativeDynamoDbTableService {
         }
 
         Throughput throughput = request.provisionedThroughput();
-        if ("PAY_PER_REQUEST".equals(billingMode) && throughput != null) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
-                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
-        }
+        requireNoThroughputOnDemand(billingMode, throughput != null);
 
         if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
             throw new AwsException("ValidationException",
@@ -625,6 +623,15 @@ public class NativeDynamoDbTableService {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         String resolvedTableName = table.getTableName();
 
+        // A table streams to one Kinesis stream at a time, so any destination still in use blocks the Enable.
+        for (KinesisStreamingDestination other : table.getKinesisStreamingDestinations()) {
+            if (!"DISABLED".equals(other.getDestinationStatus()) && !"ENABLE_FAILED".equals(other.getDestinationStatus())) {
+                throw new AwsException("ValidationException", DESTINATION_STATE
+                        + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.",
+                        400);
+            }
+        }
+
         try {
             kinesisService.describeStreamByArn(streamArn, region);
         } catch (AwsException e) {
@@ -633,11 +640,6 @@ public class NativeDynamoDbTableService {
         }
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isPresent() && "ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Table already has an active Kinesis streaming destination with this stream ARN", 400);
-        }
-
         KinesisStreamingDestination destination;
         if (existing.isPresent()) {
             destination = existing.get();
@@ -672,14 +674,9 @@ public class NativeDynamoDbTableService {
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
-        }
-
-        if ("DISABLED".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is already disabled for stream: " + streamArn, 400);
+        if (existing.isEmpty() || !"ACTIVE".equals(existing.get().getDestinationStatus())) {
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.", 400);
         }
 
         KinesisStreamingDestination destination = existing.get();
@@ -699,7 +696,7 @@ public class NativeDynamoDbTableService {
      * does. Forwarding never stops: records already captured are still delivered, and the forwarder
      * stamps each later write with the new precision.
      *
-     * @param precision an already validated ApproximateCreationDateTimePrecision, or null to retain it
+     * @param precision an already validated ApproximateCreationDateTimePrecision, or null when the request has none
      * @return a snapshot of what this call left on the destination, with the canonical table name
      */
     public KinesisDestination updateKinesisStreamingDestination(String tableName, String streamArn, String precision,
@@ -715,22 +712,32 @@ public class NativeDynamoDbTableService {
         if (AwsArnUtils.looksLikeArn(tableName) && !tableName.equals(table.getTableArn())) {
             throw DynamoDbService.resourceNotFoundException(table.getTableName());
         }
+        if (precision == null) {
+            throw new AwsException("ValidationException",
+                    "Streaming destination cannot be updated with given parameters: "
+                            + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values", 400);
+        }
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
         if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "No streaming destination with streamArn: " + streamArn
+                    + " found for table with tableName: " + resolvedTableName, 400);
         }
         if (!"ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is not active for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                    + resolvedTableName + ", kdsArn: " + streamArn, 400);
+        }
+        KinesisStreamingDestination destination = existing.get();
+        if (precision.equals(destination.getApproximateCreationDateTimePrecision())) {
+            throw new AwsException("ValidationException", "Invalid Request: Precision is already set to the desired value of "
+                    + precision + " for tableId: " + table.getTableId() + ", kdsArn: " + streamArn, 400);
         }
 
-        KinesisStreamingDestination destination = existing.get();
-        String effectivePrecision = precision != null ? precision : destination.getApproximateCreationDateTimePrecision();
-        destination.setApproximateCreationDateTimePrecision(effectivePrecision);
-        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", effectivePrecision);
+        destination.setApproximateCreationDateTimePrecision(precision);
+        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", precision);
         dynamoDbService.persistTable(resolvedTableName, table, region);
         return updated;
     }
@@ -910,6 +917,22 @@ public class NativeDynamoDbTableService {
         List<String> violations = sseSpecificationViolations(sseType, kmsMasterKeyId);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    static void requireNoThroughputOnDemand(String billingMode, boolean throughputGiven) {
+        if ("PAY_PER_REQUEST".equals(billingMode) && throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
+                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
+        }
+    }
+
+    static void requireThroughputWhenProvisioned(String billingMode, boolean throughputGiven) {
+        if (!"PAY_PER_REQUEST".equals(billingMode) && !throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED", 400);
         }
     }
 

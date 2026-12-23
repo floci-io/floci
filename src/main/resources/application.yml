@@ -192,7 +192,7 @@ quarkus:
       - --initialize-at-run-time=io.floci.aws.services.ecs.exec.EcsExecSessionRegistry
       - --initialize-at-run-time=io.floci.aws.core.common.auth.LocalAwsSigningSession
       # Read on first use, so the 1 MB universal target index is not also kept parsed in the image heap.
-      - --initialize-at-run-time=io.floci.aws.services.eventbridgev2.UniversalTargets
+      - --initialize-at-run-time=io.floci.aws.core.common.AwsSdkActions
       # snappy-java (Firehose Snappy/HADOOP_SNAPPY delivery) extracts and loads a
       # bundled JNI library from the static initializers of these two classes.
       - --initialize-at-run-time=org.xerial.snappy.Snappy
@@ -510,6 +510,10 @@ floci:
     # and every interface otherwise. An address outside loopback needs
     # floci.security.allow-unsafe-network-exposure.
     # published-port-bind-address: 0.0.0.0
+    # FLOCI_DOCKER_SERVICE_MEMORY_MB_<SERVICE>: the memory limit of each container a service runs, in MiB, by its
+    # io.floci.service label. A container whose request sets its own limit keeps it. No service is limited by default.
+    # service-memory-mb:
+    #   rds: 1024
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -659,6 +663,7 @@ floci:
       mock: false
       scram-reconciliation-interval-ms: 5000
       default-image: "redpandadata/redpanda:v26.3.1"
+      node-exporter-image: "prom/node-exporter:v1.13.1"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
       # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
@@ -1164,8 +1169,8 @@ floci:
       enabled: true
       mock: false
       default-postgres-image: "postgres:16-alpine"
-      supported-versions: "2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2"
-      default-version: "2.10.5"
+      supported-versions: "3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2"
+      default-version: "3.3.1"
       proxy-base-port: 8700
       proxy-max-port: 8799
       data-path: ./data/mwaa
@@ -1417,6 +1422,8 @@ floci:
       cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
       kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+      # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.
+      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
       # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
       # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
       rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE

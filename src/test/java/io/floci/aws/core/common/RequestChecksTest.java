@@ -256,6 +256,23 @@ class RequestChecksTest {
     }
 
     /**
+     * A Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it, named by its ID or its ARN, as the
+     * filter checks the same request; one applying none needs nothing of it.
+     */
+    @Test
+    void aGuardrailAConverseAppliesIsCheckedForApplyingIt() throws Exception {
+        String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
+        for (String named : List.of("gr1", guardrail)) {
+            assertEquals(List.of(guardrail), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[],"
+                    + "\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named + "\",\"guardrailVersion\":\"1\"}}")
+                    .stream().filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
+                    .map(RequestChecks.Check::resource).toList());
+        }
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:ApplyGuardrail")).toList());
+    }
+
+    /**
      * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
      * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
      * {@code Attributes} map names needs {@code iam:PassRole}.

@@ -12,11 +12,13 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-/** Finds a guardrail's custom words and regexes in the text blocks of one request, for one source. */
+/** Finds a guardrail's custom words, regexes and format-checked PII entities in one request's text, for one source. */
 final class GuardrailTextMatcher {
 
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
@@ -25,17 +27,23 @@ final class GuardrailTextMatcher {
 
     private final List<Rule> words = new ArrayList<>();
     private final List<Rule> regexes = new ArrayList<>();
+    private final List<Rule> piiEntities = new ArrayList<>();
     private final boolean full;
     private final long deadline;
     private final ArrayNode customWords = JSON.arrayNode();
     private final ArrayNode regexHits = JSON.arrayNode();
+    private final ArrayNode piiHits = JSON.arrayNode();
     private final Set<Rule> detected = new HashSet<>();
     private boolean blocked;
     private boolean anonymized;
     private boolean regexDetected;
+    private boolean piiApplies;
 
-    /** One word or regex, compiled once per request; {@code label} is the word or the regex's name. */
-    private record Rule(String label, String regex, Pattern pattern, String action) {
+    /**
+     * One word, regex or PII entity, compiled once per request; {@code label} is the word, the regex's name or the
+     * entity's type, and {@code accepted} how much of a match counts, or -1 for none of it.
+     */
+    private record Rule(String label, String regex, Pattern pattern, String action, ToIntFunction<String> accepted) {
     }
 
     private record Mask(int start, int end, String name) {
@@ -55,7 +63,7 @@ final class GuardrailTextMatcher {
                 Pattern pattern = Pattern.compile("(?<!" + WORD_EDGE + ")" + Pattern.quote(text) + "(?!" + WORD_EDGE
                         + ")", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
                 String action = "NONE".equals(word.path(prefix + "Action").stringValue("BLOCK")) ? "NONE" : "BLOCKED";
-                words.add(new Rule(text, null, pattern, action));
+                words.add(new Rule(text, null, pattern, action, GuardrailPiiDetectors.WHOLE));
             }
         }
         for (JsonNode regex : sensitivePolicy == null ? JSON.arrayNode() : sensitivePolicy.path("regexes")) {
@@ -71,16 +79,46 @@ final class GuardrailTextMatcher {
                 // CreateGuardrail refuses a malformed pattern, so a stored one never fails here.
                 continue;
             }
-            String action = switch (regex.path(prefix + "Action").stringValue(regex.path("action").stringValue("BLOCK"))) {
-                case "ANONYMIZE" -> "ANONYMIZED";
-                case "NONE" -> "NONE";
-                default -> "BLOCKED";
-            };
-            regexes.add(new Rule(name, expression, pattern, action));
+            regexes.add(new Rule(name, expression, pattern, action(regex, prefix), GuardrailPiiDetectors.WHOLE));
+        }
+        addPiiEntities(sensitivePolicy, prefix);
+    }
+
+    /** Adds each PII entity that applies to the source and has a detector, noting whether any applies. */
+    private void addPiiEntities(JsonNode sensitivePolicy, String prefix) {
+        for (JsonNode entity : sensitivePolicy == null ? JSON.arrayNode() : sensitivePolicy.path("piiEntities")) {
+            String type = entity.path("type").stringValue(null);
+            if (type == null || !entity.path(prefix + "Enabled").asBoolean(true)
+                    || anonymizedOnlyByAction(entity, prefix)) {
+                continue;
+            }
+            piiApplies = true;
+            GuardrailPiiDetectors.Detector detector = GuardrailPiiDetectors.of(type);
+            if (detector != null) {
+                piiEntities.add(new Rule(type, null, detector.pattern(), action(entity, prefix), detector.accepted()));
+            }
         }
     }
 
-    /** Matches one text block and answers it with each anonymized match replaced by its regex's name. */
+    /** The assessment's action for a regex or PII entity, from its action for the source or else its {@code action}. */
+    private static String action(JsonNode entry, String prefix) {
+        return switch (entry.path(prefix + "Action").stringValue(entry.path("action").stringValue("BLOCK"))) {
+            case "ANONYMIZE" -> "ANONYMIZED";
+            case "NONE" -> "NONE";
+            default -> "BLOCKED";
+        };
+    }
+
+    /**
+     * An entity anonymized only through {@code action} is not evaluated on INPUT: recorded for EMAIL
+     * (apply-guardrail-pii-anonymize-masks-output), and Floci applies it to every type.
+     */
+    private static boolean anonymizedOnlyByAction(JsonNode entity, String prefix) {
+        return "input".equals(prefix) && entity.path("inputAction").stringValue(null) == null
+                && "ANONYMIZE".equals(entity.path("action").stringValue(null));
+    }
+
+    /** Matches one text block and answers it with each anonymized match replaced by its name or type. */
     String match(String text) {
         for (Rule word : words) {
             Matcher matcher = word.pattern().matcher(text);
@@ -91,23 +129,44 @@ final class GuardrailTextMatcher {
             }
         }
         List<Mask> masks = new ArrayList<>();
+        CharSequence bounded = new DeadlineCharSequence(text, deadline, TIMEOUT);
         for (Rule regex : regexes) {
-            Matcher matcher = regex.pattern().matcher(new DeadlineCharSequence(text, deadline, TIMEOUT));
-            while (find(matcher)) {
-                if ("ANONYMIZED".equals(regex.action())) {
-                    if (matcher.end() == matcher.start()) {
-                        continue;
-                    }
-                    masks.add(new Mask(matcher.start(), matcher.end(), regex.label()));
-                }
-                detect(regex);
+            scan(regex, bounded, masks, match -> {
                 regexDetected = true;
-                regexHits.addObject().put("name", regex.label()).put("match", matcher.group())
-                        .put("regex", regex.regex()).put("action", regex.action()).put("detected", true);
-            }
+                regexHits.addObject().put("name", regex.label()).put("match", match).put("regex", regex.regex())
+                        .put("action", regex.action()).put("detected", true);
+            });
+        }
+        for (Rule entity : piiEntities) {
+            scan(entity, text, masks, match -> piiHits.addObject().put("match", match).put("type", entity.label())
+                    .put("action", entity.action()).put("detected", true));
         }
         anonymized |= !masks.isEmpty();
         return masked(text, masks);
+    }
+
+    /**
+     * Reports each match of {@code rule} in {@code text}, adding a mask for each one it anonymizes. The search goes on
+     * match after match, and right after the part {@code accepted} keeps only when it trims or rejects a candidate.
+     */
+    private void scan(Rule rule, CharSequence text, List<Mask> masks, Consumer<String> report) {
+        Matcher matcher = rule.pattern().matcher(text);
+        boolean found = find(matcher, -1);
+        while (found) {
+            int start = matcher.start();
+            int length = rule.accepted().applyAsInt(matcher.group());
+            int end = start + Math.max(length, 0);
+            boolean whole = start + length == matcher.end();
+            if (length >= 0 && !(end == start && "ANONYMIZED".equals(rule.action()))) {
+                if ("ANONYMIZED".equals(rule.action())) {
+                    masks.add(new Mask(start, end, rule.label()));
+                }
+                detect(rule);
+                report.accept(text.subSequence(start, end).toString());
+            }
+            int from = Math.max(end, start + 1);
+            found = whole ? find(matcher, -1) : from <= text.length() && find(matcher, from);
+        }
     }
 
     private void detect(Rule rule) {
@@ -115,10 +174,13 @@ final class GuardrailTextMatcher {
         blocked |= "BLOCKED".equals(rule.action());
     }
 
-    /** A regex past the deadline, or deep enough to exhaust the stack, is a server error, never a pass. */
-    private static boolean find(Matcher matcher) {
+    /**
+     * The next match after the last one, or the first from {@code from} when it is 0 or more. A regex past the
+     * deadline, or deep enough to exhaust the stack, is a server error, never a pass.
+     */
+    private static boolean find(Matcher matcher, int from) {
         try {
-            return matcher.find();
+            return from < 0 ? matcher.find() : matcher.find(from);
         } catch (IllegalStateException | StackOverflowError e) {
             throw new AwsException("InternalServerException", TIMEOUT, 500);
         }
@@ -132,12 +194,17 @@ final class GuardrailTextMatcher {
         return anonymized;
     }
 
+    /** Whether a PII entity applies to the source: AWS bills its units whether or not one matched. */
+    boolean piiApplies() {
+        return piiApplies;
+    }
+
     /** AWS bills a regex's free units only when one matched (guardrail-version-applies-word-and-regex-policies). */
     boolean regexDetected() {
         return regexDetected;
     }
 
-    /** Overlapping matches are replaced together by the earliest one's name. */
+    /** Overlapping matches are replaced together by the earliest one's name, a regex's before an entity's. */
     private static String masked(String text, List<Mask> masks) {
         masks.sort(Comparator.comparingInt(Mask::start));
         StringBuilder out = new StringBuilder();
@@ -166,9 +233,9 @@ final class GuardrailTextMatcher {
             ObjectNode wordPolicy = assessment.putObject("wordPolicy");
             wordPolicy.set("customWords", customWords);
         }
-        if (!regexHits.isEmpty()) {
+        if (!regexHits.isEmpty() || !piiHits.isEmpty()) {
             ObjectNode sensitive = assessment.putObject("sensitiveInformationPolicy");
-            sensitive.putArray("piiEntities");
+            sensitive.set("piiEntities", piiHits);
             sensitive.set("regexes", regexHits);
         }
     }

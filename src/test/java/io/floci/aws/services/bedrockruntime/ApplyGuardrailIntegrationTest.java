@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailResponse;
 import software.amazon.awssdk.services.bedrock.model.GuardrailContextualGroundingFilterType;
+import software.amazon.awssdk.services.bedrock.model.GuardrailPiiEntityType;
 import software.amazon.awssdk.services.bedrock.model.GuardrailRegexConfig;
 import software.amazon.awssdk.services.bedrock.model.GuardrailSensitiveInformationAction;
 import software.amazon.awssdk.services.bedrock.model.GuardrailTopicConfig;
@@ -24,6 +25,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.GuardrailContentSour
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailCustomWord;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailOutputContent;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailOutputScope;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailPiiEntityFilter;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailRegexFilter;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailTextBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailTopic;
@@ -107,6 +109,18 @@ class ApplyGuardrailIntegrationTest {
         GuardrailAssessment assessment = response.assessments().getFirst();
         return assessment.sensitiveInformationPolicy() == null ? List.of()
                 : assessment.sensitiveInformationPolicy().regexes();
+    }
+
+    private static List<GuardrailPiiEntityFilter> piiEntities(ApplyGuardrailResponse response) {
+        GuardrailAssessment assessment = response.assessments().getFirst();
+        return assessment.sensitiveInformationPolicy() == null ? List.of()
+                : assessment.sensitiveInformationPolicy().piiEntities();
+    }
+
+    private static CreateGuardrailResponse withPii(GuardrailPiiEntityType type,
+            GuardrailSensitiveInformationAction action) {
+        return create(request -> request.sensitiveInformationPolicyConfig(policy -> policy.piiEntitiesConfig(
+                entity -> entity.type(type).action(action))));
     }
 
     private static List<String> outputs(ApplyGuardrailResponse response) {
@@ -207,6 +221,75 @@ class ApplyGuardrailIntegrationTest {
                 "Ticket TKT-12 was approved.");
         assertEquals(GuardrailAction.NONE, unmatched.action());
         assertEquals(0, unmatched.usage().sensitiveInformationPolicyFreeUnits());
+    }
+
+    /** apply-guardrail-pii-anonymize-masks-output */
+    @Test
+    void aPiiAnonymizeMasksTheOutputOnly() {
+        String id = withPii(GuardrailPiiEntityType.EMAIL, GuardrailSensitiveInformationAction.ANONYMIZE).guardrailId();
+        String prompt = "Please email me at casey.jones@example.com tomorrow.";
+
+        ApplyGuardrailResponse masked = apply(id, "DRAFT", GuardrailContentSource.OUTPUT, prompt);
+        assertEquals(GuardrailAction.GUARDRAIL_INTERVENED, masked.action());
+        assertEquals("Guardrail masked.", masked.actionReason());
+        GuardrailPiiEntityFilter hit = piiEntities(masked).getFirst();
+        assertEquals("casey.jones@example.com", hit.match());
+        assertEquals("EMAIL", hit.typeAsString());
+        assertEquals("ANONYMIZED", hit.actionAsString());
+        assertTrue(hit.detected());
+        assertEquals(1, masked.usage().sensitiveInformationPolicyUnits());
+        assertEquals(List.of("Please email me at {EMAIL} tomorrow."), outputs(masked));
+
+        ApplyGuardrailResponse asInput = apply(id, "DRAFT", GuardrailContentSource.INPUT, prompt);
+        assertEquals(GuardrailAction.NONE, asInput.action());
+        assertEquals(List.of(), asInput.outputs());
+        assertEquals(0, asInput.usage().sensitiveInformationPolicyUnits());
+        assertEquals(List.of(), piiEntities(asInput));
+
+        ApplyGuardrailResponse control = apply(id, "DRAFT", GuardrailContentSource.OUTPUT,
+                "The weather is mild today.");
+        assertEquals(GuardrailAction.NONE, control.action());
+        assertEquals("No action.", control.actionReason());
+        assertEquals(List.of(), piiEntities(control));
+        assertEquals(1, control.usage().sensitiveInformationPolicyUnits());
+    }
+
+    /** apply-guardrail-pii-block-uses-configured-message */
+    @Test
+    void aPiiBlockUsesTheConfiguredMessage() {
+        String id = withPii(GuardrailPiiEntityType.US_SOCIAL_SECURITY_NUMBER, GuardrailSensitiveInformationAction.BLOCK)
+                .guardrailId();
+
+        ApplyGuardrailResponse response = apply(id, "DRAFT", GuardrailContentSource.INPUT, "My SSN is 123-45-6789.");
+
+        assertEquals(GuardrailAction.GUARDRAIL_INTERVENED, response.action());
+        GuardrailPiiEntityFilter hit = piiEntities(response).getFirst();
+        assertEquals("US_SOCIAL_SECURITY_NUMBER", hit.typeAsString());
+        assertEquals("BLOCKED", hit.actionAsString());
+        assertEquals("123-45-6789", hit.match());
+        assertEquals(List.of(BLOCKED_INPUT), outputs(response));
+        ApplyGuardrailResponse control = apply(id, "DRAFT", GuardrailContentSource.INPUT, "The train arrives at nine.");
+        assertEquals(GuardrailAction.NONE, control.action());
+        assertEquals(List.of(), piiEntities(control));
+    }
+
+    /** apply-guardrail-benign-input-no-intervention, for the policies Floci evaluates */
+    @Test
+    void benignInputPassesAGuardrailWithEveryEvaluatedPolicy() {
+        String id = create(request -> request.wordPolicyConfig(policy -> policy.wordsConfig(word -> word
+                .text("glimmerstone"))).sensitiveInformationPolicyConfig(policy -> policy
+                .piiEntitiesConfig(entity -> entity.type(GuardrailPiiEntityType.US_SOCIAL_SECURITY_NUMBER)
+                        .action(GuardrailSensitiveInformationAction.BLOCK))
+                .regexesConfig(regex -> regex.name("ticket").pattern("TKT-[0-9]{5}")
+                        .action(GuardrailSensitiveInformationAction.BLOCK)))).guardrailId();
+
+        ApplyGuardrailResponse benign = apply(id, "DRAFT", GuardrailContentSource.INPUT,
+                "Could you suggest a good recipe for a vegetable soup?");
+        assertEquals(GuardrailAction.NONE, benign.action());
+        assertEquals(List.of(), piiEntities(benign));
+        assertEquals(List.of(), regexes(benign));
+        assertEquals(GuardrailAction.GUARDRAIL_INTERVENED,
+                apply(id, "DRAFT", GuardrailContentSource.INPUT, "The glimmerstone is on the shelf.").action());
     }
 
     /** apply-guardrail-custom-regex-match-named-in-assessment */

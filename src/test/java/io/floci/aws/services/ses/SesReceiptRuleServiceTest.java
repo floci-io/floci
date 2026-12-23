@@ -5,6 +5,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.ReceiptAction;
@@ -28,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +43,8 @@ class SesReceiptRuleServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final Predicate<String> ANY_SENDER_VERIFIED = sender -> true;
+    private static final String RULE_ARN =
+            "arn:aws:ses:us-east-1:000000000000:receipt-rule-set/rules-a:receipt-rule/r1";
 
     private SesReceiptRuleService service;
     private S3Service s3Service;
@@ -59,7 +64,9 @@ class SesReceiptRuleServiceTest {
         when(serviceCallAuthorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Decision.ALLOW);
         service = new SesReceiptRuleService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                s3Service, snsService, lambdaService, serviceCallAuthorizer,
+                s3Service, snsService, lambdaService,
+                new SesServiceAccess(snsService, mock(KmsService.class), serviceCallAuthorizer,
+                        mock(ServiceRoleAuthorizer.class)),
                 new RegionResolver(REGION, "000000000000"), Clock.systemUTC());
     }
 
@@ -373,6 +380,81 @@ class SesReceiptRuleServiceTest {
                 rule("r1", action("SNSAction", "TopicArn", arn)), null, REGION, ANY_SENDER_VERIFIED);
         assertEquals("UTF-8",
                 service.describeReceiptRule("rules-a", "r1", REGION).getActions().get(0).property("Encoding"));
+    }
+
+    @Test
+    void aBucketWhosePolicyRefusesSesForTheRuleIsNotWritable() {
+        service.createReceiptRuleSet("rules-a", REGION);
+        // SES writes its setup notification under the prefix when it stores the rule: that write is what is checked.
+        when(serviceCallAuthorizer.authorize("ses", "s3:PutObject",
+                "arn:aws:s3:::inbox/mail/AMAZON_SES_SETUP_NOTIFICATION", RULE_ARN, "000000000000"))
+                .thenReturn(Decision.DENY);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createReceiptRule("rules-a",
+                rule("r1", action("S3Action", "BucketName", "inbox", "ObjectKeyPrefix", "mail/")), null, REGION,
+                ANY_SENDER_VERIFIED));
+
+        assertEquals("InvalidS3Configuration", e.getErrorCode());
+        assertEquals("Could not write to bucket: inbox", e.getMessage());
+        // Without a prefix the action writes anywhere in the bucket, which the same policy grants.
+        service.createReceiptRule("rules-a", rule("r1", action("S3Action", "BucketName", "inbox")), null, REGION,
+                ANY_SENDER_VERIFIED);
+    }
+
+    @Test
+    void aKeyWhosePolicyRefusesSesForTheRuleIsNotWritable() {
+        service.createReceiptRuleSet("rules-a", REGION);
+        String key = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(serviceCallAuthorizer.authorize("ses", "kms:GenerateDataKey", key, RULE_ARN, "000000000000"))
+                .thenReturn(Decision.DENY);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createReceiptRule("rules-a",
+                rule("r1", action("S3Action", "BucketName", "inbox", "KmsKeyArn", key)), null, REGION,
+                ANY_SENDER_VERIFIED));
+
+        assertEquals("InvalidS3Configuration", e.getErrorCode());
+        assertEquals("Could not write to bucket: inbox", e.getMessage());
+    }
+
+    @Test
+    void anS3ActionThroughARoleIsNotCheckedOnTheBucketKeyOrTopicPolicies() {
+        service.createReceiptRuleSet("rules-a", REGION);
+        String topic = "arn:aws:sns:us-east-1:000000000000:inbox";
+        String key = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(serviceCallAuthorizer.authorize(eq("ses"), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(Decision.DENY);
+
+        service.createReceiptRule("rules-a", rule("r1", action("S3Action", "BucketName", "inbox",
+                "KmsKeyArn", key, "TopicArn", topic, "IamRoleArn", "arn:aws:iam::000000000000:role/ses-inbox")),
+                null, REGION, ANY_SENDER_VERIFIED);
+
+        assertEquals("inbox", service.describeReceiptRule("rules-a", "r1", REGION).getActions().get(0)
+                .property("BucketName"));
+    }
+
+    @Test
+    void aMissingBucketIsToldApartFromOneThatRefusesSes() {
+        service.createReceiptRuleSet("rules-a", REGION);
+        when(s3Service.bucketExists("gone")).thenReturn(false);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createReceiptRule("rules-a",
+                rule("r1", action("S3Action", "BucketName", "gone")), null, REGION, ANY_SENDER_VERIFIED));
+
+        assertEquals("No such bucket: gone", e.getMessage());
+    }
+
+    @Test
+    void aFunctionWhosePolicyRefusesSesForTheRuleIsNotInvokable() {
+        service.createReceiptRuleSet("rules-a", REGION);
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:inbound";
+        when(serviceCallAuthorizer.authorize("ses", "lambda:InvokeFunction", function, RULE_ARN, "000000000000"))
+                .thenReturn(Decision.DENY);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createReceiptRule("rules-a",
+                rule("r1", action("LambdaAction", "FunctionArn", function)), null, REGION, ANY_SENDER_VERIFIED));
+
+        assertEquals("InvalidLambdaFunction", e.getErrorCode());
+        assertEquals("Could not invoke Lambda function: " + function, e.getMessage());
     }
 
     @Test

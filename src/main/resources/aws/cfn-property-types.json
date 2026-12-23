@@ -29,6 +29,7 @@
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
+    "AWS::MWAA::Environment": "AWS::MWAA::Environment",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy"
@@ -4742,6 +4743,246 @@
       "type": "string",
       "minLength": 12,
       "maxLength": 1024
+    },
+    "AWS::MWAA::Environment": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::MWAA::Environment/EnvironmentName",
+        "Arn": "AWS::MWAA::Environment/EnvironmentArn",
+        "WebserverUrl": "AWS::MWAA::Environment/WebserverUrl",
+        "ExecutionRoleArn": "AWS::MWAA::Environment/ExecutionRoleArn",
+        "KmsKey": "AWS::MWAA::Environment/KmsKey",
+        "AirflowVersion": "AWS::MWAA::Environment/AirflowVersion",
+        "SourceBucketArn": "AWS::MWAA::Environment/S3BucketArn",
+        "DagS3Path": "AWS::MWAA::Environment/RelativePath",
+        "PluginsS3Path": "AWS::MWAA::Environment/RelativePath",
+        "PluginsS3ObjectVersion": "AWS::MWAA::Environment/S3ObjectVersion",
+        "RequirementsS3Path": "AWS::MWAA::Environment/RelativePath",
+        "RequirementsS3ObjectVersion": "AWS::MWAA::Environment/S3ObjectVersion",
+        "StartupScriptS3Path": "AWS::MWAA::Environment/RelativePath",
+        "StartupScriptS3ObjectVersion": "AWS::MWAA::Environment/S3ObjectVersion",
+        "AirflowConfigurationOptions": "Json",
+        "EnvironmentClass": "AWS::MWAA::Environment/EnvironmentClass",
+        "MaxWorkers": "AWS::MWAA::Environment/MaxWorkers",
+        "MinWorkers": "AWS::MWAA::Environment/MinWorkers",
+        "MaxWebservers": "AWS::MWAA::Environment/MaxWebservers",
+        "MinWebservers": "AWS::MWAA::Environment/MinWebservers",
+        "Schedulers": "AWS::MWAA::Environment/Schedulers",
+        "NetworkConfiguration": "AWS::MWAA::Environment/NetworkConfiguration",
+        "LoggingConfiguration": "AWS::MWAA::Environment/LoggingConfiguration",
+        "WeeklyMaintenanceWindowStart": "AWS::MWAA::Environment/WeeklyMaintenanceWindowStart",
+        "Tags": "Json",
+        "WebserverAccessMode": "AWS::MWAA::Environment/WebserverAccessMode",
+        "EndpointManagement": "AWS::MWAA::Environment/EndpointManagement",
+        "CeleryExecutorQueue": "AWS::MWAA::Environment/CeleryExecutorQueue",
+        "DatabaseVpcEndpointService": "AWS::MWAA::Environment/DatabaseVpcEndpointService",
+        "WebserverVpcEndpointService": "AWS::MWAA::Environment/WebserverVpcEndpointService",
+        "WorkerReplacementStrategy": "AWS::MWAA::Environment/WorkerReplacementStrategy",
+        "IdentityCenterConfiguration": "AWS::MWAA::Environment/IdentityCenterConfiguration",
+        "Teams": "AWS::MWAA::Environment.Teams"
+      },
+      "required": [
+        "Name",
+        "DagS3Path",
+        "SourceBucketArn",
+        "NetworkConfiguration",
+        "ExecutionRoleArn"
+      ]
+    },
+    "AWS::MWAA::Environment.Teams": {
+      "type": "map",
+      "value": "AWS::MWAA::Environment/TeamConfig"
+    },
+    "AWS::MWAA::Environment/AirflowVersion": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^[0-9a-z.]+$"
+    },
+    "AWS::MWAA::Environment/CeleryExecutorQueue": {
+      "type": "string",
+      "maxLength": 1224
+    },
+    "AWS::MWAA::Environment/CloudWatchLogGroupArn": {
+      "type": "string",
+      "maxLength": 1224,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b)(-[a-z]+)?:logs:[a-z0-9\\-]+:\\d{12}:log-group:\\w+"
+    },
+    "AWS::MWAA::Environment/DatabaseVpcEndpointService": {
+      "type": "string",
+      "maxLength": 1224
+    },
+    "AWS::MWAA::Environment/EndpointManagement": {
+      "type": "string"
+    },
+    "AWS::MWAA::Environment/EnvironmentArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1224,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b)(-[a-z]+)?:airflow:[a-z0-9\\-]+:\\d{12}:environment/\\w+"
+    },
+    "AWS::MWAA::Environment/EnvironmentClass": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::MWAA::Environment/EnvironmentName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[a-zA-Z][0-9a-zA-Z\\-_]*$"
+    },
+    "AWS::MWAA::Environment/ExecutionRoleArn": {
+      "type": "string",
+      "maxLength": 1224,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b)(-[a-z]+)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::MWAA::Environment/IdentityCenterConfiguration": {
+      "type": "structure",
+      "members": {
+        "StartUrl": "AWS::MWAA::Environment/IdentityCenterStartUrl",
+        "IdentityStoreId": "AWS::MWAA::Environment/IdentityCenterIdentityStoreId"
+      },
+      "required": [
+        "StartUrl",
+        "IdentityStoreId"
+      ]
+    },
+    "AWS::MWAA::Environment/IdentityCenterIdentityStoreId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^(d-[0-9a-f]{10}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    },
+    "AWS::MWAA::Environment/IdentityCenterStartUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^https://.+$"
+    },
+    "AWS::MWAA::Environment/KmsKey": {
+      "type": "string",
+      "maxLength": 1224,
+      "pattern": "^(((arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b)(-[a-z]+)?:kms:[a-z]{2}(-[a-z]+)+-\\d:\\d+:)?key\\/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|(arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b):kms:[a-z]{2}(-[a-z]+)+-\\d:\\d+:)?alias/.+)$"
+    },
+    "AWS::MWAA::Environment/LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "DagProcessingLogs": "AWS::MWAA::Environment/ModuleLoggingConfiguration",
+        "SchedulerLogs": "AWS::MWAA::Environment/ModuleLoggingConfiguration",
+        "WebserverLogs": "AWS::MWAA::Environment/ModuleLoggingConfiguration",
+        "WorkerLogs": "AWS::MWAA::Environment/ModuleLoggingConfiguration",
+        "TaskLogs": "AWS::MWAA::Environment/ModuleLoggingConfiguration"
+      }
+    },
+    "AWS::MWAA::Environment/LoggingEnabled": {
+      "type": "boolean"
+    },
+    "AWS::MWAA::Environment/LoggingLevel": {
+      "type": "string"
+    },
+    "AWS::MWAA::Environment/MaxWebservers": {
+      "type": "integer"
+    },
+    "AWS::MWAA::Environment/MaxWorkers": {
+      "type": "integer"
+    },
+    "AWS::MWAA::Environment/MinWebservers": {
+      "type": "integer"
+    },
+    "AWS::MWAA::Environment/MinWorkers": {
+      "type": "integer"
+    },
+    "AWS::MWAA::Environment/ModuleLoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "AWS::MWAA::Environment/LoggingEnabled",
+        "LogLevel": "AWS::MWAA::Environment/LoggingLevel",
+        "CloudWatchLogGroupArn": "AWS::MWAA::Environment/CloudWatchLogGroupArn"
+      },
+      "required": [
+        "Enabled",
+        "LogLevel"
+      ]
+    },
+    "AWS::MWAA::Environment/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "SubnetIds": "AWS::MWAA::Environment/NetworkConfiguration.SubnetIds",
+        "SecurityGroupIds": "AWS::MWAA::Environment/NetworkConfiguration.SecurityGroupIds"
+      }
+    },
+    "AWS::MWAA::Environment/NetworkConfiguration.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::MWAA::Environment/SecurityGroupId",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::MWAA::Environment/NetworkConfiguration.SubnetIds": {
+      "type": "list",
+      "member": "AWS::MWAA::Environment/SubnetId",
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "AWS::MWAA::Environment/RelativePath": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": ".*"
+    },
+    "AWS::MWAA::Environment/S3BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1224,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b)(-[a-z]+)?:s3:::[a-z0-9.\\-]+$"
+    },
+    "AWS::MWAA::Environment/S3ObjectVersion": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::MWAA::Environment/Schedulers": {
+      "type": "integer"
+    },
+    "AWS::MWAA::Environment/SecurityGroupId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^sg-[a-zA-Z0-9\\-._]+$"
+    },
+    "AWS::MWAA::Environment/SubnetId": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^subnet-[a-zA-Z0-9\\-._]+$"
+    },
+    "AWS::MWAA::Environment/TeamConfig": {
+      "type": "structure",
+      "members": {
+        "SourceBucketArn": "AWS::MWAA::Environment/S3BucketArn",
+        "DagS3Path": "AWS::MWAA::Environment/RelativePath"
+      },
+      "required": [
+        "SourceBucketArn",
+        "DagS3Path"
+      ]
+    },
+    "AWS::MWAA::Environment/WebserverAccessMode": {
+      "type": "string"
+    },
+    "AWS::MWAA::Environment/WebserverUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^https://.+$"
+    },
+    "AWS::MWAA::Environment/WebserverVpcEndpointService": {
+      "type": "string",
+      "maxLength": 1224
+    },
+    "AWS::MWAA::Environment/WeeklyMaintenanceWindowStart": {
+      "type": "string",
+      "maxLength": 9,
+      "pattern": "(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\\d|2[0-3]):(00|30)"
+    },
+    "AWS::MWAA::Environment/WorkerReplacementStrategy": {
+      "type": "string"
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",

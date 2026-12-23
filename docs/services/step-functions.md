@@ -552,10 +552,16 @@ it ran, or else from the state machine as it is now, which may have changed sinc
 ## Execution input
 
 `StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
-`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
-is the API reference's description of the error; AWS's own wording is not documented, so match on
-the code. An empty input and text after the JSON value are refused too. Floci does not check the
-input's size.
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. As on AWS,
+the input is read with Jackson 2's limits up to the end of its first value, so text after that value
+is accepted, and a state that reads the input sees only that value. The message quotes Jackson 2's
+reason, as in "Invalid State Machine Execution Input: 'Unrecognized token 'x': ...'", and an empty
+input or one past a limit says "Invalid execution input.". `StartExecution` reads the input after
+the state machine and the name and before a version or alias, and `StartSyncExecution` before the
+state machine. An absent input is stored as `{}`. Floci does not check the input's size.
+
+A Pass state that leaves its input alone returns the value Floci read, where AWS returns the input
+text. For the input `{"a":1} x` the output is `{"a":1}` on Floci and `{"a":1} x` on AWS.
 
 ## Execution names
 
@@ -955,10 +961,24 @@ generated from it. A ByName API needs its `List` action as well as its `Modify` 
 cluster's fleets or groups to find the id: "At runtime the InstanceFleetId is determined automatically by the service
 integration by calling ListInstanceFleets and parsing the result."
 
-`.sync` authorizes the starting call only: a job cannot fail midway through its wait for lack of a
-Describe permission, and the best-effort cancel of an abandoned job is not evaluated either. What the
-CDK grants a `.sync` task beyond that, such as `elasticmapreduce:DescribeStep` or `ecs:DescribeTasks`,
-is accepted but not needed here.
+`.sync` starts its job with the starting call only: a job cannot fail midway through its wait for lack of a
+Describe permission. When a `.sync` task ends before its job does, on its `TimeoutSeconds`, the execution's
+timeout, a failed sibling branch or a `StopExecution`, Step Functions makes "a best-effort attempt to cancel the
+task", and that call is evaluated: `ecs:StopTask` for each task of a `runTask`, `elasticmapreduce:CancelSteps` for
+an `addStep`, `emr-serverless:CancelJobRun` for a `startJobRun` (or the application's stop or delete for the
+application APIs), and `states:StopExecution` for a [nested execution](#nested-workflows). Each is checked as the same
+call made directly is, as the role the task's calls run as, its `Credentials` role or else the execution role. A
+refused call is not made and the job runs on, as the guide says: "Cancelling a task requires permission to Cancel,
+Stop, Terminate, or Delete API actions ... If these permissions are missing from your role, Step Functions will be
+unable to cancel your task and you may accrue additional charges while it continues to run." The task ends as it
+would have anyway. A `createCluster.sync` cancels nothing, though its policy grants
+`elasticmapreduce:TerminateJobFlows`: "Step Functions does not terminate an Amazon EMR cluster automatically if
+execution is stopped."
+
+What each `.sync` integration also needs, from the policies the Step Functions guide's page for it gives that pattern,
+is generated: the call polling the job (such as `ecs:DescribeTasks` or `elasticmapreduce:DescribeStep`), the
+EventBridge rule actions the guide names for job events, and the call cancelling it. Floci waits on its own jobs, so
+it evaluates only the cancelling call; the polling and rule actions are accepted but not needed here.
 
 The roles and tags an ECS or EMR API sends are checked from the same generated tables a direct request is.
 `runTask` needs `iam:PassRole`, passed to `ecs-tasks.amazonaws.com`, on its task definition's task role and
@@ -1083,22 +1103,32 @@ ARN a direct request is checked on, in the bucket's own partition, and the bucke
 | `ItemReader` | `arn:aws:states:::s3:getObject` (`JSON`, `JSONL`, `CSV`) | `s3:GetObject` | `<bucket>/<Key>` | `States.ItemReaderFailed` |
 | `ItemReader` | `arn:aws:states:::s3:listObjectsV2` | `s3:ListBucket`, with `s3:prefix` when the request has a `Prefix` | `<bucket>` | `States.ItemReaderFailed` |
 | `ResultWriter` | `arn:aws:states:::s3:putObject` | `s3:PutObject` | `<bucket>/<Prefix>/<run id>/SUCCEEDED_0.json`, `manifest.json`, and `FAILED_0.json` when a child failed | `States.ResultWriterFailed` |
+| `ItemProcessor` | `"Mode": "DISTRIBUTED"` | `states:StartExecution` | The state machine | `States.Runtime` |
 
-An execution role that does not exist or does not trust Step Functions is refused with `States.Permissions`. Each is
-a failure of the `Map` state, so its `Retry` and `Catch` apply. The refusal's cause names the action and the resource.
+An execution role that does not exist or does not trust Step Functions is refused with `States.Permissions`. A refused
+role, reader or writer is a failure of the `Map` state, so its `Retry` and `Catch` apply. The refusal's cause names the
+action and the resource.
 
-A refused reader starts no Map run and no child. A refused writer fails the Map run after its children have run, as
-any other `ResultWriter` failure does. The keys of an export are known before its first write, so all of them are
-evaluated first and a refusal of any leaves nothing in the bucket.
+A refused reader starts no Map run and no child. The Map run starts its children as the execution role, which the
+guide's page on Distributed Map policies says needs `states:StartExecution`: "When you include a Distributed Map
+state in your workflows, Step Functions needs appropriate permissions to allow the state machine role to invoke the
+StartExecution API action for the Distributed Map state." That action, and the resource type it is checked on, are
+generated from the page. A refusal fails the Map run before its first child, with no child started, and fails the
+execution with `States.Runtime`, which no `Retry` or `Catch` applies to. A refused writer fails the Map run after its
+children have run, as any other `ResultWriter` failure does. The keys of an export are known before its first write,
+so all of them are evaluated first and a refusal of any leaves nothing in the bucket.
 
-The export writes each file in a single `PutObject`, so the rest of what the CDK grants a `ResultWriter`,
-`s3:GetObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`, is accepted but not needed here.
+The export writes each file in a single `PutObject`, so the rest of what the guide's policy for writing grants,
+`s3:GetObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`, and the KMS actions for a bucket
+encrypted with a key, is generated from the page but not needed here. So are `states:DescribeExecution` on the
+children, which the policy for running a Map grants, and `states:RedriveExecution`, which a redrive's grants.
 
 A request naming nothing it can reach has only the role checks, and is answered as it would be without them: no
 `Bucket` or `Key`, or a bucket S3 does not have once the role is allowed. The `ResultWriter` Region check comes after
 the evaluation. `PARQUET` and `MANIFEST` make no S3 call here, so they keep their `States.ItemReaderFailed` whatever
-the role. A `WriterConfig` with no `Resource`, a Map over its input and an inline `Map` make no S3 call either, and
-need nothing. The tasks inside `ItemProcessor` are evaluated as any other task.
+the role. A `WriterConfig` with no `Resource` and a Map over its input make no S3 call either, and need nothing but
+starting the children. An inline `Map` starts none, and needs nothing. The tasks inside `ItemProcessor` are evaluated
+as any other task.
 
 A `Map` has no credentials of its own here: `Credentials` on the state, or inside `ItemReader` or `ResultWriter`, is
 not read. An execution with a [mock test case](#mocked-service-integrations) is evaluated on these calls too: a test

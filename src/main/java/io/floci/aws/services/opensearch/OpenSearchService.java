@@ -200,7 +200,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                         domain.getDomainName(), domain.getArn());
                 return null;
             }
-            RestoringDomain restoring = new RestoringDomain(accountId, key, region, domain);
+            RestoringDomain restoring = new RestoringDomain(accountId, key, region, domain, false);
             restoringDomains.add(restoring.lockKey());
             // A domain still Deleted was deleted during a restore Floci did not live to finish: the delete stands.
             if (!domain.isDeleted()) {
@@ -209,6 +209,29 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             }
             return restoring;
         }
+    }
+
+    /**
+     * Stores the domain as processing and starts its container in the background, as downloading the image can outlast
+     * the caller's timeout, whose retry would then find the name taken. A delete meanwhile finishes once that start is
+     * through, as during a restore. A domain whose container does not start is removed, so its name is free again, as
+     * after a create that fails while the caller waits.
+     */
+    private void startAfterImagePull(Domain domain, String accountId, String key, String region) {
+        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
+        restoringDomains.add(starting.lockKey());
+        domainStore.putForAccount(accountId, key, domain);
+        CompletableFuture.runAsync(() -> {
+            try {
+                restoreDomain(starting);
+            } catch (OpenSearchDomainManager.ShuttingDownException e) {
+                LOG.debugv("OpenSearch domain {0} not started: {1}", domain.getDomainName(), e.getMessage());
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Could not start OpenSearch domain {0}", domain.getDomainName());
+            } finally {
+                endRestore(starting);
+            }
+        }, Thread::startVirtualThread);
     }
 
     private void restoreDomain(RestoringDomain restoring) {
@@ -227,15 +250,21 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         boolean running;
         try {
-            running = domainManager.adoptRunningDomain(domain) || domainManager.tryRestartDomain(domain);
+            running = restoring.created() ? domainManager.tryStartDomain(domain)
+                    : domainManager.adoptRunningDomain(domain) || domainManager.tryRestartDomain(domain);
         } catch (OpenSearchDomainManager.ShuttingDownException e) {
             throw e;
         } catch (RuntimeException e) {
-            // A container Docker would not start: the domain has none behind it, as when no daemon is reachable.
+            // A container Docker would not start: a new domain goes, and one from before has none behind it, as when
+            // no daemon is reachable.
             Boolean deletedNow;
             synchronized (lock) {
                 deletedNow = storedDeleted(restoring);
-                if (Boolean.FALSE.equals(deletedNow)) {
+                if (Boolean.FALSE.equals(deletedNow) && restoring.created()) {
+                    domain.setDeleted(true);
+                    domainStore.putForAccount(restoring.accountId(), restoring.key(), domain);
+                    deletedNow = true;
+                } else if (Boolean.FALSE.equals(deletedNow)) {
                     restoringDomains.remove(restoring.lockKey());
                     reportNoContainer(domain, restoring.region());
                     domainStore.putForAccount(restoring.accountId(), restoring.key(), domain);
@@ -317,7 +346,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     /** A domain the restore brings back, with the account, storage key and Region it is stored under. */
-    private record RestoringDomain(String accountId, String key, String region, Domain domain) {
+    private record RestoringDomain(String accountId, String key, String region, Domain domain, boolean created) {
         String lockKey() {
             return accountId + "/" + key;
         }
@@ -415,6 +444,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             if (config.services().opensearch().mock()) {
                 domain.setProcessing(false);
                 domain.setEndpoint(synthesizedEndpoint(domain, region));
+            } else if (domainManager.needsImagePull(domain)) {
+                domain.setProcessing(true);
+                startAfterImagePull(domain, accountId, storageKey(region, domainName), region);
+                return domain;
             } else {
                 domain.setProcessing(true);
                 if (!domainManager.tryStartDomain(domain)) {
@@ -469,10 +502,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domainManager.clientEndpoint(domain);
     }
 
+    /**
+     * Whether the domain's node runs the Security plugin, or will once it starts: decided, as its start decides it,
+     * from what the domain kept at creation, so it is known while its image still downloads.
+     */
+    public static boolean runsSecurityPlugin(Domain domain) {
+        return Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) || OpenSearchSecurityPlugin.appliesTo(domain);
+    }
+
     /** The domain an ARN names in the caller's account, empty when there is none. */
     public Optional<Domain> findDomainByArn(String arn) {
+        return findDomainForAccount(regionResolver.getAccountId(), arn);
+    }
+
+    /** The domain an ARN names in {@code accountId}, for work outside a request; empty when there is none. */
+    public Optional<Domain> findDomainForAccount(String accountId, String arn) {
         try {
-            return Optional.of(findByArn(arn));
+            return Optional.of(findByArn(arn, accountId));
         } catch (AwsException e) {
             return Optional.empty();
         }
@@ -735,6 +781,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * matches only when its own ARN is the one asked for.
      */
     private Domain findByArn(String arn) {
+        return findByArn(arn, regionResolver.getAccountId());
+    }
+
+    /** {@link #findByArn(String)} in {@code accountId}. */
+    private Domain findByArn(String arn, String accountId) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
@@ -744,7 +795,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         if (!"es".equals(parsed.service()) || !parsed.resource().startsWith("domain/")) {
             throw domainNotFoundForArn(arn);
         }
-        if (AwsArnUtils.isForeignAccount(parsed, regionResolver.getAccountId())) {
+        if (AwsArnUtils.isForeignAccount(parsed, accountId)) {
             throw domainNotFoundForArn(arn);
         }
         String domainName = parsed.resource().substring("domain/".length());
