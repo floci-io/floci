@@ -58,8 +58,8 @@ public class CognitoOAuthController {
             "SMS_MFA", "Text message", "SOFTWARE_TOKEN_MFA", "Authenticator app", "EMAIL_OTP", "Email");
     /** The {@code identity_provider} value, and the SupportedIdentityProviders entry, of the pool's own users. */
     private static final String COGNITO_PROVIDER = "COGNITO";
-    private static final String ACCOUNT_PATH =
-            "/cognito-idp/{page:signup|confirm|forgotPassword|confirmforgotPassword}";
+    static final String ACCOUNT_PAGES = "signup|confirm|forgotPassword|confirmforgotPassword";
+    private static final String ACCOUNT_PATH = "/cognito-idp/{page:" + ACCOUNT_PAGES + "}";
     /** AWS's managed login cookie names: the session, and the CSRF token that the sign-in form echoes. */
     private static final String SESSION_COOKIE = "cognito";
     private static final String CSRF_COOKIE = "XSRF-TOKEN";
@@ -1110,7 +1110,7 @@ public class CognitoOAuthController {
     }
 
     private boolean canRecoverPassword(UserPoolClient client, UserPool pool) {
-        List<String> factors = managedLoginService.choiceBasedFactors(client);
+        List<String> factors = cognitoService.managedLoginFirstFactors(client);
         return cognitoService.allowsPasswordRecovery(pool) && (factors.isEmpty() || factors.contains("PASSWORD"));
     }
 
@@ -1132,8 +1132,14 @@ public class CognitoOAuthController {
                 // A missing account, unavailable destination or per-user cooldown must look like an ordinary request.
                 error = switch (e.getErrorCode()) {
                     case "UserNotFoundException", "InvalidParameterException", "NotAuthorizedException",
-                            "LimitExceededException" -> null;
-                    default -> "Could not send a reset code. Try again later.";
+                            "LimitExceededException" -> {
+                        LOG.debugv("Password recovery unavailable: {0}", e.getErrorCode());
+                        yield null;
+                    }
+                    default -> {
+                        LOG.warnv(e, "Failed to send a password reset code: {0}", e.getErrorCode());
+                        yield "Could not send a reset code. Try again later.";
+                    }
                 };
             }
             if (error == null) {

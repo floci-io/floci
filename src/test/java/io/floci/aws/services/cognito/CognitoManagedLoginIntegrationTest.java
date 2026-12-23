@@ -342,13 +342,19 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     @Test
-    void adminOnlyRecoveryAndEmailCodeOnlySignInExcludePasswordReset() throws Exception {
+    void adminOnlyRecoveryAndPasswordlessSignInExcludePasswordReset() throws Exception {
         String adminOnly = emailPool(Map.of("AccountRecoverySetting", Map.of(
                 "RecoveryMechanisms", List.of(Map.of("Name", "admin_only", "Priority", 1)))));
-        PasswordlessPool emailOnly = newPasswordlessPool(List.of("EMAIL_OTP"), false);
-        for (String client : List.of(codeClient(adminOnly), emailOnly.clientId())) {
-            assertPagesUnavailable(client, "Forgot password?", "/forgotPassword", "/confirmforgotPassword");
+        assertRecoveryUnavailable(codeClient(adminOnly));
+        for (String factor : List.of("EMAIL_OTP", "SMS_OTP")) {
+            String pool = emailPool(Map.of("Policies", Map.of(
+                    "SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of(factor)))));
+            assertRecoveryUnavailable(choiceBasedClient(pool));
         }
+    }
+
+    private static void assertRecoveryUnavailable(String client) {
+        assertPagesUnavailable(client, "Forgot password?", "/forgotPassword", "/confirmforgotPassword");
     }
 
     private static void assertPagesUnavailable(String client, String link, String... paths) {
