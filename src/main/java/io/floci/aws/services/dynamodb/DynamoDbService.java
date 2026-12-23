@@ -71,7 +71,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -93,6 +92,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPOutputStream;
@@ -864,7 +864,9 @@ public class DynamoDbService {
             }
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
-            itemsByTable.put(scopedItemsKey(storageKey), new DynamoDbTableItems());
+            DynamoDbTableItems items = new DynamoDbTableItems();
+            items.updateIndexes(table);
+            itemsByTable.put(scopedItemsKey(storageKey), items);
             table.setTableStatus(initialStatus);
             tableStore.put(storageKey, table);
         }
@@ -2311,18 +2313,18 @@ public class DynamoDbService {
                                    Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes) {
         ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues);
-        String hash = DynamoDbKeyHash.hex(partitionKey, accessPath.partitionKeyNames());
-        DynamoDbGsiRows.Row start = keyRangeStart(hash, partitionKey, accessPath, keyConditions, keyConditionExpression,
+        KeyRangeStart start = keyRangeStart(partitionKey, accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues, forward);
-        DynamoDbGsiRows.Row end = DynamoDbGsiRows.Row.position(hash, partitionKey, !forward);
         Predicate<JsonNode> matches =
                 keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
         DynamoDbGsiRows.Page page = readIndex(items, table, accessPath, index -> index.read(
-                exclusiveStartKey == null ? start : index.after(exclusiveStartKey, forward), end, forward, matches,
-                item -> readItemSize(item, accessPath, table),
+                exclusiveStartKey == null ? index.position(start.key(), start.before())
+                        : index.after(exclusiveStartKey, forward),
+                index.position(partitionKey, !forward), forward, matches,
+                itemSizer(accessPath, table),
                 limit != null && limit > 0 ? limit : Integer.MAX_VALUE, maxBytes));
 
-        List<JsonNode> read = page.rows().stream().map(DynamoDbGsiRows.Row::item).toList();
+        List<JsonNode> read = page.rows().stream().map(DynamoDbScanRows.Row::item).toList();
         // A page that ends on the last match has no cursor when the partition holds a row after it.
         boolean full = (limit != null && limit > 0 && limit <= read.size()) || maxBytes <= page.bytes();
         JsonNode lastEvaluatedKey = full && !read.isEmpty() && (page.next() == null || page.nextMatches())
@@ -2529,16 +2531,25 @@ public class DynamoDbService {
         }
         return DynamoDbScanRows.of(readIndex(items, table, accessPath, index -> index.read(
                 exclusiveStartKey != null ? index.after(exclusiveStartKey, true)
-                        : DynamoDbGsiRows.Row.position(firstHash, JsonNodeFactory.instance.objectNode(), true),
-                DynamoDbGsiRows.Row.position(lastHash, JsonNodeFactory.instance.objectNode(), false), true, item -> true,
-                item -> readItemSize(item, accessPath, table), maxRows, MAX_RESPONSE_BYTES)));
+                        : DynamoDbGsiRows.position(firstHash, true),
+                DynamoDbGsiRows.position(lastHash, false), true, item -> true,
+                itemSizer(accessPath, table), maxRows, MAX_RESPONSE_BYTES)));
     }
 
     // A read served by a KEYS_ONLY or INCLUDE index is sized on the projection the
     // index stores, not on the full base item. Characterised on real AWS (us-east-1,
     // 2026-09-05): querying a 20KB item through a KEYS_ONLY GSI costs 0.5 units.
+    private static ToIntFunction<JsonNode> itemSizer(DynamoDbAccessPath accessPath, TableDefinition table) {
+        if (!accessPath.isIndex() || "ALL".equals(accessPath.projectionType())) {
+            return DynamoDbItemSize::calculateItemSize;
+        }
+        Set<String> projected = accessPath.projectedAttributeNames(table);
+        return item -> DynamoDbItemSize.calculateItemSize(
+                ProjectionEvaluator.trimToAttributes((ObjectNode) item, projected));
+    }
+
     private int readItemSize(JsonNode item, DynamoDbAccessPath accessPath, TableDefinition table) {
-        return DynamoDbItemSize.calculateItemSize(indexItem(item, accessPath, table));
+        return itemSizer(accessPath, table).applyAsInt(item);
     }
 
     private static int addFetch(List<Long> fetchedBytes, TableDefinition table, JsonNode item) {
@@ -3457,10 +3468,6 @@ public class DynamoDbService {
             table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
         }
-        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
-        if (!gsiDeletes.isEmpty() && items != null) {
-            items.dropIndexes();
-        }
 
         boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
         boolean backfill = fromApi && tableStateWindows.gsiBackfillMs() > 0;
@@ -3502,6 +3509,11 @@ public class DynamoDbService {
             }
         }
         pruneUnusedAttributeDefinitions(table);
+
+        DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
+        if (items != null && !(gsiDeletes.isEmpty() && gsiCreates.isEmpty())) {
+            items.updateIndexes(table);
+        }
 
         tableStore.put(storageKey, table);
         LOG.infov("Updated table: {0} in region {1}", canonicalTableName, region);
@@ -5138,7 +5150,7 @@ public class DynamoDbService {
         if (skAttr == null) {
             return key;
         }
-        String sortable = key + "#" + HexFormat.of().formatHex(DynamoDbKeyHash.bytesOf(skAttr));
+        String sortable = new DynamoDbSortableKey(key).add(skAttr).text();
         // Earlier versions stored B keys that are not base64. Their bytes can equal those of another key.
         return skAttr.has("B") ? sortable + "#" + extractScalarValue(skAttr) : sortable;
     }
@@ -5683,12 +5695,14 @@ public class DynamoDbService {
         };
     }
 
+    /** The start of a Query of an index lies before or after the rows with the key attributes this holds. */
+    private record KeyRangeStart(JsonNode key, boolean before) {
+    }
+
     /** The position a Query of an index reads from: its first match in read order comes next, if it has any. */
-    private static DynamoDbGsiRows.Row keyRangeStart(String hash, ObjectNode partitionKey,
-                                                     DynamoDbAccessPath accessPath,
-                                                     JsonNode keyConditions, String keyConditionExpression,
-                                                     JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                                     boolean forward) {
+    private static KeyRangeStart keyRangeStart(ObjectNode partitionKey, DynamoDbAccessPath accessPath,
+                                               JsonNode keyConditions, String keyConditionExpression,
+                                               JsonNode exprAttrNames, JsonNode exprAttrValues, boolean forward) {
         ObjectNode key = partitionKey.deepCopy();
         boolean inclusive = true;
         for (String name : accessPath.sortKeyNames()) {
@@ -5702,7 +5716,7 @@ public class DynamoDbService {
             key.set(name, bound.value());
             inclusive = bound.inclusive();
         }
-        return DynamoDbGsiRows.Row.position(hash, key, inclusive == forward);
+        return new KeyRangeStart(key, inclusive == forward);
     }
 
     private static DynamoDbAccessPathValidator.KeyBound legacyKeyConditionStart(JsonNode condition, boolean forward) {
@@ -6439,6 +6453,7 @@ public class DynamoDbService {
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(tableName));
         DynamoDbTableItems restored = new DynamoDbTableItems();
+        restored.updateIndexes(table);
         for (JsonNode item : items) {
             restored.put(buildItemKey(table, item), item.deepCopy());
         }

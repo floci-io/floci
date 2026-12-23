@@ -504,8 +504,9 @@ aws dynamodb create-table \
 
 Deviations from AWS:
 
-- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, built when it
-  is first read. An LSI reads the base table. Both apply the projection on the way out.
+- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, updated with
+  every write. After a restart it is built when it is first read, or by the next change of the indexes.
+  An LSI reads the base table. Both apply the projection on the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
