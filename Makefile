@@ -1253,7 +1253,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
 	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
-	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py \
+	tools/aws/sources/cloudwatch-dataset-events.json tools/aws/fetch_cloudwatch_dataset_events.py \
+	tools/aws/test_fetch_cloudwatch_dataset_events.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \

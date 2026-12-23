@@ -958,7 +958,7 @@ public final class RequestResources {
         Map<String, String> form = readForm(table, operation, request.form());
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
-                : table.operations().get(operation);
+                : routedAt(table.operations().get(operation), null);
         List<String> rows = resources == null || resources.isEmpty() ? List.of()
                 : withKeyed(named(operation, resources, formats(table, operation), form, request.body(), partition,
                         region, accountId, stored), keyed(table, operation,
@@ -1805,12 +1805,6 @@ public final class RequestResources {
     }
 
     /**
-     * The resources that apply to a request of the service serving it: one with an {@code endpoint} applies only to
-     * a request the service of that endpoint prefix serves, read from the claim of the service whose handler runs it
-     * and never from the request's members, which a caller could add to a request of the other API. A request no
-     * service is known to serve keeps them all, which can only check it on more.
-     */
-    /**
      * The resources that apply to a request of the operation: those of the service serving it
      * ({@link #served(List, ContainerRequestContext)}), and of them, where the request's API is known and some resource
      * names it, those read for it ({@code apis}), so a request of one API is never read for a member only another
@@ -1895,15 +1889,40 @@ public final class RequestResources {
         return IamConditionContextResolver.formParameters(ctx).get("Version");
     }
 
+    /**
+     * The resources that apply to a request of the service serving it: one with an {@code endpoint} applies only to
+     * a request the service of that endpoint prefix serves, read from the claim of the service whose handler runs it
+     * and never from the request's members, which a caller could add to a request of the other API. A request no
+     * service is known to serve keeps them all, which can only check it on more. Of them, those {@link #routedAt} the
+     * path the router matched the request on.
+     */
     private static List<RequestResourceMembers.Resource> served(List<RequestResourceMembers.Resource> resources,
                                                                 ContainerRequestContext ctx) {
+        if (resources == null) {
+            return null;
+        }
+        List<RequestResourceMembers.Resource> routed = routedAt(resources, IamActionRegistry.matchedPath(ctx));
         String endpoint = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 && claim.service() != null ? claim.service().externalKey() : null;
-        if (resources == null || endpoint == null) {
+        if (endpoint == null) {
+            return routed;
+        }
+        return routed.stream().filter(resource -> resource.endpoint() == null
+                || resource.endpoint().equals(endpoint)).toList();
+    }
+
+    /**
+     * The resources that apply to a request routed at {@code path}: one with a {@code route} applies only to a request
+     * routed at that path, which the router matched it on and no member of its body can change, and so to no call
+     * that is not an HTTP request of its own ({@code path} null), as a state machine's task to its integrated service.
+     */
+    private static List<RequestResourceMembers.Resource> routedAt(List<RequestResourceMembers.Resource> resources,
+                                                                  String path) {
+        if (resources == null || resources.stream().allMatch(resource -> resource.route() == null)) {
             return resources;
         }
-        return resources.stream().filter(resource -> resource.endpoint() == null
-                || resource.endpoint().equals(endpoint)).toList();
+        return resources.stream().filter(resource -> resource.route() == null || resource.route().equals(path))
+                .toList();
     }
 
     /**

@@ -1,0 +1,126 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/logging_cw_api_calls.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cmk-encryption.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-otel-send.html"
+    ],
+    "fetcher": "tools/aws/fetch_cloudwatch_dataset_events.py",
+    "retrieved": "2026-12-23",
+    "note": "Every row of the user guide's table of CloudWatch data events and the resource type CloudTrail logs it under, its notes and its example event of metrics sent through the OTLP endpoint; the one dataset the guide says is supported and its ARN's format; and the OTLP endpoint metrics are sent to, with the permission sending them needs, copied as they stand."
+  },
+  "events": [
+    {
+      "event": "GetMetricData",
+      "resourceType": "AWS::CloudWatch::Metric"
+    },
+    {
+      "event": "GetMetricWidgetImage",
+      "resourceType": "AWS::CloudWatch::Metric"
+    },
+    {
+      "event": "PutMetricData",
+      "resourceType": "AWS::CloudWatch::Metric"
+    },
+    {
+      "event": "PutMetricData",
+      "sent": "metrics",
+      "through": "OTLP endpoint",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetMetricStatistics",
+      "resourceType": "AWS::CloudWatch::Metric"
+    },
+    {
+      "event": "ListMetrics",
+      "resourceType": "AWS::CloudWatch::Metric"
+    },
+    {
+      "event": "QueryMetrics",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetSeries",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetLabels",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "PutOtelProfiles",
+      "sent": "profile data",
+      "through": "OTLP endpoint",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetProfileTypes",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetProfileLabelNames",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetProfileLabelValues",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetProfileSeries",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "SelectProfileSeries",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "SelectProfileMergeStacktraces",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "GetProfileDiff",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    },
+    {
+      "event": "SelectProfileHeatmap",
+      "resourceType": "AWS::CloudWatch::Dataset"
+    }
+  ],
+  "notes": [
+    "CloudTrail records QueryMetrics , GetSeries , and GetLabels query requests with readOnly set to true and an eventSource of monitoring.amazonaws.com . To log PromQL query requests, enable data events for the CloudWatch dataset resource type.",
+    "CloudTrail records the requests that send metrics and profile data to CloudWatch through the OpenTelemetry Protocol (OTLP) endpoint, and Amazon CloudWatch Profiles query requests, as data events under the AWS::CloudWatch::Dataset resource type. To log these events, enable data events with an advanced event selector on this resource type.",
+    "CloudTrail records OTLP metric requests as PutMetricData events under the AWS::CloudWatch::Dataset resource type, not AWS::CloudWatch::Metric . These events include an additionalEventData field with the value { \"protocol\": \"OTLP\"} .",
+    "Profile data that you send to the OTLP endpoint is recorded as PutOtelProfiles events with readOnly set to false . CloudTrail doesn't record the profile data, so requestParameters is null . Profile query requests are recorded with readOnly set to true . Their requestParameters field contains the query's profile type, label selector, and time range.",
+    "Query events include label selectors, so don't put sensitive values in profile labels. CloudTrail doesn't log trace and span IDs.",
+    "The cloudwatch:PutProfileRecords permission covers the ingestion event. The cloudwatch:GetProfileRecords permission covers every query event.",
+    "When you view the GetMetricData events in CloudTrail, you might see more calls than the calls that you initiated. This is because CloudWatch logs events to CloudTrail for GetMetricData actions that are initiated by internal components. For example, you'll see GetMetricData calls initiated by CloudWatch dashboards to refresh widget data, and GetMetricData calls initiated by a monitoring account to retrieve data from a source account, in cross-account observability. These internally-initiated calls don't incur CloudWatch charges, but they do count toward the number of events logged in CloudTrail, and CloudTrail charges according to the number of events logged."
+  ],
+  "example": {
+    "sentence": "The following is an example of a CloudTrail event for a PutMetricData operation for metrics that were sent using the OpenTelemetry Protocol (OTLP).",
+    "eventName": "PutMetricData",
+    "additionalEventData": {
+      "protocol": "OTLP"
+    },
+    "resources": [
+      {
+        "type": "AWS::CloudWatch::Dataset",
+        "ARN": "arn:aws:cloudwatch:us-east-1:111122223333:dataset/default"
+      }
+    ]
+  },
+  "dataset": {
+    "sentence": "OpenTelemetry (OTel) metrics and profile data that you send to Amazon CloudWatch are stored in a resource called a Dataset. Every AWS account has a default dataset in each Region, and it holds all of this data. The default dataset is the only supported dataset. You can't create additional datasets. Everything on this page, including encryption, keys, key policies, and every action and configuration, applies to the dataset.",
+    "id": "default",
+    "arnFormat": "arn:{partition}:cloudwatch:{region}:{account-id}:dataset/default"
+  },
+  "endpoint": {
+    "sentence": "Send metrics to the CloudWatch OTLP endpoint in your Region:",
+    "url": "https://monitoring.{region}.amazonaws.com/v1/metrics",
+    "endpointPrefix": "monitoring",
+    "path": "/v1/metrics",
+    "sent": "metrics",
+    "permission": "The identity sending metrics needs the cloudwatch:PutMetricData permission.",
+    "action": "cloudwatch:PutMetricData"
+  }
+}
