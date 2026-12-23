@@ -495,6 +495,60 @@ class S3IntegrationTest {
             .statusCode(204);
     }
 
+    /** {@code EU} is the older name of eu-west-1, and the one the .NET SDK sends for that region. */
+    @Test
+    @Order(21)
+    void createBucketWithTheEuConstraintCreatesTheBucketInEuWest1() {
+        String bucket = "eu-alias-bucket";
+        String euConfiguration =
+                "<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>";
+
+        given()
+            .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260325/eu-central-1/s3/aws4_request, "
+                    + "SignedHeaders=host;x-amz-date, Signature=test")
+            .contentType("application/xml")
+            .body(euConfiguration)
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>IllegalLocationConstraintException</Code>"))
+            .body(containsString("The EU location constraint is incompatible"));
+
+        for (String endpointRegion : List.of("eu-west-1", "us-east-1")) {
+            given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260325/" + endpointRegion
+                        + "/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test")
+                .contentType("application/xml")
+                .body(euConfiguration)
+            .when()
+                .put("/" + bucket)
+            .then()
+                .statusCode(200)
+                .header("Location", equalTo("/" + bucket));
+
+            given()
+            .when()
+                .head("/" + bucket)
+            .then()
+                .statusCode(200)
+                .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+            given()
+            .when()
+                .get("/" + bucket + "?location")
+            .then()
+                .statusCode(200)
+                .body(containsString(">eu-west-1</LocationConstraint>"));
+
+            given()
+            .when()
+                .delete("/" + bucket)
+            .then()
+                .statusCode(204);
+        }
+    }
+
     @Test
     @Order(22)
     void createBucketRejectsUsEast1LocationConstraint() {
