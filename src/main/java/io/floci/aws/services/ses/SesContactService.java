@@ -179,17 +179,13 @@ public class SesContactService implements SesTaggable {
                 .toList();
     }
 
-    public ContactList updateContactList(String name, String description, boolean descriptionPresent,
-                                         List<Topic> topics, String region) {
+    /** Replaces the description and the topics: a {@code null} removes the stored value, as SES does. */
+    public ContactList updateContactList(String name, String description, List<Topic> topics, String region) {
         validateContactListInput(name, description, topics);
         String key = contactListKey(region, name);
         ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
-        if (topics != null) {
-            existing.setTopics(topics);
-        }
-        if (descriptionPresent) {
-            existing.setDescription(description);
-        }
+        existing.setTopics(topics);
+        existing.setDescription(description == null || description.isEmpty() ? null : description);
         existing.setLastUpdatedTimestamp(Instant.now());
         contactListStore.put(key, existing);
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
@@ -534,12 +530,18 @@ public class SesContactService implements SesTaggable {
             explicit.add(p.getTopicName());
         }
         List<TopicPreference> defaults = new ArrayList<>();
-        for (Topic t : list.getTopics()) {
+        for (Topic t : topicsOf(list)) {
             if (!explicit.contains(t.getTopicName())) {
                 defaults.add(new TopicPreference(t.getTopicName(), t.getDefaultSubscriptionStatus()));
             }
         }
         return defaults;
+    }
+
+    private static List<Topic> topicsOf(ContactList list) {
+        // Read once: the store hands out the live list, and an update can set its topics to null.
+        List<Topic> topics = list.getTopics();
+        return topics == null ? List.of() : topics;
     }
 
     private static AwsException contactNotFound(String emailAddress) {
@@ -570,7 +572,7 @@ public class SesContactService implements SesTaggable {
         ContactList list = getContactList(listName, region);
         if (prefs != null && !prefs.isEmpty()) {
             Set<String> topicNames = new HashSet<>();
-            for (Topic t : list.getTopics()) {
+            for (Topic t : topicsOf(list)) {
                 topicNames.add(t.getTopicName());
             }
             for (TopicPreference p : prefs) {
@@ -687,10 +689,7 @@ public class SesContactService implements SesTaggable {
     }
 
     public String defaultTopicStatus(ContactList list, String topicName) {
-        if (list.getTopics() == null) {
-            return null;
-        }
-        for (Topic topic : list.getTopics()) {
+        for (Topic topic : topicsOf(list)) {
             if (topicName.equals(topic.getTopicName())) {
                 return topic.getDefaultSubscriptionStatus();
             }

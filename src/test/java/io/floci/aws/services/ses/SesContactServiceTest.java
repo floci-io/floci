@@ -5,6 +5,7 @@ import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
 import io.floci.aws.services.ses.model.ListManagementOptions;
 import io.floci.aws.services.ses.model.Topic;
+import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,6 +43,20 @@ class SesContactServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.createContactList("other", "d", List.of(), List.of(), REGION));
         assertEquals("BadRequestException", e.getErrorCode());
+    }
+
+    @Test
+    void contactOnListWithoutTopics_hasNoDefaultsAndRefusesTopicPreferences() {
+        service.updateContactList(LIST, "desc", null, REGION);
+        ContactList list = service.getContactList(LIST, REGION);
+        assertNull(list.getTopics());
+
+        Contact contact = service.getOrAutoCreateContact(list, "a@example.com", REGION);
+        assertEquals(List.of(), service.deriveTopicDefaultPreferences(contact, list));
+        assertNull(service.defaultTopicStatus(list, "Sports"));
+        AwsException e = assertThrows(AwsException.class, () -> service.createContact(LIST, "b@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION));
+        assertEquals("List: news doesn't contain Topic: Sports", e.getMessage());
     }
 
     @Test
