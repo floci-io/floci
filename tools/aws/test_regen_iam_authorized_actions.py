@@ -3170,6 +3170,43 @@ def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     assert r.post_object_fields(documents, source) == "s3:PutObject"
 
 
+ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "bucket",
+                                                               "sentence": "Allows grantee to create new objects"}}
+ACL_GRANTS_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"},
+                                                   {"Name": "GetObject"}], "Operations": []}]
+
+
+def test_an_acl_grant_admits_the_actions_its_permission_maps_to_and_writes_new_objects_only():
+    found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)
+    assert found == {"permissions": {"READ": {"bucket": ["s3:ListBucket"], "object": ["s3:GetObject"]},
+                                     "WRITE": {"bucket": ["s3:PutObject"], "object": []}},
+                     "newObjectsOnly": ["s3:PutObject"]}
+    document = anchored()
+    document["aclGrants"] = found
+    assert r.validate(document, []) == []
+    document["aclGrants"] = {**found, "newObjectsOnly": ["s3:DeleteObject"]}
+    assert any("aclGrants" in problem for problem in r.validate(document, []))
+    assert r.acl_grants([{"Name": "sqs", "Actions": [], "Operations": []}], ACL_GRANTS_SOURCE) == {}
+
+
+def test_an_acl_grant_naming_an_unlisted_action_or_a_create_only_grant_mapped_to_nothing_is_refused():
+    with pytest.raises(ValueError, match="does not list"):
+        r.acl_grants([{"Name": "s3", "Actions": [{"Name": "PutObject"}], "Operations": []}], ACL_GRANTS_SOURCE)
+    source = {**ACL_GRANTS_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "object", "sentence": "x"}}
+    with pytest.raises(ValueError, match="maps to no action"):
+        r.acl_grants(ACL_GRANTS_DOCUMENTS, source)
+
+
+def test_the_vendored_acl_grants_admit_a_public_bucket_listing_and_a_new_object():
+    grants = r.load_s3_post_object_permissions()
+    names = sorted({action.split(":")[1] for columns in grants["aclPermissions"].values()
+                    for actions in columns.values() for action in actions})
+    documents = [{"Name": "s3", "Actions": [{"Name": name} for name in names], "Operations": []}]
+    found = r.acl_grants(documents, grants)
+    assert "s3:ListBucketVersions" in found["permissions"]["READ"]["bucket"]
+    assert found["newObjectsOnly"] == ["s3:PutObject"]
+
+
 GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}, {"Name": "GetTopicAttributes"}],
      "Operations": []},
@@ -3190,7 +3227,11 @@ def test_the_actions_a_resource_policy_allows_a_service_are_spelled_as_the_refer
     document = anchored()
     document["serviceGrants"] = found
     assert r.validate(document, []) == []
+    document["serviceGrants"] = {"scraper.aps": {"sns": ["sns:Publish"]}}
+    assert r.validate(document, []) == []
     document["serviceGrants"] = {"ses": {"sns": ["kms:Decrypt"]}}
+    assert any("serviceGrants" in problem for problem in r.validate(document, []))
+    document["serviceGrants"] = {"scraper.aps.amazonaws.com/": {"sns": ["sns:Publish"]}}
     assert any("serviceGrants" in problem for problem in r.validate(document, []))
 
 
@@ -3205,6 +3246,61 @@ def test_the_vendored_grants_let_ses_iam_and_aps_publish_to_a_topic():
     assert found["iam"] == {"sns": ["sns:Publish"]}
     assert found["ses"]["sns"] == ["sns:Publish"]
     assert found["aps"]["sns"] == ["sns:GetTopicAttributes", "sns:Publish"]
+
+
+SCRAPER = "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"
+REQUEST_DOCUMENTS = [
+    {"Name": "sts", "Operations": [], "Actions": [
+        {"Name": "AssumeRole", "Resources": [{"Name": "role"}],
+         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}]},
+    {"Name": "aps", "Operations": [], "Actions": [],
+     "Resources": [{"Name": "scraper", "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:scraper/${ScraperId}"]},
+                   {"Name": "workspace",
+                    "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"]}]},
+    {"Name": "ses", "Operations": [], "Actions": [{"Name": "SendEmail", "ActionConditionKeys": ["ses:FromAddress"]}]}]
+
+
+def target_trust(page: str, external_id: str, **changes) -> dict:
+    return {"page": page, "principals": ["arn:aws:iam::111122223333:role/Source"], "actions": ["sts:AssumeRole"],
+            "resources": [], "conditions": {"StringEquals": {"sts:ExternalId": external_id}}, **changes}
+
+
+def test_a_role_trusting_another_for_a_resource_gives_the_request_made_for_that_resource():
+    source = {"awsPrincipalGrants": [
+        target_trust("eks", "scraper_ARN"),
+        target_trust("msk", SCRAPER),
+        target_trust("opensearch", SCRAPER),
+        {"page": "ses", "principals": ["123456789012"], "actions": ["ses:SendEmail"], "resources": [],
+         "conditions": {"StringEquals": {"ses:FromAddress": "sender@example.com"}}},
+        {"page": "vpc", "principals": ["arn:aws:iam::111122223333:role/PromUser"], "actions": ["sts:AssumeRole"],
+         "resources": [], "conditions": {}}]}
+
+    found = r.resource_requests(REQUEST_DOCUMENTS, source)
+
+    assert found == {"aps": {"scraper": {"action": "sts:AssumeRole",
+                                         "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}}}
+    document = anchored()
+    document["resourceRequests"] = found
+    assert r.validate(document, []) == []
+    document["resourceRequests"] = {"aps": {"scraper": {
+        "action": "sts:AssumeRole", "keys": {"sts:ExternalId": {"namespace": "aps", "type": "workspace"}}}}}
+    assert any("resourceRequests" in problem for problem in r.validate(document, []))
+
+
+def test_two_pages_giving_one_resources_request_differently_fail():
+    like = target_trust("like", SCRAPER, conditions={"StringLike": {"sts:ExternalId": SCRAPER}})
+    assert r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER), like]}) \
+        == r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER)]})
+    named = target_trust("named", SCRAPER, conditions={
+        "StringEquals": {"sts:ExternalId": SCRAPER, "sts:RoleSessionName": SCRAPER}})
+    with pytest.raises(ValueError, match="named gives the request for a aps scraper"):
+        r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER), named]})
+
+
+def test_the_vendored_trusts_give_a_scrapers_request_for_its_target_role():
+    found = r.resource_requests(REQUEST_DOCUMENTS, r.load_service_principal_grants())
+    assert found["aps"]["scraper"] == {"action": "sts:AssumeRole",
+                                       "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
@@ -5364,3 +5460,99 @@ def test_a_data_api_request_needs_reading_the_secret_it_names():
 def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
     with pytest.raises(ValueError):
         r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())
+
+
+# --------------------------------------------------------------------------- #
+# companions: the action an SES send carrying a configuration override needs
+# --------------------------------------------------------------------------- #
+
+SES_SENDS = {"Name": "ses", "Operations": [
+    {"Name": "SendEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendEmail"},
+                                                {"Service": "ses", "Name": "SendRawEmail"}],
+     "SDK": [{"Name": "ses"}, {"Name": "sesv2"}]},
+    {"Name": "SendBulkEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendBulkEmail"}],
+     "SDK": [{"Name": "sesv2"}]}], "Actions": [
+    {"Name": "SendEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendRawEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendBulkEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "ApplyTrackingConfigurationOverrides",
+     "ActionConditionKeys": ["ses:ClickTrackingEnabled", "ses:OpenTrackingEnabled"]}]}
+
+
+def ses_override_models(tracking: dict | None = None) -> dict:
+    """botocore's v1 SendEmail, with no overrides, and v2's SendEmail and SendBulkEmail carrying them."""
+    v2 = {"FeatureStatus": {"type": "string", "enum": ["ENABLED", "DISABLED"]},
+          "TrackingConfigurationOverrides": tracking or {"type": "structure", "members": {
+              "OpenTrackingEnabled": {"shape": "FeatureStatus"}, "ClickTrackingEnabled": {"shape": "FeatureStatus"}}},
+          "ConfigurationOverrides": {"type": "structure", "members": {
+              "Tracking": {"shape": "TrackingConfigurationOverrides"}}}}
+    for operation in ("SendEmail", "SendBulkEmail"):
+        v2[f"{operation}Request"] = {"type": "structure", "members": {
+            "ConfigurationOverrides": {"shape": "ConfigurationOverrides"}}}
+    return {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}}},
+                    "shapes": {"SendEmailRequest": {"type": "structure", "members": {"Source": {"shape": "S"}}},
+                               "S": {"type": "string"}}},
+            "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                                     "SendBulkEmail": {"input": {"shape": "SendBulkEmailRequest"}}},
+                      "shapes": v2}}
+
+
+def ses_override_source(**changed) -> dict:
+    """The page's sentences as tools/aws/fetch_ses_override_permissions.py copies them."""
+    source = {
+        "parameter": {"parameter": "ConfigurationOverrides", "operations": ["SendEmail", "SendBulkEmail"]},
+        "members": {"parameter": "ConfigurationOverrides"},
+        "categories": [{"category": "Tracking", "settings": ["OpenTrackingEnabled", "ClickTrackingEnabled"]}],
+        "requirements": [{"category": "Tracking", "own": ["ses:SendEmail", "ses:SendBulkEmail"],
+                          "action": "ses:ApplyTrackingConfigurationOverrides"}],
+        "conditionKeys": [{"action": "ses:ApplyTrackingConfigurationOverrides",
+                           "keys": ["ses:OpenTrackingEnabled", "ses:ClickTrackingEnabled"]}]}
+    source.update(changed)
+    return source
+
+
+def test_a_send_carrying_a_tracking_override_needs_the_overrides_action_on_any_resource_with_its_settings():
+    tracking = {"action": "ses:ApplyTrackingConfigurationOverrides", "member": "ConfigurationOverrides.Tracking.*",
+                "anyResource": True, "keys": {
+                    "ses:OpenTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"},
+                    "ses:ClickTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"}},
+                "callerPolicyWhenChained": False}
+    assert r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models()) == {
+        "ses": {"SendBulkEmail": [tracking], "SendEmail": [tracking]}}
+    assert r.ses_override_companions([SES_SENDS], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.ses_override_companions([RDS_DATA], ses_override_source(), ses_override_models()) == {}
+
+
+def test_the_vendored_page_and_botocore_give_a_tracking_override_its_action():
+    tracking = r.ses_override_companions([SES_SENDS], r.load_ses_override_permissions())
+    assert tracking == r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models())
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["ses"]
+    for operation in ("SendEmail", "SendBulkEmail"):
+        assert [each for each in companions[operation]
+                if each["action"] == "ses:ApplyTrackingConfigurationOverrides"] == tracking["ses"][operation]
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([SES_SENDS], ses_override_source(members={"parameter": "Overrides"}), None, "what each member of Overrides is"),
+    ([SES_SENDS], ses_override_source(categories=[]), None, "gives no Tracking row"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3]}], ses_override_source(), None, "does not list"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3] + [{**SES_SENDS["Actions"][3],
+                                                            "Resources": [{"Name": "identity"}]}]}],
+     ses_override_source(), None, "gives it a resource type"),
+    ([SES_SENDS], ses_override_source(conditionKeys=[]), None, "but the reference gives it"),
+    ([SES_SENDS], ses_override_source(categories=[{"category": "Tracking", "settings": ["OpenTrackingEnabled"]}]),
+     None, "name no setting of its Tracking category"),
+    ([SES_SENDS], ses_override_source(parameter={"parameter": "ConfigurationOverrides",
+                                                 "operations": ["SendEmail", "SendTemplatedEmail"]}),
+     None, "no ses operation SendTemplatedEmail"),
+    ([SES_SENDS], ses_override_source(requirements=[{"category": "Tracking", "own": ["ses:SendRawEmail"],
+                                                     "action": "ses:ApplyTrackingConfigurationOverrides"}]),
+     None, "no ses operation SendBulkEmail authorized as one of"),
+    ([SES_SENDS], ses_override_source(), ses_override_models({"type": "structure", "members": {
+        "OpenTrackingEnabled": {"shape": "FeatureStatus"}}}), "holding"),
+])
+def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, source, models,
+                                                                                    message):
+    with pytest.raises(ValueError, match=message):
+        r.ses_override_companions(documents, source, models or ses_override_models())

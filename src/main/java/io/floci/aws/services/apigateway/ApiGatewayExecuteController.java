@@ -68,6 +68,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -432,6 +433,28 @@ public class ApiGatewayExecuteController {
                     : connectionGone();
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
+    }
+
+    /**
+     * A {@code HEAD} is a method of its own to AWS, so it is dispatched as one: the route or method
+     * defined for {@code HEAD} matches, an {@code AWS_IAM} signature is verified against
+     * {@code HEAD}, and a proxy integration is called with it. Left without a handler, JAX-RS answers
+     * it by running the {@code @GET} one, which does all three as {@code GET}. The {@code @connections}
+     * API is not a route a verb can be declared on, so it keeps going through the {@code @GET} handler,
+     * which is the branch that serves the connection list; dispatched as a route it would reach the
+     * API's {@code $default} route and call an integration for a path AWS never routes from.
+     */
+    @HEAD
+    @Blocking
+    @Path("/{proxy: .*}")
+    public Response handleHead(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               @PathParam("apiId") String apiId,
+                               @PathParam("stageName") String stageName,
+                               @PathParam("proxy") String proxy) {
+        if (isWebSocketConnectionRequest(apiId, proxy)) {
+            return handleGet(headers, uriInfo, apiId, stageName, proxy);
+        }
+        return dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
     @POST

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.mime.SesMimeParser;
 import io.floci.aws.services.ses.mime.SesRawMessage;
 import io.floci.aws.services.ses.model.MessageAttachment;
@@ -24,7 +25,6 @@ import org.apache.james.mime4j.dom.Multipart;
 import org.apache.james.mime4j.dom.SingleBody;
 import org.apache.james.mime4j.dom.TextBody;
 import org.apache.james.mime4j.dom.address.Mailbox;
-import org.apache.james.mime4j.dom.address.MailboxList;
 import org.apache.james.mime4j.dom.field.FieldName;
 import org.apache.james.mime4j.field.address.AddressFormatter;
 import org.apache.james.mime4j.message.DefaultMessageWriter;
@@ -435,16 +435,18 @@ public class SmtpRelay {
             if (destinations != null && !destinations.isEmpty()) {
                 mail.setTo(destinations);
             } else {
-                MailboxList toList = message.getTo() != null ? message.getTo().flatten() : null;
-                if (toList != null && !toList.isEmpty()) {
+                // Every instance of each recipient line, the recipients the send records and its
+                // ses:Recipients holds.
+                List<Mailbox> toList = MimeMessages.everyMailbox(message.getHeader(), "To");
+                if (!toList.isEmpty()) {
                     mail.setTo(formatMailboxes(toList));
                 }
-                MailboxList ccList = message.getCc() != null ? message.getCc().flatten() : null;
-                if (ccList != null && !ccList.isEmpty()) {
+                List<Mailbox> ccList = MimeMessages.everyMailbox(message.getHeader(), "Cc");
+                if (!ccList.isEmpty()) {
                     mail.setCc(formatMailboxes(ccList));
                 }
-                MailboxList bccList = message.getBcc() != null ? message.getBcc().flatten() : null;
-                if (bccList != null && !bccList.isEmpty()) {
+                List<Mailbox> bccList = MimeMessages.everyMailbox(message.getHeader(), "Bcc");
+                if (!bccList.isEmpty()) {
                     mail.setBcc(formatMailboxes(bccList));
                 }
             }
@@ -708,7 +710,7 @@ public class SmtpRelay {
         return AddressFormatter.DEFAULT.encode(mailbox);
     }
 
-    private static List<String> formatMailboxes(MailboxList list) {
+    private static List<String> formatMailboxes(List<Mailbox> list) {
         List<String> addresses = new ArrayList<>();
         for (Mailbox mailbox : list) {
             addresses.add(formatMailbox(mailbox));

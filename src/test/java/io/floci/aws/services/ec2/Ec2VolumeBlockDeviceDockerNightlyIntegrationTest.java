@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
+import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.model.VolumeModification;
@@ -698,6 +699,132 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         ContainerExec.Result checkFile = execIn(helperName, "stat -c %s /volumes/" + dataVol.getVolumeId() + ".raw");
         assertEquals(0, checkFile.exitCode());
         assertEquals("10737418240", checkFile.stdout().trim());
+    }
+
+    @Test
+    void aVolumeMadeFromASnapshotHasTheDataTheVolumeHadWhenTheSnapshotWasTaken() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        Instance instance = createRunningTestInstance(suffix);
+        String guest = instance.getDockerContainerId();
+        Volume source = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
+        volumesToClean.add(source.getVolumeId());
+        ec2Service.attachVolume("us-east-1", source.getVolumeId(), instance.getInstanceId(), "/dev/xvdf");
+        ContainerExec.Result written = execIn(guest, "mkfs.ext4 -F /dev/xvdf && mkdir -p /mnt/src"
+                + " && mount /dev/xvdf /mnt/src && echo 'snapshot-payload' > /mnt/src/data.txt && umount /mnt/src");
+        assertEquals(0, written.exitCode(), written.summary());
+
+        String snapshotId = ec2Service.createSnapshot("us-east-1", source.getVolumeId(), null, List.of(), false)
+                .getSnapshotId();
+        ec2Service.awaitEbsDataCopies();
+        assertEquals("completed", snapshot(snapshotId).getState());
+        // The volume changes after the snapshot; a volume made from the snapshot keeps what it held.
+        ContainerExec.Result changed = execIn(guest, "mount /dev/xvdf /mnt/src"
+                + " && echo 'changed-after-snapshot' > /mnt/src/data.txt && umount /mnt/src");
+        assertEquals(0, changed.exitCode(), changed.summary());
+
+        Volume restored = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 2, false, 3000, 125,
+                snapshotId, null);
+        volumesToClean.add(restored.getVolumeId());
+        assertEquals("creating", restored.getState());
+        ec2Service.awaitEbsDataCopies();
+        assertEquals("available", volume(restored.getVolumeId()).getState());
+        ec2Service.attachVolume("us-east-1", restored.getVolumeId(), instance.getInstanceId(), "/dev/xvdg");
+
+        ContainerExec.Result size = execIn(guest, "blockdev --getsize64 /dev/xvdg");
+        assertEquals("2147483648", size.stdout().trim(), size.summary());
+        ContainerExec.Result read = execIn(guest, "mkdir -p /mnt/restored && mount /dev/xvdg /mnt/restored"
+                + " && cat /mnt/restored/data.txt && umount /mnt/restored");
+        assertEquals(0, read.exitCode(), read.summary());
+        assertEquals("snapshot-payload", read.stdout().trim());
+
+        // The snapshot's file is the GiB compressed, and the volume made from it is sparse: its unused space costs
+        // nothing in either.
+        String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        String snapshotFile = "/volumes/snapshots/" + snapshotId + ".raw.zst";
+        ContainerExec.Result compressed = execIn(helperName, "stat -c %s " + snapshotFile);
+        assertEquals(0, compressed.exitCode(), compressed.summary());
+        assertTrue(Long.parseLong(compressed.stdout().trim()) < 32L << 20,
+                "a 1 GiB file system with one file should compress to far less: " + compressed.stdout());
+        ContainerExec.Result allocated = execIn(helperName,
+                "echo $(( $(stat -c '%b * %B' /volumes/" + restored.getVolumeId() + ".raw) ))");
+        assertEquals(0, allocated.exitCode(), allocated.summary());
+        assertTrue(Long.parseLong(allocated.stdout().trim()) < 256L << 20,
+                "the restored 2 GiB volume should be sparse: " + allocated.stdout());
+
+        // A copy of the snapshot gives a volume the same data.
+        String copyId = ec2Service.copySnapshot("us-east-1", "us-east-1", snapshotId, null, false, List.of(), false)
+                .getSnapshotId();
+        ec2Service.awaitEbsDataCopies();
+        assertEquals("completed", snapshot(copyId).getState());
+        Volume fromCopy = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125,
+                copyId, null);
+        volumesToClean.add(fromCopy.getVolumeId());
+        ec2Service.awaitEbsDataCopies();
+        ec2Service.attachVolume("us-east-1", fromCopy.getVolumeId(), instance.getInstanceId(), "/dev/xvdh");
+        ContainerExec.Result readCopy = execIn(guest, "mkdir -p /mnt/copy && mount /dev/xvdh /mnt/copy"
+                + " && cat /mnt/copy/data.txt && umount /mnt/copy");
+        assertEquals(0, readCopy.exitCode(), readCopy.summary());
+        assertEquals("snapshot-payload", readCopy.stdout().trim());
+
+        ec2Service.deleteSnapshot("us-east-1", snapshotId, false);
+        ec2Service.deleteSnapshot("us-east-1", copyId, false);
+        ContainerExec.Result deleted = execIn(helperName, "test ! -e " + snapshotFile
+                + " && test ! -e /volumes/snapshots/" + copyId + ".raw.zst");
+        assertEquals(0, deleted.exitCode(), "DeleteSnapshot should delete the snapshot's data");
+    }
+
+    @Test
+    void aVolumeALaunchMakesFromASnapshotHasItsDataByTheTimeTheInstanceRuns() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        Instance writer = createRunningTestInstance(suffix);
+        Volume source = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
+        volumesToClean.add(source.getVolumeId());
+        ec2Service.attachVolume("us-east-1", source.getVolumeId(), writer.getInstanceId(), "/dev/xvdf");
+        // Raw, not through a file system: the launched instance may not mount.
+        ContainerExec.Result written = execIn(writer.getDockerContainerId(),
+                "printf launch-payload | dd of=/dev/xvdf bs=1 seek=1048576 conv=notrunc");
+        assertEquals(0, written.exitCode(), written.summary());
+        String snapshotId = ec2Service.createSnapshot("us-east-1", source.getVolumeId(), null, List.of(), false)
+                .getSnapshotId();
+        ec2Service.awaitEbsDataCopies();
+
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setSnapshotId(snapshotId);
+        ebs.setDeleteOnTermination(true);
+        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
+        data.setDeviceName("/dev/sdf");
+        data.setEbs(ebs);
+        Instance instance = ec2Service.runInstances("us-east-1", "ami-alpine", "t3.micro", 1, 1, null, List.of(),
+                null, null, List.of(), null, null, null, null, 0, null, null, null, null, false, null, null,
+                List.of(data), false, null, null).getInstances().getFirst();
+        try {
+            ec2Service.awaitContainerLaunch(instance);
+
+            ContainerExec.Result device = execIn(instance.getDockerContainerId(), "test -b /dev/sdf || test -L /dev/sdf");
+            assertEquals(0, device.exitCode(), "Block device should exist once the instance runs: " + device.summary());
+            // Read from the backing file the device is bound to: the instance's own user may not open the device.
+            String launched = ec2Service.describeVolumes("us-east-1", null, Map.of()).stream()
+                    .filter(volume -> volume.getAttachments().stream().anyMatch(attachment ->
+                            instance.getInstanceId().equals(attachment.getInstanceId())
+                                    && "/dev/sdf".equals(attachment.getDevice())))
+                    .map(Volume::getVolumeId).findFirst().orElseThrow();
+            String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+            ContainerExec.Result read = execIn(helperName,
+                    "dd if=/volumes/" + launched + ".raw bs=1 skip=1048576 count=14 2>/dev/null");
+            assertEquals(0, read.exitCode(), read.summary());
+            assertEquals("launch-payload", read.stdout().trim());
+        } finally {
+            ec2Service.terminateInstances("us-east-1", List.of(instance.getInstanceId()));
+            ec2Service.deleteSnapshot("us-east-1", snapshotId, false);
+        }
+    }
+
+    private Snapshot snapshot(String snapshotId) {
+        return ec2Service.describeSnapshots("us-east-1", List.of(snapshotId), List.of(), Map.of()).getFirst();
+    }
+
+    private Volume volume(String volumeId) {
+        return ec2Service.describeVolumes("us-east-1", List.of(volumeId), Map.of()).getFirst();
     }
 
     private ContainerExec.Result execIn(String containerIdOrName, String command) {

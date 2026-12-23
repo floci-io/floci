@@ -346,29 +346,55 @@ public class EksAccessEntryService {
      * doesn't have.
      */
     public synchronized void ensureAutoModeNodeEntry(Cluster cluster, String nodeRoleArn) {
-        if (nodeRoleArn == null || !AwsArnUtils.isArn(nodeRoleArn) || cluster.getAccessConfig() == null
-                || "CONFIG_MAP".equals(cluster.getAccessConfig().authenticationMode())) {
+        if (cluster.getAccessConfig() == null || "CONFIG_MAP".equals(cluster.getAccessConfig().authenticationMode())) {
             return;
         }
-        String key = prefix(cluster) + nodeRoleArn;
+        ensureRoleEntry(cluster, nodeRoleArn, AUTO_MODE_NODE_TYPE, AUTO_MODE_NODE_USERNAME, List.of("system:nodes"),
+                AUTO_MODE_NODE_POLICY);
+    }
+
+    /**
+     * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
+     * {@code cluster}: the username EKS gives a role, no Kubernetes group and no access policy. A caller can't make
+     * one, as the EKS user guide says ("You cannot create access entries where the principal ARN is a service linked
+     * role"), so {@link #create} refuses it. The service makes it only for a cluster whose authentication mode has
+     * access entries. An entry the role already has is kept as it is; nothing is made for a role IAM doesn't have.
+     */
+    public synchronized void ensureServiceLinkedRoleEntry(Cluster cluster, String roleArn) {
+        if (roleArn != null && AwsArnUtils.isArn(roleArn)) {
+            ensureRoleEntry(cluster, roleArn, "STANDARD", defaultUsername(roleArn), List.of(), null);
+        }
+    }
+
+    /**
+     * Stores the entry a service makes for the role {@code roleArn} on {@code cluster}, of {@code type}, with
+     * {@code policyName} on the cluster when it names one. Nothing when the role has an entry or IAM has no such role.
+     */
+    private void ensureRoleEntry(Cluster cluster, String roleArn, String type, String username, List<String> groups,
+                                 String policyName) {
+        if (roleArn == null || !AwsArnUtils.isArn(roleArn)) {
+            return;
+        }
+        String key = prefix(cluster) + roleArn;
         if (entries.get(key).isPresent()) {
             return;
         }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(nodeRoleArn);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
         String name = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
         Optional<String> roleId = arn.resource().startsWith("role/")
-                ? iam.findRole(arn.accountId(), name).filter(found -> nodeRoleArn.equals(found.getArn()))
+                ? iam.findRole(arn.accountId(), name).filter(found -> roleArn.equals(found.getArn()))
                         .map(IamRole::getRoleId)
                 : Optional.empty();
         if (roleId.isEmpty()) {
             return;
         }
         double now = EpochSeconds.fromMillis(clock.millis());
-        AccessEntry entry = new AccessEntry(entryArn(cluster, arn, true), cluster.getName(), nodeRoleArn,
-                AUTO_MODE_NODE_TYPE, AUTO_MODE_NODE_USERNAME, List.of("system:nodes"), Map.of(), now, now);
-        String policy = accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), AUTO_MODE_NODE_POLICY);
-        entries.put(key, new StoredEntry(entry, roleId.get(), null,
-                List.of(new AssociatedAccessPolicy(policy, new AccessScope("cluster", List.of()), now, now))));
+        AccessEntry entry = new AccessEntry(entryArn(cluster, arn, true), cluster.getName(), roleArn, type, username,
+                groups, Map.of(), now, now);
+        List<AssociatedAccessPolicy> policies = policyName == null ? List.of() : List.of(new AssociatedAccessPolicy(
+                accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), policyName),
+                new AccessScope("cluster", List.of()), now, now));
+        entries.put(key, new StoredEntry(entry, roleId.get(), null, policies));
     }
 
     synchronized Optional<AccessEntry> workerEntry(Cluster cluster, String accountId, String principal, String roleId) {
@@ -387,6 +413,11 @@ public class EksAccessEntryService {
 
     public synchronized void delete(Cluster cluster, String principal) {
         describe(cluster, principal);
+        entries.delete(prefix(cluster) + principal);
+    }
+
+    /** Deletes the access entry {@code principal} has on {@code cluster}, when it has one. */
+    public synchronized void deleteIfPresent(Cluster cluster, String principal) {
         entries.delete(prefix(cluster) + principal);
     }
 

@@ -167,17 +167,22 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -459,6 +464,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private TransitGatewayRouters transitGatewayRouters;
     /** Sets up and removes peering and transit gateway routers off the request thread; started by the first change. */
     private ExecutorService routerUpdates;
+    /** Copies of volume data into snapshots and back, which run after the call that started them answers. */
+    private ExecutorService ebsDataCopies;
+    private final Set<CompletableFuture<Void>> ebsDataCopiesRunning = ConcurrentHashMap.newKeySet();
+    /** The copy still running into each snapshot or volume (by account and store key), which a later step waits on. */
+    private final Map<String, CompletableFuture<Void>> ebsDataCopiesByResource = new ConcurrentHashMap<>();
+    /**
+     * Counts state resets: a copy queued before one does not run, and one running across it does not record its end,
+     * so neither brings the helper back or writes into the state the reset left.
+     */
+    private final AtomicLong ebsDataCopyEpoch = new AtomicLong();
+    /** Launch volumes whose snapshot data is being copied in, each with the lock a second caller waits on. */
+    private final ConcurrentHashMap<String, RefCountedLock> launchRestoreLocks = new ConcurrentHashMap<>();
+    /** How long a reset waits for each data copy it cut short to end. */
+    private static final int EBS_DATA_COPY_RESET_WAIT_SECONDS = 60;
+    private static final int EBS_DATA_COPY_THREADS = 2;
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
     private jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders;
@@ -811,6 +831,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.testClusterNodeInstanceProvider = provider;
     }
 
+    /** Undoes {@link #beginShutdown} for a test that ran a step as the shutdown would, in an app other tests share. */
+    void endShutdownForTest() {
+        shuttingDown.set(false);
+    }
+
     Map<String, Set<String>> capacityGroupInstanceIdsForTest() {
         return capacityGroupInstanceIds;
     }
@@ -833,6 +858,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     void deleteVolumeForTest(String region, String volumeId) {
         volumes.delete(key(region, volumeId));
+    }
+
+    void putSnapshotForTest(Snapshot snapshot) {
+        snapshots.put(key(snapshot.getRegion(), snapshot.getSnapshotId()), snapshot);
+    }
+
+    void restoreLaunchVolumeDataForTest(String accountId, String region, String volumeId) {
+        String storeKey = key(region, volumeId);
+        AccountAwareStorageBackend.readInAccount(volumes, accountId, storeKey)
+                .ifPresent(volume -> restoreLaunchVolumeData(accountId, storeKey, volume));
     }
 
     // Public, no request context - for callers (and tests) that construct this service directly
@@ -1498,6 +1533,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
+        settleInterruptedEbsDataCopies();
         if (config.services().ec2().mock()) {
             return;
         }
@@ -1722,7 +1758,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Instance inst = attachment.instance();
             if (inst.getDockerContainerId() != null
                     && containerManager.isContainerRunning(inst.getDockerContainerId())) {
-                restoreVolumeDevice(attachment.volume(), inst, attachment.device());
+                Volume volume = attachment.volume();
+                if (volume.getRestoreSnapshotId() != null) {
+                    restoreLaunchVolumeData(attachment.accountId(), attachment.storeKey(), volume);
+                }
+                restoreVolumeDevice(volume, inst, attachment.device());
             }
         }
     }
@@ -1730,8 +1770,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** A volume type's smallest and largest size in GiB. */
     private record VolumeSizeRange(int min, int max) {}
 
-    /** A volume attached to an instance as a block device, at {@code device}. */
-    private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
+    /**
+     * A volume of {@code accountId}, stored under {@code storeKey}, attached to an instance as a block device, at
+     * {@code device}.
+     */
+    private record BlockDeviceAttachment(String accountId, String storeKey, Volume volume, String device,
+                                         Instance instance) {
     }
 
     /**
@@ -1758,7 +1802,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         || att.getDevice().equals(inst.getRootDeviceName())) {
                     continue;
                 }
-                attachments.add(new BlockDeviceAttachment(vol, att.getDevice(), inst));
+                attachments.add(new BlockDeviceAttachment(account, entry.key(), vol, att.getDevice(), inst));
             }
         }
         return attachments;
@@ -1786,6 +1830,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (vol == null || !region.equals(vol.getRegion()) || vol.getVolumeId().equals(inst.getRootVolumeId())) {
                 continue;
             }
+            if (vol.getRestoreSnapshotId() != null
+                    && vol.getAttachments().stream().anyMatch(att -> inst.getInstanceId().equals(att.getInstanceId()))) {
+                restoreLaunchVolumeData(entry.accountId() != null ? entry.accountId() : defaultAccountId,
+                        entry.key(), vol);
+            }
             // Under the lock a detach or delete takes, and from the stored volume: one that ended
             // the attachment after the scan must not have its device created again.
             withVolumeLock(vol.getVolumeId(), () -> AccountAwareStorageBackend
@@ -1799,6 +1848,167 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             }
                         }
                     }));
+        }
+    }
+
+    /**
+     * Copies the data of the snapshot a launch made {@code volume} from into its backing file, before its first attach
+     * creates an empty one. Outside the volume's lock, as the copy can take minutes; a volume deleted meanwhile has the
+     * file deleted again. Done once: a copy that fails leaves the volume empty, with a warning, rather than replacing
+     * later what the instance has written. Without volume block devices nothing is attached, so it waits for a start
+     * that has them.
+     */
+    private void restoreLaunchVolumeData(String accountId, String storeKey, Volume volume) {
+        if (!blockDevicesAvailable()) {
+            return;
+        }
+        String volumeId = volume.getVolumeId();
+        long epoch = ebsDataCopyEpoch.get();
+        // One copy per volume at a time, outside the volume's lock: a second caller (the startup restore, the
+        // restarted container's callback, an AttachVolume) waits for the first, then finds the data copied. The lock
+        // is counted, so it is dropped only once no caller holds or waits on it.
+        withResourceLock(launchRestoreLocks, volumeId, () -> {
+            String snapshotId = AccountAwareStorageBackend.readInAccount(volumes, accountId, storeKey)
+                    .map(Volume::getRestoreSnapshotId).orElse(null);
+            if (snapshotId == null) {
+                releaseSnapshotFileHold(volumeId);
+                return null;
+            }
+            // Read once: in memory mode {@code volume} is the stored record, which a ModifyVolume during the copy grows.
+            int restoredSize = volume.getSize();
+            boolean restored;
+            try {
+                restored = volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, restoredSize, true);
+            } catch (RuntimeException e) {
+                if (!ebsDataCopyStale(epoch)) {
+                    endRestoreHold(volumeId, false);
+                }
+                throw e;
+            }
+            // Cut short by a reset, which removed the helper and the volume: nothing is left to settle, and a
+            // cleanup here would start the helper again.
+            if (ebsDataCopyStale(epoch)) {
+                return null;
+            }
+            endRestoreHold(volumeId, restored);
+            if (!restored && shuttingDown.get()) {
+                // Cut short by the shutdown removing the helper: the volume keeps its snapshot to get after the restart.
+                return null;
+            }
+            if (!restored) {
+                LOG.warnv("Volume {0} starts empty: the data of snapshot {1} could not be copied into it, or the"
+                        + " volume was attached elsewhere first", volumeId, snapshotId);
+            }
+            withVolumeLock(volumeId, () -> lockedOn(storeKey, () -> {
+                Optional<Volume> current = AccountAwareStorageBackend.readInAccount(volumes, accountId, storeKey);
+                if (current.isEmpty()) {
+                    deleteVolumeFile(volumeId);
+                    return;
+                }
+                // A ModifyVolume before or during the copy left the file alone. The copy grew its file to the size
+                // read before it; a file kept instead (an attach elsewhere made it) is brought to the size now, and
+                // with neither, the file is made at it.
+                if ((!restored || current.get().getSize() > restoredSize)
+                        && !volumeBlockDeviceManager.resizeVolume(volumeId, current.get().getSize())) {
+                    LOG.warnv("Volume {0}''s file could not be brought to its {1} GiB; its device is smaller than"
+                            + " DescribeVolumes reports", volumeId, current.get().getSize());
+                }
+                if (snapshotId.equals(current.get().getRestoreSnapshotId())) {
+                    current.get().setRestoreSnapshotId(null);
+                    AccountAwareStorageBackend.putInAccount(volumes, accountId, storeKey, current.get());
+                }
+            }));
+            return null;
+        });
+    }
+
+    /** Whether a launch's own mappings, or its AMI's as stored now, name a snapshot. */
+    private boolean namesSnapshot(String region, String imageId,
+                                  List<LaunchTemplateData.BlockDeviceMapping> launchMappings) {
+        if (launchMappings.stream().anyMatch(m -> m.getEbs() != null && m.getEbs().getSnapshotId() != null)) {
+            return true;
+        }
+        Image image = findImageForCapture(region, imageId);
+        return image != null && image.getBlockDeviceMappings().stream()
+                .anyMatch(m -> m.getEbs() != null && m.getEbs().getSnapshotId() != null);
+    }
+
+    /**
+     * The snapshot {@code snapshotId} names when its data is to be copied into a volume a launch makes from it: one
+     * that holds data, completed, with volume block devices on; else null.
+     */
+    private String snapshotDataFor(String region, String snapshotId) {
+        if (snapshotId == null || !blockDevicesAvailable()) {
+            return null;
+        }
+        return snapshots.get(key(region, snapshotId))
+                .filter(Ec2Service::holdsCompletedData)
+                .map(Snapshot::getSnapshotId)
+                .orElse(null);
+    }
+
+    /**
+     * Settles the data copies a stop of Floci cut short. A snapshot still {@code pending} goes to {@code error}: the
+     * volume it was copying may have changed since, so a copy started again would not hold what it did when the
+     * snapshot was taken. A volume still {@code creating} starts its copy again, as the snapshot it copies from does not
+     * change; one Docker does not answer for ends in {@code error}, its snapshot keeping the data. With volume block
+     * devices turned off it is {@code available}, with no data, as every volume then is.
+     */
+    void settleInterruptedEbsDataCopies() {
+        boolean copies = blockDevicesAvailable();
+        if (!copies && blockDevicesConfigured()) {
+            LOG.warn("Docker does not answer: volumes still creating from a snapshot will end in error");
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Snapshot> entry : entriesOfEveryAccount(snapshots)) {
+            Snapshot snapshot = entry.value();
+            if (snapshot == null || !"pending".equals(snapshot.getState())) {
+                continue;
+            }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            failSnapshot(snapshot, "Floci stopped before the volume's data was copied into the snapshot");
+            AccountAwareStorageBackend.putInAccount(snapshots, account, entry.key(), snapshot);
+            if (copies) {
+                volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
+            }
+        }
+        if (copies) {
+            holdSnapshotFilesForWaitingVolumes();
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null || !"creating".equals(volume.getState()) || volume.getRestoreSnapshotId() == null) {
+                continue;
+            }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            String region = volume.getRegion() != null ? volume.getRegion() : config.defaultRegion();
+            if (copies || blockDevicesConfigured()) {
+                RequestScopes.runAs(account, region, () -> restoreVolumeFromSnapshot(region, volume));
+            } else {
+                volume.setRestoreSnapshotId(null);
+                volume.setState("available");
+                AccountAwareStorageBackend.putInAccount(volumes, account, entry.key(), volume);
+            }
+        }
+    }
+
+    /**
+     * Holds, again, the snapshot file each volume still waiting for its data reads, the holds of the run before being in
+     * memory only: a volume {@code creating}, or a launch volume yet to start. One whose snapshot was deleted meanwhile
+     * leaves the file to be deleted once the last of them has read it, or is deleted first.
+     */
+    private void holdSnapshotFilesForWaitingVolumes() {
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null || volume.getRestoreSnapshotId() == null) {
+                continue;
+            }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            String region = volume.getRegion() != null ? volume.getRegion() : config.defaultRegion();
+            String snapshotId = volume.getRestoreSnapshotId();
+            snapshotFileHolds.hold(volume.getVolumeId(), snapshotId);
+            if (AccountAwareStorageBackend.readInAccount(snapshots, account, key(region, snapshotId)).isEmpty()) {
+                snapshotFileHolds.deferDelete(snapshotId);
+            }
         }
     }
 
@@ -2150,7 +2360,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+        awaitEbsDataCopiesCutShort();
+        snapshotFileHolds.clear();
         seedDefaultRegionIfEnabled();
+    }
+
+    /**
+     * Waits, on a reset, for the data copies still running to end, so the reset does not answer while one can write.
+     * They end quickly: the helper they exec in was removed by the teardown, and those queued do not run.
+     */
+    private void awaitEbsDataCopiesCutShort() {
+        for (CompletableFuture<Void> running : List.copyOf(ebsDataCopiesRunning)) {
+            try {
+                running.get(EBS_DATA_COPY_RESET_WAIT_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (ExecutionException | TimeoutException e) {
+                LOG.warnv("An EBS data copy started before the reset had not ended: {0}", e.toString());
+            }
+        }
     }
 
     public void seedDefaultRegionIfEnabled() {
@@ -3131,6 +3360,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * another region shares the layer with its source.
      */
     private final Object imageRegistryLock = new Object();
+    private final SnapshotFileHolds snapshotFileHolds = new SnapshotFileHolds();
 
     /** The volume id AWS reports on a snapshot made by CopySnapshot, which has no source volume. */
     private static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
@@ -5788,6 +6018,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // is in-memory record construction, and the slow part, the container launch, still runs
         // outside.
         ResolvedAmiImage dockerImage = null;
+        // A volume made from a snapshot has the snapshot's data pinned under the lock below, which DeleteSnapshot takes
+        // too, in one exec once the launch's other locks are released; the helper is started first, outside every
+        // lock, so that exec is quick and not an image pull.
+        if (namesSnapshot(region, imageId, launchMappings) && blockDevicesAvailable()) {
+            volumeBlockDeviceManager.prepareHelper();
+        }
+        Map<String, String> restorePins = new LinkedHashMap<>();
         synchronized (imageRegistryLock) {
             requireNotDeregistered(region, imageId);
             // Planned under the lock DeregisterImage deletes snapshots under, so a snapshot a
@@ -5969,6 +6206,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                         planned.iops(), planned.throughput(), planned.snapshotId(),
                                         ebsDefaults.encryptedByDefault(), ebsDefaults::kmsKeyId)), region);
                                 volume.setState("in-use");
+                                if (!rootDeviceName.equals(planned.deviceName())) {
+                                    volume.setRestoreSnapshotId(snapshotDataFor(region, planned.snapshotId()));
+                                    if (volume.getRestoreSnapshotId() != null) {
+                                        restorePins.put(volume.getVolumeId(), volume.getRestoreSnapshotId());
+                                    }
+                                }
                                 VolumeAttachment attachment = new VolumeAttachment();
                                 attachment.setVolumeId(volume.getVolumeId());
                                 attachment.setInstanceId(instanceId);
@@ -5996,6 +6239,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
             }
+            if (!restorePins.isEmpty() && !volumeBlockDeviceManager.pinForRestores(restorePins)) {
+                restorePins.forEach(snapshotFileHolds::hold);
+            }
+        }
+        // A volume the launch stored could be deleted, by a TerminateInstances or a forced detach and DeleteVolume,
+        // before its pin was made: its delete, under the volume's lock, ran first and left the pin behind.
+        for (String volumeId : restorePins.keySet()) {
+            withVolumeLock(volumeId, () -> {
+                if (volumes.get(key(region, volumeId)).isEmpty()) {
+                    deleteGoneVolumeFile(volumeId);
+                }
+            });
         }
 
         try {
@@ -7581,6 +7836,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public void stopManagedContainers() {
+        if (!shuttingDown.get()) {
+            // A reset: the copies started so far belong to the state it wipes. Before the helper is removed (its
+            // teardown runs after this one), which cuts short the copies still running.
+            ebsDataCopyEpoch.incrementAndGet();
+        }
         if (config.services().ec2().mock()) {
             return;
         }
@@ -12650,6 +12910,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Snapshot source = snapshotId == null ? null : snapshot.apply(snapshotId)
                     .orElseThrow(() -> new AwsException("InvalidSnapshot.NotFound",
                             "The snapshot '" + snapshotId + "' does not exist.", 400));
+            if (source != null) {
+                requireCompletedData(source);
+            }
             Integer snapshotSize = source == null ? null : source.getVolumeSize();
             // With neither a size nor a sized snapshot, the root gets the default root size and
             // any other device 0, which leaves the size to CreateVolume's default.
@@ -13029,8 +13292,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 results.add(new SnapshotDeletion(snapshotId, "skipped"));
                 continue;
             }
+            Optional<Snapshot> deleted = snapshots.get(key(region, snapshotId));
             snapshots.delete(key(region, snapshotId));
             removeTags(region, snapshotId);
+            deleted.ifPresent(this::deleteSnapshotData);
             results.add(new SnapshotDeletion(snapshotId, "success"));
         }
         return results;
@@ -13203,9 +13468,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * CreateSnapshot of an EBS volume. The snapshot takes the volume's size and encryption and is
-     * owned by the caller. AWS reports it as {@code pending} until the data is copied; Floci's
-     * copy completes within the call, so the stored snapshot is {@code completed} and a caller
-     * that waits for that state returns on its first poll. With {@code dryRun} the volume must
+     * owned by the caller. AWS reports it as {@code pending} until the data is copied. With volume
+     * block devices, Floci copies the volume's data after answering and the snapshot is
+     * {@code pending} until then; without them, or of a root volume, it holds no data and is
+     * {@code completed} on the first poll. With {@code dryRun} the volume must
      * still exist, and the request is then answered with DryRunOperation, nothing created.
      *
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSnapshot.html">CreateSnapshot</a>
@@ -13219,14 +13485,212 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Volume volume = volumes.get(key(region, volumeId)).flatMap(v -> settleEndedHolders(region, v))
                     .orElseThrow(() -> new AwsException("InvalidVolume.NotFound",
                             "The volume '" + volumeId + "' does not exist.", 400));
+            // A volume whose copy failed has no data to take. One still creating can be snapshotted (a dry run
+            // measured): its data is its snapshot's, which the copy below takes, as for a launch volume yet to get it.
+            if ("error".equals(volume.getState())) {
+                throw new AwsException("IncorrectState",
+                        "The volume '" + volumeId + "' is in the '" + volume.getState() + "' state.", 400);
+            }
             if (dryRun) {
                 throw dryRunOperation();
             }
             Snapshot snapshot = newSnapshot(region, "snap-" + randomHex(17), volumeId, volume.getSize(),
                     description, volume.isEncrypted());
+            // A root volume's data is the instance container's own file system, which is not copied.
+            boolean copiesData = blockDevicesAvailable() && !isRootVolume(region, volume)
+                    && volumeBlockDeviceManager.copiesSnapshotData();
+            if (copiesData) {
+                snapshot.setState("pending");
+                snapshot.setProgress("0%");
+                snapshot.setHoldsData(true);
+            }
+            // Registered before the pending snapshot can be seen, so a CopySnapshot of it waits for its copy.
+            CompletableFuture<Void> copyStarted = copiesData ? gateEbsDataCopy(region, snapshot.getSnapshotId()) : null;
             storeSnapshot(region, snapshot, snapshotTags);
+            if (copiesData) {
+                // A launch volume that has yet to get its snapshot's data is snapshotted from that snapshot. Without
+                // the pin, a DeleteVolume before the copy starts would leave it nothing to read, so it fails now.
+                boolean pinned = copiedWithoutThrowing("snapshot " + snapshot.getSnapshotId(),
+                        () -> volumeBlockDeviceManager.pinForSnapshot(volumeId, volume.getRestoreSnapshotId(),
+                                snapshot.getSnapshotId()));
+                if (pinned) {
+                    copyVolumeIntoSnapshot(region, snapshot, volume.getRestoreSnapshotId(), copyStarted);
+                } else {
+                    finishSnapshot(region, snapshot.getSnapshotId(), false,
+                            "Floci could not hold the volume's data for the snapshot");
+                    copyStarted.complete(null);
+                }
+            }
             return snapshot;
         });
+    }
+
+    /** Whether volume block devices are on in the configuration, whether or not Docker answers now. */
+    private boolean blockDevicesConfigured() {
+        return config.services().ec2().volumeBlockDevices() && !config.services().ec2().mock();
+    }
+
+    private boolean blockDevicesAvailable() {
+        return volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable();
+    }
+
+    /**
+     * Copies the volume's data into {@code snapshot}, stored {@code pending}, in the background, as AWS takes a
+     * snapshot after answering. It ends {@code completed}, or {@code error} when the copy fails; a snapshot deleted
+     * while it ran has its data deleted once it ends.
+     */
+    private void copyVolumeIntoSnapshot(String region, Snapshot snapshot, String sourceSnapshotId,
+                                        CompletableFuture<Void> gate) {
+        String accountId = callerAccountId();
+        String snapshotId = snapshot.getSnapshotId();
+        String volumeId = snapshot.getVolumeId();
+        int size = snapshot.getVolumeSize() != null ? snapshot.getVolumeSize() : 8;
+        long epoch = ebsDataCopyEpoch.get();
+        trackEbsDataCopy(accountId, region, snapshotId, gate, runEbsDataCopy(() -> {
+            boolean copied = copiedWithoutThrowing("snapshot " + snapshotId,
+                    () -> volumeBlockDeviceManager.snapshotVolume(volumeId, sourceSnapshotId, snapshotId, size));
+            if (ebsDataCopyStale(epoch)) {
+                return;
+            }
+            RequestScopes.runAs(accountId, region, () -> finishSnapshot(region, snapshotId, copied));
+        }));
+    }
+
+    private void finishSnapshot(String region, String snapshotId, boolean copied) {
+        finishSnapshot(region, snapshotId, copied, "Floci could not copy the volume's data into the snapshot");
+    }
+
+    private void finishSnapshot(String region, String snapshotId, boolean copied, String failure) {
+        String storeKey = key(region, snapshotId);
+        synchronized (lockFor(storeKey)) {
+            Optional<Snapshot> stored = snapshots.get(storeKey);
+            if (stored.isEmpty()) {
+                volumeBlockDeviceManager.deleteSnapshotData(snapshotId);
+                return;
+            }
+            Snapshot snapshot = stored.get();
+            if (!copied && shuttingDown.get()) {
+                // Cut short by the shutdown removing the helper: the restart settles it.
+                return;
+            }
+            if (copied) {
+                snapshot.setState("completed");
+                snapshot.setProgress("100%");
+            } else {
+                failSnapshot(snapshot, failure);
+            }
+            snapshots.put(storeKey, snapshot);
+        }
+    }
+
+    private static void failSnapshot(Snapshot snapshot, String reason) {
+        snapshot.setState("error");
+        snapshot.setStateMessage(reason);
+        snapshot.setHoldsData(false);
+    }
+
+    /**
+     * Deletes the data a deleted snapshot held, or a copy into it that was cut short; under {@link #imageRegistryLock}.
+     * A file read without a pin is left to its last reader to delete.
+     */
+    private void deleteSnapshotData(Snapshot snapshot) {
+        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
+            if (snapshotFileHolds.deferDelete(snapshot.getSnapshotId())) {
+                return;
+            }
+            volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
+        }
+    }
+
+    /**
+     * Runs {@code copy}, a background data copy, and whether it succeeded: one that throws (the helper's exec failing)
+     * counts as failed, so its snapshot or volume ends in error rather than staying pending or creating.
+     */
+    private static boolean copiedWithoutThrowing(String target, BooleanSupplier copy) {
+        try {
+            return copy.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Copying the data of {0} failed", target);
+            return false;
+        }
+    }
+
+    private CompletableFuture<Void> runEbsDataCopy(Runnable copy) {
+        return runEbsDataCopy(null, copy);
+    }
+
+    /** As above; started once {@code after}, when there is one, has ended, however it ended. */
+    private CompletableFuture<Void> runEbsDataCopy(CompletableFuture<Void> after, Runnable copy) {
+        long epoch = ebsDataCopyEpoch.get();
+        Runnable guarded = () -> {
+            if (ebsDataCopyStale(epoch)) {
+                return;
+            }
+            try {
+                copy.run();
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EBS data copy failed");
+            }
+        };
+        CompletableFuture<Void> running = after == null ? CompletableFuture.runAsync(guarded, ebsDataCopies())
+                : after.handle((ignored, failure) -> null).thenRunAsync(guarded, ebsDataCopies());
+        ebsDataCopiesRunning.add(running);
+        running.whenComplete((ignored, failure) -> ebsDataCopiesRunning.remove(running));
+        return running;
+    }
+
+    /** Whether a copy started at {@code epoch} belongs to a state a reset has wiped since. */
+    private boolean ebsDataCopyStale(long epoch) {
+        return ebsDataCopyEpoch.get() != epoch;
+    }
+
+    private static String ebsDataCopyKey(String accountId, String region, String resourceId) {
+        return accountId + "::" + region + "::" + resourceId;
+    }
+
+    /** Records {@code copy} as the one running into {@code resourceId}, until it ends. */
+    private void trackEbsDataCopy(String accountId, String region, String resourceId, CompletableFuture<Void> copy) {
+        String copyKey = ebsDataCopyKey(accountId, region, resourceId);
+        ebsDataCopiesByResource.put(copyKey, copy);
+        // Added after the put, so a copy that already ended is dropped at once.
+        copy.whenComplete((ignored, failure) -> ebsDataCopiesByResource.remove(copyKey, copy));
+    }
+
+    /** As above, ending {@code gate}, which stood for the copy until it started, when the copy ends. */
+    private void trackEbsDataCopy(String accountId, String region, String resourceId, CompletableFuture<Void> gate,
+                                  CompletableFuture<Void> copy) {
+        trackEbsDataCopy(accountId, region, resourceId, copy);
+        copy.whenComplete((ignored, failure) -> gate.complete(null));
+    }
+
+    /**
+     * Stands for the copy into snapshot or volume {@code resourceId} from before it is stored until the copy starts, so
+     * a CopySnapshot or an AttachVolume of it in between waits for that copy rather than finding none; the copy, or the
+     * caller, ends it.
+     */
+    private CompletableFuture<Void> gateEbsDataCopy(String region, String resourceId) {
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        trackEbsDataCopy(callerAccountId(), region, resourceId, gate);
+        return gate;
+    }
+
+    private synchronized ExecutorService ebsDataCopies() {
+        if (ebsDataCopies == null) {
+            AtomicInteger threads = new AtomicInteger();
+            ebsDataCopies = Executors.newFixedThreadPool(EBS_DATA_COPY_THREADS, runnable -> {
+                Thread thread = new Thread(runnable, "ec2-ebs-data-" + threads.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        return ebsDataCopies;
+    }
+
+    /** Waits until the snapshot and volume data copies started so far have ended; for tests. */
+    void awaitEbsDataCopies() throws Exception {
+        for (CompletableFuture<Void> running : List.copyOf(ebsDataCopiesRunning)) {
+            running.get(120, TimeUnit.SECONDS);
+        }
     }
 
     /**
@@ -13253,7 +13717,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void deleteSnapshotLocked(String region, String snapshotId, boolean dryRun) {
-        requireSnapshot(region, snapshotId);
+        Snapshot snapshot = requireSnapshot(region, snapshotId);
         Optional<Image> user = registeredImages.scan(k -> true).stream()
                 .filter(image -> region.equals(image.getRegion()))
                 .filter(image -> !DEREGISTERED_STATE.equals(image.getState()))
@@ -13271,6 +13735,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         snapshots.delete(key(region, snapshotId));
         removeTags(region, snapshotId);
+        deleteSnapshotData(snapshot);
     }
 
     /**
@@ -13295,14 +13760,137 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The request must contain the parameter SourceSnapshotId", 400);
         }
         Snapshot source = requireSnapshot(sourceRegion, sourceSnapshotId);
+        // A snapshot still pending can be copied (measured): the copy is pending until the source's data is in.
+        boolean sourcePending = "pending".equals(source.getState());
+        if (!sourcePending) {
+            requireCompletedData(source);
+        }
         if (dryRun) {
             throw dryRunOperation();
         }
         Snapshot copy = newSnapshot(destinationRegion, "snap-" + randomHex(17), COPIED_SNAPSHOT_VOLUME_ID,
                 source.getVolumeSize(), description,
                 source.isEncrypted() || encrypted || ebsEncryptionByDefault(destinationRegion));
+        if (sourcePending && source.isHoldsData() && blockDevicesAvailable()) {
+            copy.setState("pending");
+            copy.setProgress("0%");
+            copy.setHoldsData(true);
+            CompletableFuture<Void> copyStarted = gateEbsDataCopy(destinationRegion, copy.getSnapshotId());
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            copyOnceTheSourceIsComplete(sourceRegion, source, destinationRegion, copy.getSnapshotId(), copyStarted);
+            return copy;
+        }
+        if (source.isHoldsData() && blockDevicesAvailable()) {
+            int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
+            // Linked under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather
+            // than taking its file away first. Where the storage allows no link the file is copied once the lock is
+            // released, marked as read so a delete meanwhile leaves it to the copy. The helper is started before,
+            // outside the lock, so the link is not an image pull.
+            volumeBlockDeviceManager.prepareHelper();
+            boolean linked;
+            synchronized (imageRegistryLock) {
+                requireSnapshot(sourceRegion, sourceSnapshotId);
+                linked = volumeBlockDeviceManager.linkSnapshotData(source.getSnapshotId(), copy.getSnapshotId());
+                if (!linked) {
+                    snapshotFileHolds.hold(copy.getSnapshotId(), source.getSnapshotId());
+                }
+            }
+            if (!linked && !copySnapshotFileRead(source.getSnapshotId(), copy.getSnapshotId(), size)) {
+                throw new AwsException("InternalError",
+                        "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
+            }
+            copy.setHoldsData(true);
+        }
         storeSnapshot(destinationRegion, copy, snapshotTags);
         return copy;
+    }
+
+    /**
+     * Gives copy {@code copyId} the data of {@code source}, still pending, in the background: after the source's own
+     * copy ends, from its file once it is {@code completed}. A source that ended in {@code error}, or was deleted,
+     * leaves the copy in {@code error}.
+     */
+    private void copyOnceTheSourceIsComplete(String sourceRegion, Snapshot source, String destinationRegion,
+                                             String copyId, CompletableFuture<Void> gate) {
+        String accountId = callerAccountId();
+        String sourceId = source.getSnapshotId();
+        int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
+        CompletableFuture<Void> sourceCopy = ebsDataCopiesByResource.get(ebsDataCopyKey(accountId, sourceRegion,
+                sourceId));
+        long epoch = ebsDataCopyEpoch.get();
+        trackEbsDataCopy(accountId, destinationRegion, copyId, gate, runEbsDataCopy(sourceCopy, () -> {
+            boolean ready = RequestScopes.callAs(accountId, sourceRegion, () -> snapshots.get(key(sourceRegion,
+                    sourceId)).filter(Ec2Service::holdsCompletedData)
+                    .isPresent());
+            boolean copied = ready && copiedWithoutThrowing("snapshot " + copyId,
+                    () -> volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size));
+            if (ebsDataCopyStale(epoch)) {
+                return;
+            }
+            RequestScopes.runAs(accountId, destinationRegion, () -> finishSnapshot(destinationRegion, copyId, copied,
+                    "Floci could not copy the data of snapshot " + sourceId));
+        }));
+    }
+
+    /**
+     * Copies snapshot {@code sourceId}'s file, marked as read, as {@code copyId}'s, then ends the mark: the last copy of
+     * a file whose snapshot was deleted meanwhile deletes it.
+     */
+    private boolean copySnapshotFileRead(String sourceId, String copyId, int size) {
+        try {
+            return volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size);
+        } finally {
+            releaseSnapshotFileHold(copyId);
+        }
+    }
+
+    /** Ends a restore's hold on its snapshot's file, but for a copy the shutdown cut short: the restart copies again. */
+    private void endRestoreHold(String volumeId, boolean restored) {
+        if (restored || !shuttingDown.get()) {
+            releaseSnapshotFileHold(volumeId);
+        }
+    }
+
+    /** Ends {@code holder}'s read of a snapshot's file, if any, deleting the file when it was the last of a deleted one. */
+    private void releaseSnapshotFileHold(String holder) {
+        String deleted = snapshotFileHolds.release(holder);
+        if (deleted != null) {
+            volumeBlockDeviceManager.deleteSnapshotData(deleted);
+        }
+    }
+
+    /**
+     * Deletes volume {@code volumeId}'s backing file and, once it is gone, ends the volume's read of the snapshot it was
+     * to be made from, if any. A delete that fails keeps the read, its volume kept by DeleteVolume.
+     */
+    private boolean deleteVolumeFile(String volumeId) {
+        boolean deleted = volumeBlockDeviceManager.deleteVolume(volumeId);
+        if (deleted) {
+            releaseSnapshotFileHold(volumeId);
+        }
+        return deleted;
+    }
+
+    /** As above, for a volume whose record is gone whether or not its file could be deleted: its read ends anyway. */
+    private void deleteGoneVolumeFile(String volumeId) {
+        deleteVolumeFile(volumeId);
+        releaseSnapshotFileHold(volumeId);
+    }
+
+    /** Whether {@code snapshot}'s data is all in: it holds data and is {@code completed}. */
+    private static boolean holdsCompletedData(Snapshot snapshot) {
+        return snapshot.isHoldsData() && "completed".equals(snapshot.getState());
+    }
+
+    /**
+     * Refuses a snapshot whose data is still being copied, or whose copy failed, as the source of a volume or of
+     * another snapshot: there is no data to take yet.
+     */
+    static void requireCompletedData(Snapshot snapshot) {
+        if (!"completed".equals(snapshot.getState())) {
+            throw new AwsException("IncorrectState",
+                    "Snapshot is in invalid state - " + snapshot.getState(), 400);
+        }
     }
 
     /** A completed snapshot record owned by the caller, not yet stored. */
@@ -19706,31 +20294,146 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (replay.isPresent()) {
                 return replay.get();
             }
-            // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
-            // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
-            // makes a volume, so a retry still gets the first one after the snapshot is deleted.
-            Snapshot source = isSet(snapshotId)
-                    ? requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size) : null;
-            int volumeSize = volumeSizeFrom(source, size);
-            Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
-                    asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
-            // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
-            withKeyArn(vol, region);
-            vol.setClientToken(token);
-            vol.setRequestParameters(parameters);
-            vol.setRequestTags(requestTags);
-            String volumeId = vol.getVolumeId();
-            if (volumeTags != null) {
-                vol.setTags(new ArrayList<>(volumeTags));
-                // Tags on create are tags like any other: DescribeTags lists them in this region.
-                putTags(region, vol.getVolumeId(), new ArrayList<>(volumeTags));
+            if (!isSet(snapshotId)) {
+                return startVolumeData(region, storeNewVolume(region, zone, volumeType, size, asksEncrypted,
+                        encrypted, kmsKeyId, iops, throughput, null, volumeTags, token, parameters, requestTags));
             }
-            volumes.put(key(region, volumeId), vol);
-            if (volumeBlockDeviceManager != null) {
-                volumeBlockDeviceManager.createVolume(volumeId, vol.getSize());
+            // The snapshot is looked up and its data pinned under the lock DeleteSnapshot takes, as a launch does, so
+            // a delete in between cannot take the data away first; the helper is started before, outside the lock, so
+            // the pin is a quick exec and not an image pull.
+            if (blockDevicesAvailable()) {
+                volumeBlockDeviceManager.prepareHelper();
             }
-            return vol;
+            // Only the lookup, the store and the pin: the backing file, or the copy, is started once it is released.
+            Volume vol;
+            synchronized (imageRegistryLock) {
+                vol = storeNewVolume(region, zone, volumeType, size, asksEncrypted, encrypted, kmsKeyId, iops,
+                        throughput, snapshotId, volumeTags, token, parameters, requestTags);
+            }
+            return startVolumeData(region, vol);
         });
+    }
+
+    /**
+     * Gives a volume CreateVolume just stored its data: the copy of its snapshot's data when it is {@code creating}
+     * from one, else an empty backing file. Outside the image lock, as both are helper execs.
+     */
+    private Volume startVolumeData(String region, Volume vol) {
+        if (vol.getRestoreSnapshotId() != null && "creating".equals(vol.getState())) {
+            restoreVolumeFromSnapshot(region, vol);
+        } else if (volumeBlockDeviceManager != null) {
+            volumeBlockDeviceManager.createVolume(vol.getVolumeId(), vol.getSize());
+        }
+        return vol;
+    }
+
+    private Volume storeNewVolume(String region, String zone, String volumeType, int size, boolean asksEncrypted,
+                                  Boolean encrypted, String kmsKeyId, int iops, Integer throughput, String snapshotId,
+                                  List<Tag> volumeTags, String token, List<String> parameters,
+                                  Map<String, String> requestTags) {
+        // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
+        // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
+        // makes a volume, so a retry still gets the first one after the snapshot is deleted.
+        Snapshot source = isSet(snapshotId)
+                ? requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size) : null;
+        if (source != null) {
+            requireCompletedData(source);
+        }
+        int volumeSize = volumeSizeFrom(source, size);
+        Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
+                asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
+        // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
+        withKeyArn(vol, region);
+        vol.setClientToken(token);
+        vol.setRequestParameters(parameters);
+        vol.setRequestTags(requestTags);
+        String volumeId = vol.getVolumeId();
+        if (volumeTags != null) {
+            vol.setTags(new ArrayList<>(volumeTags));
+            // Tags on create are tags like any other: DescribeTags lists them in this region.
+            putTags(region, vol.getVolumeId(), new ArrayList<>(volumeTags));
+        }
+        // A snapshot that holds data gives the volume that data: it is creating until the data is copied.
+        boolean restores = source != null && source.isHoldsData() && blockDevicesAvailable();
+        if (restores) {
+            vol.setState("creating");
+            vol.setRestoreSnapshotId(snapshotId);
+            // Stands for the copy until it starts, once the image lock is released, so an AttachVolume of the
+            // creating volume in between waits for the copy rather than finding none.
+            gateEbsDataCopy(region, volumeId);
+        }
+        volumes.put(key(region, volumeId), vol);
+        // Where the storage allows no pin, the snapshot's file is held for the volume until its copy reads it.
+        if (restores && !volumeBlockDeviceManager.pinForRestore(snapshotId, volumeId)) {
+            snapshotFileHolds.hold(volumeId, snapshotId);
+        }
+        return vol;
+    }
+
+    /**
+     * Copies the data of the snapshot {@code volume}, stored {@code creating}, is made from into it in the background.
+     * It ends {@code available}, grown to the size a ModifyVolume gave it meanwhile, or {@code error} when the copy
+     * fails; a volume deleted while it ran has its backing file deleted once it ends.
+     */
+    private void restoreVolumeFromSnapshot(String region, Volume volume) {
+        String accountId = callerAccountId();
+        String volumeId = volume.getVolumeId();
+        String snapshotId = volume.getRestoreSnapshotId();
+        int size = volume.getSize();
+        long epoch = ebsDataCopyEpoch.get();
+        // CreateVolume's stand-in for this copy, if any, ends with it.
+        CompletableFuture<Void> gate = ebsDataCopiesByResource.get(ebsDataCopyKey(accountId, region, volumeId));
+        CompletableFuture<Void> copy = runEbsDataCopy(() -> {
+            boolean restored = copiedWithoutThrowing("volume " + volumeId,
+                    () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
+            if (ebsDataCopyStale(epoch)) {
+                return;
+            }
+            endRestoreHold(volumeId, restored);
+            RequestScopes.runAs(accountId, region, () -> finishVolumeRestore(region, volumeId, size, restored));
+        });
+        if (gate != null) {
+            trackEbsDataCopy(accountId, region, volumeId, gate, copy);
+        } else {
+            trackEbsDataCopy(accountId, region, volumeId, copy);
+        }
+    }
+
+    private void finishVolumeRestore(String region, String volumeId, int restoredSize, boolean restored) {
+        String storeKey = key(region, volumeId);
+        // Under the lock a tag write takes too, so a CreateTags while the copy ran is kept.
+        withVolumeLock(volumeId, () -> lockedOn(storeKey, () -> {
+            Optional<Volume> stored = volumes.get(storeKey);
+            if (stored.isEmpty()) {
+                deleteVolumeFile(volumeId);
+                return;
+            }
+            Volume volume = stored.get();
+            if (!restored && shuttingDown.get()) {
+                // Cut short by the shutdown removing the helper: the restart copies it again.
+                return;
+            }
+            // A ModifyVolume that grew it meanwhile left the file alone: it is grown now, and a volume whose file
+            // cannot be grown ends in error rather than reporting a size its device does not have.
+            boolean grown = !restored || volume.getSize() <= restoredSize
+                    || volumeBlockDeviceManager.resizeVolume(volumeId, volume.getSize());
+            if (!restored) {
+                LOG.warnv("Volume {0} could not be given the data of snapshot {1}", volumeId,
+                        volume.getRestoreSnapshotId());
+            } else if (!grown) {
+                LOG.warnv("Volume {0} got the data of snapshot {1}, but its file could not be grown from {2} to {3}"
+                        + " GiB", volumeId, volume.getRestoreSnapshotId(), restoredSize, volume.getSize());
+            }
+            volume.setRestoreSnapshotId(null);
+            volume.setState(restored && grown ? "available" : "error");
+            volumes.put(storeKey, volume);
+        }));
+    }
+
+    private void lockedOn(String storeKey, Runnable action) {
+        synchronized (lockFor(storeKey)) {
+            action.run();
+        }
     }
 
     /**
@@ -19969,7 +20672,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
-                if (!volumeBlockDeviceManager.deleteVolume(volumeId)) {
+                if (!deleteVolumeFile(volumeId)) {
                     throw new AwsException("InternalError",
                             "Failed to delete backing storage for volume " + volumeId, 500);
                 }
@@ -20156,8 +20859,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
 
             boolean resizeSuccess = true;
+            // A volume still to get its snapshot's data is grown once the copy is in.
             if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()
-                    && targetSize > originalSize && !isRootVolume(region, volume)) {
+                    && targetSize > originalSize && !isRootVolume(region, volume)
+                    && volume.getRestoreSnapshotId() == null) {
                 resizeSuccess = volumeBlockDeviceManager.resizeVolume(volumeId, targetSize);
             }
 
@@ -20326,6 +21031,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterValue",
                     "Value '" + device + "' for parameter device is invalid.", 400);
         }
+        if (!dryRun) {
+            // A volume still creating from a snapshot can be attached (measured); its device is created only once
+            // the snapshot's data is in, so the attach waits for the copy, outside the volume's lock.
+            awaitVolumeRestore(region, volumeId);
+            // A launch volume detached before its instance first started has yet to get its snapshot's data: it gets
+            // it now, outside the volume's lock as the copy can take minutes, before the attach creates an empty file.
+            String storeKey = key(region, volumeId);
+            volumes.get(storeKey)
+                    .filter(volume -> volume.getRestoreSnapshotId() != null && "available".equals(volume.getState()))
+                    .ifPresent(volume -> restoreLaunchVolumeData(callerAccountId(), storeKey, volume));
+        }
         return withVolumeLock(volumeId, () -> {
             String normalizedDevice = device.startsWith("/") ? device : "/dev/" + device;
             VolumeDevice target = new VolumeDevice(callerAccountId(), region, instanceId, normalizedDevice);
@@ -20339,6 +21055,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 pendingVolumeAttachments.remove(target);
             }
         });
+    }
+
+    private void awaitVolumeRestore(String region, String volumeId) {
+        CompletableFuture<Void> restoring = ebsDataCopiesByResource.get(ebsDataCopyKey(callerAccountId(), region,
+                volumeId));
+        if (restoring == null) {
+            return;
+        }
+        // No deadline of its own: the copy, and each one queued before it, is bounded by its own helper timeout, so a
+        // deadline here would also count the time spent queued and refuse a volume whose copy has yet to fail.
+        try {
+            restoring.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            // The volume's state tells the attach below what became of it.
+            LOG.debugv("Waiting for the data of volume {0}: {1}", volumeId, e.toString());
+        }
     }
 
     private VolumeAttachment attachVolumeToInstance(String region, String volumeId, String instanceId, String device,
@@ -20356,7 +21090,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "' and instance '" + inst.getInstanceId() +
                             "' must be in the same Availability Zone", 400);
         }
-        if (!"available".equals(volume.getState())) {
+        // A dry run passes a volume still creating, as AWS's does; a real attach waited for its copy above.
+        boolean creating = "creating".equals(volume.getState());
+        if (creating && !dryRun || "error".equals(volume.getState())) {
+            throw new AwsException("IncorrectState", volumeId + " is not 'available'.", 400);
+        }
+        if (!"available".equals(volume.getState()) && !creating) {
             throw new AwsException("VolumeInUse",
                     "Volume '" + volumeId + "' is already attached", 400);
         }
@@ -22134,7 +22873,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Deletes metadata and tags, plus backing storage for data volumes. Called under the volume's lock. */
     private void deleteVolumeRecord(String region, String storeKey, Volume vol, boolean logicalRoot) {
         if (!logicalRoot && volumeBlockDeviceManager != null) {
-            volumeBlockDeviceManager.deleteVolume(vol.getVolumeId());
+            deleteGoneVolumeFile(vol.getVolumeId());
         }
         volumes.delete(storeKey);
         removeTags(region, vol.getVolumeId());

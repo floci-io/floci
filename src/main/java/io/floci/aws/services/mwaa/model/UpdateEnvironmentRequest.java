@@ -73,6 +73,9 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("WeeklyMaintenanceWindowStart")
     private String weeklyMaintenanceWindowStart;
 
+    @JsonProperty("WorkerReplacementStrategy")
+    private String workerReplacementStrategy;
+
     public UpdateEnvironmentRequest() {}
 
     public String getExecutionRoleArn() { return executionRoleArn; }
@@ -125,6 +128,11 @@ public class UpdateEnvironmentRequest {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public String getWorkerReplacementStrategy() { return workerReplacementStrategy; }
+    public void setWorkerReplacementStrategy(String workerReplacementStrategy) {
+        this.workerReplacementStrategy = workerReplacementStrategy;
+    }
 
     public Integer getMaxWorkers() { return maxWorkers; }
     public void setMaxWorkers(Integer maxWorkers) { this.maxWorkers = maxWorkers; }

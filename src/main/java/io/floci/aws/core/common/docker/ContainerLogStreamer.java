@@ -310,12 +310,21 @@ public class ContainerLogStreamer {
      * and its removal.
      */
     public Closeable observePolled(String containerId, Consumer<String> observer) {
+        return observePolled(containerId, observer, null);
+    }
+
+    /** Like {@link #observePolled}, but only the lines the container emitted from {@code since} on. */
+    public Closeable observePolledSince(String containerId, Consumer<String> observer, Instant since) {
+        return observePolled(containerId, observer, since);
+    }
+
+    private Closeable observePolled(String containerId, Consumer<String> observer, Instant since) {
         BiConsumer<StreamType, String> sink = (stream, line) -> observer.accept(line);
         Closeable pushed = attachPushed(containerId, sink);
         if (pushed != null) {
             return pushed;
         }
-        return new PolledLogHandle(pollingDockerClient, containerId, null, sink).start(pollInterval);
+        return new PolledLogHandle(pollingDockerClient, containerId, since, sink).start(pollInterval);
     }
 
     /**

@@ -38,30 +38,40 @@ class DynamoDbJsonHandlerTest {
     }
 
     @Test
-    void batchWriteItemOfAnotherAccountIsDeniedBeforeTheBackendRuns() throws Exception {
+    void nullWritesToAnotherAccountAreDeniedBeforeTheBackendRuns() throws Exception {
         List<Call> calls = new ArrayList<>();
         DynamoDbJsonHandler handler = handlerRecording(calls);
         String other = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
 
         AwsException denied = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
-                json("{\"RequestItems\":{\"" + other + "\":[]},\"ReturnConsumedCapacity\":\"BOGUS\"}"), null));
+                json("{\"RequestItems\":{\"" + other + "\":null},\"ReturnConsumedCapacity\":\"BOGUS\"}"), null));
         assertEquals("AccessDeniedException", denied.getErrorCode());
         assertEquals("Access is denied", denied.getMessage());
         assertTrue(calls.isEmpty());
     }
 
     @Test
-    void batchWriteItemOfTwoAccountsIsRefusedBeforeTheBackendRuns() throws Exception {
+    void nullWritesToTwoAccountsAreRefusedBeforeTheBackendRuns() throws Exception {
         List<Call> calls = new ArrayList<>();
         DynamoDbJsonHandler handler = handlerRecording(calls);
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem", json(
-                "{\"RequestItems\":{\"orders\":[],\"arn:aws:dynamodb:us-east-1:111111111111:table/items\":[]}}"),
+                "{\"RequestItems\":{\"orders\":[],\"arn:aws:dynamodb:us-east-1:111111111111:table/items\":null}}"),
                 null));
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("Invalid request! All tables in the request must be from a single account.",
                 refused.getMessage());
         assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void writesToAnotherAccountReachTheBackend() throws Exception {
+        List<Call> calls = new ArrayList<>();
+        DynamoDbJsonHandler handler = handlerRecording(calls);
+
+        handler.handle("BatchWriteItem",
+                json("{\"RequestItems\":{\"arn:aws:dynamodb:us-east-1:111111111111:table/orders\":[]}}"), null);
+        assertEquals(1, calls.size());
     }
 
     @Test

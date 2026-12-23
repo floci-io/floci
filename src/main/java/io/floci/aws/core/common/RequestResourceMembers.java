@@ -715,6 +715,28 @@ final class RequestResourceMembers {
     record HeaderArn(Member arn, String header, Member in) {
     }
 
+    /**
+     * A resource of {@code type} a vendored source names by the value of the condition key {@code key} a request
+     * carries, filling its format's {@code variable} ({@code keyResources}), for a request of one of {@code apis},
+     * where none of the members {@code unless} an ARN is read from, nor a header standing in for one
+     * ({@link HeaderArn}), gives one for the place the key's value is read from ({@link Unless}): the AWS emulator
+     * checks SES's v1 sends on the identity of their {@code ses:FromAddress}, botocore's {@code SourceArn} names the
+     * identity whose policy "permits you to send for the email address specified in the Source parameter", and
+     * SendRawEmail's {@code FromArn} the one for "a particular "From" address in the header of the raw email", which
+     * gives the key only where the request names no Source.
+     */
+    record KeyResource(String type, String variable, String key, List<Unless> unless, List<String> apis) {
+    }
+
+    /**
+     * An ARN member naming a {@link KeyResource} instead of the key's value: one covering a member the key is read from
+     * ({@code header} false: {@code SourceArn} covers the Source), and so the header lines standing in for it, or one
+     * covering a header line of the raw message ({@code header} true: {@code FromArn} covers the From line), only where
+     * the key is read from that line, the request naming none of its members.
+     */
+    record Unless(Member member, boolean header) {
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -730,7 +752,7 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
-                 Map<String, List<HeaderArn>> headerArns) {
+                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1176,7 +1198,62 @@ final class RequestResourceMembers {
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
-                routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries));
+                routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
+                keyResources(document.path("keyResources"), entries, formats));
+    }
+
+    /**
+     * By operation, the resources a condition key's value names ({@link KeyResource}). One of a type with no format,
+     * filling no variable of it, from a key the request condition keys table reads the operation's request for no
+     * value of, or a key holding an ARN, or giving way to a member the operation reads no ARN from, could never be
+     * read, and fails the table.
+     */
+    private static Map<String, List<KeyResource>> keyResources(JsonNode operations,
+                                                               Map<String, List<Resource>> entries,
+                                                               Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, List<KeyResource>> found = new LinkedHashMap<>();
+        operations.properties().forEach(operation -> {
+            String name = operation.getKey();
+            List<KeyResource> keyed = new ArrayList<>();
+            operation.getValue().forEach(spec -> {
+                String type = JsonNodes.asText(spec.path("type"), "");
+                String variable = JsonNodes.asText(spec.path("variable"), "");
+                String key = JsonNodes.asText(spec.path("key"), "");
+                ArnFormat format = formats.getOrDefault(name.substring(0, name.indexOf(':')), Map.of()).get(type);
+                List<String> covers = spec.path("unless").valueStream()
+                        .map(unless -> JsonNodes.asText(unless.path("covers"), "")).toList();
+                List<Unless> unless = spec.path("unless").valueStream()
+                        .map(given -> new Unless(arnMember(name, JsonNodes.asText(given.path("member"), "")),
+                                JsonNodes.asText(given.path("covers"), "").startsWith("^"))).toList();
+                List<String> apis = spec.path("apis").valueStream().map(api -> JsonNodes.asText(api, "")).toList();
+                if (format == null || !format.format().contains("${" + variable + "}")
+                        || !RequestConditionKeys.requestKeys(name).contains(key) || RequestConditionKeys.takesArns(key)
+                        || unless.stream().anyMatch(given -> entries.getOrDefault(name, List.of()).stream()
+                                .noneMatch(resource -> given.member().equals(resource.arn())))
+                        || covers.stream().anyMatch(place -> !coversKey(name, key, place))
+                        || apis.isEmpty() || !apis.stream().allMatch(api -> API.matcher(api).matches())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " names a resource of " + name + " by the key "
+                            + spec + ", no variable of a type with a format filled from a key its request carries, "
+                            + "giving way to members it reads an ARN from, for its APIs");
+                }
+                keyed.add(new KeyResource(type, variable, key, unless, apis));
+            });
+            found.put(name, List.copyOf(keyed));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * Whether {@code place} is where the request condition key table reads {@code key} for {@code operation}: the first
+     * segment of one of its members, or, after {@code ^}, a header line standing in for them.
+     */
+    private static boolean coversKey(String operation, String key, String place) {
+        if (place.startsWith("^")) {
+            RequestConditionKeys.MemberHeaders headers = RequestConditionKeys.memberHeaders(operation, key);
+            return headers != null && headers.names().contains(place.substring(1));
+        }
+        return RequestConditionKeys.members(operation, key).stream()
+                .anyMatch(member -> member.equals(place) || member.startsWith(place + "."));
     }
 
     /**

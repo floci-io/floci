@@ -14,14 +14,15 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.aMapWithSize;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasEntry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Provisions {@code AWS::MWAA::Environment} through a stack and reads the environment back through Amazon MWAA:
- * {@code Ref} and {@code Fn::GetAtt} name it, an update changes it in place, a later resource's failure and an update
- * Floci's UpdateEnvironment does not take put it back, a new {@code Name} replaces it, and deleting the stack deletes
+ * {@code Ref} and {@code Fn::GetAtt} name it, an update changes it in place, a later resource's failure and a version
+ * change Amazon MWAA does not support put it back, a new {@code Name} replaces it, and deleting the stack deletes
  * it.
  */
 @QuarkusTest
@@ -40,12 +41,15 @@ class MwaaEnvironmentCfnIntegrationTest {
         getEnvironment(name).statusCode(200)
             .body("Environment.Arn", equalTo(output(created, "Arn")))
             .body("Environment.WebserverUrl", equalTo(output(created, "WebserverUrl")))
+            .body("Environment.LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn",
+                equalTo(output(created, "TaskLogGroup")))
             .body("Environment.Status", equalTo("AVAILABLE"))
             .body("Environment.DagS3Path", equalTo("dags"))
             .body("Environment.AirflowVersion", equalTo("2.10.3"))
             .body("Environment.ExecutionRoleArn", equalTo("arn:aws:iam::000000000000:role/airflow"))
             .body("Environment.NetworkConfiguration.SubnetIds", contains("subnet-1", "subnet-2"))
             .body("Environment.AirflowConfigurationOptions", hasEntry("core.parallelism", "16"));
+        assertThat(output(created, "TaskLogGroup"), endsWith(":log-group:airflow-" + name + "-Task:*"));
         assertEnvironment(name, 5, "v1");
 
         stack.update(template(name, 8, "v2", "2.10.3", false), "UPDATE_COMPLETE");
@@ -54,9 +58,14 @@ class MwaaEnvironmentCfnIntegrationTest {
         stack.update(template(name, 9, "v3", "2.10.3", true), "UPDATE_ROLLBACK_COMPLETE");
         assertEnvironment(name, 8, "v2");
 
-        stack.update(template(name, 9, "v3", "2.10.1", false), "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(name), containsString("AirflowVersion"));
+        stack.update(template(name, 9, "v3", "3.0.6", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(name), containsString("does not support updates"));
         assertEnvironment(name, 8, "v2");
+
+        stack.update(template(name, 8, "v2", "2.10.1", true), "UPDATE_ROLLBACK_COMPLETE");
+        getEnvironment(name).statusCode(200).body("Environment.AirflowVersion", equalTo("2.10.3"));
+        stack.update(template(name, 8, "v2", "2.10.1", false), "UPDATE_COMPLETE");
+        getEnvironment(name).statusCode(200).body("Environment.AirflowVersion", equalTo("2.10.1"));
 
         String renamed = name + "-b";
         Stack replaced = stack.update(template(renamed, 8, "v2", "2.10.3", false), "UPDATE_COMPLETE");
@@ -93,6 +102,7 @@ class MwaaEnvironmentCfnIntegrationTest {
                     "ExecutionRoleArn": {"Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/airflow"},
                     "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                     "AirflowConfigurationOptions": {"core.parallelism": 16},
+                    "LoggingConfiguration": {"TaskLogs": {"Enabled": true, "LogLevel": "INFO"}},
                     "MaxWorkers": %d,
                     "Tags": {"stage": "%s"}
                   }
@@ -101,7 +111,9 @@ class MwaaEnvironmentCfnIntegrationTest {
               "Outputs": {
                 "Ref": {"Value": {"Ref": "Airflow"}},
                 "Arn": {"Value": {"Fn::GetAtt": ["Airflow", "Arn"]}},
-                "WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}}
+                "WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}},
+                "TaskLogGroup": {"Value": {"Fn::GetAtt":
+                    ["Airflow", "LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn"]}}
               }
             }
             """.formatted(name, version, maxWorkers, stage,

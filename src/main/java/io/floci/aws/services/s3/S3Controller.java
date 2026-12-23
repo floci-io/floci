@@ -1097,8 +1097,9 @@ public class S3Controller {
             }
 
             if (uploadId != null && partNumber != null) {
-                s3Service.authorizeMultipartWrite(copySource != null && !copySource.isEmpty() ? "UploadPartCopy"
-                        : "UploadPart", bucket, key, uploadId, authorization, this::uploadKeys);
+                String partOperation = copySource != null && !copySource.isEmpty() ? "UploadPartCopy" : "UploadPart";
+                s3Service.authorizeMultipartWrite(partOperation, bucket, key, uploadId, authorization,
+                        conditionContextResolver::uploadKeysReading);
                 int parsedPartNumber = PartRange.parseUploadPartNumber(partNumber);
                 if (copySource != null && !copySource.isEmpty()) {
                     return handleUploadPartCopy(copySource, bucket, key, uploadId, parsedPartNumber,
@@ -1985,7 +1986,7 @@ public class S3Controller {
 
             if (uploadId != null) {
                 s3Service.authorizeMultipartWrite("CompleteMultipartUpload", bucket, key, uploadId, authorization,
-                        this::uploadKeys);
+                        conditionContextResolver::uploadKeysReading);
                 String completed = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CompleteMultipartUpload",
                         () -> s3Service.uploadKmsKey(bucket, completed, uploadId), null);
@@ -2134,16 +2135,6 @@ public class S3Controller {
         builder.elem("Code", error.code())
                .elem("Message", error.message())
                .end("Error");
-    }
-
-    /**
-     * The encryption keys of a part or a completion, {@code conditions}, which carry what their upload recorded, read
-     * as the request condition key table reads {@code s3:PutObject}'s in {@code account}, the upload's initiator's,
-     * and {@code region}, its bucket's ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String,
-     * String)}).
-     */
-    private Map<String, List<String>> uploadKeys(Map<String, List<String>> conditions, String account, String region) {
-        return conditionContextResolver.withFoundResourceArns("s3:PutObject", conditions, account, region);
     }
 
     /**

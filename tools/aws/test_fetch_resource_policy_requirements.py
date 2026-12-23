@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests for fetch_resource_policy_requirements.py, on pages laid out as the KMS developer guide's, the IAM User
-Guide's table of services, the Systems Manager and Amazon Redshift IAM pages, the Organizations delegation page and
-Amazon Managed Service for Prometheus's PutResourcePolicy and Prometheus-compatible APIs pages are."""
+Guide's table of services, the Systems Manager and Amazon Redshift IAM pages, the Organizations delegation page,
+Amazon Managed Service for Prometheus's PutResourcePolicy and Prometheus-compatible APIs pages and the S3 user guide's
+ACL overview are."""
 
 from __future__ import annotations
 
@@ -32,6 +33,13 @@ RETIRING_PAGE = '''<h1 class="topictitle" id="grant-delete">Retiring and revokin
     <code class="code">kms:RetireGrant</code> permission. The <code class="code">kms:RetireGrant</code> permission alone
     does not allow principals to retire a grant. The <code class="code">kms:RetireGrant</code> permission is not
     effective in a key policy or resource control policy.</p>'''
+
+ACL_PAGE = '''<h1 class="topictitle" id="acl-overview">Access control list (ACL) overview</h1>
+<p>Amazon S3 access control lists (ACLs) enable you to manage access to buckets and objects. Each bucket and object has
+    an ACL attached to it as a subresource. It defines which AWS accounts or groups are granted access and the type of
+    access. When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that the
+    requester has the necessary access permissions.</p>
+<p>An ACL can have up to 100 grants.</p>'''
 
 YES = '<span class="conversion-dbhtml"><awsui-icon name="status-positive" variant="success"></awsui-icon> Yes</span>'
 NO = '<span class="conversion-dbhtml"><awsui-icon name="status-negative" variant="warning"></awsui-icon> No</span>'
@@ -96,6 +104,8 @@ FORMATS = {
         "aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"},
         "kms": {"key": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"},
         "organizations": {"handshake": "arn:${Partition}:organizations::${Account}:handshake/${HandshakeId}"},
+        "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
+               "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"},
         "ram": {
             "resource-share-invitation": "arn:${Partition}:ram:${Region}:${Account}:resource-share-invitation/${Id}"},
         "redshift": {"snapshot": "arn:${Partition}:redshift:${Region}:${Account}:snapshot:${Cluster}/${Snapshot}"},
@@ -114,9 +124,9 @@ FORMATS = {
 def built(page: str = PAGE, formats: dict = FORMATS, grants: str = GRANTS_PAGE, retiring: str = RETIRING_PAGE,
           services: str = SERVICES_PAGE, ssm: str = SSM_PAGE, redshift: str = REDSHIFT_PAGE,
           delegation: str = DELEGATION_PAGE, put_policy: str = PUT_POLICY_PAGE, amp_apis: str = AMP_INDEX,
-          routed: dict = ROUTED) -> dict:
+          routed: dict = ROUTED, acl: str = ACL_PAGE) -> dict:
     return f.build({f.KEY_POLICIES: page, f.GRANTS: grants, f.RETIRING: retiring, f.SERVICES_TABLE: services,
-                    f.SSM_IAM: ssm, f.REDSHIFT_IAM: redshift, f.DELEGATION: delegation,
+                    f.SSM_IAM: ssm, f.REDSHIFT_IAM: redshift, f.DELEGATION: delegation, f.ACL_OVERVIEW: acl,
                     f.PUT_RESOURCE_POLICY: put_policy, regen_aps_prometheus_apis.INDEX_PAGE: amp_apis}.__getitem__,
                    formats, routed)
 
@@ -131,10 +141,24 @@ def test_the_paragraph_saying_both_sentences_grants_its_type():
 
 
 def test_the_grants_page_lets_the_grants_of_its_type_allow_their_grantees():
-    (grants,) = built()["grants"]
+    grants = built()["grants"][0]
     assert (grants["namespace"], grants["resourceType"], grants["page"]) == ("kms", "key", f.GRANTS)
     assert grants["paragraph"].startswith("Grants are a very flexible and useful access control mechanism. When you "
                                           "create a grant for a KMS key, the grant allows the grantee principal")
+
+
+def test_the_acl_overview_lets_the_acl_of_a_bucket_and_of_an_object_allow_its_grantees():
+    bucket, an_object = built()["grants"][1:]
+    assert [(entry["namespace"], entry["resourceType"], entry["page"]) for entry in (bucket, an_object)] == [
+        ("s3", "bucket", f.ACL_OVERVIEW), ("s3", "object", f.ACL_OVERVIEW)]
+    assert bucket["paragraph"] == an_object["paragraph"]
+    assert bucket["paragraph"].startswith("Amazon S3 access control lists (ACLs) enable you to manage access to "
+                                          "buckets and objects. Each bucket and object has an ACL attached")
+    with pytest.raises(ValueError, match="in 0 paragraphs"):
+        built(acl=ACL_PAGE.replace("accounts or groups", "accounts"))
+    with pytest.raises(ValueError, match="s3's object, which the IAM request resources table gives no ARN format"):
+        built(formats={**FORMATS, "arnFormats": {**FORMATS["arnFormats"], "s3": {
+            "bucket": "arn:${Partition}:s3:::${BucketName}"}}})
 
 
 def test_the_retiring_page_names_the_permission_the_key_policy_does_not_give():
@@ -257,8 +281,8 @@ def test_the_vendored_file_grants_what_the_fetcher_does():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     for section in (f.REQUIREMENTS, f.GRANTED, f.NOT_EFFECTIVE):
         assert [(entry["namespace"], entry["resourceType"], entry["page"]) for entry in vendored[section]] == [
-            (grant["namespace"], grant["resourceType"], url) for url, grant in f.PAGES.items()
-            if grant["section"] == section], section
+            (grant["namespace"], resource_type, url) for url, grant in f.PAGES.items()
+            for resource_type in grant["resourceTypes"] if grant["section"] == section], section
     assert [entry["action"] for entry in vendored[f.NOT_EFFECTIVE]] == ["kms:RetireGrant"]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.UNSUPPORTED]] == [
         (namespace, source["page"]) for namespace, source in f.UNSUPPORTING.items()]

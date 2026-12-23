@@ -76,7 +76,8 @@ class ResourcePolicyProvidersTest {
         when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
 
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, granted(ResourcePolicyDecision.EXPLICIT_DENY, KEY));
-        assertEquals(ResourcePolicyDecision.NEUTRAL, granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:s3:::b/k"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:sqs:us-east-1:" + ACCOUNT + ":queue"));
         assertEquals(ResourcePolicyDecision.NEUTRAL,
                 granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:kms:us-east-1:" + ACCOUNT + ":alias/app"));
         verify(kms, never()).grantees(anyString(), anyString(), any(), any());
@@ -89,8 +90,8 @@ class ResourcePolicyProvidersTest {
         assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
                 ResourcePolicyDecision.NEUTRAL, SESSION, "kms:RetireGrant", "*", Map.of(), null));
         assertEquals(ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.withGrants(providers, evaluator,
-                ResourcePolicyDecision.NEUTRAL, SESSION, "s3:ListAllMyBuckets", "*", Map.of(), null));
-        verify(kms, never()).grantees("*", "s3:ListAllMyBuckets", Map.of(), null);
+                ResourcePolicyDecision.NEUTRAL, SESSION, "sqs:ListQueues", "*", Map.of(), null));
+        verify(kms, never()).grantees("*", "sqs:ListQueues", Map.of(), null);
     }
 
     @Test

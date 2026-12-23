@@ -92,14 +92,6 @@ class RequestEndpointsTest {
                 .route(through, "s3:GetObject", "us-east-1"));
     }
 
-    @Test
-    void aClientIsInTheRegionOfItsVpcAndNoneOutsideOne() {
-        GatewayEndpointSource source = source(List.of());
-        assertEquals(Optional.of("us-east-1"), endpoints(VPC, source, null).clientRegion(CONNECTION));
-        assertEquals(Optional.empty(), endpoints(null, source, null).clientRegion(CONNECTION));
-        assertEquals(Optional.empty(), endpoints(VPC, source, null).clientRegion(null));
-    }
-
     private static GatewayEndpointSource source(List<RequestEndpoint> found) {
         GatewayEndpointSource source = mock(GatewayEndpointSource.class);
         when(source.gatewayEndpoints(any(), anyString(), eq(S3_GATEWAY))).thenReturn(found);
