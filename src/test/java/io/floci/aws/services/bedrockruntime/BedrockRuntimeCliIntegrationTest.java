@@ -11,6 +11,9 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.document.Document;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
@@ -23,8 +26,12 @@ import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamOutput;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
+import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelWithResponseStreamResponseHandler;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.MessageStopEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.PayloadPart;
+import software.amazon.awssdk.services.bedrockruntime.model.ResponseStream;
 import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.Tool;
 import software.amazon.awssdk.services.bedrockruntime.model.ToolConfiguration;
@@ -48,6 +55,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -62,6 +70,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -94,6 +103,9 @@ class BedrockRuntimeCliIntegrationTest {
     /** Where the fixture keeps the request of a {@link #TOOL_MODEL} turn that carries a tool result. */
     private static final Path TOOL_RESULT_REQUEST_FILE =
             ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.resolveSibling("tool-result-request.json");
+    /** The fixture answers this model with a throttling error, so a 400 means the command never ran. */
+    private static final String THROTTLED_MODEL = "anthropic.cli-throttled";
+    private static final String GUARDRAIL_ID = "abcdefghijkl";
     private static final String ANTHROPIC_REQUEST = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -468,6 +480,86 @@ class BedrockRuntimeCliIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
             .body("message", containsString("Anthropic Claude Messages"));
+    }
+
+    @Test
+    void invokeModel_refusesATraceOutsideItsEnumThroughTheSdkBeforeTheCommandRuns() {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            ValidationException error = assertThrows(ValidationException.class,
+                    () -> client.invokeModel(request -> request.modelId(THROTTLED_MODEL)
+                            .contentType("application/json")
+                            .trace("VERBOSE")
+                            .guardrailIdentifier(GUARDRAIL_ID)
+                            .guardrailVersion("DRAFT")
+                            .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST))));
+
+            assertEquals(400, error.statusCode());
+            assertEquals(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED, error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void invokeModelWithResponseStream_refusesATraceOutsideItsEnumThroughTheSdkBeforeTheStreamOpens() {
+        List<ResponseStream> events = new CopyOnWriteArrayList<>();
+        InvokeModelWithResponseStreamResponseHandler handler = InvokeModelWithResponseStreamResponseHandler.builder()
+                .subscriber(events::add)
+                .build();
+
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> client.invokeModelWithResponseStream(request -> request.modelId(THROTTLED_MODEL)
+                            .contentType("application/json")
+                            .trace("VERBOSE")
+                            .guardrailIdentifier(GUARDRAIL_ID)
+                            .guardrailVersion("DRAFT")
+                            .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)), handler)
+                            .get(30, TimeUnit.SECONDS));
+
+            ValidationException error = assertInstanceOf(ValidationException.class, failure.getCause());
+            assertEquals(400, error.statusCode());
+            assertEquals(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED, error.awsErrorDetails().errorMessage());
+        }
+        assertEquals(List.of(), events);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENABLED", "ENABLED_FULL", "DISABLED"})
+    void invokeModel_answersWithEachTraceOfItsEnumThroughTheSdk(String trace) {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            InvokeModelResponse response = client.invokeModel(request -> request.modelId("anthropic.cli-text")
+                    .contentType("application/json")
+                    .trace(trace)
+                    .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)));
+
+            JsonNode answer = MAPPER.readTree(response.body().asByteArray());
+            assertEquals("Hello from the cli backend", answer.path("content").path(0).path("text").stringValue());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENABLED", "ENABLED_FULL", "DISABLED"})
+    void invokeModelWithResponseStream_streamsATurnForEachTraceOfItsEnumThroughTheSdk(String trace)
+            throws Exception {
+        List<ResponseStream> events = new CopyOnWriteArrayList<>();
+        InvokeModelWithResponseStreamResponseHandler handler = InvokeModelWithResponseStreamResponseHandler.builder()
+                .subscriber(events::add)
+                .build();
+
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
+            client.invokeModelWithResponseStream(request -> request.modelId("anthropic.cli-text")
+                    .contentType("application/json")
+                    .trace(trace)
+                    .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)), handler)
+                    .get(30, TimeUnit.SECONDS);
+        }
+
+        List<String> types = events.stream()
+                .map(event -> MAPPER.readTree(((PayloadPart) event).bytes().asByteArray()).path("type").stringValue())
+                .toList();
+        assertThat(types, contains("message_start", "content_block_start", "content_block_delta",
+                "content_block_stop", "message_delta", "message_stop"));
     }
 
     @Test

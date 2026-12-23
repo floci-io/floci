@@ -32,6 +32,8 @@ Converse and ConverseStream check `toolConfig` and the tool history before any b
 
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
 
+InvokeModel and InvokeModelWithResponseStream refuse an `X-Amzn-Bedrock-Trace` header outside `ENABLED`, `ENABLED_FULL` and `DISABLED` with `400 ValidationException` (`1 validation error detected: Value 'VERBOSE' at 'trace' failed to satisfy constraint: Member must satisfy enum value set: [ENABLED, ENABLED_FULL, DISABLED]`), before any stream opens. AWS was recorded doing this for InvokeModelWithResponseStream without a guardrail; InvokeModel takes the same input shape and follows it. Floci's own choices: the check runs before the guardrail and the backend, whatever the backend and the guardrail settings, and an empty header, which was not recorded, counts as absent. Only `trace` is checked against the model's InvokeModel shape: its other members were not recorded.
+
 ## ApplyGuardrail
 
 `ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates three policies:
@@ -140,7 +142,7 @@ With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true` and the `cli` back
 - Refusals come before the model runs or a stream opens, each a `400 ValidationException`, in this order: an identifier not shaped like a guardrail id or an ARN of the request's Region, with or without a version, `The provided guardrail identifier is invalid.`; no version, `Guardrail was enabled but input is in incorrect format.`; a `tagSuffix` that does not match `^[a-zA-Z0-9][a-zA-Z0-9-_]{0,18}[a-zA-Z0-9]$`, `tagSuffix is invalid. It must match the pattern ^[a-zA-Z0-9][a-zA-Z0-9-_]{0,18}[a-zA-Z0-9]$`; nested or unclosed tags of that suffix, `The provided request contains invalid guardrail input tags.`; a guardrail, ARN or version that does not exist, `DRAFT` of an unknown guardrail included, `The guardrail identifier or version provided in the request does not exist.`
 - The body field `amazon-bedrock-guardrailConfig` is optional, and the model reads the body without it.
 - Without a `tagSuffix` (no field, or `{}`), the whole prompt is checked and tags are ordinary text. With one, only the text inside `<amazon-bedrock-guardrails-guardContent_{suffix}>` tags of that suffix is checked on input, several tagged parts together, and the model reads that text without its tags. Text outside the tags is not checked on input, but the answer still is. Tags of another suffix stay in the prompt, unchecked, and do not make the whole prompt checked.
-- The response carries `amazon-bedrock-guardrailAction`, `INTERVENED` when the guardrail blocked or masked anything, otherwise `NONE`. With `trace` `ENABLED` or `ENABLED_FULL`, `amazon-bedrock-trace.guardrail` holds `input` keyed by guardrail id, `outputs` with one entry per output assessment, `actionReason`, and `modelOutput` when the answer was blocked.
+- The response carries `amazon-bedrock-guardrailAction`, `INTERVENED` when the guardrail blocked or masked anything, otherwise `NONE`. With `trace` `ENABLED` or `ENABLED_FULL`, `amazon-bedrock-trace.guardrail` holds `input` keyed by guardrail id, `outputs` with one entry per output assessment, `actionReason`, and `modelOutput` when the answer was blocked. `DISABLED`, or no header, returns no trace; another value is refused before the guardrail runs, see [Supported Operations](#supported-operations).
 - A blocked input never reaches the model: the answer is `blockedInputMessaging`, with zero usage and an id of `bedrock-guardrails-` and eight hexadecimal digits. A blocked answer is `blockedOutputsMessaging`, with zero usage and such an id. A masked input reaches the model masked; a masked answer is masked in place.
 - InvokeModelWithResponseStream holds the answer until it is checked. The action and trace go on the last chunk (`message_stop` for Anthropic), next to `amazon-bedrock-invocationMetrics`. A blocked input is a short stream of the blocked message whose `message_start` has the guardrail's id and zero usage, and whose last chunk has no `amazon-bedrock-invocationMetrics`. After the stream starts, a failure is sent only as its exception, and a timeout stays `modelTimeoutException`.
 
@@ -151,7 +153,7 @@ Measured on AWS with an Anthropic Messages body: the misshapen-identifier and mi
 - The refusals of the body come before the guardrail is looked up. A version that is not a number, `DRAFT` or `ENFORCED` is refused as ApplyGuardrail refuses it.
 - `actionReason` joins the reason of each check, once each, on separate lines. `modelOutput` holds the model's response body as JSON text; in a stream, the answer's text.
 - A guardrail's answer has stop reason `end_turn` (`stop` for OpenAI) and drops the model's tool calls. A masked answer keeps the model's stop reason, tool calls and usage. A blocked streamed answer keeps the model's id and usage.
-- A `trace` other than `ENABLED` or `ENABLED_FULL` is `DISABLED`. `streamProcessingMode` `ASYNCHRONOUS` is answered like synchronous.
+- `streamProcessingMode` `ASYNCHRONOUS` is answered like synchronous.
 
 ## Proxy Backend
 
