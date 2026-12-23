@@ -546,7 +546,6 @@ public class SesContactService implements SesTaggable {
     }
 
     private static List<Topic> topicsOf(ContactList list) {
-        // Read once: the store hands out the live list, and an update can set its topics to null.
         List<Topic> topics = list.getTopics();
         return topics == null ? List.of() : topics;
     }

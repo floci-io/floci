@@ -168,7 +168,6 @@ public class SesContactController {
         ObjectNode result = objectMapper.createObjectNode();
         result.put("ContactListName", cl.getContactListName());
         result.put("Description", cl.getDescription());
-        // Read once: the store hands out the live list, and an update can set its topics to null.
         List<Topic> topics = cl.getTopics();
         if (topics == null) {
             result.putNull("Topics");
