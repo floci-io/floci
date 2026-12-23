@@ -159,6 +159,20 @@ When the containers do not start with the new settings, exit before Airflow is h
 
 An environment that is `UPDATING`, `CREATING_SNAPSHOT`, `ROLLING_BACK` or `DELETING` takes no update, and one still being created or under `MAINTENANCE` takes none that replaces its containers: both fail with `ValidationException`. `WorkerReplacementStrategy` is returned in `LastUpdate`, but `GRACEFUL` stops running tasks too, as they run in the container that is replaced.
 
+## Status change events
+
+Each time an environment's status changes, Floci sends an `MWAA Environment Status Change` event from `aws.airflow` to the default EventBridge bus of its account and Region, so a rule can wait for `AVAILABLE` or alert on `UPDATE_FAILED`:
+
+```json
+{
+  "source": ["aws.airflow"],
+  "detail-type": ["MWAA Environment Status Change"],
+  "detail": {"status": ["AVAILABLE", "CREATE_FAILED", "UPDATE_FAILED"]}
+}
+```
+
+AWS publishes the source and the type, but no example of the event. Floci's `detail` is the environment as `GetEnvironment` returns it, its members in lower camel case (`name`, `status`, `networkConfiguration.subnetIds`), which is how the Lambda function in the Amazon MWAA user guide reads it. `AirflowConfigurationOptions` is left out, as the API marks it sensitive. An environment that Floci deletes ends with `DELETED`.
+
 ## Restarts
 
 With persistent storage (any `FLOCI_STORAGE_MODE` other than `memory`), an environment comes back when Floci starts again, with its metadata database as it was: DAG runs, connections, variables and the admin user. Shutdown removes the environment's Postgres and Airflow containers, unless `FLOCI_SERVICES_MWAA_KEEP_RUNNING_ON_SHUTDOWN` keeps them, and keeps their volumes. Floci keeps the secrets the database was set up with (its password, the Fernet key Airflow encrypts connections and variables with, and the admin password) in `mwaa-environment-runtime.json` beside the environments; `GetEnvironment` never returns them.
@@ -273,4 +287,4 @@ The following are current, known gaps:
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
 - The web login always signs in as an Airflow Admin.
-- No CloudWatch metrics and no EventBridge status change events.
+- No CloudWatch metrics.

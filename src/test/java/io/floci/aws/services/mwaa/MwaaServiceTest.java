@@ -76,6 +76,8 @@ import static org.mockito.Mockito.when;
 class MwaaServiceTest {
 
     private MwaaService mwaaService;
+    private final MwaaEventPublisher events = Mockito.mock(MwaaEventPublisher.class);
+    private final List<EnvironmentStatus> sentStatuses = new CopyOnWriteArrayList<>();
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
     private String currentAccount;
@@ -103,8 +105,10 @@ class MwaaServiceTest {
         Mockito.doAnswer(invocation -> currentRegion).when(regionResolver).getRegion();
         S3Service s3Service = Mockito.mock(S3Service.class);
         clock = new MutableClock();
+        Mockito.doAnswer(call -> sentStatuses.add(call.getArgument(1))).when(events)
+                .statusChanged(any(), any(), any(), any());
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Mockito.mock(MwaaLogShipper.class), Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), events, Runnable::run, clock);
     }
 
     @Test
@@ -415,7 +419,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service, Mockito.mock(MwaaLogShipper.class));
+                s3Service, Mockito.mock(MwaaLogShipper.class), events);
     }
 
     @Test
@@ -855,7 +859,7 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
-                    queuedInstalls::add, clock);
+                    events, queuedInstalls::add, clock);
         }
 
         private Environment availableEnvironment(String name) {
@@ -2276,6 +2280,39 @@ class MwaaServiceTest {
             ready.set(true);
             await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
             verify(environmentManager).dropSnapshots(environment);
+        }
+
+        /** So what a rule starts on an event can read the environment it is about. */
+        @Test
+        void anEventIsSentOnceItsStatusIsStored() {
+            List<EnvironmentStatus> storedStatuses = new ArrayList<>();
+            Mockito.doAnswer(call -> storedStatuses.add(call.getArgument(1) == EnvironmentStatus.DELETED
+                    ? EnvironmentStatus.DELETED : stored("seen-env").getStatus()))
+                    .when(events).statusChanged(any(), any(), any(), any());
+
+            realModeService.createEnvironment("seen-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+            realModeService.deleteEnvironment("seen-env");
+
+            assertEquals(List.of(EnvironmentStatus.CREATING, EnvironmentStatus.DELETING, EnvironmentStatus.DELETED),
+                    storedStatuses);
+        }
+
+        @Test
+        void eachStatusOfAnUpdateIsSentOnceInOrder() {
+            Environment environment = updatable("events-env");
+
+            realModeService.updateEnvironment("events-env", toVersion("2.9.3"));
+            awaitStarts(1);
+            ready.set(true);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+            UpdateEnvironmentRequest metadata = new UpdateEnvironmentRequest();
+            metadata.setMaxWorkers(3);
+            realModeService.updateEnvironment("events-env", metadata);
+            realModeService.deleteEnvironment("events-env");
+
+            assertEquals(List.of(EnvironmentStatus.UPDATING, EnvironmentStatus.CREATING_SNAPSHOT,
+                    EnvironmentStatus.UPDATING, EnvironmentStatus.AVAILABLE, EnvironmentStatus.DELETING,
+                    EnvironmentStatus.DELETED), sentStatuses);
         }
 
         @Test

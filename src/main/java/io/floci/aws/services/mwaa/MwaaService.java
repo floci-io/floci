@@ -133,6 +133,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final PortAllocator portAllocator;
     private final S3Service s3Service;
     private final MwaaLogShipper logShipper;
+    private final MwaaEventPublisher events;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
@@ -172,9 +173,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper) {
+                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                       MwaaEventPublisher events) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
-                logShipper,
+                logShipper, events,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -186,7 +188,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                 PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                Executor requirementsInstaller, Clock clock) {
+                MwaaEventPublisher events, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -200,6 +202,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.portAllocator = portAllocator;
         this.s3Service = s3Service;
         this.logShipper = logShipper;
+        this.events = events;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -788,6 +791,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
         logShipper.configure(environment, null);
+        environment.announceStatus();
 
         if (config.services().mwaa().mock()) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
@@ -1237,11 +1241,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String key = environmentKey(regionResolver.getRegion(), name);
         synchronized (storedEnvironmentLock(accountId, key)) {
             environment.setStatus(EnvironmentStatus.DELETING);
+            putEnvironment(environment);
             if (restoringEnvironments.containsKey(restoringKey(accountId, key))) {
                 // The startup restore is starting its containers, and finishes the delete once that start is through.
                 // Until then the environment reads DELETING, as AWS reports one being deleted, and its name stays
                 // taken.
-                putEnvironment(environment);
                 LOG.infov("Deleting MWAA environment {0} once its restore is through", name);
                 return environment;
             }
@@ -2025,6 +2029,20 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         } else {
             storage.put(key, environment);
         }
+        sendStatusChanges(environment);
+    }
+
+    /** Sends EventBridge the statuses the stored environment went through, one caller at a time to keep their order. */
+    private void sendStatusChanges(Environment environment) {
+        synchronized (environment) {
+            for (EnvironmentStatus status : environment.takeStatusChanges()) {
+                sendStatus(environment, status);
+            }
+        }
+    }
+
+    private void sendStatus(Environment environment, EnvironmentStatus status) {
+        events.statusChanged(environment, status, environmentAccount(environment), environmentRegion(environment));
     }
 
     private void deleteEnvironment(Environment environment) {
@@ -2036,6 +2054,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             storage.delete(key);
         }
         runtimeStorage.deleteForAccount(accountId, key);
+        sendStatus(environment, EnvironmentStatus.DELETED);
     }
 
     private void putRuntime(Environment environment) {
