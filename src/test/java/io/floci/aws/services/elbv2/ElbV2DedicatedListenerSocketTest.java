@@ -15,6 +15,7 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -121,6 +122,54 @@ class ElbV2DedicatedListenerSocketTest {
 
         assertEquals("A", readGreeting(plane.dedicatedPort(a.getListenerArn(), port -> false)));
         assertEquals("B", readGreeting(plane.dedicatedPort(b.getListenerArn(), port -> false)));
+    }
+
+    @Test
+    void tlsSocketsKeepTheirOwnTargetsWhenASharedTcpListenerLeaves() throws Exception {
+        String host = "stream.example.test";
+        CertificateMaterial cert = material("stream", certificate(host));
+        SSLContext trust = TlsTrust.trusting(Pem.parseCertificate(cert.certificateBody()));
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(cert.arn()))).thenReturn(cert);
+        Listener shared = listener("shared", "TCP");
+        publishRuntime(plane, shared, REGION, null, List.of(forward(shared, targetGroup("plain", target("plain")))));
+        List<Listener> nodes = List.of(listener("alpha", "TLS"), listener("beta", "TLS"));
+        for (int i = 0; i < nodes.size(); i++) {
+            Listener node = nodes.get(i);
+            when(plane.elbV2Service.hasNetworkNodes(REGION, node.getLoadBalancerArn())).thenReturn(true);
+            node.setDefaultCertificate(cert.arn());
+            String greeting = node.getLoadBalancerArn();
+            TargetGroup group = targetGroup("stream-" + i, target(greeting));
+            publishRuntime(plane, node, REGION, null, List.of(forward(node, group)));
+        }
+        await().untilAsserted(() -> assertEquals("plain", readGreeting(sharedPort)));
+        removeRuntime(plane, shared.getListenerArn(), sharedPort);
+        assertRefused(sharedPort);
+        for (Listener node : nodes) {
+            int port = plane.dedicatedPort(node.getListenerArn(), candidate -> false);
+            try (SSLSocket socket = ElbV2TlsReadiness.openTlsConnection(trust, host, port, 5000, "HTTPS")) {
+                assertEquals(node.getLoadBalancerArn(),
+                        new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    @Test
+    void tlsListenerNeverSendsPlaintextToATlsTargetGroup() throws Exception {
+        String host = "secure.example.test";
+        CertificateMaterial cert = material("secure", certificate(host));
+        Listener node = listener("secure", "TLS");
+        node.setDefaultCertificate(cert.arn());
+        when(plane.elbV2Service.hasNetworkNodes(REGION, node.getLoadBalancerArn())).thenReturn(true);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(cert.arn()))).thenReturn(cert);
+        TargetGroup group = targetGroup("encrypted", target("unexpected"));
+        group.setProtocol("TLS");
+        publishRuntime(plane, node, REGION, null, List.of(forward(node, group)));
+
+        int port = plane.dedicatedPort(node.getListenerArn(), candidate -> false);
+        SSLContext trust = TlsTrust.trusting(Pem.parseCertificate(cert.certificateBody()));
+        try (SSLSocket socket = ElbV2TlsReadiness.openTlsConnection(trust, host, port, 5000, "HTTPS")) {
+            assertEquals(-1, socket.getInputStream().read());
+        }
     }
 
     @Test

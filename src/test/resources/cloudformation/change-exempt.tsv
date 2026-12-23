@@ -93,7 +93,6 @@ AWS::EventsV2::ResourcePolicy	wholesale request builder: the whole document goes
 AWS::EventsV2::Subscriber	wholesale request builder: the whole property node goes to the service
 AWS::GuardDuty::MalwareProtectionPlan	update not yet on the engine's changes (#6606)
 AWS::IAM::AccessKey	update not yet on the engine's changes (#6606)
-AWS::IAM::ManagedPolicy	update not yet on the engine's changes (#6606)
 AWS::IAM::Policy	update not yet on the engine's changes (#6606)
 AWS::IAM::Role	update not yet on the engine's changes (#6606)
 AWS::IAM::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work

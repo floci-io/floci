@@ -62,7 +62,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(FirehoseService.class);
     private static final String DEFAULT_BUCKET = "floci-firehose-results";
     /** The resource part of a delivery stream's ARN, before its name. */
-    private static final String STREAM_RESOURCE = "deliverystream/";
+    private static final String STREAM_RESOURCE_TYPE = "deliverystream";
+    private static final String STREAM_RESOURCE = STREAM_RESOURCE_TYPE + "/";
     private static final int DEFAULT_BUFFERING_INTERVAL_SECONDS = 300;
     private static final int DEFAULT_REDSHIFT_RETRY_SECONDS = 3600;
     // AWS retries a failed Redshift load every 5 minutes.
@@ -1108,6 +1109,20 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             end = startIndex + limit;
         }
         return new ArrayList<>(tags.subList(startIndex, end));
+    }
+
+    /**
+     * Whether the delivery stream {@code arn} names exists, read in the account and Region of the ARN and matched on
+     * the whole ARN.
+     */
+    public boolean streamExists(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "firehose", STREAM_RESOURCE_TYPE)) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return streamGet(scopedKey(parsed.accountId(), parsed.region(), parsed.resourceId()))
+                .filter(stream -> arn.equals(stream.getDeliveryStreamARN()))
+                .isPresent();
     }
 
     public DeliveryStreamDescription describeDeliveryStream(String name) {

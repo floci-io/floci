@@ -24,7 +24,22 @@ import java.util.function.Function;
  */
 public final class S3ObjectActions {
 
+    /** The header a PutObject names the server-side encryption it asks for in. */
+    private static final String ENCRYPTION_HEADER = "x-amz-server-side-encryption";
+    /** The header a PutObject names the KMS key it asks its object be encrypted with in. */
+    private static final String KMS_KEY_HEADER = "x-amz-server-side-encryption-aws-kms-key-id";
+
     private S3ObjectActions() {
+    }
+
+    /**
+     * The action the IAM table gives S3's {@code operation} for a request of S3's own API, as IAM checks it: the
+     * operation's own name, or the one AWS checks it as (DeleteBucketCors is {@code s3:PutBucketCORS}, S3's
+     * GetPublicAccessBlock {@code s3:GetBucketPublicAccessBlock}). A request naming a version is checked as its
+     * {@link #forVersion} form.
+     */
+    public static String forOperation(String operation) {
+        return IamAuthorizedActions.actionFor("s3", operation, null, "s3", null);
     }
 
     /** What a request naming {@code versionId} is checked as: {@code action}'s version counterpart, if it has one. */
@@ -32,9 +47,26 @@ public final class S3ObjectActions {
         return versionId == null ? action : IamAuthorizedActions.versionedAction(action);
     }
 
-    /** True for an action AWS checks only for a request naming a version, which carries {@code s3:versionid}. */
-    public static boolean isVersionAction(String action) {
-        return IamAuthorizedActions.isVersionedAction(action);
+    /**
+     * The keys a request for {@code action} naming version {@code versionId} carries, as the request condition key
+     * table reads them from the parameter naming the version ({@link IamAuthorizedActions#versionParameter}):
+     * {@code s3:versionid} of an {@code s3:GetObjectVersion}. For a request S3 is sent by another service, which no
+     * HTTP request carries; none for a request naming no version.
+     */
+    public static Map<String, List<String>> versionConditions(String action, String versionId) {
+        String parameter = IamAuthorizedActions.versionParameter(action);
+        return versionId == null || parameter == null ? Map.of()
+                : IamConditionContextResolver.withQueryParameter(Map.of(), action, parameter, versionId);
+    }
+
+    /**
+     * The version a request for {@code action} names, as {@code context} holds it from the parameter naming the
+     * version ({@link IamAuthorizedActions#versionParameter}), the way {@link #versionConditions} carries it; null for
+     * a request naming none.
+     */
+    public static String versionNamed(String action, Map<String, List<String>> context) {
+        String parameter = IamAuthorizedActions.versionParameter(action);
+        return parameter == null ? null : IamConditionContextResolver.queryParameterValue(context, action, parameter);
     }
 
     /**
@@ -100,8 +132,7 @@ public final class S3ObjectActions {
         if (lock != null) {
             conditions.putAll(lock);
         }
-        conditions.putAll(encryptionConditions(header.apply("x-amz-server-side-encryption"),
-                header.apply("x-amz-server-side-encryption-aws-kms-key-id")));
+        conditions.putAll(encryptionConditions(header.apply(ENCRYPTION_HEADER), header.apply(KMS_KEY_HEADER)));
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -109,15 +140,17 @@ public final class S3ObjectActions {
      * {@code s3:x-amz-server-side-encryption} and {@code s3:x-amz-server-side-encryption-aws-kms-key-id}
      * as the request asks for them, each value as sent, which a check reads as the request condition key
      * table does ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key an ID
-     * or an alias names. A bucket's default encryption fills neither.
+     * or an alias names. The keys are those the table reads from a PutObject's headers of the same names
+     * ({@link IamConditionContextResolver#withHeader}). A bucket's default encryption fills neither.
      */
     public static Map<String, List<String>> encryptionConditions(String encryption, String kmsKeyId) {
+        String action = forOperation("PutObject");
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         if (encryption != null && !encryption.isBlank()) {
-            conditions.put(IamConditionContextResolver.SERVER_SIDE_ENCRYPTION, List.of(encryption));
+            conditions = IamConditionContextResolver.withHeader(conditions, action, ENCRYPTION_HEADER, encryption);
         }
         if (kmsKeyId != null && !kmsKeyId.isBlank()) {
-            conditions.put(IamConditionContextResolver.SERVER_SIDE_ENCRYPTION_KMS_KEY_ID, List.of(kmsKeyId));
+            conditions = IamConditionContextResolver.withHeader(conditions, action, KMS_KEY_HEADER, kmsKeyId);
         }
         return conditions;
     }

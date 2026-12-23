@@ -10,7 +10,8 @@ import java.util.Map;
  * A scraper: what it collects from ({@code source}), where it writes ({@code destination}), its configuration and its
  * status. The union members AMP echoes back as they were given ({@code source}, {@code destination},
  * {@code roleConfiguration}, {@code exporters}) are kept as the JSON of the request that set them, checked by the
- * generated request shapes. The collector's address in its VPC is kept so a restart gives it back.
+ * generated request shapes. The collector's address in its VPC is kept so a restart gives it back, and the id of the
+ * service-linked role its create got so its delete removes that role alone, never one made since under its name.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -20,6 +21,7 @@ public class Scraper {
     private String arn;
     private String alias;
     private String roleArn;
+    private String roleId;
     private String status;
     private String statusReason;
     private Instant createdAt;
@@ -32,6 +34,12 @@ public class Scraper {
     private String exporters;
     private String collectorSubnetId;
     private String collectorAddress;
+    /**
+     * When the OpenSearch Service domain its managed exporter collects from was created, as resolved when the scraper
+     * was created or last updated: "If you recreate the domain, it gets a new endpoint". A domain created again under
+     * its name keeps its ARN and {@code DomainId}, so its creation time is what tells it from the one resolved.
+     */
+    private Instant openSearchDomainCreatedAt;
 
     public Scraper() {
     }
@@ -47,6 +55,9 @@ public class Scraper {
 
     public String getRoleArn() { return roleArn; }
     public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
+
+    public String getRoleId() { return roleId; }
+    public void setRoleId(String roleId) { this.roleId = roleId; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
@@ -90,4 +101,10 @@ public class Scraper {
     /** The collector's address in the source's VPC; null while it has none. */
     public String getCollectorAddress() { return collectorAddress; }
     public void setCollectorAddress(String collectorAddress) { this.collectorAddress = collectorAddress; }
+
+    /** When the OpenSearch Service domain its managed exporter collects from was created; null until resolved. */
+    public Instant getOpenSearchDomainCreatedAt() { return openSearchDomainCreatedAt; }
+    public void setOpenSearchDomainCreatedAt(Instant openSearchDomainCreatedAt) {
+        this.openSearchDomainCreatedAt = openSearchDomainCreatedAt;
+    }
 }

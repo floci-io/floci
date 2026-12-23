@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
 import io.floci.aws.services.ses.model.ConfigurationSet;
@@ -59,6 +60,7 @@ public class SesConfigurationSetService implements SesTaggable {
     private static final Set<String> VDM_FEATURE_STATES = Set.of("ENABLED", "DISABLED");
 
     private static final String INVALID_SNS_DESTINATION = "InvalidSNSDestination";
+    private static final String INVALID_FIREHOSE_DESTINATION = "InvalidFirehoseDestination";
     private static final String EVENT_BUS_RESOURCE_PREFIX = "event-bus/";
     private static final String DEFAULT_EVENT_BUS_RESOURCE = EVENT_BUS_RESOURCE_PREFIX + "default";
     private static final Pattern SNS_TOPIC_NAME = Pattern.compile("[A-Za-z0-9_-]{1,256}(\\.fifo)?");
@@ -592,7 +594,7 @@ public class SesConfigurationSetService implements SesTaggable {
         validateEventDestinationName(eventDestinationName);
         validateEventDestination(dest, accountId, region);
         if (v2) {
-            validateSnsTopic(dest, configSetName, accountId, region, true);
+            validateTargets(dest, configSetName, accountId, region, true);
         }
         ConfigurationSet cs = get(configSetName, region);
         if (indexOfEventDestination(cs.getEventDestinations(), eventDestinationName) >= 0) {
@@ -601,7 +603,7 @@ public class SesConfigurationSetService implements SesTaggable {
                             + "> already exists for configuration set <" + configSetName + ">.", 400);
         }
         if (!v2) {
-            validateSnsTopic(dest, configSetName, accountId, region, false);
+            validateTargets(dest, configSetName, accountId, region, false);
         }
         dest.setName(eventDestinationName);
         cs.getEventDestinations().add(dest);
@@ -625,7 +627,7 @@ public class SesConfigurationSetService implements SesTaggable {
                     "An event destination with name <" + eventDestinationName
                             + "> does not exist for configuration set <" + configSetName + ">.", 404);
         }
-        validateSnsTopic(dest, configSetName, accountId, region, v2);
+        validateTargets(dest, configSetName, accountId, region, v2);
         dest.setName(eventDestinationName);
         cs.getEventDestinations().set(index, dest);
         configSetStore.put(configSetKey(region, configSetName), cs);
@@ -730,6 +732,45 @@ public class SesConfigurationSetService implements SesTaggable {
         }
     }
 
+    private void validateTargets(EventDestination dest, String configSetName, String accountId, String region,
+                                 boolean v2) {
+        validateSnsTopic(dest, configSetName, accountId, region, v2);
+        validateFirehoseStream(dest, configSetName, accountId, region);
+    }
+
+    /**
+     * Refuses a Firehose destination whose role SES cannot use for the configuration set, or whose stream does not
+     * exist, each with its own message, in the order SES checks them (probed): a role that does not trust SES for the
+     * set, then one whose policies do not let it put records to the stream, then a stream that does not exist.
+     */
+    private void validateFirehoseStream(EventDestination dest, String configSetName, String accountId,
+                                        String region) {
+        if (dest.getKinesisFirehoseDestination() == null) {
+            return;
+        }
+        String roleArn = dest.getKinesisFirehoseDestination().getIamRoleArn();
+        String streamArn = dest.getKinesisFirehoseDestination().getDeliveryStreamArn();
+        switch (eventPublisher.eventDestinationStreamAccess(roleArn, streamArn, configSetName, accountId, region)) {
+            case CANNOT_ASSUME -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Could not assume IAM role <" + roleArn + ">.", 400);
+            case CANNOT_ACCESS -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Could not access Kinesis Firehose Stream <" + streamArn + "> using IAM role <" + roleArn + ">",
+                    400);
+            case NOT_FOUND -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Kinesis Firehose Stream <" + streamArn + "> not found.", 400);
+            case USABLE -> {
+            }
+        }
+    }
+
+    /**
+     * The permissions a refusal tells the caller to grant SES, as SES words them: "the sns:Publish permission", "the
+     * kms:GenerateDataKey and kms:Decrypt permissions".
+     */
+    private static String permissions(List<String> actions) {
+        return String.join(" and ", actions) + (actions.size() == 1 ? " permission" : " permissions");
+    }
+
     // Probed against SES: each way a topic can be unusable has its own message, the same on
     // v1 and v2 except for a missing or empty value, and a disabled destination is checked too.
     // AWS answers a topic of an unknown account with "No account can be found for SNS topic";
@@ -757,14 +798,20 @@ public class SesConfigurationSetService implements SesTaggable {
             throw new AwsException(INVALID_SNS_DESTINATION,
                     "SNS topic must be located in same region as SES <" + region + ">", 400);
         }
-        SesEventPublisher.TopicAccess access =
+        SesServiceAccess.TopicAccess access =
                 eventPublisher.eventDestinationTopicAccess(topicArn, configSetName, accountId, region);
-        if (access == SesEventPublisher.TopicAccess.NOT_FOUND) {
+        if (access == SesServiceAccess.TopicAccess.NOT_FOUND) {
             throw new AwsException(INVALID_SNS_DESTINATION, "SNS topic <" + topicArn + "> not found.", 400);
         }
-        if (access == SesEventPublisher.TopicAccess.DENIED) {
+        if (access == SesServiceAccess.TopicAccess.DENIED) {
             throw new AwsException(INVALID_SNS_DESTINATION, "Access denied to SNS topic <" + topicArn
-                    + ">. Verify the SNS topic policy grants Amazon SES the sns:Publish permission.", 400);
+                    + ">. Verify the SNS topic policy grants Amazon SES the "
+                    + permissions(IamAuthorizedActions.grantedTo("ses", "sns")) + ".", 400);
+        }
+        if (access == SesServiceAccess.TopicAccess.KEY_DENIED) {
+            throw new AwsException(INVALID_SNS_DESTINATION, "Access denied to KMS key for SNS topic <" + topicArn
+                    + ">. Verify the KMS key policy grants Amazon SES the "
+                    + permissions(IamAuthorizedActions.topicKeyGrantedTo("ses")) + ".", 400);
         }
         if (!STORED_SNS_TOPIC_ARN.matcher(given).matches()) {
             throw v2

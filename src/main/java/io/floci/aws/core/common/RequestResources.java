@@ -29,6 +29,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The resources a request names, as ARNs, for the namespaces {@link RequestResourceMembers} reads: those whose
@@ -157,6 +158,15 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code arn} is one an ARN format of the Service Reference describes
+     * ({@code arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}}), its partition one
+     * nonempty field, its Region and account each one field, and every other variable a nonempty value.
+     */
+    public static boolean describes(String format, String arn) {
+        return arn != null && RequestResourceMembers.pattern(format).matcher(arn).matches();
+    }
+
+    /**
      * The ARN formats AWS publishes for the resource types an operation acts on, as
      * {@code <namespace>:<Operation>}, with the variables the published formats carry
      * ({@code arn:${Partition}:ssm:${Region}:${Account}:parameter/${FullName}}), each once and in the order the
@@ -278,8 +288,10 @@ public final class RequestResources {
         if (resources.isEmpty()) {
             return List.of();
         }
-        List<String> named = named(operation, resources, formats(table, operation), form, body, partition, region,
-                accountId, stored, signer(resources, ctx, stored));
+        List<String> named = withKeyed(named(operation, resources, formats(table, operation), form, body, partition,
+                region, accountId, stored, signer(resources, ctx, stored)), keyed(table, operation,
+                apiReads(table, operation, requestApi(operation, ctx)), form, body, new SentRequest(body, sent),
+                partition, region, accountId, stored));
         Set<String> taken = inheritance(table, operation, resources, sent, form, body, partition, region, accountId,
                 stored).map(Inheritance::taken).orElse(Set.of());
         List<String> used = used(operation, resources, formats(table, operation), sent, form, body, partition, region,
@@ -932,8 +944,10 @@ public final class RequestResources {
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
                 : table.operations().get(operation);
         List<String> rows = resources == null || resources.isEmpty() ? List.of()
-                : named(operation, resources, formats(table, operation), form, request.body(), partition, region,
-                        accountId, stored);
+                : withKeyed(named(operation, resources, formats(table, operation), form, request.body(), partition,
+                        region, accountId, stored), keyed(table, operation,
+                        api -> Api.sends(api, !request.form().isEmpty()), form, request.body(), request, partition,
+                        region, accountId, stored));
         return targets == null ? rows : withRows(
                 targetArns(targets, formats(table, operation), form, request.body(), partition, region, accountId),
                 rows);
@@ -1139,6 +1153,69 @@ public final class RequestResources {
         return List.copyOf(arns);
     }
 
+    /**
+     * Whether a resource the table reads for some APIs alone is read for a request of {@code api}: one of its APIs is
+     * {@code api}, or {@code api} is none the operation's resources are read for, or not known, as {@link #served}
+     * reads every resource then.
+     */
+    private static Predicate<String> apiReads(RequestResourceMembers.Table table, String operation, Api api) {
+        if (api == null || Stream.concat(table.operations().getOrDefault(operation, List.of()).stream()
+                        .flatMap(resource -> resource.apis().stream()),
+                table.keyResources().getOrDefault(operation, List.of()).stream()
+                        .flatMap(resource -> resource.apis().stream())).noneMatch(api::reads)) {
+            return given -> true;
+        }
+        return api::reads;
+    }
+
+    /** {@code named}, followed by the resources a condition key's value names that it holds not. */
+    private static List<String> withKeyed(List<String> named, List<String> keyed) {
+        if (keyed.isEmpty()) {
+            return named;
+        }
+        Set<String> all = new LinkedHashSet<>(named);
+        all.addAll(keyed);
+        return List.copyOf(all);
+    }
+
+    /**
+     * The resources the table names by the value of a condition key the request carries
+     * ({@link RequestResourceMembers.KeyResource}), for a request of an API {@code reads} accepts, where none of the
+     * members naming the resource instead gives the ARN of one of its type, read as {@link #arnValues} reads it, a
+     * header of the raw message standing in for a member it leaves out: a v1 SendEmail from
+     * {@code Sender <sender@example.com>} naming no SourceArn is checked on {@code identity/sender@example.com}. A
+     * member covering a header line of the raw message counts only where the key is read from that line
+     * ({@link IamConditionContextResolver#readsFromHeaders}), so a SendRawEmail from that Source whose FromArn covers
+     * its message's From line is checked on the Source's identity still; one covering a member covers the header
+     * lines standing in for it too. A member giving no such ARN names no resource, so the key's stands, as the handler
+     * sends from the caller's own identity then. The key is read as {@link IamConditionContextResolver#keyValues}
+     * reads it from {@code request}.
+     */
+    private static List<String> keyed(RequestResourceMembers.Table table, String operation, Predicate<String> reads,
+                                      Map<String, String> form, JsonNode body, SentRequest request, String partition,
+                                      String region, String accountId, StoredResourceArns stored) {
+        List<RequestResourceMembers.KeyResource> keyed = operation == null ? List.of()
+                : table.keyResources().getOrDefault(operation, List.of());
+        Set<String> arns = new LinkedHashSet<>();
+        for (RequestResourceMembers.KeyResource resource : keyed) {
+            RequestResourceMembers.ArnFormat format = formats(table, operation).get(resource.type());
+            if (resource.apis().stream().noneMatch(reads)) {
+                continue;
+            }
+            boolean fromHeaders = IamConditionContextResolver.readsFromHeaders(operation, resource.key(), request);
+            if (resource.unless().stream().filter(unless -> !unless.header() || fromHeaders)
+                    .flatMap(unless -> arnValues(operation, form, body, unless.member()).stream())
+                    .anyMatch(value -> format.pattern().matcher(value).matches())) {
+                continue;
+            }
+            for (String value : IamConditionContextResolver.keyValues(operation, resource.key(), request)) {
+                addNamed(arns, render(format.format(), Map.of(resource.variable(), value), partition, region,
+                        accountId), format.awsOwned(), partition, region, accountId, stored);
+            }
+        }
+        return List.copyOf(arns);
+    }
+
     /** The ARNs of the resources the request names, as {@link #of} reads them, none of them the user signing it. */
     private static List<String> named(String operation, List<RequestResourceMembers.Resource> resources,
                                       Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
@@ -1161,7 +1238,7 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String named : values(form, body, resource.arn())) {
+                for (String named : arnValues(operation, form, body, resource.arn())) {
                     if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
@@ -1734,6 +1811,16 @@ public final class RequestResources {
                     && api.substring(slash + 1).equals(version);
         }
 
+        /**
+         * Whether a request one service sends another as the caller ({@link SentRequest}), a form or a JSON body, is of
+         * the family of {@code api}, a protocol and its API version: a form of Query's, a JSON body of the others'.
+         * Such a request names no API version apart from its members.
+         */
+        static boolean sends(String api, boolean form) {
+            int slash = api.indexOf('/');
+            return slash > 0 && "query".equals(family(api.substring(0, slash))) == form;
+        }
+
         /** A protocol botocore gives a model, as the family a request's wire protocol is one of. */
         static String family(String protocol) {
             return switch (protocol) {
@@ -1759,6 +1846,12 @@ public final class RequestResources {
             return null;
         }
         return new Api(claim.protocol() == WireProtocol.AWS_QUERY ? "query" : "rest", version);
+    }
+
+    /** Whether the request reached its service in Query's wire protocol, which names its API by a Version alone. */
+    static boolean queryWire(ContainerRequestContext ctx) {
+        return ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.protocol() == WireProtocol.AWS_QUERY;
     }
 
     /**
@@ -2795,6 +2888,38 @@ public final class RequestResources {
         } else {
             fromWire(sent, sentUnder, form, field, wire, sentKey + ".", formKey + ".");
         }
+    }
+
+    /**
+     * The values of the member {@code member} an ARN of {@code operation} is read from; for a request leaving it out,
+     * the first instance of each header of its raw message standing in for it, where the table gives any
+     * ({@link RequestResourceMembers.HeaderArn}): SES v2's {@code FromEmailAddressIdentityArn} has two,
+     * {@code X-SES-SOURCE-ARN} and {@code X-SES-FROM-ARN}, each naming an identity the send uses. A member such a
+     * header stands in for is left out where the request gives it nothing but a JSON null or blank values, as the send
+     * reads it, taking the header's ARN in place of one it has no non-blank value of.
+     */
+    private static List<String> arnValues(String operation, Map<String, String> form, JsonNode body,
+                                          RequestResourceMembers.Member member) {
+        List<String> values = values(form, body, member);
+        Map<RequestResourceMembers.Member, List<String>> headersIn = new LinkedHashMap<>();
+        for (RequestResourceMembers.HeaderArn header : RequestResourceMembers.table().headerArns()
+                .getOrDefault(operation, List.of())) {
+            if (header.arn().equals(member)) {
+                headersIn.computeIfAbsent(header.in(), in -> new ArrayList<>()).add(header.header());
+            }
+        }
+        boolean nulled = form.isEmpty() && body != null && member.field() == null
+                && body.path(member.name()).isNull();
+        if (headersIn.isEmpty() || !nulled && values.stream().anyMatch(value -> !value.isBlank())) {
+            return values;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        headersIn.forEach((in, headers) -> {
+            for (String raw : values(form, body, in)) {
+                named.addAll(MimeMessages.firstHeaders(raw, headers));
+            }
+        });
+        return List.copyOf(named);
     }
 
     /**

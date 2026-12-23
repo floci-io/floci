@@ -53,6 +53,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 @TestProfile(SidecarContainersProfile.class)
 class AthenaIcebergSidecarIntegrationTest {
 
+    /** A Region other than Floci's default one, {@code us-east-1}. */
+    private static final String OTHER_REGION = "eu-west-1";
+
     @Inject
     AthenaSidecarQueryRunner athena;
 
@@ -242,6 +245,31 @@ class AthenaIcebergSidecarIntegrationTest {
         }
     }
 
+    /**
+     * S3 answers a bucket only in its own Region, and a write to an S3 Tables table names no bucket: the engine learns
+     * it from the catalog. The caller's Region is not Floci's default one here.
+     */
+    @Test
+    void anS3TablesTableIsWrittenInARegionOtherThanTheDefault() {
+        String tableBucket = "athena-s3t-" + System.nanoTime();
+        String catalogName = "s3tablescatalog/" + tableBucket;
+        TableBucket created = createFederatedTableBucket(tableBucket, OTHER_REGION);
+        try {
+            runIn(OTHER_REGION, catalogName, null, "CREATE DATABASE sales");
+            runIn(OTHER_REGION, catalogName, "sales", "CREATE TABLE orders (id bigint, name string) "
+                    + "TBLPROPERTIES ('table_type'='iceberg')");
+            runIn(OTHER_REGION, catalogName, "sales", "INSERT INTO orders VALUES (1, 'a'), (2, 'b')");
+            runIn(OTHER_REGION, catalogName, "sales", "UPDATE orders SET name = 'bb' WHERE id = 2");
+            runIn(OTHER_REGION, catalogName, "sales", "DELETE FROM orders WHERE id = 1");
+
+            QueryExecution read = runIn(OTHER_REGION, catalogName, "sales", "SELECT name FROM orders");
+            assertEquals(List.of("bb"), athena.results(OTHER_REGION, read).getRows().stream().skip(1)
+                    .map(row -> row.getData().getFirst().getVarCharValue()).toList());
+        } finally {
+            deleteFederatedTableBucket(created, OTHER_REGION);
+        }
+    }
+
     /** Athena lists an S3 Tables table's columns in {@code information_schema.columns} before any query has read it. */
     @Test
     void informationSchemaListsTheColumnsOfAnS3TablesTableNothingHasRead() {
@@ -277,12 +305,16 @@ class AthenaIcebergSidecarIntegrationTest {
 
     /** A table bucket, and the federated {@code s3tablescatalog} Glue catalog Athena reaches it through. */
     private TableBucket createFederatedTableBucket(String name) {
-        return RequestScopes.callAs(ACCOUNT, REGION, () -> {
-            TableBucket made = s3Tables.createTableBucket(name, null, null, Map.of(), REGION);
+        return createFederatedTableBucket(name, REGION);
+    }
+
+    private TableBucket createFederatedTableBucket(String name, String region) {
+        return RequestScopes.callAs(ACCOUNT, region, () -> {
+            TableBucket made = s3Tables.createTableBucket(name, null, null, Map.of(), region);
             try {
                 catalogs.createCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
                         "{\"FederatedCatalog\":{\"Identifier\":\"" + made.getArn()
-                                + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION);
+                                + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), region);
             } catch (JacksonException e) {
                 throw new IllegalStateException(e);
             }
@@ -291,15 +323,19 @@ class AthenaIcebergSidecarIntegrationTest {
     }
 
     private void deleteFederatedTableBucket(TableBucket created) {
-        RequestScopes.runAs(ACCOUNT, REGION, () -> {
-            catalogs.deleteCatalog("s3tablescatalog", REGION);
-            for (Namespace namespace : s3Tables.listNamespaces(created.getArn(), null, REGION)) {
-                for (S3Table table : s3Tables.listTables(created.getArn(), namespace.getName(), null, REGION)) {
-                    s3Tables.deleteTable(created.getArn(), namespace.getName(), table.getName(), REGION);
+        deleteFederatedTableBucket(created, REGION);
+    }
+
+    private void deleteFederatedTableBucket(TableBucket created, String region) {
+        RequestScopes.runAs(ACCOUNT, region, () -> {
+            catalogs.deleteCatalog("s3tablescatalog", region);
+            for (Namespace namespace : s3Tables.listNamespaces(created.getArn(), null, region)) {
+                for (S3Table table : s3Tables.listTables(created.getArn(), namespace.getName(), null, region)) {
+                    s3Tables.deleteTable(created.getArn(), namespace.getName(), table.getName(), region);
                 }
-                s3Tables.deleteNamespace(created.getArn(), namespace.getName(), REGION);
+                s3Tables.deleteNamespace(created.getArn(), namespace.getName(), region);
             }
-            s3Tables.deleteTableBucket(created.getArn(), REGION);
+            s3Tables.deleteTableBucket(created.getArn(), region);
         });
     }
 
@@ -309,10 +345,16 @@ class AthenaIcebergSidecarIntegrationTest {
 
     /** Runs {@code sql} in the context catalog and database, failing the test unless it succeeds. */
     private void run(String catalogName, String contextDatabase, String sql) {
-        QueryExecution execution = execute(catalogName, contextDatabase, sql);
+        runIn(REGION, catalogName, contextDatabase, sql);
+    }
+
+    /** As {@link #run(String, String, String)}, for a caller in {@code region}. */
+    private QueryExecution runIn(String region, String catalogName, String contextDatabase, String sql) {
+        QueryExecution execution = execute(region, catalogName, contextDatabase, sql, List.of());
         if (execution.getStatus().getState() != QueryExecutionState.SUCCEEDED) {
             fail(sql + " -> " + execution.getStatus().getState() + ": " + execution.getStatus().getStateChangeReason());
         }
+        return execution;
     }
 
     private QueryExecution execute(String catalogName, String contextDatabase, String sql) {
@@ -320,10 +362,15 @@ class AthenaIcebergSidecarIntegrationTest {
     }
 
     private QueryExecution execute(String catalogName, String contextDatabase, String sql, List<String> parameters) {
+        return execute(REGION, catalogName, contextDatabase, sql, parameters);
+    }
+
+    private QueryExecution execute(String region, String catalogName, String contextDatabase, String sql,
+                                   List<String> parameters) {
         QueryExecutionContext context = new QueryExecutionContext();
         context.setCatalog(catalogName);
         context.setDatabase(contextDatabase);
-        return athena.execute(sql, context, parameters);
+        return athena.execute(region, sql, context, parameters);
     }
 
     /** The rows of {@code sql} read in an S3 Tables context catalog, through the attachment Athena gives a query. */

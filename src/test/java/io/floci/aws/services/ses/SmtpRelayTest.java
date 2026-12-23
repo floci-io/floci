@@ -283,6 +283,29 @@ class SmtpRelayTest {
         assertEquals(List.of("b@example.com"), sent.getBcc());
     }
 
+    /** A recipient line given twice relays to the mailboxes of both, the recipients the send recorded. */
+    @Test
+    void relayRaw_destinationsEmpty_relaysToEveryInstanceOfARecipientLine() {
+        SmtpRelay relay = enabledRelay();
+
+        String rawMime = "From: s@example.com\r\n"
+                + "To: t1@example.com\r\n"
+                + "To: t2@example.com\r\n"
+                + "Bcc: b1@example.com\r\n"
+                + "Bcc: b2@example.com\r\n"
+                + "Subject: Repeated\r\n"
+                + "Content-Type: text/plain; charset=UTF-8\r\n"
+                + "\r\n"
+                + "body";
+        relay.relayRaw(raw("envelope@example.com", null, rawMime));
+
+        ArgumentCaptor<MailMessage> captor = ArgumentCaptor.forClass(MailMessage.class);
+        verify(mailClient).sendMail(captor.capture());
+        MailMessage sent = captor.getValue();
+        assertEquals(List.of("t1@example.com", "t2@example.com"), sent.getTo());
+        assertEquals(List.of("b1@example.com", "b2@example.com"), sent.getBcc());
+    }
+
     @Test
     void relayRaw_fallsBackToEnvelopeAddresses() {
         SmtpRelay relay = enabledRelay();

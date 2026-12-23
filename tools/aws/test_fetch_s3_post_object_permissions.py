@@ -17,7 +17,19 @@ Parameters that are passed to <code class="code">PUT</code> through HTTP headers
 <h2 id="RESTObjectPOST-responses">Responses</h2>
 <p>Related Resources: <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html">CopyObject</a></p>"""
 
-ACL = """<h3 id="acl-access-policy-permission-mapping">Mapping of ACL permissions and access policy permissions</h3>
+ALLOWS = """<table id="d0e1"><thead><tr><th>Permission</th><th>When granted on a bucket</th>
+<th>When granted on an object</th></tr></thead>
+<tr><td tabindex="-1"><code class="code">READ</code></td>
+<td tabindex="-1">Allows grantee to list the objects in the bucket</td>
+<td tabindex="-1">Allows grantee to read the object data and its metadata</td></tr>
+<tr><td tabindex="-1"><code class="code">WRITE</code></td>
+<td tabindex="-1">Allows grantee to create new objects in the bucket. For the bucket and object owners
+  of existing objects, also allows deletions and overwrites of those
+  objects</td>
+<td tabindex="-1">Not applicable</td></tr>
+</table>"""
+
+ACL = ALLOWS + """<h3 id="acl-access-policy-permission-mapping">Mapping of ACL permissions and access policy permissions</h3>
 <table><thead><tr><th>ACL permission</th><th>On a bucket</th><th>On an object</th></tr></thead>
 <tr>
 <td tabindex="-1"><code class="code">READ</code></td>
@@ -55,6 +67,10 @@ def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
         "WRITE": {"bucket": ["s3:PutObject"], "object": []},
         "FULL_CONTROL": {"bucket": ["s3:ListBucket", "s3:ListBucketVersions", "s3:PutObject"],
                          "object": ["s3:GetObject", "s3:GetObjectVersion"]}}
+    assert document["newObjectsOnly"] == {
+        "permission": "WRITE", "on": "bucket",
+        "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing "
+                    "objects, also allows deletions and overwrites of those objects"}
     assert not f.stale(document, dict(PAGES))
     assert f.stale(document, {**PAGES, f.ACL_PAGE: ACL.replace("s3:PutObject", "s3:PutObjectAcl")})
 
@@ -87,6 +103,20 @@ def test_refuses_a_cell_in_a_wording_it_does_not_read():
         f.read_acl_permissions(ACL.replace("Not applicable", "Only the owner"))
 
 
+def test_refuses_an_acl_page_whose_create_only_grant_is_reworded_or_gone():
+    with pytest.raises(ValueError, match="0 times which grant creates new objects only"):
+        f.read_new_objects_only(ACL.replace("create new objects", "add objects"))
+    with pytest.raises(ValueError, match="0 tables of what each ACL permission allows"):
+        f.read_new_objects_only(ACL.replace("When granted on a bucket", "On a bucket"))
+
+
+def test_refuses_a_create_only_grant_the_mapping_does_not_map():
+    with pytest.raises(ValueError, match="does not map to access policy permissions"):
+        f.build({**PAGES, f.ACL_PAGE: ACL.replace("""<td tabindex="-1"><code class="code">WRITE</code></td>
+<td tabindex="-1">Allows""", """<td tabindex="-1"><code class="code">APPEND</code></td>
+<td tabindex="-1">Allows""")}.__getitem__)
+
+
 def test_refuses_an_access_the_acl_page_maps_to_nothing():
     with pytest.raises(ValueError, match="maps to no access policy permission"):
         f.build({**PAGES, f.POST_PAGE: POST.replace(">WRITE<", ">WRITE_ACP<")}.__getitem__)
@@ -96,3 +126,5 @@ def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_chec
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject"}
     assert vendored["aclPermissions"]["WRITE"]["bucket"] == ["s3:PutObject"]
+    assert {key: vendored["newObjectsOnly"][key] for key in ("permission", "on")} == {"permission": "WRITE",
+                                                                                     "on": "bucket"}

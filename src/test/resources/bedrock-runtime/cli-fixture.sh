@@ -15,6 +15,28 @@ case "$request" in
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
+  *'"modelId":"anthropic.cli-masked"'*'{Codename}'*)
+    # InvokeModelGuardrailIntegrationTest: tells whether the guardrail masked the prompt before it arrived.
+    echo '{"contentBlockDelta":{"delta":{"text":"The prompt arrived masked."}}}'
+    ;;
+  *'"modelId":"anthropic.cli-masked"'*)
+    echo '{"contentBlockDelta":{"delta":{"text":"The prompt arrived unmasked."}}}'
+    ;;
+  *'"modelId":"anthropic.cli-tool-text"'* | *'"modelId":"openai.cli-tool-text"'*)
+    # InvokeModelGuardrailIntegrationTest: text, then a tool call, stopping for the tool.
+    printf '%s\n' '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"Hello from the cli backend"}}}'
+    printf '%s\n' '{"contentBlockStop":{"contentBlockIndex":0}}'
+    printf '%s\n' '{"contentBlockStart":{"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"tooluse_fixture_2","name":"get_weather"}}}}'
+    printf '%s\n' '{"contentBlockDelta":{"contentBlockIndex":1,"delta":{"toolUse":{"input":"{\"city\":\"Taipei\"}"}}}}'
+    printf '%s\n' '{"contentBlockStop":{"contentBlockIndex":1}}'
+    printf '%s\n' '{"messageStop":{"stopReason":"tool_use"}}'
+    printf '%s\n' '{"metadata":{"usage":{"inputTokens":7,"outputTokens":4}}}'
+    ;;
+  *'"modelId":"anthropic.cli-timeout"'*)
+    # A timeout reported after the first content, once the stream has started.
+    echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+    echo '{"error":{"kind":"timeout","message":"The model took too long."}}'
+    ;;
   *'"modelId":"cli-tool"'*'"toolResult":'*)
     # The turn after a tool call: keeps the request next to $1 for the test to read, then answers.
     printf '%s' "$request" > "$(dirname "$1")/tool-result-request.json"

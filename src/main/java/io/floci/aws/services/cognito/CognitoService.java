@@ -18,6 +18,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -75,7 +76,9 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -219,11 +222,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final AcmService acmService;
     private final VerificationCodeService verificationCodeService;
     private final CognitoMessageDispatcher messageDispatcher;
+    /** The key behind {@link #simulatedUserBytes}, drawn per instance so they are not computable offline. */
+    private final byte[] simulatedUserKey = newSimulatedUserKey();
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
+    private final CognitoSesIdentityAccess sesIdentityAccess;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
     private final Object[] userLocks = newUserLockStripes();
     private final Object[] poolLocks = newUserLockStripes();
+    private final Object[] federatedSignInLocks = newUserLockStripes();
+    private final Object[] federatedAliasLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
 
@@ -258,7 +266,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public CognitoService(StorageFactory storageFactory, EmulatorConfig emulatorConfig,
             RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
             SesService sesService, SnsService snsService, KmsService kmsService, Clock clock,
-            TlsCertificateManager certificateManager) {
+            TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("cognito", "cognito-pools.json",
                         new TypeReference<Map<String, UserPool>>() {}),
@@ -288,7 +296,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 certificateManager,
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
-                new CustomSenderCodeEncryptor(kmsService)
+                new CustomSenderCodeEncryptor(kmsService),
+                new CognitoSesIdentityAccess(serviceCallAuthorizer)
         );
     }
 
@@ -436,6 +445,35 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Clock clock,
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor) {
+        this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
+                revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, lambdaService,
+                acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
+                enforceTokenValidityLimits, customSenderCodeEncryptor, new CognitoSesIdentityAccess(null));
+    }
+
+    /**
+     * As above, with what decides whether a user pool may send as Amazon Cognito from the SES identity its email
+     * configuration names. The constructors above check the identity's Region alone, as with IAM enforcement off.
+     */
+    CognitoService(StorageBackend<String, UserPool> poolStore,
+            StorageBackend<String, UserPoolClient> clientStore,
+            StorageBackend<String, ResourceServer> resourceServerStore,
+            StorageBackend<String, UserPoolDomain> domainStore,
+            StorageBackend<String, IdentityProvider> identityProviderStore,
+            StorageBackend<String, CognitoUser> userStore,
+            StorageBackend<String, CognitoGroup> groupStore,
+            StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
+            StorageBackend<String, CognitoAuthEvent> authEventStore,
+            String baseUrl,
+            String cloudFrontDomainSuffix,
+            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            VerificationCodeService verificationCodeService,
+            CognitoMessageDispatcher messageDispatcher,
+            TlsCertificateManager certificateManager,
+            Clock clock,
+            boolean enforceTokenValidityLimits,
+            CustomSenderCodeEncryptor customSenderCodeEncryptor,
+            CognitoSesIdentityAccess sesIdentityAccess) {
         this.poolStore = poolStore;
         this.authEventStore = authEventStore;
         this.clock = clock;
@@ -454,6 +492,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.verificationCodeService = verificationCodeService;
         this.messageDispatcher = messageDispatcher;
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
+        this.sesIdentityAccess = sesIdentityAccess;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
         this.authFlowHandler = new CognitoAuthFlowHandler(this, lambdaService, regionResolver, clock);
@@ -479,6 +518,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
         requireCustomSenderKey(pool, true, region);
+        sesIdentityAccess.check(request, pool.getArn());
 
         ensureSigningKeyId(pool);
         ensureRefreshTokenSecret(pool);
@@ -529,6 +569,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if (request.get("PoolName") instanceof String poolName && !poolName.isBlank()) {
                 updatedPool.setName(poolName);
             }
+            sesIdentityAccess.check(request, updatedPool.getArn());
 
             updatedPool.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             poolStore.put(id, updatedPool);
@@ -3269,13 +3310,73 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .findFirst();
     }
 
-    public CognitoUser provisionFederatedUser(String userPoolId, IdentityProvider provider, String subject,
-                                               String issuer, Map<String, String> mappedAttributes) {
+    /**
+     * Signs in the user a provider's identity belongs to. A first sign-in, one no user holds the identity for yet,
+     * runs the pool's pre sign-up trigger with {@code PreSignUp_ExternalProvider} before it creates the user, as
+     * "Immediately before Amazon Cognito completes creation of a new local or federated user, it activates the pre
+     * sign-up Lambda function" describes. The trigger runs outside the user and identity locks, so the function can
+     * link the identity to an existing profile with {@code AdminLinkProviderForUser}: the sign-in then lands on that
+     * profile, and no user is created. A trigger that fails refuses the sign-in with {@link PreSignUpRejected} and
+     * creates nothing. Later sign-ins don't run it.
+     */
+    public CognitoUser provisionFederatedUser(String userPoolId, String clientId, IdentityProvider provider,
+                                               String subject, String issuer, Map<String, String> mappedAttributes) {
         UserPool pool = describeUserPool(userPoolId);
+        synchronized (federatedSignInLock(userPoolId, provider.getProviderName(), subject)) {
+            return signInFederatedUser(pool, clientId, provider, subject, issuer, mappedAttributes);
+        }
+    }
+
+    /**
+     * Held across one identity's sign-in, its pre sign-up trigger included, so overlapping first sign-ins run the
+     * trigger once: the next one finds the user the first created or linked. The function's own requests take the
+     * user and identity-link locks, never this one.
+     */
+    private Object federatedSignInLock(String poolId, String providerName, String subject) {
+        String key = poolId + "::" + providerName + "::" + subject;
+        return federatedSignInLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
+    }
+
+    private CognitoUser signInFederatedUser(UserPool pool, String clientId, IdentityProvider provider,
+                                            String subject, String issuer, Map<String, String> mappedAttributes) {
+        CognitoUser signedIn = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, null);
+        if (signedIn != null) {
+            return signedIn;
+        }
+        FederatedSignUp signUp = federatedSignUp(pool, clientId, provider, subject, mappedAttributes);
+        // First sign-ins in one pool take turns from moving an alias to creating its new holder, so two of them
+        // cannot both find an alias free.
+        synchronized (federatedAliasLocks[Math.floorMod(pool.getId().hashCode(), USER_LOCK_STRIPES)]) {
+            // A profile the function linked the identity to keeps its own contacts.
+            List<MovedAlias> moved = findFederatedUser(pool.getId(), provider.getProviderName(), subject).isEmpty()
+                    ? moveVerifiedAliases(pool, signUp)
+                    : List.of();
+            CognitoUser user = null;
+            try {
+                user = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, signUp);
+                return user;
+            } finally {
+                // Only the user this sign-in created keeps the aliases moved for it.
+                if (user != signUp.user()) {
+                    restoreAliases(pool, moved);
+                }
+            }
+        }
+    }
+
+    /**
+     * Signs the identity in to the user holding it or, given the pre sign-up function's answer, to the user that
+     * answer creates. Null when no user holds the identity and there is no answer yet.
+     */
+    private CognitoUser reconcileFederatedUser(UserPool pool, IdentityProvider provider, String subject, String issuer,
+                                               Map<String, String> mappedAttributes, FederatedSignUp signUp) {
+        String userPoolId = pool.getId();
         while (true) {
-            String targetUsername = findFederatedUser(userPoolId, provider.getProviderName(), subject)
-                    .map(CognitoUser::getUsername)
-                    .orElseGet(() -> generatedFederatedUsername(pool, provider, subject));
+            Optional<CognitoUser> found = findFederatedUser(userPoolId, provider.getProviderName(), subject);
+            if (found.isEmpty() && signUp == null) {
+                return null;
+            }
+            String targetUsername = found.isPresent() ? found.get().getUsername() : signUp.user().getUsername();
             Object lock = userLock(userPoolId, targetUsername);
             synchronized (lock) {
                 synchronized (identityLinkLock) {
@@ -3284,6 +3385,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         // Another thread linked this identity to a different destination user concurrently.
                         // Release locks and retry with the new destination user's lock stripe.
                         continue;
+                    }
+                    if (existing.isEmpty() && signUp == null) {
+                        // The user found before the locks is gone, so this is a first sign-in after all.
+                        return null;
                     }
                     CognitoUser user;
                     if (existing.isPresent()) {
@@ -3295,10 +3400,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         if (userStore.get(userKey(userPoolId, targetUsername)).isPresent()) {
                             throw new AwsException("UsernameExistsException", "User already exists", 400);
                         }
-                        user = new CognitoUser();
-                        user.setUsername(targetUsername);
-                        user.setUserPoolId(userPoolId);
-                        user.getAttributes().put("sub", UUID.randomUUID().toString());
+                        user = signUp.user();
                         user.setFederatedAutoProvisioned(true);
                     }
                     // Determine whether this is a linked local profile or a federated profile
@@ -3307,6 +3409,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
                     user.getAttributes().putAll(mappedAttributes);
+                    if (existing.isEmpty()) {
+                        verifyNewContact(pool, user, "email", signUp.response().autoVerifyEmail());
+                        verifyNewContact(pool, user, "phone_number", signUp.response().autoVerifyPhone());
+                    }
                     user.setFederatedProviderName(provider.getProviderName());
                     user.setFederatedSubject(subject);
                     updateFederatedIdentity(user, provider, subject, issuer);
@@ -3325,6 +3431,134 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     return user;
                 }
             }
+        }
+    }
+
+    /**
+     * The user a first sign-in would create, and what the pre sign-up function answered for it. A federated user is
+     * {@code EXTERNAL_PROVIDER} whatever {@code autoConfirmUser} says.
+     */
+    private record FederatedSignUp(CognitoUser user, CognitoAuthFlowHandler.PreSignUpResponse response) {
+    }
+
+    /** An alias taken from a user for a first sign-in, to give back if that sign-in creates no user. */
+    private record MovedAlias(String username, String sub, String attribute, String value) {
+    }
+
+    /**
+     * "If the email attribute is selected as an alias, an alias is created for the user's email address when
+     * autoVerifyEmail is set. If an alias with that email address already exists, the alias is moved to the new user
+     * and the previous user's email address is marked as unverified." The phone number moves the same way. Each
+     * previous holder gives it up under its own lock before the new user is created already holding it, so no two
+     * users hold one alias at any point.
+     */
+    private List<MovedAlias> moveVerifiedAliases(UserPool pool, FederatedSignUp signUp) {
+        List<MovedAlias> moved = new ArrayList<>();
+        moveVerifiedAlias(pool, signUp.user(), "email", signUp.response().autoVerifyEmail(), moved);
+        moveVerifiedAlias(pool, signUp.user(), "phone_number", signUp.response().autoVerifyPhone(), moved);
+        return moved;
+    }
+
+    private void moveVerifiedAlias(UserPool pool, CognitoUser created, String attribute, boolean verify,
+                                   List<MovedAlias> moved) {
+        if (!verify) {
+            return;
+        }
+        String value = created.getAttributes().get(attribute);
+        for (CognitoUser holder : aliasHolders(pool, created.getUsername(), attribute, value)) {
+            synchronized (userLock(pool.getId(), holder.getUsername())) {
+                userStore.get(userKey(pool.getId(), holder.getUsername()))
+                        .filter(current -> holdsAlias(pool, current, attribute, value))
+                        .ifPresent(current -> {
+                            setContactVerified(pool, current, attribute, "false");
+                            moved.add(new MovedAlias(current.getUsername(), current.getAttributes().get("sub"),
+                                    attribute, value));
+                        });
+            }
+        }
+    }
+
+    /**
+     * Gives the aliases back when the sign-in created no user: to a holder that is still the same user, still has
+     * the address or number unverified, and that nobody else has verified since.
+     */
+    private void restoreAliases(UserPool pool, List<MovedAlias> moved) {
+        for (MovedAlias alias : moved) {
+            synchronized (userLock(pool.getId(), alias.username())) {
+                userStore.get(userKey(pool.getId(), alias.username()))
+                        .filter(current -> Objects.equals(alias.sub(), current.getAttributes().get("sub")))
+                        .filter(current -> matchesSignInAttribute(pool, alias.attribute(), alias.value(),
+                                Objects.requireNonNullElse(current.getAttributes().get(alias.attribute()), "")))
+                        .filter(current -> !isActiveAliasAttribute(current, alias.attribute()))
+                        .filter(current -> aliasHolders(pool, alias.username(), alias.attribute(), alias.value())
+                                .isEmpty())
+                        .ifPresent(current -> setContactVerified(pool, current, alias.attribute(), "true"));
+            }
+        }
+    }
+
+    private void setContactVerified(UserPool pool, CognitoUser user, String attribute, String verified) {
+        user.getAttributes().put(attribute + "_verified", verified);
+        user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+        userStore.put(userKey(pool.getId(), user.getUsername()), user);
+    }
+
+    /**
+     * {@code autoVerifyEmail} and {@code autoVerifyPhone} verify the new user's contact, unless someone verified it
+     * as their alias after it moved, in which case it stays theirs.
+     */
+    private void verifyNewContact(UserPool pool, CognitoUser user, String attribute, boolean verify) {
+        if (verify && aliasHolders(pool, user.getUsername(), attribute, user.getAttributes().get(attribute))
+                .isEmpty()) {
+            user.getAttributes().put(attribute + "_verified", "true");
+        }
+    }
+
+    /** The users other than {@code username} holding {@code value} of an alias attribute verified: none when no alias. */
+    private List<CognitoUser> aliasHolders(UserPool pool, String username, String attribute, String value) {
+        if (value == null || !pool.getAliasAttributes().contains(attribute)) {
+            return List.of();
+        }
+        String prefix = pool.getId() + "::";
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(candidate -> !candidate.getUsername().equals(username))
+                .filter(candidate -> holdsAlias(pool, candidate, attribute, value))
+                .toList();
+    }
+
+    private boolean holdsAlias(UserPool pool, CognitoUser user, String attribute, String value) {
+        String stored = user.getAttributes().get(attribute);
+        return stored != null && matchesSignInAttribute(pool, attribute, value, stored)
+                && isActiveAliasAttribute(user, attribute);
+    }
+
+    /**
+     * Runs the pre sign-up trigger for the user a first sign-in would create, named and given its {@code sub} here
+     * so the function sees the user that is then created, with the attributes mapped from the provider.
+     */
+    private FederatedSignUp federatedSignUp(UserPool pool, String clientId, IdentityProvider provider,
+                                            String subject, Map<String, String> mappedAttributes) {
+        CognitoUser user = new CognitoUser();
+        user.setUsername(generatedFederatedUsername(pool, provider, subject));
+        user.setUserPoolId(pool.getId());
+        user.getAttributes().put("sub", UUID.randomUUID().toString());
+        user.getAttributes().putAll(mappedAttributes);
+        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
+        try {
+            return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
+                    "PreSignUp_ExternalProvider"));
+        } catch (AwsException e) {
+            throw new PreSignUpRejected(e);
+        }
+    }
+
+    /**
+     * A pre sign-up function refused a first federated sign-in. Managed login sends it back to the app's callback
+     * URL, as it does the other federation errors.
+     */
+    static final class PreSignUpRejected extends AwsException {
+        PreSignUpRejected(AwsException cause) {
+            super(cause.getErrorCode(), cause.getMessage(), cause.getHttpStatus());
         }
     }
 
@@ -4856,15 +5090,86 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (accountRecoveryMechanisms(pool).contains("admin_only")) {
             throw new AwsException("NotAuthorizedException", "Contact administrator to reset password.", 400);
         }
-        CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
-        sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
+        CognitoUser user;
+        DeliveryTarget deliveryTarget;
+        try {
+            user = adminGetUserForClient(client.getUserPoolId(), username);
+        } catch (AwsException e) {
+            if (blankToNull(username) == null || !CognitoErrors.hidesUnknownUser(client, e)) {
+                throw e;
+            }
+            user = null;
+        }
+        if (user == null) {
+            deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
+        } else {
+            deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
+            sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
+        }
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("AttributeName", deliveryTarget.attributeName());
         response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
         response.put("Destination", deliveryTarget.destination());
         return response;
+    }
+
+    /**
+     * The code delivery ForgotPassword reports for an unknown user when the client prevents user existence
+     * errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
+     * input username format and verification settings of the user pool": an email address or a phone number
+     * names its own medium, and any other username takes the pool's first recovery mechanism. An invented
+     * address keeps the username's first character, as AWS's does. No code is issued and no message or
+     * trigger is sent. The destination is stable for the same username.
+     */
+    private DeliveryTarget simulatedPasswordResetDeliveryTarget(UserPool pool, String username) {
+        if (username.matches("[^@]+@[^@]+")) {
+            return new DeliveryTarget("email", "EMAIL", maskEmail(username));
+        }
+        if (username.matches("\\+[0-9]{5,}")) {
+            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(username));
+        }
+        byte[] bytes = simulatedUserBytes(pool, username, "reset-destination");
+        if (accountRecoveryMechanisms(pool).stream().findFirst().filter("verified_phone_number"::equals).isPresent()) {
+            int lastDigits = Math.floorMod(ByteBuffer.wrap(bytes).getInt(), 10_000);
+            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber("+1555555%04d".formatted(lastDigits)));
+        }
+        String signInKey = signInKey(pool, username);
+        String local = signInKey.substring(0, signInKey.offsetByCodePoints(0, 1));
+        char domain = (char) ('a' + Math.floorMod(bytes[0], 26));
+        return new DeliveryTarget("email", "EMAIL", local + "***@" + domain + "***");
+    }
+
+    /**
+     * 32 bytes behind one value of the simulated user AWS answers an unknown {@code username} with: the same
+     * for the same pool, sign-in key and {@code purpose}, and keyed with a secret drawn when Floci starts, so
+     * they cannot be computed from the pool id and username a caller already knows. Each value takes its own
+     * {@code purpose}: two that shared bytes would show the caller that the user is simulated.
+     */
+    byte[] simulatedUserBytes(UserPool pool, String username, String purpose) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(simulatedUserKey, "HmacSHA256"));
+            return mac.doFinal((purpose + "|" + pool.getId() + "|" + signInKey(pool, username))
+                    .getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 is unavailable", e);
+        }
+    }
+
+    private static byte[] newSimulatedUserKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    /** A version 4 UUID made from the first 16 of {@code source}, shaped like {@link UUID#randomUUID()}'s. */
+    static UUID randomStyleUuid(byte[] source) {
+        byte[] bytes = Arrays.copyOf(source, 16);
+        bytes[6] = (byte) ((bytes[6] & 0x0f) | 0x40);
+        bytes[8] = (byte) ((bytes[8] & 0x3f) | 0x80);
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        return new UUID(buffer.getLong(), buffer.getLong());
     }
 
     private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -4903,7 +5208,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void confirmForgotPassword(String clientId, String username, String confirmationCode, String newPassword,
                                       Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
-        CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
+        CognitoUser user;
+        try {
+            user = adminGetUserForClient(client.getUserPoolId(), username);
+        } catch (AwsException e) {
+            // AWS "returns the CodeMismatchException error for users that don't exist" when the client
+            // prevents user existence errors, the answer a wrong code gets.
+            if (blankToNull(username) != null && CognitoErrors.hidesUnknownUser(client, e)) {
+                throw mapVerificationCodeException(new VerificationCodeException(
+                        VerificationCodeException.Kind.MISMATCH, "unknown user"));
+            }
+            throw e;
+        }
         ensureVerificationWiring();
         try {
             verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
@@ -7245,23 +7561,26 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void ensureAliasAvailable(UserPool pool, CognitoUser currentUser,
                                       String attributeName, String value) {
+        if (isAliasTaken(pool, currentUser, attributeName, value)) {
+            throw new AwsException("AliasExistsException",
+                    "An account with the given " + attributeName + " already exists", 400);
+        }
+    }
+
+    private boolean isAliasTaken(UserPool pool, CognitoUser currentUser, String attributeName, String value) {
         boolean aliasAttribute = pool.getAliasAttributes().contains(attributeName);
         boolean usernameAttribute = pool.getUsernameAttributes().contains(attributeName);
         if (!aliasAttribute && !usernameAttribute) {
-            return;
+            return false;
         }
 
         String prefix = pool.getId() + "::";
-        boolean conflict = userStore.scan(key -> key.startsWith(prefix)).stream()
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
                 .filter(candidate -> !candidate.getUsername().equals(currentUser.getUsername()))
                 .filter(candidate -> matchesSignInAttribute(pool, attributeName, value,
                         candidate.getAttributes().get(attributeName)))
                 .anyMatch(candidate -> !aliasAttribute
                         || isActiveAliasAttribute(candidate, attributeName));
-        if (conflict) {
-            throw new AwsException("AliasExistsException",
-                    "An account with the given " + attributeName + " already exists", 400);
-        }
     }
 
     private void ensureVerificationWiring() {
@@ -7372,6 +7691,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String code;
         try {
             code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, Duration.ofMinutes(5));
+            verificationCodeService.bindDestination(pool.getId(), user.getUsername(), purpose, destination);
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user, deliveryMedium,
                     "CustomEmailSender_Authentication", purpose, code, null)) {
                 messageDispatcher.dispatch(pool, user, purpose, code, List.of(deliveryMedium), customMessageResponse);
@@ -7400,11 +7720,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return details;
     }
 
-    /** Consumes a USER_AUTH EMAIL_OTP/SMS_OTP code, translating a wrong/expired code to the AWS shape. */
-    void consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
+    /**
+     * Consumes a USER_AUTH EMAIL_OTP/SMS_OTP or message MFA code, translating a wrong/expired code to the
+     * AWS shape, and returns the address or number the code was sent to.
+     */
+    String consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
         ensureVerificationWiring();
         try {
-            verificationCodeService.consume(userPoolId, username, purpose, code);
+            return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -7786,11 +8109,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    /** After an SMS or email MFA code, AWS marks the attribute it went to as verified. */
-    void markAttributeVerified(String poolId, String username, String attributeName) {
+    /**
+     * After an SMS or email code, for MFA or passwordless sign-in, AWS marks its attribute as verified.
+     * The flag is set only while the attribute still holds the value the code was sent to, and not when
+     * another user already signs in with that value.
+     */
+    void markAttributeVerified(String poolId, String username, String attributeName, String destination) {
         synchronized (userLock(poolId, username)) {
             CognitoUser user = adminGetUser(poolId, username);
-            if (!"true".equals(user.getAttributes().get(attributeName + "_verified"))) {
+            if (destination != null && destination.equals(user.getAttributes().get(attributeName))
+                    && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
+                    && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
                 user.getAttributes().put(attributeName + "_verified", "true");
                 user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
                 userStore.put(userKey(poolId, user.getUsername()), user);

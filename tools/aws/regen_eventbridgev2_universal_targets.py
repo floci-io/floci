@@ -20,7 +20,9 @@ The services and unsupported operations are read from tools/aws/sources/stepfunc
 `templatedTargets` member gives, for the IAM namespace of each templated target of EventBridge Scheduler, the
 `<service>:<action>` of its operation, read from tools/aws/sources/scheduler-templated-targets.json: the operation is
 resolved to the one model that has an operation of that name, else the one named as the page names the service or as the
-first path segment of the operation's link does. The models
+first path segment of the operation's link does. The
+`unsupportedPrefixes` member lists the prefixes of the actions neither service accepts as a universal target, read from
+tools/aws/sources/scheduler-unsupported-actions.json. The models
 are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
 version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
 `botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
@@ -45,6 +47,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/eventbridgev2-universal-targets.json"
 SOURCE = REPO_ROOT / "tools/aws/sources/stepfunctions-sdk-integrations.json"
 TEMPLATED_SOURCE = REPO_ROOT / "tools/aws/sources/scheduler-templated-targets.json"
+UNSUPPORTED_SOURCE = REPO_ROOT / "tools/aws/sources/scheduler-unsupported-actions.json"
 IAM_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -199,7 +202,7 @@ def resolve_templated(models: dict[str, dict], templated: dict,
 
 def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
           measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
-          templated: dict[str, list[str]]) -> dict:
+          templated: dict[str, list[str]], unsupported_prefixes: list[str]) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
     unsupported = source["unsupportedOperations"]
@@ -220,7 +223,9 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
             "stepFunctions": str(SOURCE.relative_to(REPO_ROOT)),
             "iamAuthorizedActions": str(IAM_ACTIONS.relative_to(REPO_ROOT)),
             "schedulerTemplatedTargets": str(TEMPLATED_SOURCE.relative_to(REPO_ROOT)),
+            "schedulerUnsupportedActions": str(UNSUPPORTED_SOURCE.relative_to(REPO_ROOT)),
         },
+        "unsupportedPrefixes": unsupported_prefixes,
         "services": services,
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
@@ -234,7 +239,9 @@ def missing(models: dict[str, dict], source: dict) -> list[str]:
 
 
 def render(doc: dict) -> str:
-    lines = ["{", " " + json.dumps("_source") + ": " + json.dumps(doc["_source"]) + ",", ' "services": {']
+    lines = ["{", " " + json.dumps("_source") + ": " + json.dumps(doc["_source"]) + ",",
+             " " + json.dumps("unsupportedPrefixes") + ": " + json.dumps(doc["unsupportedPrefixes"]) + ",",
+             ' "services": {']
     services = doc["services"]
     for index, (name, actions) in enumerate(services.items()):
         lines.append(f"  {json.dumps(name)}: {{")
@@ -269,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     for note in notes:
         print(note)
     fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
-                         templated))
+                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"]))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

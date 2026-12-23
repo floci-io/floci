@@ -686,6 +686,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_APS_SCRAPER_IMAGE` | `prom/prometheus:v3.17.0` | Docker image of the Prometheus agent each scraper's collector runs |
 | `FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE` | `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` | Docker image of the OpenTelemetry collector (AWS's ADOT build) a scraper writing to a CloudWatch dataset runs |
 | `FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE` | `danielqsj/kafka-exporter:v1.12.0` | Docker image of the kafka_exporter a scraper's managed Kafka exporter runs |
+| `FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE` | `prometheuscommunity/elasticsearch-exporter:v1.11.0` | Docker image of the elasticsearch_exporter a scraper's managed OpenSearch exporter runs |
 | `FLOCI_SERVICES_APS_CORTEX_URL` | _(none)_ | URL of an existing Cortex, run with `-auth.enabled=true`. When set, Floci skips managing the container |
 | `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Docker image of the Random Cut Forest sidecar that scores anomaly detectors |
 | `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of an existing Random Cut Forest sidecar. When set, Floci skips managing the container |

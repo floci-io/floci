@@ -60,6 +60,14 @@ public final class DynamoDbBatchRequestItems {
         requireKeyLists(requestItems);
     }
 
+    /** Refuses more keys or writes than one call takes, counted over all its tables. */
+    static void requireCount(int count, int max, String operation) {
+        if (count > max) {
+            throw new AwsException("ValidationException",
+                    "Too many items requested for the " + operation + " call", 400);
+        }
+    }
+
     private static void requireValidWrite(JsonNode request, JsonNode requestItems, String region, String partition) {
         if (requestItems.properties().isEmpty()) {
             throw new AwsException("ValidationException",
@@ -143,6 +151,20 @@ public final class DynamoDbBatchRequestItems {
             addIfPresent(violations, NativeDynamoDbJsonHandler.returnConsumedCapacityError(request));
             throw SmithyValidationErrors.validationException(violations);
         }
+    }
+
+    static boolean holdsNullWrites(JsonNode requestItems) {
+        for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
+            if (table.getValue().isNull()) {
+                return true;
+            }
+            for (JsonNode writeRequest : table.getValue()) {
+                if (writeRequest.isNull()) {
+                    return true;
+                }
+            }
+        }
+        return !nullMemberViolations(requestItems).isEmpty();
     }
 
     private static List<String> nullMemberViolations(JsonNode requestItems) {

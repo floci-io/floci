@@ -1,0 +1,49 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging-and-policies.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_object_tag_keys.py",
+    "retrieved": "2026-12-22",
+    "note": "Each object tag condition key the S3 user guide's page on tagging and access control policies gives a bullet, with what the bullet says it holds, its sentences and the requests or operations it names, copied as they stand, and the key as the Service Authorization Reference's table of S3's condition keys spells it."
+  },
+  "keys": [
+    {
+      "key": "s3:ExistingObjectTag/<key>",
+      "holds": "existingTags",
+      "guideKey": "s3:ExistingObjectTag/<tag-key>",
+      "sentence": "Use this condition key to verify that an existing object tag has the specific tag key and value.",
+      "notSupported": {
+        "operations": [
+          "PUT Object",
+          "DELETE Object"
+        ],
+        "sentence": "When granting permissions for the PUT Object and DELETE Object operations, this condition key is not supported.",
+        "overwriteOrDeleteSentence": "That is, you cannot create a policy to grant or deny a user permissions to delete or overwrite an object based on its existing tags."
+      }
+    },
+    {
+      "key": "s3:RequestObjectTagKeys",
+      "holds": "requestTagKeys",
+      "guideKey": "s3:RequestObjectTagKeys",
+      "sentence": "Use this condition key to restrict the tag keys that you want to allow on objects. This is useful when adding tags to objects using the PutObjectTagging and PutObject, and POST object requests.",
+      "requests": [
+        "PutObjectTagging",
+        "PutObject",
+        "POST object"
+      ]
+    },
+    {
+      "key": "s3:RequestObjectTag/<key>",
+      "holds": "requestTags",
+      "guideKey": "s3:RequestObjectTag/<tag-key>",
+      "sentence": "Use this condition key to restrict the tag keys and values that you want to allow on objects. This is useful when adding tags to objects using the PutObjectTagging and PutObject, and POST Bucket requests.",
+      "requests": [
+        "PutObjectTagging",
+        "PutObject",
+        "POST Bucket"
+      ]
+    }
+  ]
+}

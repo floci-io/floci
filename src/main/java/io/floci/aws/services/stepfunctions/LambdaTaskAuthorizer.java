@@ -1,32 +1,23 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
-import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.ResourceGrant;
-import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -50,29 +41,26 @@ import java.util.Optional;
 @ApplicationScoped
 public class LambdaTaskAuthorizer {
 
-    private static final Logger LOG = Logger.getLogger(LambdaTaskAuthorizer.class);
     // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
     // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
     private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
     private static final String ASSUME_ROLE = IamAuthorizedActions.stepFunctionsAssumeRoleAction();
     private static final String ANY_RESOURCE = "*";
 
-    private final IamService iamService;
-    private final IamPolicyEvaluator evaluator;
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final Instance<ResourcePolicyProvider> resourcePolicies;
     private final RoleResourceAccessAuthorizer access;
+    private final RoleAssumptionAuthorizer assumptions;
 
     @Inject
     public LambdaTaskAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
                                 AssumeRolePolicyEvaluator trustEvaluator,
                                 Instance<ResourcePolicyProvider> resourcePolicies,
                                 RoleResourceAccessAuthorizer access) {
-        this.iamService = iamService;
-        this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
         this.resourcePolicies = resourcePolicies;
         this.access = access;
+        this.assumptions = new RoleAssumptionAuthorizer(iamService, evaluator, trustEvaluator, access);
     }
 
     /**
@@ -245,61 +233,13 @@ public class LambdaTaskAuthorizer {
      * further controls who can assume the role", the state machine's.
      */
     public Optional<String> assumeRefusal(String executionRoleArn, String roleArn, String stateMachineArn) {
-        Optional<IamRole> executionRole = access.role(executionRoleArn);
-        if (executionRole.isEmpty()) {
-            LOG.infov("Execution role {0} names no existing role, so it cannot assume {1}", executionRoleArn, roleArn);
-            return Optional.of(RoleResourceAccessAuthorizer.denied(executionRoleArn, ASSUME_ROLE, roleArn,
-                    PolicyType.IDENTITY_BASED_POLICY.noAllow(ASSUME_ROLE)));
-        }
-        String callerRoleArn = executionRole.get().getArn();
-        Optional<IamRole> target = access.role(roleArn);
-        if (target.isEmpty()) {
-            // STS refuses a role that does not exist as it refuses one the caller may not assume,
-            // and no policy of the role took part, so the message names none.
-            LOG.infov("Role {0} named by a task''s Credentials does not exist", roleArn);
-            return Optional.of(RoleResourceAccessAuthorizer.denied(callerRoleArn, ASSUME_ROLE, roleArn, null));
-        }
-        String targetRoleArn = target.get().getArn();
-        CallerContext caller = iamService.resolvePrincipalContext(callerRoleArn);
-        AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerRoleArn);
-        String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
-        List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
         Map<String, List<String>> given = new LinkedHashMap<>();
         IamAuthorizedActions.stepFunctionsAssumeRoleKeys().forEach((key, arn) -> {
             if (RequestResources.isOfType(arn.namespace(), arn.type(), stateMachineArn)) {
                 given.put(key, List.of(stateMachineArn));
             }
         });
-        Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
-                IamConditionContextResolver.withGlobalContext(given,
-                        targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
-                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
-
-        // Step Functions assumes the execution role on the state machine's behalf, so the caller
-        // is the session of it every service's call as a role is checked as. Its keys are in the one
-        // request context, which the role's own policies, boundary and SCPs read as the trust policy does.
-        CallerArns trustCaller = access.serviceSession(executionRole.get());
-        trustCaller.putPrincipalKeys(context);
-        TrustDecision trust = trustEvaluator.decide(target.get().getAssumeRolePolicyDocument(), trustCaller,
-                callerId.accountId(), context);
-        ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(), roleAccount);
-        // A grant to the execution role's account delegates to that account, so within it the
-        // role's own policies have to allow the call too, as they do across accounts anyway.
-        ResourcePolicyDecision trustGrant = switch (trust) {
-            case ALLOW -> ResourcePolicyDecision.ALLOW;
-            case ALLOW_ACCOUNT -> ResourcePolicyDecision.ALLOW_ACCOUNT;
-            case EXPLICIT_DENY -> ResourcePolicyDecision.EXPLICIT_DENY;
-            case NEUTRAL -> ResourcePolicyDecision.NEUTRAL;
-        };
-        ResourceGrant grant = ResourceGrant.of(trust);
-        Decision decision = grant.allows()
-                ? evaluator.evaluateResolvedResourcePolicy(caller.withScpLevels(scpLevels), trustGrant, relationship,
-                        ASSUME_ROLE, targetRoleArn, context)
-                : Decision.DENY;
-        if (decision == Decision.ALLOW) {
-            return Optional.empty();
-        }
-        return Optional.of(RoleResourceAccessAuthorizer.denied(callerRoleArn, ASSUME_ROLE, roleArn,
-                access.reason(caller, scpLevels, ASSUME_ROLE, targetRoleArn, context, relationship, grant)));
+        return assumptions.refusal(executionRoleArn, ASSUME_ROLE, roleArn, AwsArnUtils.parse(stateMachineArn).region(),
+                given);
     }
 }

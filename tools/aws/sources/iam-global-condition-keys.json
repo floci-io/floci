@@ -12,7 +12,7 @@
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
     ],
     "fetcher": "tools/aws/fetch_iam_global_condition_keys.py",
-    "retrieved": "2026-12-21",
+    "retrieved": "2026-12-22",
     "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in. Then the policy simulator page's sentence saying which context keys it fills in itself, with every list of them by its context. Then, of the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence saying an endpoint policy is checked beside the caller's policies, with the default one."
   },
   "keys": {
@@ -460,6 +460,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon AppStream (prefix: appstream)",
+            "prefix": "appstream",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppSync (prefix: appsync)",
+            "prefix": "appsync",
+            "exceptActions": []
+          },
+          {
             "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
             "prefix": "arc-zonal-shift",
             "exceptActions": []
@@ -480,8 +490,33 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Backup (prefix: backup)",
+            "prefix": "backup",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Batch (prefix: batch)",
             "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Bedrock AgentCore (prefix: bedrock-agentcore)",
+            "prefix": "bedrock-agentcore",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Braket (prefix: braket)",
+            "prefix": "braket",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms (prefix: cleanrooms)",
+            "prefix": "cleanrooms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms ML (prefix: cleanrooms-ml)",
+            "prefix": "cleanrooms-ml",
             "exceptActions": []
           },
           {
@@ -495,6 +530,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CloudTrail (prefix: cloudtrail)",
+            "prefix": "cloudtrail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch (prefix: cloudwatch)",
+            "prefix": "cloudwatch",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
             "prefix": "applicationinsights",
             "exceptActions": []
@@ -505,13 +550,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Application Signals (prefix: application-signals)",
+            "prefix": "application-signals",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
             "prefix": "internetmonitor",
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Logs (prefix: logs)",
+            "prefix": "logs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Observability Access Manager (prefix: oam)",
+            "prefix": "oam",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
             "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeArtifact (prefix: codeartifact)",
+            "prefix": "codeartifact",
             "exceptActions": []
           },
           {
@@ -525,6 +590,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CodeDeploy (prefix: codedeploy)",
+            "prefix": "codedeploy",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CodeGuru Profiler (prefix: codeguru-profiler)",
+            "prefix": "codeguru-profiler",
+            "exceptActions": []
+          },
+          {
             "item": "AWS CodePipeline (prefix: codepipeline)",
             "prefix": "codepipeline",
             "exceptActions": []
@@ -532,6 +607,11 @@
           {
             "item": "Amazon Cognito (prefix: cognito-identity)",
             "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend (prefix: comprehend)",
+            "prefix": "comprehend",
             "exceptActions": []
           },
           {
@@ -545,13 +625,28 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Config (prefix: config)",
+            "prefix": "config",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Control Catalog (prefix: controlcatalog)",
             "prefix": "controlcatalog",
             "exceptActions": []
           },
           {
+            "item": "AWS Cost Explorer (prefix: ce)",
+            "prefix": "ce",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
             "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Data Exchange (prefix: dataexchange)",
+            "prefix": "dataexchange",
             "exceptActions": []
           },
           {
@@ -562,6 +657,11 @@
           {
             "item": "AWS Database Migration Service (prefix: dms)",
             "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Deadline Cloud (prefix: deadline)",
+            "prefix": "deadline",
             "exceptActions": []
           },
           {
@@ -590,6 +690,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon EC2 Image Builder (prefix: imagebuilder)",
+            "prefix": "imagebuilder",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Compute Cloud (prefix: ec2)",
+            "prefix": "ec2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Elastic Container Registry (prefix: ecr)",
             "prefix": "ecr",
             "exceptActions": []
@@ -600,8 +710,58 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Elastic Disaster Recovery (prefix: drs)",
+            "prefix": "drs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic File System (prefix: elasticfilesystem)",
+            "prefix": "elasticfilesystem",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Kubernetes Service (prefix: eks)",
+            "prefix": "eks",
+            "exceptActions": []
+          },
+          {
+            "item": "Elastic Load Balancing (prefix: elasticloadbalancing)",
+            "prefix": "elasticloadbalancing",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic VMware Service (prefix: evs)",
+            "prefix": "evs",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon ElastiCache (prefix: elasticache)",
             "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Elemental MediaConnect (prefix: mediaconnect)",
+            "prefix": "mediaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR (prefix: elasticmapreduce)",
+            "prefix": "elasticmapreduce",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR on EKS (prefix: emr-containers)",
+            "prefix": "emr-containers",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR Serverless (prefix: emr-serverless)",
+            "prefix": "emr-serverless",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Entity Resolution (prefix: entityresolution)",
+            "prefix": "entityresolution",
             "exceptActions": []
           },
           {
@@ -620,8 +780,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Fault Injection Service (prefix: fis)",
+            "prefix": "fis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon FSx (prefix: fsx)",
+            "prefix": "fsx",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Glue DataBrew (prefix: databrew)",
+            "prefix": "databrew",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GuardDuty (prefix: guardduty)",
+            "prefix": "guardduty",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Access Analyzer (prefix: access-analyzer)",
+            "prefix": "access-analyzer",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Roles Anywhere (prefix: rolesanywhere)",
+            "prefix": "rolesanywhere",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector (prefix: inspector2)",
+            "prefix": "inspector2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Inspector Scan (prefix: inspector-scan)",
             "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT SiteWise (prefix: iotsitewise)",
+            "prefix": "iotsitewise",
             "exceptActions": []
           },
           {
@@ -635,8 +835,78 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Lake Formation (prefix: lakeformation)",
+            "prefix": "lakeformation",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Launch Wizard (prefix: launchwizard)",
+            "prefix": "launchwizard",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Location (prefix: geo)",
+            "prefix": "geo",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Macie (prefix: macie2)",
+            "prefix": "macie2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Grafana (prefix: grafana)",
+            "prefix": "grafana",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Service for Prometheus (prefix: aps)",
+            "prefix": "aps",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Streaming for Apache Kafka Connect (prefix: kafkaconnect)",
+            "prefix": "kafkaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch (prefix: opensearch)",
+            "prefix": "opensearch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Serverless (prefix: aoss)",
+            "prefix": "aoss",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Service (prefix: es)",
+            "prefix": "es",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Parallel Computing Service (prefix: pcs)",
+            "prefix": "pcs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Personalize (prefix: personalize)",
+            "prefix": "personalize",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Proton (prefix: proton)",
+            "prefix": "proton",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Q Business (prefix: qbusiness)",
             "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Redshift (prefix: redshift)",
+            "prefix": "redshift",
             "exceptActions": []
           },
           {
@@ -652,6 +922,16 @@
           {
             "item": "AWS Resource Access Manager (prefix: ram)",
             "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Explorer (prefix: resource-explorer-2)",
+            "prefix": "resource-explorer-2",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Groups (prefix: resource-groups)",
+            "prefix": "resource-groups",
             "exceptActions": []
           },
           {
@@ -792,13 +1072,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon SageMaker AI (prefix: sagemaker)",
+            "prefix": "sagemaker",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Secrets Manager (prefix: secretsmanager)",
             "prefix": "secretsmanager",
             "exceptActions": []
           },
           {
+            "item": "AWS Security Hub CSPM (prefix: securityhub)",
+            "prefix": "securityhub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Security Lake (prefix: securitylake)",
+            "prefix": "securitylake",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Security Token Service (prefix: sts)",
             "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Serverless Application Repository (prefix: serverlessrepo)",
+            "prefix": "serverlessrepo",
             "exceptActions": []
           },
           {
@@ -832,6 +1132,11 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon Simple Workflow Service (prefix: swf)",
+            "prefix": "swf",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Step Functions (prefix: states)",
             "prefix": "states",
             "exceptActions": []
@@ -842,8 +1147,18 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Systems Manager (prefix: ssm)",
+            "prefix": "ssm",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
             "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Quick Setup (prefix: ssm-quicksetup)",
+            "prefix": "ssm-quicksetup",
             "exceptActions": []
           },
           {
@@ -862,13 +1177,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Trusted Advisor (prefix: trustedadvisor)",
+            "prefix": "trustedadvisor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Verified Permissions (prefix: verifiedpermissions)",
+            "prefix": "verifiedpermissions",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon VPC Lattice (prefix: vpc-lattice)",
+            "prefix": "vpc-lattice",
+            "exceptActions": []
+          },
+          {
             "item": "AWS WAF (prefix: wafv2)",
             "prefix": "wafv2",
             "exceptActions": []
           },
           {
+            "item": "AWS Well-Architected Tool (prefix: wellarchitected)",
+            "prefix": "wellarchitected",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon WorkMail (prefix: workmail)",
             "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces (prefix: workspaces)",
+            "prefix": "workspaces",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WorkSpaces Managed Instances (prefix: workspaces-instances)",
+            "prefix": "workspaces-instances",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces Secure Browser (prefix: workspaces-web)",
+            "prefix": "workspaces-web",
             "exceptActions": []
           },
           {
@@ -937,6 +1287,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon AppStream (prefix: appstream)",
+            "prefix": "appstream",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppSync (prefix: appsync)",
+            "prefix": "appsync",
+            "exceptActions": []
+          },
+          {
             "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
             "prefix": "arc-zonal-shift",
             "exceptActions": []
@@ -957,8 +1317,33 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Backup (prefix: backup)",
+            "prefix": "backup",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Batch (prefix: batch)",
             "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Bedrock AgentCore (prefix: bedrock-agentcore)",
+            "prefix": "bedrock-agentcore",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Braket (prefix: braket)",
+            "prefix": "braket",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms (prefix: cleanrooms)",
+            "prefix": "cleanrooms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms ML (prefix: cleanrooms-ml)",
+            "prefix": "cleanrooms-ml",
             "exceptActions": []
           },
           {
@@ -972,6 +1357,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CloudTrail (prefix: cloudtrail)",
+            "prefix": "cloudtrail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch (prefix: cloudwatch)",
+            "prefix": "cloudwatch",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
             "prefix": "applicationinsights",
             "exceptActions": []
@@ -982,13 +1377,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Application Signals (prefix: application-signals)",
+            "prefix": "application-signals",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
             "prefix": "internetmonitor",
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Logs (prefix: logs)",
+            "prefix": "logs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Observability Access Manager (prefix: oam)",
+            "prefix": "oam",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
             "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeArtifact (prefix: codeartifact)",
+            "prefix": "codeartifact",
             "exceptActions": []
           },
           {
@@ -1002,6 +1417,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CodeDeploy (prefix: codedeploy)",
+            "prefix": "codedeploy",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CodeGuru Profiler (prefix: codeguru-profiler)",
+            "prefix": "codeguru-profiler",
+            "exceptActions": []
+          },
+          {
             "item": "AWS CodePipeline (prefix: codepipeline)",
             "prefix": "codepipeline",
             "exceptActions": []
@@ -1009,6 +1434,11 @@
           {
             "item": "Amazon Cognito (prefix: cognito-identity)",
             "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend (prefix: comprehend)",
+            "prefix": "comprehend",
             "exceptActions": []
           },
           {
@@ -1022,13 +1452,28 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Config (prefix: config)",
+            "prefix": "config",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Control Catalog (prefix: controlcatalog)",
             "prefix": "controlcatalog",
             "exceptActions": []
           },
           {
+            "item": "AWS Cost Explorer (prefix: ce)",
+            "prefix": "ce",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
             "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Data Exchange (prefix: dataexchange)",
+            "prefix": "dataexchange",
             "exceptActions": []
           },
           {
@@ -1039,6 +1484,11 @@
           {
             "item": "AWS Database Migration Service (prefix: dms)",
             "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Deadline Cloud (prefix: deadline)",
+            "prefix": "deadline",
             "exceptActions": []
           },
           {
@@ -1067,6 +1517,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon EC2 Image Builder (prefix: imagebuilder)",
+            "prefix": "imagebuilder",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Compute Cloud (prefix: ec2)",
+            "prefix": "ec2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Elastic Container Registry (prefix: ecr)",
             "prefix": "ecr",
             "exceptActions": []
@@ -1077,8 +1537,58 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Elastic Disaster Recovery (prefix: drs)",
+            "prefix": "drs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic File System (prefix: elasticfilesystem)",
+            "prefix": "elasticfilesystem",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Kubernetes Service (prefix: eks)",
+            "prefix": "eks",
+            "exceptActions": []
+          },
+          {
+            "item": "Elastic Load Balancing (prefix: elasticloadbalancing)",
+            "prefix": "elasticloadbalancing",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic VMware Service (prefix: evs)",
+            "prefix": "evs",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon ElastiCache (prefix: elasticache)",
             "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Elemental MediaConnect (prefix: mediaconnect)",
+            "prefix": "mediaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR (prefix: elasticmapreduce)",
+            "prefix": "elasticmapreduce",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR on EKS (prefix: emr-containers)",
+            "prefix": "emr-containers",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR Serverless (prefix: emr-serverless)",
+            "prefix": "emr-serverless",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Entity Resolution (prefix: entityresolution)",
+            "prefix": "entityresolution",
             "exceptActions": []
           },
           {
@@ -1097,8 +1607,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Fault Injection Service (prefix: fis)",
+            "prefix": "fis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon FSx (prefix: fsx)",
+            "prefix": "fsx",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Glue DataBrew (prefix: databrew)",
+            "prefix": "databrew",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GuardDuty (prefix: guardduty)",
+            "prefix": "guardduty",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Access Analyzer (prefix: access-analyzer)",
+            "prefix": "access-analyzer",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Roles Anywhere (prefix: rolesanywhere)",
+            "prefix": "rolesanywhere",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector (prefix: inspector2)",
+            "prefix": "inspector2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Inspector Scan (prefix: inspector-scan)",
             "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT SiteWise (prefix: iotsitewise)",
+            "prefix": "iotsitewise",
             "exceptActions": []
           },
           {
@@ -1112,8 +1662,78 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Lake Formation (prefix: lakeformation)",
+            "prefix": "lakeformation",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Launch Wizard (prefix: launchwizard)",
+            "prefix": "launchwizard",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Location (prefix: geo)",
+            "prefix": "geo",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Macie (prefix: macie2)",
+            "prefix": "macie2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Grafana (prefix: grafana)",
+            "prefix": "grafana",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Service for Prometheus (prefix: aps)",
+            "prefix": "aps",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Streaming for Apache Kafka Connect (prefix: kafkaconnect)",
+            "prefix": "kafkaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch (prefix: opensearch)",
+            "prefix": "opensearch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Serverless (prefix: aoss)",
+            "prefix": "aoss",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Service (prefix: es)",
+            "prefix": "es",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Parallel Computing Service (prefix: pcs)",
+            "prefix": "pcs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Personalize (prefix: personalize)",
+            "prefix": "personalize",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Proton (prefix: proton)",
+            "prefix": "proton",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Q Business (prefix: qbusiness)",
             "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Redshift (prefix: redshift)",
+            "prefix": "redshift",
             "exceptActions": []
           },
           {
@@ -1129,6 +1749,16 @@
           {
             "item": "AWS Resource Access Manager (prefix: ram)",
             "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Explorer (prefix: resource-explorer-2)",
+            "prefix": "resource-explorer-2",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Groups (prefix: resource-groups)",
+            "prefix": "resource-groups",
             "exceptActions": []
           },
           {
@@ -1269,13 +1899,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon SageMaker AI (prefix: sagemaker)",
+            "prefix": "sagemaker",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Secrets Manager (prefix: secretsmanager)",
             "prefix": "secretsmanager",
             "exceptActions": []
           },
           {
+            "item": "AWS Security Hub CSPM (prefix: securityhub)",
+            "prefix": "securityhub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Security Lake (prefix: securitylake)",
+            "prefix": "securitylake",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Security Token Service (prefix: sts)",
             "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Serverless Application Repository (prefix: serverlessrepo)",
+            "prefix": "serverlessrepo",
             "exceptActions": []
           },
           {
@@ -1309,6 +1959,11 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon Simple Workflow Service (prefix: swf)",
+            "prefix": "swf",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Step Functions (prefix: states)",
             "prefix": "states",
             "exceptActions": []
@@ -1319,8 +1974,18 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Systems Manager (prefix: ssm)",
+            "prefix": "ssm",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
             "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Quick Setup (prefix: ssm-quicksetup)",
+            "prefix": "ssm-quicksetup",
             "exceptActions": []
           },
           {
@@ -1339,13 +2004,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Trusted Advisor (prefix: trustedadvisor)",
+            "prefix": "trustedadvisor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Verified Permissions (prefix: verifiedpermissions)",
+            "prefix": "verifiedpermissions",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon VPC Lattice (prefix: vpc-lattice)",
+            "prefix": "vpc-lattice",
+            "exceptActions": []
+          },
+          {
             "item": "AWS WAF (prefix: wafv2)",
             "prefix": "wafv2",
             "exceptActions": []
           },
           {
+            "item": "AWS Well-Architected Tool (prefix: wellarchitected)",
+            "prefix": "wellarchitected",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon WorkMail (prefix: workmail)",
             "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces (prefix: workspaces)",
+            "prefix": "workspaces",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WorkSpaces Managed Instances (prefix: workspaces-instances)",
+            "prefix": "workspaces-instances",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces Secure Browser (prefix: workspaces-web)",
+            "prefix": "workspaces-web",
             "exceptActions": []
           },
           {
@@ -1401,6 +2101,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon AppStream (prefix: appstream)",
+            "prefix": "appstream",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppSync (prefix: appsync)",
+            "prefix": "appsync",
+            "exceptActions": []
+          },
+          {
             "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
             "prefix": "arc-zonal-shift",
             "exceptActions": []
@@ -1421,8 +2131,33 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Backup (prefix: backup)",
+            "prefix": "backup",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Batch (prefix: batch)",
             "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Bedrock AgentCore (prefix: bedrock-agentcore)",
+            "prefix": "bedrock-agentcore",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Braket (prefix: braket)",
+            "prefix": "braket",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms (prefix: cleanrooms)",
+            "prefix": "cleanrooms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms ML (prefix: cleanrooms-ml)",
+            "prefix": "cleanrooms-ml",
             "exceptActions": []
           },
           {
@@ -1436,6 +2171,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CloudTrail (prefix: cloudtrail)",
+            "prefix": "cloudtrail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch (prefix: cloudwatch)",
+            "prefix": "cloudwatch",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
             "prefix": "applicationinsights",
             "exceptActions": []
@@ -1446,13 +2191,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Application Signals (prefix: application-signals)",
+            "prefix": "application-signals",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
             "prefix": "internetmonitor",
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Logs (prefix: logs)",
+            "prefix": "logs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Observability Access Manager (prefix: oam)",
+            "prefix": "oam",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
             "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeArtifact (prefix: codeartifact)",
+            "prefix": "codeartifact",
             "exceptActions": []
           },
           {
@@ -1466,6 +2231,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CodeDeploy (prefix: codedeploy)",
+            "prefix": "codedeploy",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CodeGuru Profiler (prefix: codeguru-profiler)",
+            "prefix": "codeguru-profiler",
+            "exceptActions": []
+          },
+          {
             "item": "AWS CodePipeline (prefix: codepipeline)",
             "prefix": "codepipeline",
             "exceptActions": []
@@ -1473,6 +2248,11 @@
           {
             "item": "Amazon Cognito (prefix: cognito-identity)",
             "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend (prefix: comprehend)",
+            "prefix": "comprehend",
             "exceptActions": []
           },
           {
@@ -1486,13 +2266,28 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Config (prefix: config)",
+            "prefix": "config",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Control Catalog (prefix: controlcatalog)",
             "prefix": "controlcatalog",
             "exceptActions": []
           },
           {
+            "item": "AWS Cost Explorer (prefix: ce)",
+            "prefix": "ce",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
             "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Data Exchange (prefix: dataexchange)",
+            "prefix": "dataexchange",
             "exceptActions": []
           },
           {
@@ -1503,6 +2298,11 @@
           {
             "item": "AWS Database Migration Service (prefix: dms)",
             "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Deadline Cloud (prefix: deadline)",
+            "prefix": "deadline",
             "exceptActions": []
           },
           {
@@ -1531,6 +2331,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon EC2 Image Builder (prefix: imagebuilder)",
+            "prefix": "imagebuilder",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Compute Cloud (prefix: ec2)",
+            "prefix": "ec2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Elastic Container Registry (prefix: ecr)",
             "prefix": "ecr",
             "exceptActions": []
@@ -1541,8 +2351,58 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Elastic Disaster Recovery (prefix: drs)",
+            "prefix": "drs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic File System (prefix: elasticfilesystem)",
+            "prefix": "elasticfilesystem",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Kubernetes Service (prefix: eks)",
+            "prefix": "eks",
+            "exceptActions": []
+          },
+          {
+            "item": "Elastic Load Balancing (prefix: elasticloadbalancing)",
+            "prefix": "elasticloadbalancing",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic VMware Service (prefix: evs)",
+            "prefix": "evs",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon ElastiCache (prefix: elasticache)",
             "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Elemental MediaConnect (prefix: mediaconnect)",
+            "prefix": "mediaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR (prefix: elasticmapreduce)",
+            "prefix": "elasticmapreduce",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR on EKS (prefix: emr-containers)",
+            "prefix": "emr-containers",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR Serverless (prefix: emr-serverless)",
+            "prefix": "emr-serverless",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Entity Resolution (prefix: entityresolution)",
+            "prefix": "entityresolution",
             "exceptActions": []
           },
           {
@@ -1561,8 +2421,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Fault Injection Service (prefix: fis)",
+            "prefix": "fis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon FSx (prefix: fsx)",
+            "prefix": "fsx",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Glue DataBrew (prefix: databrew)",
+            "prefix": "databrew",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GuardDuty (prefix: guardduty)",
+            "prefix": "guardduty",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Access Analyzer (prefix: access-analyzer)",
+            "prefix": "access-analyzer",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Roles Anywhere (prefix: rolesanywhere)",
+            "prefix": "rolesanywhere",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector (prefix: inspector2)",
+            "prefix": "inspector2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Inspector Scan (prefix: inspector-scan)",
             "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT SiteWise (prefix: iotsitewise)",
+            "prefix": "iotsitewise",
             "exceptActions": []
           },
           {
@@ -1576,8 +2476,78 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Lake Formation (prefix: lakeformation)",
+            "prefix": "lakeformation",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Launch Wizard (prefix: launchwizard)",
+            "prefix": "launchwizard",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Location (prefix: geo)",
+            "prefix": "geo",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Macie (prefix: macie2)",
+            "prefix": "macie2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Grafana (prefix: grafana)",
+            "prefix": "grafana",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Service for Prometheus (prefix: aps)",
+            "prefix": "aps",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Streaming for Apache Kafka Connect (prefix: kafkaconnect)",
+            "prefix": "kafkaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch (prefix: opensearch)",
+            "prefix": "opensearch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Serverless (prefix: aoss)",
+            "prefix": "aoss",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Service (prefix: es)",
+            "prefix": "es",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Parallel Computing Service (prefix: pcs)",
+            "prefix": "pcs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Personalize (prefix: personalize)",
+            "prefix": "personalize",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Proton (prefix: proton)",
+            "prefix": "proton",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Q Business (prefix: qbusiness)",
             "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Redshift (prefix: redshift)",
+            "prefix": "redshift",
             "exceptActions": []
           },
           {
@@ -1593,6 +2563,16 @@
           {
             "item": "AWS Resource Access Manager (prefix: ram)",
             "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Explorer (prefix: resource-explorer-2)",
+            "prefix": "resource-explorer-2",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Groups (prefix: resource-groups)",
+            "prefix": "resource-groups",
             "exceptActions": []
           },
           {
@@ -1733,13 +2713,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon SageMaker AI (prefix: sagemaker)",
+            "prefix": "sagemaker",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Secrets Manager (prefix: secretsmanager)",
             "prefix": "secretsmanager",
             "exceptActions": []
           },
           {
+            "item": "AWS Security Hub CSPM (prefix: securityhub)",
+            "prefix": "securityhub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Security Lake (prefix: securitylake)",
+            "prefix": "securitylake",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Security Token Service (prefix: sts)",
             "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Serverless Application Repository (prefix: serverlessrepo)",
+            "prefix": "serverlessrepo",
             "exceptActions": []
           },
           {
@@ -1773,6 +2773,11 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon Simple Workflow Service (prefix: swf)",
+            "prefix": "swf",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Step Functions (prefix: states)",
             "prefix": "states",
             "exceptActions": []
@@ -1783,8 +2788,18 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Systems Manager (prefix: ssm)",
+            "prefix": "ssm",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
             "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Quick Setup (prefix: ssm-quicksetup)",
+            "prefix": "ssm-quicksetup",
             "exceptActions": []
           },
           {
@@ -1803,13 +2818,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Trusted Advisor (prefix: trustedadvisor)",
+            "prefix": "trustedadvisor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Verified Permissions (prefix: verifiedpermissions)",
+            "prefix": "verifiedpermissions",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon VPC Lattice (prefix: vpc-lattice)",
+            "prefix": "vpc-lattice",
+            "exceptActions": []
+          },
+          {
             "item": "AWS WAF (prefix: wafv2)",
             "prefix": "wafv2",
             "exceptActions": []
           },
           {
+            "item": "AWS Well-Architected Tool (prefix: wellarchitected)",
+            "prefix": "wellarchitected",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon WorkMail (prefix: workmail)",
             "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces (prefix: workspaces)",
+            "prefix": "workspaces",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WorkSpaces Managed Instances (prefix: workspaces-instances)",
+            "prefix": "workspaces-instances",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces Secure Browser (prefix: workspaces-web)",
+            "prefix": "workspaces-web",
             "exceptActions": []
           },
           {
@@ -1866,6 +2916,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon AppStream (prefix: appstream)",
+            "prefix": "appstream",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS AppSync (prefix: appsync)",
+            "prefix": "appsync",
+            "exceptActions": []
+          },
+          {
             "item": "AWS ARC - Zonal Shift (prefix: arc-zonal-shift)",
             "prefix": "arc-zonal-shift",
             "exceptActions": []
@@ -1886,8 +2946,33 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Backup (prefix: backup)",
+            "prefix": "backup",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Batch (prefix: batch)",
             "prefix": "batch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Bedrock AgentCore (prefix: bedrock-agentcore)",
+            "prefix": "bedrock-agentcore",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Braket (prefix: braket)",
+            "prefix": "braket",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms (prefix: cleanrooms)",
+            "prefix": "cleanrooms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Clean Rooms ML (prefix: cleanrooms-ml)",
+            "prefix": "cleanrooms-ml",
             "exceptActions": []
           },
           {
@@ -1901,6 +2986,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CloudTrail (prefix: cloudtrail)",
+            "prefix": "cloudtrail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch (prefix: cloudwatch)",
+            "prefix": "cloudwatch",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Application Insights (prefix: applicationinsights)",
             "prefix": "applicationinsights",
             "exceptActions": []
@@ -1911,13 +3006,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Application Signals (prefix: application-signals)",
+            "prefix": "application-signals",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Internet Monitor (prefix: internetmonitor)",
             "prefix": "internetmonitor",
             "exceptActions": []
           },
           {
+            "item": "Amazon CloudWatch Logs (prefix: logs)",
+            "prefix": "logs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CloudWatch Observability Access Manager (prefix: oam)",
+            "prefix": "oam",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon CloudWatch Synthetics (prefix: synthetics)",
             "prefix": "synthetics",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS CodeArtifact (prefix: codeartifact)",
+            "prefix": "codeartifact",
             "exceptActions": []
           },
           {
@@ -1931,6 +3046,16 @@
             "exceptActions": []
           },
           {
+            "item": "AWS CodeDeploy (prefix: codedeploy)",
+            "prefix": "codedeploy",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon CodeGuru Profiler (prefix: codeguru-profiler)",
+            "prefix": "codeguru-profiler",
+            "exceptActions": []
+          },
+          {
             "item": "AWS CodePipeline (prefix: codepipeline)",
             "prefix": "codepipeline",
             "exceptActions": []
@@ -1938,6 +3063,11 @@
           {
             "item": "Amazon Cognito (prefix: cognito-identity)",
             "prefix": "cognito-identity",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Comprehend (prefix: comprehend)",
+            "prefix": "comprehend",
             "exceptActions": []
           },
           {
@@ -1951,13 +3081,28 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Config (prefix: config)",
+            "prefix": "config",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Control Catalog (prefix: controlcatalog)",
             "prefix": "controlcatalog",
             "exceptActions": []
           },
           {
+            "item": "AWS Cost Explorer (prefix: ce)",
+            "prefix": "ce",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Cost Optimization Hub (prefix: cost-optimization-hub)",
             "prefix": "cost-optimization-hub",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Data Exchange (prefix: dataexchange)",
+            "prefix": "dataexchange",
             "exceptActions": []
           },
           {
@@ -1968,6 +3113,11 @@
           {
             "item": "AWS Database Migration Service (prefix: dms)",
             "prefix": "dms",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Deadline Cloud (prefix: deadline)",
+            "prefix": "deadline",
             "exceptActions": []
           },
           {
@@ -1996,6 +3146,16 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon EC2 Image Builder (prefix: imagebuilder)",
+            "prefix": "imagebuilder",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Compute Cloud (prefix: ec2)",
+            "prefix": "ec2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Elastic Container Registry (prefix: ecr)",
             "prefix": "ecr",
             "exceptActions": []
@@ -2006,8 +3166,58 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Elastic Disaster Recovery (prefix: drs)",
+            "prefix": "drs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic File System (prefix: elasticfilesystem)",
+            "prefix": "elasticfilesystem",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic Kubernetes Service (prefix: eks)",
+            "prefix": "eks",
+            "exceptActions": []
+          },
+          {
+            "item": "Elastic Load Balancing (prefix: elasticloadbalancing)",
+            "prefix": "elasticloadbalancing",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Elastic VMware Service (prefix: evs)",
+            "prefix": "evs",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon ElastiCache (prefix: elasticache)",
             "prefix": "elasticache",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Elemental MediaConnect (prefix: mediaconnect)",
+            "prefix": "mediaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR (prefix: elasticmapreduce)",
+            "prefix": "elasticmapreduce",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR on EKS (prefix: emr-containers)",
+            "prefix": "emr-containers",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon EMR Serverless (prefix: emr-serverless)",
+            "prefix": "emr-serverless",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Entity Resolution (prefix: entityresolution)",
+            "prefix": "entityresolution",
             "exceptActions": []
           },
           {
@@ -2026,8 +3236,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Fault Injection Service (prefix: fis)",
+            "prefix": "fis",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon FSx (prefix: fsx)",
+            "prefix": "fsx",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Glue DataBrew (prefix: databrew)",
+            "prefix": "databrew",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon GuardDuty (prefix: guardduty)",
+            "prefix": "guardduty",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Access Analyzer (prefix: access-analyzer)",
+            "prefix": "access-analyzer",
+            "exceptActions": []
+          },
+          {
+            "item": "IAM Roles Anywhere (prefix: rolesanywhere)",
+            "prefix": "rolesanywhere",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Inspector (prefix: inspector2)",
+            "prefix": "inspector2",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Inspector Scan (prefix: inspector-scan)",
             "prefix": "inspector-scan",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS IoT SiteWise (prefix: iotsitewise)",
+            "prefix": "iotsitewise",
             "exceptActions": []
           },
           {
@@ -2041,8 +3291,78 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Lake Formation (prefix: lakeformation)",
+            "prefix": "lakeformation",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Launch Wizard (prefix: launchwizard)",
+            "prefix": "launchwizard",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Location (prefix: geo)",
+            "prefix": "geo",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Macie (prefix: macie2)",
+            "prefix": "macie2",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Grafana (prefix: grafana)",
+            "prefix": "grafana",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Service for Prometheus (prefix: aps)",
+            "prefix": "aps",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Managed Streaming for Apache Kafka Connect (prefix: kafkaconnect)",
+            "prefix": "kafkaconnect",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch (prefix: opensearch)",
+            "prefix": "opensearch",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Serverless (prefix: aoss)",
+            "prefix": "aoss",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon OpenSearch Service (prefix: es)",
+            "prefix": "es",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Parallel Computing Service (prefix: pcs)",
+            "prefix": "pcs",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Personalize (prefix: personalize)",
+            "prefix": "personalize",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Proton (prefix: proton)",
+            "prefix": "proton",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon Q Business (prefix: qbusiness)",
             "prefix": "qbusiness",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Redshift (prefix: redshift)",
+            "prefix": "redshift",
             "exceptActions": []
           },
           {
@@ -2058,6 +3378,16 @@
           {
             "item": "AWS Resource Access Manager (prefix: ram)",
             "prefix": "ram",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Explorer (prefix: resource-explorer-2)",
+            "prefix": "resource-explorer-2",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Resource Groups (prefix: resource-groups)",
+            "prefix": "resource-groups",
             "exceptActions": []
           },
           {
@@ -2198,13 +3528,33 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon SageMaker AI (prefix: sagemaker)",
+            "prefix": "sagemaker",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Secrets Manager (prefix: secretsmanager)",
             "prefix": "secretsmanager",
             "exceptActions": []
           },
           {
+            "item": "AWS Security Hub CSPM (prefix: securityhub)",
+            "prefix": "securityhub",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Security Lake (prefix: securitylake)",
+            "prefix": "securitylake",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Security Token Service (prefix: sts)",
             "prefix": "sts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Serverless Application Repository (prefix: serverlessrepo)",
+            "prefix": "serverlessrepo",
             "exceptActions": []
           },
           {
@@ -2238,6 +3588,11 @@
             "exceptActions": []
           },
           {
+            "item": "Amazon Simple Workflow Service (prefix: swf)",
+            "prefix": "swf",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Step Functions (prefix: states)",
             "prefix": "states",
             "exceptActions": []
@@ -2248,8 +3603,18 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Systems Manager (prefix: ssm)",
+            "prefix": "ssm",
+            "exceptActions": []
+          },
+          {
             "item": "AWS Systems Manager Incident Manager Contacts (prefix: ssm-contacts)",
             "prefix": "ssm-contacts",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS Systems Manager Quick Setup (prefix: ssm-quicksetup)",
+            "prefix": "ssm-quicksetup",
             "exceptActions": []
           },
           {
@@ -2268,13 +3633,48 @@
             "exceptActions": []
           },
           {
+            "item": "AWS Trusted Advisor (prefix: trustedadvisor)",
+            "prefix": "trustedadvisor",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon Verified Permissions (prefix: verifiedpermissions)",
+            "prefix": "verifiedpermissions",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon VPC Lattice (prefix: vpc-lattice)",
+            "prefix": "vpc-lattice",
+            "exceptActions": []
+          },
+          {
             "item": "AWS WAF (prefix: wafv2)",
             "prefix": "wafv2",
             "exceptActions": []
           },
           {
+            "item": "AWS Well-Architected Tool (prefix: wellarchitected)",
+            "prefix": "wellarchitected",
+            "exceptActions": []
+          },
+          {
             "item": "Amazon WorkMail (prefix: workmail)",
             "prefix": "workmail",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces (prefix: workspaces)",
+            "prefix": "workspaces",
+            "exceptActions": []
+          },
+          {
+            "item": "AWS WorkSpaces Managed Instances (prefix: workspaces-instances)",
+            "prefix": "workspaces-instances",
+            "exceptActions": []
+          },
+          {
+            "item": "Amazon WorkSpaces Secure Browser (prefix: workspaces-web)",
+            "prefix": "workspaces-web",
             "exceptActions": []
           },
           {

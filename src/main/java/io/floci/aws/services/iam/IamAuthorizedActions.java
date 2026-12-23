@@ -1,5 +1,7 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
@@ -26,6 +28,8 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The IAM action AWS checks for an operation whose action is not the operation's own name, read once
@@ -125,13 +129,61 @@ public final class IamAuthorizedActions {
                  Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
-                 Map<String, List<SettingHeaders>> settingHeaders,
-                 Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
+                 Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
+                 Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
+                 Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
-                 LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
-                 Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields,
-                 Map<String, Map<String, List<String>>> serviceGrants, StepFunctionsTasks stepFunctionsTasks) {
+                 LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
+                 SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
+                 List<String> postObject, String postObjectFields, AclGrants aclGrants,
+                 Map<String, Map<String, List<String>>> serviceGrants,
+                 Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
+                 Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks) {
+    }
+
+    /**
+     * The request a service makes for one of its resources, as the policies AWS's guides give an AWS principal
+     * condition it: the action, and each condition key the service gives it with the resource whose ARN it holds, the
+     * resource's own. The AMP user guide's role a scraper writes as trusts the role it scrapes as for
+     * {@code sts:AssumeRole} with {@code sts:ExternalId} the scraper's ARN.
+     */
+    public record ResourceRequest(String action, Map<String, ArnOfType> keys) {
+    }
+
+    /**
+     * What a role a service assumes needs on resources of one type, as the service's guide gives the role's policy: the
+     * reference's resource type, its ARN formats and the actions.
+     */
+    public record RoleGrant(String type, List<String> arnFormats, List<String> actions) {
+
+        /** Whether {@code arn} is one of this type's formats describe. */
+        boolean describes(String arn) {
+            return describedBy(arnFormats, arn);
+        }
+    }
+
+    /**
+     * The roles a service assumes for resources of one type, as the {@code aws:SourceArn} of the trust the service's
+     * guide gives them names it: that type's ARN formats, and what such a role needs, by the namespace of the resource.
+     */
+    public record SourceRole(List<String> arnFormats, Map<String, List<RoleGrant>> grants) {
+    }
+
+    private static boolean describedBy(List<String> arnFormats, String arn) {
+        return arnFormats.stream().anyMatch(format -> RequestResources.describes(format, arn));
+    }
+
+    /**
+     * What an ACL grant admits its grantee to, as the Amazon S3 user guide's ACL overview maps each ACL permission to
+     * access policy permissions: the actions of each permission granted on a bucket ({@code bucket}) and on an object
+     * ({@code object}), and those its grantee may take only to create a new object ({@code newObjectsOnly}), the
+     * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
+     * existing objects".
+     */
+    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly) {
+        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of());
     }
 
     /**
@@ -156,6 +208,46 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no load balancer log delivery");
         }
         return delivery;
+    }
+
+    /**
+     * What the policy of the SES identity a user pool sends from must allow Amazon Cognito, as the Amazon Cognito
+     * developer guide gives it: the member of the {@code configuration} structure and its {@code value} a user pool
+     * sends as Cognito with ("Complete this step only if you ... set EmailSendingAccount to COGNITO_DEFAULT"), the
+     * member naming the identity ({@code sourceArn}), and by the user pool's Region, what its identity's policy must
+     * allow ({@code regions}); under {@code otherValue} and {@code otherRegions}, the same for a user pool sending with
+     * its own SES configuration in the Regions the guide says it needs one ("With the Amazon SES email configuration
+     * of DEVELOPER in these Regions, you must use a verified identity in the first listed Region and configure it to
+     * trust the Amazon Cognito service principal in the user pool Region").
+     */
+    public record CognitoSesSenders(String member, String value, String configuration, String sourceArn,
+                                    Map<String, CognitoSesSender> regions, String otherValue,
+                                    Map<String, CognitoSesSender> otherRegions) {
+
+        /** What the identity of a user pool in {@code region} sending as Cognito must allow; empty in any other. */
+        public Optional<CognitoSesSender> sender(String region) {
+            return Optional.ofNullable(region == null ? null : regions.get(region));
+        }
+    }
+
+    /**
+     * What one user pool Region's SES identity must allow Cognito: the service principal its policy must allow
+     * ("configure your sending authorization policy with the global service principal", or "with the Regional service
+     * principal"), the actions, and the SES Regions the identity may be in. {@code anyRegion} is the Region element of
+     * an identity ARN standing for the identity in each of them ("To use a custom FROM address, configure
+     * EmailConfiguration with a SourceArn parameter in the format
+     * arn:${Partition}:ses:*:${Account}:identity/${IdentityName}"), or null where the guide gives none.
+     */
+    public record CognitoSesSender(String principal, List<String> actions, List<String> ses, String anyRegion) {
+    }
+
+    /** What the SES identity a user pool sends from must allow Amazon Cognito. */
+    public static CognitoSesSenders cognitoSesSenders() {
+        CognitoSesSenders senders = Holder.TABLE.cognitoSesSenders();
+        if (senders == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no Amazon Cognito senders");
+        }
+        return senders;
     }
 
     /**
@@ -566,12 +658,17 @@ public final class IamAuthorizedActions {
      * {@code sts:DurationSeconds}. One a member's value calls for is so checked only when the request gives it: an
      * Amazon Bedrock organization's data retention storage, a request whose URI's {@code modelProvider} is
      * {@code openai} or {@code anthropic}, needs {@code organizations:DescribeOrganization} ("plus
-     * organizations:DescribeOrganization on *").
+     * organizations:DescribeOrganization on *"), and an SES v2 send carrying a tracking override needs
+     * {@code ses:ApplyTrackingConfigurationOverrides} ("A request that contains a Tracking override requires both of
+     * the following"), with {@code ses:OpenTrackingEnabled} and {@code ses:ClickTrackingEnabled} where the request
+     * gives those settings.
      *
      * <p>A member may be a label of the request's URI ({@code /modelProvider}), or a path into its body, {@code *}
-     * stepping into each element of a list ({@link #readsPath}), set when the request gives it a value, one of
-     * {@code values} where the file names any. With {@code on}, the action is checked on what the request names in the
-     * members at those paths or labels, each an ARN of one of {@code types}, rather than on what the operation acts on:
+     * stepping into each element of a list or each member of a structure ({@link #readsPath}), set when the request
+     * gives it a value, one of {@code values} where the file names any: {@code ConfigurationOverrides.Tracking.*} is
+     * set when the request gives any tracking setting. With {@code on}, the action is checked on what the request
+     * names in the members at those paths or labels, each an ARN of one of {@code types}, rather than on what the
+     * operation acts on:
      * a RetrieveAndGenerate naming a reranker model needs {@code bedrock:InvokeModel} on that model and on the one
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
@@ -882,6 +979,27 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * Whether a grant of the ACL permission {@code permission} on a bucket ({@code onBucket}) or on an object admits
+     * {@code action}, as the S3 user guide's ACL overview maps the permission to access policy permissions: READ on a
+     * bucket admits {@code s3:ListBucket}, READ_ACP on an object {@code s3:GetObjectAcl}. A permission the overview
+     * does not map admits nothing.
+     */
+    public static boolean aclGrantAdmits(String permission, boolean onBucket, String action) {
+        AclGrants grants = Holder.TABLE.aclGrants();
+        return (onBucket ? grants.bucket() : grants.object()).getOrDefault(permission, Set.of()).contains(action);
+    }
+
+    /**
+     * Whether an ACL grant admits its grantee to {@code action} only to create a new object, not to overwrite or delete
+     * one already stored: {@code s3:PutObject} of a WRITE grant on a bucket, which the S3 user guide's ACL overview
+     * says "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects,
+     * also allows deletions and overwrites of those objects".
+     */
+    public static boolean aclAdmitsNewObjectsOnly(String action) {
+        return Holder.TABLE.aclGrants().newObjectsOnly().contains(action);
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -889,6 +1007,53 @@ public final class IamAuthorizedActions {
      */
     public static List<String> grantedTo(String service, String namespace) {
         return Holder.TABLE.serviceGrants().getOrDefault(service, Map.of()).getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for what a
+     * structure {@code shape} of the service's own requests names, as the pages botocore's documentation of the shape
+     * links give the statements to add: a receipt rule's {@code S3Action} links SES's page on email receiving
+     * permissions, whose statements allow {@code ses.amazonaws.com} "s3:PutObject" on the bucket and
+     * "kms:GenerateDataKey*", or "kms:GenerateDataKey" and "kms:Decrypt", on the key, so the bucket must allow
+     * s3:PutObject and the key kms:GenerateDataKey. None where no linked page gives one.
+     */
+    public static List<String> grantedFor(String service, String shape, String namespace) {
+        return Holder.TABLE.serviceShapeGrants().getOrDefault(service, Map.of()).getOrDefault(shape, Map.of())
+                .getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * The actions the key encrypting an SNS topic must allow the service {@code service} for it to publish to the
+     * topic, as the Amazon SNS developer guide gives them for AWS services publishing to an encrypted topic, narrowed
+     * by the page of the service's own guide its table links: kms:GenerateDataKey and kms:Decrypt for SES. None where
+     * the table names no such service.
+     */
+    public static List<String> topicKeyGrantedTo(String service) {
+        return Holder.TABLE.topicKeyGrants().getOrDefault(service, List.of());
+    }
+
+    /**
+     * The actions a role the service {@code service} assumes for {@code sourceArn} needs on {@code resourceArn}, as the
+     * service's guide gives the role's policy beside its trust policy, whose {@code aws:SourceArn} names what the role
+     * is assumed for: firehose:PutRecordBatch on a delivery stream for SES's Amazon Data Firehose event destination,
+     * trusted for a configuration set. The role is the one whose trust's type describes {@code sourceArn}, and the
+     * resource's type the one type the guide gives that role something on whose ARN formats describe it, as the file
+     * types the guide's statements; none where the guide gives no such role, gives it nothing on a resource of its
+     * type, or where the formats of several types describe either ARN (an S3 object's ARN is one a bucket's format
+     * describes too).
+     */
+    public static List<String> roleGrantedOn(String service, String sourceArn, String resourceArn) {
+        if (!AwsArnUtils.isArn(sourceArn) || !AwsArnUtils.isArn(resourceArn)) {
+            return List.of();
+        }
+        List<SourceRole> roles = Holder.TABLE.serviceRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> describedBy(role.arnFormats(), sourceArn)).toList();
+        if (roles.size() != 1) {
+            return List.of();
+        }
+        List<RoleGrant> fitting = roles.getFirst().grants().getOrDefault(AwsArnUtils.parse(resourceArn).service(),
+                List.of()).stream().filter(grant -> grant.describes(resourceArn)).toList();
+        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
     }
 
     /**
@@ -900,6 +1065,84 @@ public final class IamAuthorizedActions {
      */
     public static Optional<String> missingObject(String namespace, String operation) {
         return Optional.ofNullable(Holder.TABLE.missingObject().get(namespace + ":" + operation));
+    }
+
+    /**
+     * What a copy by {@code operation} under {@code namespace} needs to read its source, as the S3 user guide's
+     * "Required permissions for Amazon S3 API operations" table gives it: "Required if you want to copy an object from
+     * the source bucket without specifying versionId in the request", and "Required if you want to copy a specific
+     * version of an object from the source bucket by specifying versionId in the request". Empty for an operation the
+     * table gives no such read.
+     */
+    public static Optional<CopySource> copySource(String namespace, String operation) {
+        return Optional.ofNullable(Holder.TABLE.copySource().get(namespace + ":" + operation));
+    }
+
+    /** The action a copy needs on its source's current version, and the one it needs on a version it names. */
+    public record CopySource(String without, String with) {
+
+        /** The action a copy naming {@code versionId} of its source, null for none, needs on the source. */
+        public String forVersion(String versionId) {
+            return versionId == null ? without : with;
+        }
+    }
+
+    /**
+     * The rule botocore's S3 model gives {@code action} when only an identity in the bucket owner's account may call
+     * its operation: "the calling identity must both have the GetBucketPolicy permissions on the specified bucket and
+     * belong to the bucket owner's account in order to use this operation". Empty for any other action.
+     */
+    public static Optional<OwnerAccount> ownerAccountOnly(String action) {
+        return Optional.ofNullable(Holder.TABLE.ownerAccount().get(action));
+    }
+
+    /**
+     * Whether {@code principalArn} is an account's root calling {@code action}, of an operation botocore's S3 model
+     * says the resource owner's root calls past its bucket policy ({@link OwnerAccount#rootPastPolicy}): "the root
+     * principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy, PutBucketPolicy, and
+     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". The
+     * caller decides whether that root is the owner's.
+     */
+    public static boolean rootPastPolicy(String principalArn, String action) {
+        return AwsArnShapes.isAccountRoot(principalArn)
+                && ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent();
+    }
+
+    /**
+     * An operation only the bucket owner's account may call: the status and error code a caller holding the
+     * permission outside that account is refused with ("If you have the correct permissions, but you're not using an
+     * identity that belongs to the bucket owner's account, Amazon S3 returns a 405 Method Not Allowed error"), and
+     * whether the owner's root calls it past its bucket policy ("the root principal in a bucket owner's Amazon Web
+     * Services account can perform the GetBucketPolicy, PutBucketPolicy, and DeleteBucketPolicy API actions, even if
+     * their bucket policy explicitly denies the root principal's access").
+     */
+    public record OwnerAccount(String operation, int outsideStatus, String outsideCode, boolean rootPastPolicy) {
+    }
+
+    /**
+     * Whether botocore's page of {@code operation} under {@code namespace} refuses every anonymous request, whatever a
+     * resource policy grants: "Amazon S3 Select does not support anonymous access.", "Anonymous requests are never
+     * allowed to create buckets."
+     */
+    public static boolean anonymousRefused(String namespace, String operation) {
+        return Holder.TABLE.anonymousRefused().getOrDefault(namespace, Set.of()).contains(operation);
+    }
+
+    /**
+     * The KMS key {@code namespace} encrypts a write under where neither the request nor the bucket's default
+     * encryption names one, as the alias it is found under in the uploading account: the S3 user guide's "If an AWS KMS
+     * key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's default
+     * encryption configuration, the AWS managed key (aws/s3) from the uploading account is used for encryption and
+     * required for decryption."
+     */
+    public static String defaultKmsKey(String namespace) {
+        String key = Holder.TABLE.defaultKmsKey().get(namespace);
+        if (key == null) {
+            // No write goes unchecked: a file the generator wrote without the S3 user guide's page gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + " no KMS key a write naming none "
+                    + "is encrypted under");
+        }
+        return key;
     }
 
     /**
@@ -989,6 +1232,18 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The request a service makes for the resource {@code resourceArn}, of the namespace and type of the table's
+     * {@code resourceRequests}; none for a resource no guide's policy conditions a request on.
+     */
+    public static Optional<ResourceRequest> requestFor(String resourceArn) {
+        return Holder.TABLE.resourceRequests().entrySet().stream()
+                .flatMap(namespace -> namespace.getValue().entrySet().stream()
+                        .filter(type -> RequestResources.isOfType(namespace.getKey(), type.getKey(), resourceArn))
+                        .map(Map.Entry::getValue))
+                .findFirst();
+    }
+
+    /**
      * What {@code operation}, as {@code <namespace>:<Operation>}, needs of the caller on the resource a parameter it
      * reads references; empty for an operation reading none.
      */
@@ -1004,6 +1259,17 @@ public final class IamAuthorizedActions {
     public static String versionedAction(String action) {
         return Holder.TABLE.versioned().values().stream().filter(choice -> choice.without().equals(action))
                 .map(Versioned::with).findFirst().orElse(action);
+    }
+
+    /**
+     * The parameter a request names to be checked as {@code action}, an operation's version choice's
+     * ({@link Versioned}): {@code versionId}, for {@code s3:GetObjectVersion}; null for an action no choice checks a
+     * request as.
+     */
+    public static String versionParameter(String action) {
+        return Holder.TABLE.versioned().values().stream()
+                .filter(choice -> choice.with().equals(action) || choice.alsoWith().contains(action))
+                .map(Versioned::parameter).findFirst().orElse(null);
     }
 
     /** Whether {@code action} is checked only for a request naming the parameter of an operation's version choice. */
@@ -1313,34 +1579,153 @@ public final class IamAuthorizedActions {
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
+                copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
+                anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
+                cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
-                serviceGrants(document.path("serviceGrants")),
+                aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
+                serviceShapeGrants(document.path("serviceShapeGrants")),
+                topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
+                resourceRequests(document.path("resourceRequests")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
+    }
+
+    private static Map<String, Map<String, ResourceRequest>> resourceRequests(JsonNode namespaces) {
+        Map<String, Map<String, ResourceRequest>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, ResourceRequest> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                ResourceRequest request = new ResourceRequest(JsonNodes.asText(type.getValue().path("action"), ""),
+                        arnKeys(type.getValue().path("keys")));
+                if (request.action().indexOf(':') <= 0 || request.keys().isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives resourceRequests." + namespace.getKey()
+                            + "." + type.getKey() + " no action and condition keys");
+                }
+                types.put(type.getKey(), request);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** Each condition key of {@code keys} with the namespace and the resource type of the ARN it holds. */
+    private static Map<String, ArnOfType> arnKeys(JsonNode keys) {
+        Map<String, ArnOfType> found = new LinkedHashMap<>();
+        keys.properties().forEach(key -> found.put(key.getKey(),
+                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
+                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants(JsonNode services) {
+        Map<String, Map<String, Map<String, List<String>>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, Map<String, List<String>>> shapes = new LinkedHashMap<>();
+            service.getValue().properties().forEach(shape -> shapes.put(shape.getKey(),
+                    serviceGrants(shape.getValue(), service.getKey())));
+            found.put(service.getKey(), Map.copyOf(shapes));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<String>> topicKeyGrants(JsonNode services) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<String> actions = texts(service.getValue());
+            Set<String> namespaces = actions.stream()
+                    .map(action -> action.indexOf(':') > 0 ? action.substring(0, action.indexOf(':')) : "")
+                    .collect(Collectors.toSet());
+            if (namespaces.size() != 1 || namespaces.contains("")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no action on an "
+                        + "encrypted topic's key, or actions of several namespaces");
+            }
+            found.put(service.getKey(), actions);
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<SourceRole>> serviceRoleGrants(JsonNode services) {
+        Map<String, List<SourceRole>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<SourceRole> roles = new ArrayList<>();
+            service.getValue().properties().forEach(source -> {
+                List<String> sourceFormats = texts(source.getValue().path("arnFormats"));
+                if (sourceFormats.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s role for a "
+                            + source.getKey() + " no ARN format");
+                }
+                roles.add(new SourceRole(sourceFormats, roleGrants(service.getKey(), source.getValue().path("grants"))));
+            });
+            found.put(service.getKey(), List.copyOf(roles));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<RoleGrant>> roleGrants(String service, JsonNode namespaces) {
+        Map<String, List<RoleGrant>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<RoleGrant> grants = new ArrayList<>();
+            namespace.getValue().forEach(kind -> {
+                List<String> formats = texts(kind.path("arnFormats"));
+                List<String> actions = texts(kind.path("actions"));
+                if (kind.path("type").asText("").isEmpty() || formats.isEmpty() || actions.isEmpty()
+                        || actions.stream().anyMatch(action -> !action.startsWith(namespace.getKey() + ":"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service + "'s role on a "
+                            + namespace.getKey() + " resource no type, no ARN format, no action, or an action of "
+                            + "another namespace");
+                }
+                grants.add(new RoleGrant(kind.path("type").asText(), formats, actions));
+            });
+            found.put(namespace.getKey(), List.copyOf(grants));
+        });
+        return Map.copyOf(found);
     }
 
     private static Map<String, Map<String, List<String>>> serviceGrants(JsonNode services) {
         Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
-        services.properties().forEach(service -> {
-            Map<String, List<String>> namespaces = new LinkedHashMap<>();
-            service.getValue().properties().forEach(namespace -> {
-                List<String> actions = texts(namespace.getValue());
-                String prefix = namespace.getKey() + ":";
-                if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(prefix))) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no action on a "
-                            + namespace.getKey() + " resource, or one of another namespace");
-                }
-                namespaces.put(namespace.getKey(), actions);
-            });
-            found.put(service.getKey(), Map.copyOf(namespaces));
+        services.properties().forEach(service -> found.put(service.getKey(),
+                serviceGrants(service.getValue(), service.getKey())));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<String>> serviceGrants(JsonNode namespaces, String service) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<String> actions = texts(namespace.getValue());
+            String prefix = namespace.getKey() + ":";
+            if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(prefix))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " no action on a "
+                        + namespace.getKey() + " resource, or one of another namespace");
+            }
+            found.put(namespace.getKey(), actions);
         });
         return Map.copyOf(found);
+    }
+
+    private static AclGrants aclGrants(JsonNode grants) {
+        if (grants.isMissingNode()) {
+            return AclGrants.NONE;
+        }
+        Map<String, Set<String>> bucket = new LinkedHashMap<>();
+        Map<String, Set<String>> object = new LinkedHashMap<>();
+        grants.path("permissions").properties().forEach(permission -> {
+            bucket.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("bucket"))));
+            object.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("object"))));
+        });
+        Set<String> newObjectsOnly = Set.copyOf(texts(grants.path("newObjectsOnly")));
+        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || newObjectsOnly.stream().noneMatch(action ->
+                bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, or no action a grant "
+                    + "admits to create new objects only");
+        }
+        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly);
     }
 
     private static List<String> postObject(JsonNode actions) {
@@ -1427,6 +1812,42 @@ public final class IamAuthorizedActions {
                     + " that is not a service principal, an action and an account by Region");
         }
         return new LoadBalancerLogDelivery(service, action, Map.copyOf(accounts));
+    }
+
+    /** What the SES identity a user pool sends from must allow Amazon Cognito; null where the file gives none. */
+    private static CognitoSesSenders cognitoSesSenders(JsonNode senders) {
+        if (senders.isMissingNode()) {
+            return null;
+        }
+        List<String> names = Stream.of("member", "value", "configuration", "sourceArn")
+                .map(name -> JsonNodes.asText(senders.path(name), "")).toList();
+        String otherValue = JsonNodes.asText(senders.path("other").path("value"), "");
+        Map<String, CognitoSesSender> regions = cognitoSesSenderRegions(senders.path("regions"));
+        Map<String, CognitoSesSender> otherRegions = cognitoSesSenderRegions(senders.path("other").path("regions"));
+        if (names.contains("") || otherValue.isEmpty() || regions.isEmpty() || otherRegions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives Amazon Cognito senders " + senders
+                    + " that are not a sending account with what its identity must allow by Region");
+        }
+        return new CognitoSesSenders(names.get(0), names.get(1), names.get(2), names.get(3), regions, otherValue,
+                otherRegions);
+    }
+
+    private static Map<String, CognitoSesSender> cognitoSesSenderRegions(JsonNode regions) {
+        Map<String, CognitoSesSender> found = new LinkedHashMap<>();
+        regions.properties().forEach(region -> {
+            JsonNode sender = region.getValue();
+            String principal = JsonNodes.asText(sender.path("principal"), "");
+            List<String> actions = texts(sender.path("actions"));
+            List<String> ses = texts(sender.path("ses"));
+            String anyRegion = sender.has("anyRegion") ? JsonNodes.asText(sender.path("anyRegion"), "") : null;
+            if (principal.isEmpty() || actions.isEmpty() || actions.stream().anyMatch(action -> action.indexOf(':') <= 0)
+                    || ses.isEmpty() || "".equals(anyRegion)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives the Amazon Cognito sender of "
+                        + region.getKey() + " " + sender + ", which is not a principal, actions and SES Regions");
+            }
+            found.put(region.getKey(), new CognitoSesSender(principal, actions, ses, anyRegion));
+        });
+        return Map.copyOf(found);
     }
 
     /** What each operation reading a parameter that references another service's resource needs on it. */
@@ -1556,10 +1977,7 @@ public final class IamAuthorizedActions {
             checks.add(new TaskCheck(action, type, Map.copyOf(keys)));
         }
         JsonNode role = tasks.path("assumedRole");
-        Map<String, ArnOfType> keys = new LinkedHashMap<>();
-        role.path("keys").properties().forEach(key -> keys.put(key.getKey(),
-                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
-                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        Map<String, ArnOfType> keys = arnKeys(role.path("keys"));
         String assumeRole = JsonNodes.asText(role.path("action"), "");
         Map<String, List<TaskCheck>> distributedMap = new LinkedHashMap<>();
         tasks.path("distributedMap").properties().forEach(purpose -> {
@@ -1634,6 +2052,56 @@ public final class IamAuthorizedActions {
                 entries.add(new SettingHeaders(action, List.copyOf(headers)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(entries));
+        }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, CopySource> copySource(JsonNode namespaces) {
+        Map<String, CopySource> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation ->
+                found.put(namespace.getKey() + ":" + operation.getKey(), new CopySource(
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("without")),
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("with"))))));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Set<String>> anonymousRefused(JsonNode namespaces) {
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Set<String> operations = new HashSet<>();
+            namespace.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
+            found.put(namespace.getKey(), Set.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, String> defaultKmsKey(JsonNode namespaces) {
+        Map<String, String> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            String key = namespace.getValue().isString() ? namespace.getValue().asString() : "";
+            if (key.isBlank()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has defaultKmsKey." + namespace.getKey()
+                        + " that names no KMS key");
+            }
+            found.put(namespace.getKey(), key);
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The owner's-account rules by the action they apply to, each naming its operation. */
+    private static Map<String, OwnerAccount> ownerAccount(JsonNode namespaces) {
+        Map<String, OwnerAccount> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            JsonNode rule = operation.getValue();
+            JsonNode outside = rule.path("outside");
+            if (!outside.path("status").isInt() || !outside.path("code").isString()
+                    || !rule.path("rootPastPolicy").isBoolean()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                        + operation.getKey() + " an owner's-account rule of the wrong shape: " + rule);
+            }
+            found.put(actionOf(namespace.getKey(), operation.getKey(), rule.path("action")),
+                    new OwnerAccount(operation.getKey(), outside.path("status").asInt(),
+                            outside.path("code").asString(), rule.path("rootPastPolicy").asBoolean()));
         }));
         return Map.copyOf(found);
     }

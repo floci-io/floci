@@ -3,19 +3,11 @@ package io.floci.aws.services.aps;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.msk.MskBrokerAddresses;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
-import org.yaml.snakeyaml.nodes.MappingNode;
-import org.yaml.snakeyaml.nodes.Node;
-import org.yaml.snakeyaml.nodes.NodeTuple;
-import org.yaml.snakeyaml.nodes.SequenceNode;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,37 +16,18 @@ import java.util.Optional;
  * user guide's "Collect Amazon MSK consumer-group metrics" describes. Floci runs the open-source kafka_exporter
  * ({@code floci.services.aps.kafka-exporter-image}), whose metrics are the guide's by name and label
  * ({@code kafka_consumergroup_lag}, {@code _current_offset} and {@code _members}, with -1 for a partition a group has
- * not committed yet), in the collector's network namespace, against the cluster's broker, and points the scrape
- * configuration's {@code kafka-exporter} job at it.
+ * not committed yet), as its {@link ManagedExporter.Kind#KAFKA}, against the cluster's broker.
  */
 final class KafkaExporter {
 
-    static final String JOB = "kafka-exporter";
-    /** Where the exporter answers in the collector's network namespace. */
-    static final String TARGET = "localhost:9308";
     /** A filter's default: "If omitted, the default is ^.*$". */
     static final String ALL = "^.*$";
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String SERVERLESS = "SERVERLESS";
     /** The guide's "Apache Kafka version 3.6.0 or later". */
     private static final int[] MIN_KAFKA_VERSION = {3, 6, 0};
 
     private KafkaExporter() {
-    }
-
-    /** The Kafka exporter among a scraper's stored {@code exporters}; null when it has none. */
-    static JsonNode configuration(String exporters) {
-        if (exporters == null) {
-            return null;
-        }
-        for (JsonNode exporter : JSON.readTree(exporters)) {
-            JsonNode kafka = exporter.get("kafkaConfiguration");
-            if (kafka != null && kafka.isObject()) {
-                return kafka;
-            }
-        }
-        return null;
     }
 
     /**
@@ -121,66 +94,6 @@ final class KafkaExporter {
         return Optional.of("The Amazon MSK cluster " + clusterArn + " " + why);
     }
 
-    /** Whether the configuration, base64 as stored, has a {@code scrape_configs} job named {@value #JOB}. */
-    static boolean hasJob(String configurationBlob) {
-        Node root;
-        try {
-            root = CortexYaml.compose(Base64.getDecoder().decode(configurationBlob));
-        } catch (IllegalArgumentException expected) {
-            // Not base64 or not YAML: it has no job, and its other faults are the collector's to report.
-            return false;
-        }
-        return root instanceof MappingNode configuration && !jobs(configuration).isEmpty();
-    }
-
-    /**
-     * Points the configuration's {@value #JOB} job at the exporter: its targets, service discovery and proxy give way
-     * to the exporter's address, which it scrapes directly over http at {@code /metrics}, and rules after its own
-     * relabel rules set the address, scheme and path back, as "you cannot use relabel rules to change how the
-     * collector connects to the exporter". Its other settings, its interval and relabel rules among them, stay.
-     */
-    static void pointJob(MappingNode configuration) {
-        for (MappingNode job : jobs(configuration)) {
-            List<NodeTuple> members = new ArrayList<>();
-            SequenceNode relabeling = null;
-            for (NodeTuple member : job.getValue()) {
-                String key = CortexYaml.text(member.getKeyNode());
-                if ("relabel_configs".equals(key) && member.getValueNode() instanceof SequenceNode rules) {
-                    relabeling = rules;
-                } else if (key == null || !connects(key)) {
-                    members.add(member);
-                }
-            }
-            MappingNode connection = (MappingNode) CortexYaml.compose("""
-                    scheme: http
-                    metrics_path: /metrics
-                    static_configs:
-                      - targets: ["%s"]
-                    relabel_configs:
-                      - target_label: __address__
-                        replacement: "%s"
-                      - target_label: __scheme__
-                        replacement: http
-                      - target_label: __metrics_path__
-                        replacement: /metrics
-                    """.formatted(TARGET, TARGET));
-            for (NodeTuple member : connection.getValue()) {
-                if ("relabel_configs".equals(CortexYaml.text(member.getKeyNode())) && relabeling != null
-                        && member.getValueNode() instanceof SequenceNode resets) {
-                    // A list of the job's own: an anchor may share its rules with other jobs, which keep their
-                    // targets.
-                    List<Node> rules = new ArrayList<>(relabeling.getValue());
-                    rules.addAll(resets.getValue());
-                    members.add(new NodeTuple(member.getKeyNode(),
-                            new SequenceNode(relabeling.getTag(), rules, relabeling.getFlowStyle())));
-                } else {
-                    members.add(member);
-                }
-            }
-            job.setValue(members);
-        }
-    }
-
     /**
      * The exporter's arguments: the cluster's broker, the filters, default {@value #ALL}, and group offsets read from
      * what each group's members are assigned, the mode in which consumer-group metrics "can also include other topics
@@ -192,25 +105,6 @@ final class KafkaExporter {
                 "--group.filter=" + kafka.path("consumerGroupFilter").asString(ALL),
                 // kingpin's negation of the boolean flag, which refuses a value after it.
                 "--no-offset.show-all");
-    }
-
-    /** The configuration's {@code scrape_configs} jobs named {@value #JOB}. */
-    private static List<MappingNode> jobs(MappingNode configuration) {
-        List<MappingNode> jobs = new ArrayList<>();
-        if (CortexYaml.member(configuration, "scrape_configs") instanceof SequenceNode scrapeConfigs) {
-            for (Node job : scrapeConfigs.getValue()) {
-                if (job instanceof MappingNode mapping && JOB.equals(CortexYaml.scalar(mapping, "job_name"))) {
-                    jobs.add(mapping);
-                }
-            }
-        }
-        return jobs;
-    }
-
-    /** Whether a job's setting {@code key} says where or through what it scrapes: its targets, discovery or proxy. */
-    private static boolean connects(String key) {
-        return key.equals("static_configs") || key.endsWith("_sd_configs") || key.equals("scheme")
-                || key.equals("metrics_path") || key.startsWith("proxy_") || key.equals("no_proxy");
     }
 
     private static boolean iamEnabled(MskCluster cluster) {

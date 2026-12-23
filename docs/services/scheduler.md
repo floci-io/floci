@@ -86,11 +86,16 @@ the last attempt's request, with matching context attributes. A Step Functions
 execution is named with the execution id.
 
 `CreateSchedule` and `UpdateSchedule` reject a non-JSON `Input` for Lambda,
-Step Functions, and EventBridge targets with a `ValidationException`, as AWS
-does. A blank `Input`, or one with text after the JSON value such as
-`{} garbage`, is rejected the same way. SQS and SNS targets accept any text,
-and the `Input` of a universal (`aws-sdk`) target is only checked when the
-schedule is invoked.
+Step Functions, EventBridge and ECS targets with a `ValidationException` that names
+the line and column, as AWS does. The whole text is read, so `{} garbage` is rejected,
+while a blank `Input` or several values such as `{} {}` are accepted. SQS and SNS
+targets accept any text.
+
+A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
+and holds every member the action requires. Unknown services and actions, actions that
+only read, such as `sqs:receiveMessage`, and a `lambda:invoke` whose `InvocationType` is
+not `Event` are refused with a `ValidationException`. Unknown members and members of the
+wrong type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,

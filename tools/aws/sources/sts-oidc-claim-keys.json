@@ -5,8 +5,8 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html"
     ],
     "fetcher": "tools/aws/fetch_sts_oidc_claim_keys.py",
-    "retrieved": "2026-12-05",
-    "note": "The IAM User Guide's Default mapping of OIDC claims to condition keys, each row as the page gives it, and its sentence naming the claim AWS STS reads a token's audience from, copied as they stand."
+    "retrieved": "2026-12-22",
+    "note": "The IAM User Guide's Default mapping of OIDC claims to condition keys, each row as the page gives it, its table of the claim AWS STS matches against the registered client IDs for each kind of token, and its sentence naming the claim AWS STS reads a token's audience from, copied as they stand."
   },
   "default": {
     "sentence": "Use this mapping if your IdP is not listed in the tab options.",
@@ -21,7 +21,9 @@
         "claim": "azp",
         "inSession": true,
         "otherwise": "aud",
-        "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."
+        "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim.",
+        "matched": true,
+        "matchedSentence": "If azp is set, AWS STS matches it against the registered client IDs."
       },
       {
         "key": "email",
@@ -39,6 +41,51 @@
         "inSession": true
       }
     ]
+  },
+  "clientIds": {
+    "sentence": "For identity providers that use the default mapping, the following table shows which claim AWS STS matches against the client IDs that you registered for the IAM OIDC identity provider, and which claim each condition key contains.",
+    "tokens": [
+      {
+        "token": "No azp claim (single aud value)",
+        "absent": "azp",
+        "single": "aud",
+        "matched": "aud",
+        "keys": {
+          "aud": {
+            "claim": "aud"
+          },
+          "oaud": {
+            "claim": "aud"
+          }
+        }
+      },
+      {
+        "token": "azp claim present",
+        "present": "azp",
+        "matched": "azp",
+        "keys": {
+          "aud": {
+            "claim": "azp"
+          },
+          "oaud": {
+            "claim": "aud",
+            "first": true
+          }
+        }
+      },
+      {
+        "token": "No azp claim (more than one aud value)",
+        "absent": "azp",
+        "several": "aud",
+        "refused": "InvalidIdentityToken"
+      }
+    ],
+    "mismatch": {
+      "claim": "azp",
+      "refused": "InvalidIdentityToken",
+      "other": "aud",
+      "sentence": "If the azp claim doesn't match a registered client ID, the request fails with InvalidIdentityToken, even if the aud claim matches."
+    }
   },
   "audience": {
     "claim": "aud",

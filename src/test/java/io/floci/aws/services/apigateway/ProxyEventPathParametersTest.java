@@ -134,7 +134,8 @@ class ProxyEventPathParametersTest {
             "/files/café/x, /files/caf%C3%A9/x, /files/{proxy+}, proxy, caf%C3%A9/x",
             "/items/a b, /items/a%20b, /items/{id}, id, a%20b",
             "/items/a?b, /items/a%3Fb, /items/{id}, id, a%3Fb",
-            "/items/a+b, /items/a+b, /items/{id}, id, a+b"})
+            "/items/a+b, /items/a+b, /items/{id}, id, a+b",
+            "/café/a b, /caf%C3%A9/a%20b, /café/{id}, id, a%20b"})
     void theEventKeepsThePathAsTheCallerEncodedIt(String decoded, String received, String resourcePath,
                                                   String parameter, String value) throws Exception {
         when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1" + received));
@@ -158,6 +159,25 @@ class ProxyEventPathParametersTest {
 
         assertEquals("/files/a%2Fb/", event.path("path").asString());
         assertEquals("a%2Fb", event.path("pathParameters").path("proxy").asString());
+    }
+
+    /**
+     * Both paths decode to {@code /files/a/b/c}. {@code /files/a%2Fb/c} matches the resource as received, so its
+     * captures are kept, as on AWS. In {@code /files%2Fa/b/c}, which AWS refuses, the encoded slash moves the literal
+     * {@code files} out of place, so the parameters keep the values the decoded path was routed with.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "/files/a%2Fb/c, a%2Fb, c",
+            "/files%2Fa/b/c, a, b/c"})
+    void theReceivedCapturesAreKeptWhenTheReceivedPathMatchesTheResource(String received, String kind, String rest)
+            throws Exception {
+        when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1" + received));
+
+        JsonNode pp = pathParametersFor("/files/a/b/c", "/files/{kind}/{rest+}");
+
+        assertEquals(kind, pp.path("kind").asString());
+        assertEquals(rest, pp.path("rest").asString());
     }
 
     @Test

@@ -1124,6 +1124,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String kafkaExporterImage();
 
         /**
+         * The elasticsearch_exporter image a scraper's managed OpenSearch exporter runs, started with the collector
+         * of a scraper that has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+         */
+        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0")
+        String opensearchExporterImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
@@ -3685,7 +3693,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface BedrockGuardrailsConfig {
-        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
         @WithDefault("false")
         boolean enabled();
     }
@@ -4747,8 +4755,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean volumeBlockDevices();
 
-        /** Image used for the helper container that manages volume loop devices and storage. */
-        @WithDefault("alpine:3.21")
+        /**
+         * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
+         * {@code floci/ec2-volume-helper:local}, from alpine with zstd; an image without zstd keeps EBS snapshots
+         * without data.
+         */
+        @WithDefault("floci/ec2-volume-helper:local")
         String volumeHelperImage();
 
         /** When true, instances go straight to RUNNING without launching Docker containers. */

@@ -1045,10 +1045,30 @@ def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fai
 
 TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]
 TYPED_NAMES = {"tag": "svc:RequestThingTag/", "keys": "svc:RequestThingTagKeys"}
+TYPED_PAIRS = {"svc": {"key": "svc:RequestThingTag/<key>", **TYPED_NAMES}}
+
+
+def test_the_s3_user_guide_gives_s3_its_request_tag_keys():
+    r.typed_request_tag_pairs.cache_clear()
+    assert r.typed_request_tag_pairs() == {"s3": {"key": "s3:RequestObjectTag/<key>", "tag": "s3:RequestObjectTag/",
+                                                  "keys": "s3:RequestObjectTagKeys"}}
+
+
+def test_a_vendored_source_giving_no_pair_of_one_namespace_is_refused(corrections, tmp_path):
+    class Fetcher:
+        OUTPUT = tmp_path / "tags.json"
+    corrections.setattr(r, "TYPED_REQUEST_TAG_FETCHERS", (Fetcher,))
+    for keys in ([{"key": "svc:RequestThingTag/<key>", "holds": "requestTags"}],
+                 [{"key": "svc:RequestThingTag/<key>", "holds": "requestTags"},
+                  {"key": "other:RequestThingTagKeys", "holds": "requestTagKeys"}]):
+        Fetcher.OUTPUT.write_text(json.dumps({"keys": keys}), encoding="utf-8")
+        r.typed_request_tag_pairs.cache_clear()
+        with pytest.raises(ValueError, match="gives no key for each tag a request adds"):
+            r.typed_request_tag_pairs()
 
 
 def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_read_under_them(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     documents = [reference("svc", {"PutThing": ["svc:TagThing"], "TagThing": [], "GetThing": []},
                            tagging={"TagThing": TYPED_KEYS}, keys={"PutThing": TYPED_KEYS,
                                                                    "GetThing": ["svc:RequestThingTag/<key>"]})]
@@ -1060,13 +1080,13 @@ def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_rea
                                      "requestTagNames": TYPED_NAMES}
     assert "svc:GetThing" not in found
     # Not granted, the keys are not read.
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: {})
     assert r.tag_on_create_operations(documents)["svc:PutThing"] == {
         "tagging": ["svc:TagThing"], "createAction": False, "requestTags": False, "clients": ["svc"]}
 
 
 def test_actions_taking_the_request_s_tags_under_different_keys_fail(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     documents = [reference("svc", {"PutThing": ["svc:TagThing"]}, tagging={"TagThing": TYPED_KEYS},
                            keys={"PutThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]})]
     with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
@@ -1129,7 +1149,7 @@ def test_s3_s_tag_set_is_a_bare_tag_name():
 
 
 def test_a_document_reads_typed_keys_only_where_their_namespace_is_granted(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     document = good_document()
     document["operations"]["svc:F"] = {"tagging": ["svc:TagThing"], "requestTags": True,
                                        "requestTagNames": dict(TYPED_NAMES),
@@ -1150,7 +1170,7 @@ def test_a_document_reads_typed_keys_only_where_their_namespace_is_granted(corre
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "json"
     assert any("no header holding a tag set" in p for p in r.validate(document))
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "query"
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: {})
     problems = r.validate(document)
     assert any("svc:F reads the request's tags under" in p for p in problems), problems
 
@@ -1447,7 +1467,11 @@ def test_the_vendored_file_is_well_formed():
                                               "tags": [{"member": "TagSpecification[item].Tag[item]", "key": "Key",
                                                         "value": "Value", "resourceType": "ResourceType",
                                                         "queryNumbering": {"flattened": True},
-                                                        "modelPath": "TagSpecifications[item].Tags[item]"}]}
+                                                        "modelPath": "TagSpecifications[item].Tags[item]"}],
+                                              "sharedKeys": {"ec2:CreateTags": ["ec2:Region"]}}
+    # sts:TagSession takes the transitive tag keys an AssumeRole names, as the reference gives both actions the key.
+    assert operations["sts:AssumeRole"]["sharedKeys"] == {
+        "sts:TagSession": ["sts:RequestContextProviders", "sts:TransitiveTagKeys"]}
     assert document["resourceArns"]["ec2"]["instance"] == "arn:${Partition}:ec2:${Region}:${Account}:instance/*"
     assert document["resourceArns"]["ec2"]["image"] == "arn:${Partition}:ec2:${Region}::image/*"
     assert operations["budgets:CreateBudget"]["requestTags"] is True
@@ -1642,3 +1666,64 @@ def test_verify_fails_where_the_reference_no_longer_lists_an_action_a_create_s_t
     listed["svc:TagResource"] = {"svc:POST"}
     untrue, _added = r.verify_against(document, upstream, listed=listed)
     assert untrue == ["AWS no longer lists svc:PUT for svc:E and for svc:TagResource"]
+
+
+def test_a_tagging_action_takes_the_keys_of_the_request_the_reference_gives_both_actions():
+    documents = [reference("svc", {"AssumeThing": ["svc:TagThing"], "PutPlain": ["svc:TagResource"]},
+                           tagging={"TagThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys", "svc:CreateAction",
+                                                 "svc:Transitive", "svc:Context/${ContextKey}", "svc:TagOnly",
+                                                 "svc:ExistingThingTag/<key>", "svc:ResourceTag/tag-key"],
+                                    "TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]},
+                           keys={"AssumeThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys", "svc:CreateAction",
+                                                 "svc:Transitive", "svc:Context/${ContextKey}", "svc:OwnOnly",
+                                                 "svc:ExistingThingTag/<key>", "svc:ResourceTag/tag-key"],
+                                 "PutPlain": ["aws:RequestTag/${TagKey}", "svc:OwnOnly"]})]
+    found = r.with_shared_keys(r.tag_on_create_operations(documents), documents)
+    # The request's tags, the CreateAction key and a family of keys are the tags' check's own, or no key a request
+    # names; a key one action takes alone is not shared.
+    assert found["svc:AssumeThing"]["sharedKeys"] == {"svc:TagThing": ["svc:Transitive"]}
+    assert "sharedKeys" not in found["svc:PutPlain"]
+
+
+def test_an_entry_carries_the_shared_keys_and_check_reads_them_back(corrections):
+    upstream = {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False,
+                "sharedKeys": {"svc:TagResource": ["svc:Transitive"]}}
+    models = {"svc": model({"PutThing": "PutThingRequest"},
+                           {"PutThingRequest": structure(Tags="TagList"),
+                            "TagList": {"type": "list", "member": {"shape": "Tag"}},
+                            "Tag": structure(Key="String", Value="String")})}
+    entry = r.entry_for("svc:PutThing", upstream, models)
+    assert entry["sharedKeys"] == {"svc:TagResource": ["svc:Transitive"]}
+
+
+@pytest.mark.parametrize("shared", [
+    {},
+    {"svc:TagResource": []},
+    {"svc:TagResource": ["svc:B", "svc:A"]},
+    {"svc:TagResource": ["svc:A", "svc:A"]},
+    {"svc:TagResource": ["svc:Context/${ContextKey}"]},
+    {"svc:TagResource": ["svc:ExistingThingTag/<key>"]},
+    {"svc:TagResource": ["NoNamespace"]},
+    {"svc:Other": ["svc:A"]},
+    ["svc:A"],
+])
+def test_a_document_s_shared_keys_are_sorted_keys_for_tagging_actions_it_checks(corrections, shared):
+    document = good_document()
+    document["operations"]["svc:D"]["sharedKeys"] = {"svc:TagResource": ["svc:A", "svc:B"]}
+    assert r.validate(document) == []
+    document["operations"]["svc:D"]["sharedKeys"] = shared
+    assert any("as sharedKeys" in p for p in r.validate(document))
+
+
+def test_verify_fails_where_the_reference_gives_a_tagging_action_other_keys_of_the_request():
+    document = good_document()
+    document["operations"]["svc:D"]["sharedKeys"] = {"svc:TagResource": ["svc:A"]}
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"],
+                            **({"sharedKeys": entry["sharedKeys"]} if "sharedKeys" in entry else {})}
+                for operation, entry in document["operations"].items()}
+    assert r.verify_against(document, upstream) == ([], [])
+    upstream["svc:D"] = {**upstream["svc:D"], "sharedKeys": {"svc:TagResource": ["svc:B"]}}
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS gives the tagging actions of svc:D the keys of its request {'svc:TagResource': ['svc:B']}, "
+                      "not {'svc:TagResource': ['svc:A']}"]

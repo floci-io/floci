@@ -22,11 +22,20 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("PluginsS3Path")
     private String pluginsS3Path;
 
+    @JsonProperty("PluginsS3ObjectVersion")
+    private String pluginsS3ObjectVersion;
+
     @JsonProperty("RequirementsS3Path")
     private String requirementsS3Path;
 
+    @JsonProperty("RequirementsS3ObjectVersion")
+    private String requirementsS3ObjectVersion;
+
     @JsonProperty("StartupScriptS3Path")
     private String startupScriptS3Path;
+
+    @JsonProperty("StartupScriptS3ObjectVersion")
+    private String startupScriptS3ObjectVersion;
 
     @JsonProperty("NetworkConfiguration")
     private NetworkConfiguration networkConfiguration;
@@ -55,6 +64,18 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("Schedulers")
     private Integer schedulers;
 
+    @JsonProperty("MinWebservers")
+    private Integer minWebservers;
+
+    @JsonProperty("MaxWebservers")
+    private Integer maxWebservers;
+
+    @JsonProperty("WeeklyMaintenanceWindowStart")
+    private String weeklyMaintenanceWindowStart;
+
+    @JsonProperty("WorkerReplacementStrategy")
+    private String workerReplacementStrategy;
+
     public UpdateEnvironmentRequest() {}
 
     public String getExecutionRoleArn() { return executionRoleArn; }
@@ -69,11 +90,26 @@ public class UpdateEnvironmentRequest {
     public String getPluginsS3Path() { return pluginsS3Path; }
     public void setPluginsS3Path(String pluginsS3Path) { this.pluginsS3Path = pluginsS3Path; }
 
+    public String getPluginsS3ObjectVersion() { return pluginsS3ObjectVersion; }
+    public void setPluginsS3ObjectVersion(String pluginsS3ObjectVersion) {
+        this.pluginsS3ObjectVersion = pluginsS3ObjectVersion;
+    }
+
     public String getRequirementsS3Path() { return requirementsS3Path; }
     public void setRequirementsS3Path(String requirementsS3Path) { this.requirementsS3Path = requirementsS3Path; }
 
+    public String getRequirementsS3ObjectVersion() { return requirementsS3ObjectVersion; }
+    public void setRequirementsS3ObjectVersion(String requirementsS3ObjectVersion) {
+        this.requirementsS3ObjectVersion = requirementsS3ObjectVersion;
+    }
+
     public String getStartupScriptS3Path() { return startupScriptS3Path; }
     public void setStartupScriptS3Path(String startupScriptS3Path) { this.startupScriptS3Path = startupScriptS3Path; }
+
+    public String getStartupScriptS3ObjectVersion() { return startupScriptS3ObjectVersion; }
+    public void setStartupScriptS3ObjectVersion(String startupScriptS3ObjectVersion) {
+        this.startupScriptS3ObjectVersion = startupScriptS3ObjectVersion;
+    }
 
     public NetworkConfiguration getNetworkConfiguration() { return networkConfiguration; }
     public void setNetworkConfiguration(NetworkConfiguration networkConfiguration) { this.networkConfiguration = networkConfiguration; }
@@ -93,6 +129,11 @@ public class UpdateEnvironmentRequest {
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
 
+    public String getWorkerReplacementStrategy() { return workerReplacementStrategy; }
+    public void setWorkerReplacementStrategy(String workerReplacementStrategy) {
+        this.workerReplacementStrategy = workerReplacementStrategy;
+    }
+
     public Integer getMaxWorkers() { return maxWorkers; }
     public void setMaxWorkers(Integer maxWorkers) { this.maxWorkers = maxWorkers; }
 
@@ -101,4 +142,13 @@ public class UpdateEnvironmentRequest {
 
     public Integer getSchedulers() { return schedulers; }
     public void setSchedulers(Integer schedulers) { this.schedulers = schedulers; }
+
+    public Integer getMinWebservers() { return minWebservers; }
+    public void setMinWebservers(Integer minWebservers) { this.minWebservers = minWebservers; }
+
+    public Integer getMaxWebservers() { return maxWebservers; }
+    public void setMaxWebservers(Integer maxWebservers) { this.maxWebservers = maxWebservers; }
+
+    public String getWeeklyMaintenanceWindowStart() { return weeklyMaintenanceWindowStart; }
+    public void setWeeklyMaintenanceWindowStart(String weeklyMaintenanceWindowStart) { this.weeklyMaintenanceWindowStart = weeklyMaintenanceWindowStart; }
 }

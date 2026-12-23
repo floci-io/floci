@@ -429,6 +429,50 @@ class EksAccessEntryServiceTest {
     }
 
     @Test
+    void aServiceMakesTheStandardEntryOfItsOwnServiceLinkedRoleThatACallerCannot() {
+        Fixture fixture = fixture();
+        String linked = "arn:aws:iam::123456789012:role/aws-service-role/scraper.aps.amazonaws.com/"
+                + "AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7";
+        String name = linked.substring(linked.lastIndexOf('/') + 1);
+        when(fixture.iam.findRole("123456789012", name)).thenReturn(Optional.of(
+                new IamRole("AROA-scraper", name, "/aws-service-role/scraper.aps.amazonaws.com/", linked, "{}")));
+        assertThrows(AwsException.class, () -> fixture.service.create(fixture.cluster, request(linked, null, null)));
+
+        fixture.service.ensureServiceLinkedRoleEntry(fixture.cluster, linked);
+        fixture.service.ensureServiceLinkedRoleEntry(fixture.cluster, linked);
+
+        AccessEntry entry = fixture.service.describe(fixture.cluster, linked);
+        assertEquals("STANDARD", entry.type());
+        // EKS's username for a role: its sessions' ARN, without the role's path.
+        assertEquals("arn:aws:sts::123456789012:assumed-role/AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7/"
+                + "{{SessionName}}", entry.username());
+        assertEquals(List.of(), entry.kubernetesGroups());
+        assertEquals(List.of(), fixture.service.listAccessPolicies(fixture.cluster, linked, null, null)
+                .associatedAccessPolicies());
+        assertEquals("AROA-scraper", fixture.storage.scan(key -> true).getFirst().principalId());
+        assertEquals(List.of(linked), fixture.service.list(fixture.cluster, null, null).accessEntries());
+
+        fixture.service.deleteIfPresent(fixture.cluster, linked);
+        fixture.service.deleteIfPresent(fixture.cluster, linked);
+        assertTrue(fixture.storage.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void aServiceLinkedRoleEntryIsNotMadeForARoleIamDoesNotHaveNorOverAnEntryTheRoleHas() {
+        Fixture noRole = fixture();
+        noRole.service.ensureServiceLinkedRoleEntry(noRole.cluster,
+                "arn:aws:iam::123456789012:role/aws-service-role/scraper.aps.amazonaws.com/Gone");
+        noRole.service.ensureServiceLinkedRoleEntry(noRole.cluster, null);
+        noRole.service.ensureServiceLinkedRoleEntry(noRole.cluster, "scraper-role");
+        assertTrue(noRole.storage.scan(key -> true).isEmpty());
+
+        Fixture existing = fixture();
+        AccessEntry created = existing.service.create(existing.cluster, request(PRINCIPAL, "STANDARD", null));
+        existing.service.ensureServiceLinkedRoleEntry(existing.cluster, PRINCIPAL);
+        assertEquals(created, existing.service.describe(existing.cluster, PRINCIPAL));
+    }
+
+    @Test
     void updateSetsBothMembersAndKeepsTheRestOfTheEntry() {
         Fixture fixture = fixture();
         Clock clock = mock(Clock.class);

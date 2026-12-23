@@ -22,12 +22,14 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -138,6 +140,47 @@ class IamManagedPolicyCfnProvisionerTest {
         assertEquals("", r.getAttributes().get("ManagedPolicyGroupTargets"));
     }
 
+    /** A stack provisioned before {@code Path} was applied owns its pathed policy at the root path. */
+    @Test
+    void unchangedPathAdoptsAPolicyStoredAtTheRootPath() throws Exception {
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(ARN);
+        when(policy.getPolicyId()).thenReturn("AID1");
+        when(policy.getDefaultVersionId()).thenReturn("v2");
+        when(iam.createPolicy(eq("app-policy"), eq("/team/"), eq(null), any(), eq(Map.of())))
+                .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
+        when(iam.getPolicy(ARN)).thenReturn(policy);
+        when(iam.listEntitiesForPolicy(ARN))
+                .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
+        when(iam.listPolicyVersions(ARN)).thenReturn(List.of());
+        StackResource r = resource();
+        r.setPhysicalId(ARN);
+        r.getAttributes().put("PolicyId", "AID1");
+        JsonNode properties = props("""
+                {"ManagedPolicyName": "app-policy", "Path": "/team/",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """);
+
+        provisioner.provision(r, properties, new ProvisionContext(ctx(ARN).engine(), "us-east-1", "000000000000",
+                "my-stack", ARN, event -> { }, properties));
+
+        verify(iam).createPolicyVersion(eq(ARN), any(), eq(true));
+        assertEquals(ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void pathWithoutSlashesIsRefusedBeforeCreatingThePolicy() throws Exception {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props("""
+                {"ManagedPolicyName": "app-policy", "Path": "team",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """), ctx(null)));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("1 validation error detected: Value at 'path' failed to satisfy constraint: "
+                + "Member must satisfy regular expression pattern: ((/[A-Za-z0-9\\.,\\+@=_-]+)*)/", failure.getMessage());
+        verify(iam, never()).createPolicy(any(), any(), any(), any(), any());
+    }
+
     @Test
     void failedGroupAttachUndoesNewRoleAndUserAttachments() throws Exception {
         IamPolicy policy = mock(IamPolicy.class);
@@ -159,6 +202,44 @@ class IamManagedPolicyCfnProvisionerTest {
         order.verify(iam).detachUserPolicy("app-user", ARN);
         order.verify(iam).detachRolePolicy("app-role", ARN);
         order.verify(iam).deletePolicy(ARN);
+    }
+
+    /** The engine restores the previous resource after a failed update and keeps only the merged tracking. */
+    @Test
+    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextCleanup() throws Exception {
+        String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(newArn);
+        when(iam.createPolicy(eq("renamed-policy"), eq("/"), eq(null), any(), eq(Map.of()))).thenReturn(policy);
+        doThrow(new AwsException("ServiceFailure", "user attach failed", 500))
+                .when(iam).attachUserPolicy("app-user", newArn);
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .doNothing().when(iam).detachRolePolicy("new-role", newArn);
+        doThrow(new AwsException("DeleteConflict", "still attached", 409))
+                .doNothing().when(iam).deletePolicy(newArn);
+        StackResource previous = resource();
+        previous.setPhysicalId(ARN);
+        previous.getAttributes().put("ManagedPolicyRoleTargets", "old-role");
+        StackResource attempted = resource();
+        attempted.setPhysicalId(ARN);
+        attempted.setAttributes(new HashMap<>(previous.getAttributes()));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
+                {"ManagedPolicyName": "renamed-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["new-role"], "Users": ["app-user"]}
+                """), ctx(ARN)));
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals(newArn, provisioner.updateCleanupPhysicalId(previous));
+        assertTrue(provisioner.completeUpdate(previous).complete());
+        provisioner.clearUpdate(previous);
+
+        verify(iam, times(2)).detachRolePolicy("new-role", newArn);
+        verify(iam, times(2)).deletePolicy(newArn);
+        verify(iam, never()).detachRolePolicy(eq("old-role"), any());
+        verify(iam, never()).deletePolicy(ARN);
+        assertEquals(Map.of("ManagedPolicyRoleTargets", "old-role"), previous.getAttributes());
     }
 
     @Test

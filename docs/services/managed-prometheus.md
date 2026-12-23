@@ -79,9 +79,11 @@ container on AWS's open-source library, and writes its scores and bands back to 
 
 AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
 the list from `src/main/resources/aws/aps-prometheus-apis.json`, which
-`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's
+`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's table of contents: every page
+that gives an API's HTTP verbs, the sixteen the
 [Prometheus-compatible APIs](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html)
-page and the page of each API it lists (`make aps-prometheus-apis-sync`).
+page lists and PreviewAnomalyDetector, which the guide documents with anomaly detection
+(`make aps-prometheus-apis-sync`).
 
 | API | Method and path |
 |---|---|
@@ -101,6 +103,7 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 | `PutAlertManagerSilences` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
 | `GetAlertManagerSilence` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
 | `DeleteAlertManagerSilence` | `DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+| `PreviewAnomalyDetector` | `GET`, `POST /workspaces/{workspaceId}/anomalydetectors/preview` |
 
 - A request reaches these APIs when it is **signed for `aps`** (the SigV4 credential scope's
   service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
@@ -109,7 +112,7 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 - The workspace must exist in the caller's account and region; otherwise the answer is
   `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
-  reach Cortex.
+  reach Cortex. Floci answers `PreviewAnomalyDetector` itself (see [Anomaly detectors](#anomaly-detectors)).
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
   each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
   client sent, along with its credentials.
@@ -166,13 +169,13 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
   checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
   `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
-  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
-  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
-  topic in another account is published to as that account's SNS lets the workspace's account.
-  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
-  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
-  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
-  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and has every receiver sign with a
+  key standing for AMP acting for the workspace, dropping any `role_arn` or `profile`, as AMP
+  publishes as its service principal (see [IAM](#iam)). The key is kept in AMP's storage with the
+  workspace, so a Cortex set by its URL, which keeps running while Floci restarts, keeps signing
+  with it. Cortex
+  then checks the definition as Alertmanager does and refuses it with its reason as
+  `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
   was sent.
   Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
   once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
@@ -271,15 +274,15 @@ than a threshold, and its resource policy is kept for the accounts and services 
   AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
   workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
   `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
-- **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
+- **The resource policy.** `PutResourcePolicy` stores the document as
   given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
   `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
   other than the current one, or `NO_POLICY` when the workspace already has a policy, is
   `ConflictException` (409), as is `DeleteResourcePolicy` with a stale one; without a `revisionId`
   the policy is replaced whatever its revision. A retry of a put, with its `clientToken`, answers
   the revision that put made, even after a later put, and the token reused with another document
-  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
-  does not read the policy yet, so it grants no other account access.
+  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. With
+  IAM enforcement on, the policy gives the Prometheus-compatible APIs it names (see [IAM](#iam)).
 
 ## Anomaly detectors
 
@@ -359,8 +362,9 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination). A managed Kafka exporter runs beside the
-collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
+[CloudWatch destination](#cloudwatch-destination). A managed Kafka or OpenSearch exporter runs
+beside the collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
+and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
@@ -384,17 +388,32 @@ collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-m
   (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
   every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
   the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **The cluster gets the scraper's access entry.** A scraper of a cluster whose authentication mode
+  is one the user guide's access entries setup names, `API` or `API_AND_CONFIG_MAP`, gives its
+  service-linked role a `STANDARD` access entry on the cluster once it is `ACTIVE`, as AMP does, so
+  `ListAccessEntries` lists it. The entry has the username EKS gives a role, and no Kubernetes
+  group or access policy: the access entry policy the guide prints is no EKS access policy. A
+  caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
+  deletes the entry, as the role's managed policy lets AMP do. A `CONFIG_MAP` cluster gets none:
+  the guide has the `aws-auth` ConfigMap edited by hand there.
+  `tools/aws/regen_aps_eks_access_entry.py` fetches the modes and the access entry policy into
+  `src/main/resources/aws/aps-eks-access-entry.json` (`make aps-eks-access-entry-sync`).
 - **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
   configuration, in place of any the configuration has: the workspace's remote write endpoint on
   Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
   `roleConfiguration.targetRoleArn` and discovers with a session of
   `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
   service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
-  which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
-  they end and revoked when the collector stops. The roles and the workspace or dataset must be the
-  scraper's account's: AWS writes across accounts when the other account's role trusts the scraper,
-  and Floci does not read that trust policy yet, so a role, workspace or dataset of another account
-  fails the scraper with a reason saying so. An update of the destination without a
+  which `CreateScraper` creates and the user guide's examples show, and which goes with the scraper:
+  AMP "deletes the service-linked role for you" once every collector of the role is deleted, as the
+  guide's service-linked role page says, and each scraper has its own. The sessions are renewed before
+  they end and revoked when the collector stops. Each session is one of its role's own account, so a
+  scraper writes to another account's workspace or dataset as the user guide's cross-account setups
+  have it: as a `targetRoleArn` of that account, while its `sourceRoleArn` is its own account's, as
+  IAM passes a role only "to a service that shares the same AWS account". A source role of another
+  account, or a workspace or dataset of another account than the role the scraper writes as, fails
+  the scraper with a reason saying so. Under IAM enforcement the roles are taken as
+  AMP takes them, by their trust policies (see [IAM](#iam)). An update of the destination without a
   `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
   the user guide describes.
 - **Collectors come back.** Every minute, Floci starts the collector of each `ACTIVE` scraper that
@@ -429,11 +448,10 @@ collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-m
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
-- **Not yet.** A managed OpenSearch exporter fails the scraper with a reason saying so. Security
-  groups must exist but do not filter
-  the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
-  access entry is not created (a session of the cluster's account has `system:masters`), and the
-  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
+- **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
+  policy is not applied in the cluster, as EKS applies no `STANDARD` entry's permissions yet (a
+  session of the cluster's account has `system:masters`, so the collector reads more than the
+  policy gives), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
 
 ### VPC source and the managed Kafka exporter
@@ -483,6 +501,45 @@ rest) reach the destination under the same names and labels.
   `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
   sent to the scraper's log group.
 
+### The managed OpenSearch exporter
+
+An `openSearchConfiguration` exporter is the user guide's managed collector for Amazon OpenSearch
+Service. Floci runs it as elasticsearch_exporter (`FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE`,
+`prometheuscommunity/elasticsearch-exporter:v1.11.0` by default) in the collector's network
+namespace, reading the domain's OpenSearch node with its cluster health, node, index, index settings,
+shard and cluster settings collectors. The exporter names its metrics `elasticsearch_`, and Floci
+renames them `opensearch_`, so the metrics in the guide's tables (`opensearch_cluster_health_status`,
+`opensearch_indices_docs_primary`, `opensearch_index_stats_`, `opensearch_indices_shards_` and the
+rest) reach the destination under the guide's names; the two device I/O ones,
+`opensearch_filesystem_io_stats_device_read_operations_count` and `_read_size_kilobytes_sum`, stay
+absent, as OpenSearch reports no device I/O in a container. The tables are "representative" of the
+"several hundred" metrics the collector emits, so none of the exporter's others is dropped.
+
+- **The `opensearch-exporter` job.** The configuration must have a job named exactly
+  `opensearch-exporter`; `CreateScraper` and `UpdateScraper` answer `ValidationException` for one
+  without it, which "is rejected". Floci points the job at the exporter as it does the
+  `kafka-exporter` job, and renames the metrics before the job's own `metric_relabel_configs`, which
+  see the `opensearch_` names.
+- **Resolved on create and update.** "The scraper uses the domain's VPC endpoint as resolved when
+  you create the scraper": the collector resolves the domain as it starts after `CreateScraper` or
+  `UpdateScraper`, and collects from that domain until the next update. A domain deleted and created
+  again under the same name keeps its ARN and `DomainId`, so the scraper keeps the domain's creation
+  time, and collects from the new one once it is updated, as the guide says. The
+  scraper fails with a reason when the domain does not exist or has public access ("Domains with
+  public access are not supported").
+- **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
+  next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
+  stopped, or whose domain's node came back at another address, is restarted the same way.
+- **Not yet.** A domain whose node runs the Security plugin, or will once its image downloads
+  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), fails the scraper, as Floci does
+  not sign the exporter's requests. A domain of another account than the scraper's fails the scraper:
+  the guide's cross-account setup keeps the domain in the scraper's account, with only the workspace
+  in another, which the scraper writes to as its target role (see Collectors). The domain is not
+  placed in its VPC, so the exporter reads its node on Floci's network whatever subnets the scraper
+  names, even a domain in another VPC or Region that AWS's collector could not reach, and the
+  domain's security groups do not filter that traffic. The exporter's own log lines are not sent to the scraper's log
+  group.
+
 ### CloudWatch destination
 
 A `cloudWatchConfiguration` destination names a CloudWatch dataset, and CloudWatch has one per
@@ -516,10 +573,70 @@ than 1 MB.
 
 ### IAM
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
-checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
-the API model Floci generates its route table from, so a request to them is allowed whatever the
-caller's policies say. The workspace check above still applies.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, each Prometheus-compatible API is checked as
+the action AWS authorizes it as, on the workspace its path names: `QueryMetrics` on every one of
+its paths as `aps:QueryMetrics`, `RemoteWrite` as `aps:RemoteWrite`, and so on for all seventeen.
+The Service Authorization Reference's
+[actions table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html)
+links each action to the user guide page documenting its API.
+`tools/aws/fetch_aps_prometheus_routes.py` vendors those links, with the endpoint the guide's
+`awscurl` examples sign for `aps`, and `tools/aws/regen_rest_routes.py` reads them into
+`src/main/resources/aws/rest-routes.json`. The reference links `aps:DeleteAlertManagerSilence` and
+`aps:PreviewAnomalyDetector` to pages the guide does not have; those two APIs are checked as those
+actions from what the guide documents of them.
+
+- A scraper's collector writes as the scraper's service-linked role, whose AWS managed policy
+  `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
+  account. A scraper writing to another account's workspace writes as the target role its role
+  configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A scraper takes its roles as AMP does. The role it discovers with, `sourceRoleArn`, has to trust
+  AMP's scraper principal `scraper.aps.amazonaws.com` for the scraper, with `aws:SourceArn` the
+  scraper's ARN and `aws:SourceAccount` its account, as the trust policies of the guide's
+  [EKS](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html),
+  [MSK](https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html) and
+  [OpenSearch](https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html)
+  scraper pages can condition it; the scraper's service-linked role trusts it. The role it writes
+  as, `targetRoleArn`, is assumed by a session of the source role with `sts:ExternalId` the
+  scraper's ARN, the request those pages' target role trust conditions, which
+  `tools/aws/fetch_service_principal_grants.py` vendors from them; the target's trust, and the
+  source role's own policies when that trust names only its account or the target role is another
+  account's, decide it as for any `sts:AssumeRole`: the trust has to allow it whatever the source
+  role's own policies allow, and it reads the target role's tags as `aws:ResourceTag`. The guide's
+  cross-account setups give only the target role's trust; as for any role assumed across accounts,
+  the source role's own policies have to allow `sts:AssumeRole` on the target role too. A scraper
+  that either role refuses fails with the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
+- `CreateScraper` and `UpdateScraper` need `iam:PassRole` on `roleConfiguration.sourceRoleArn`
+  only: the reference's `targetRoleArn` is "the role used in the target account", which the
+  scraper's source role assumes, as the guide's cross-account setups have it, and passes to no
+  service.
+- A workspace's resource policy gives a caller the Prometheus-compatible APIs it allows, as the
+  [PutResourcePolicy](https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html)
+  reference says: "Only Prometheus-compatible APIs can be used for workspace sharing". Those are
+  the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
+  a control plane one or `aps:PreviewAnomalyDetector`, is ignored. A caller of the workspace's
+  account needs no identity policy of its own for what the workspace policy allows.
+- A workspace's alert manager publishes to SNS as AMP does, as its service principal
+  `aps.amazonaws.com` acting for the workspace, which the topic's access policy has to allow, as
+  the guide's
+  [SNS permission page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html)
+  has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
+  account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
+  no identity policy of the workspace's account speaks for it.
+- An `aws:ResourceTag` condition reads the tags AMP holds on the workspace, rule groups namespace,
+  scraper or anomaly detector a request names, each a resource type the Service Authorization
+  Reference gives the key. An action the reference puts on a detector and on its workspace, such as
+  `aps:DescribeAnomalyDetector`, is decided on each of the two, so its condition is checked against
+  the detector's own tags and, separately, the workspace's, and must hold for both.
+- **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
+  is read when it next starts, not when its sessions are renewed.
+- **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
+  AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
+  `kms:Decrypt` on the key is not needed.
+- **Not yet.** The publish is decided as `aps.amazonaws.com` in every Region; the Regional service
+  principals the guide has a topic's owner name when the workspace and the topic are in Regions on
+  either side of an opt-in Region are not used.
+- **Not yet.** A caller of another account reaches no workspace of yours, as the data plane finds the
+  workspace in the caller's account, so a workspace policy naming another account gives it nothing.
 
 ## Supported Operations
 

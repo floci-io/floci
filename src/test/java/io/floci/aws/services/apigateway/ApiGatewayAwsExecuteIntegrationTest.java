@@ -81,6 +81,36 @@ class ApiGatewayAwsExecuteIntegrationTest {
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration/responses/200")
                 .then()
                 .statusCode(201);
+
+        // A HEAD method whose mock answers 204 where the GET one answers 200, so the status a caller
+        // gets back tells which method it was routed as. A HEAD response carries no body to compare.
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\"}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/HEAD")
+                .then()
+                .statusCode(201);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"responseParameters\":{}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/HEAD/responses/204")
+                .then()
+                .statusCode(201);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 204}\"}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/HEAD/integration")
+                .then()
+                .statusCode(201);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"selectionPattern\":\"\",\"responseTemplates\":{\"application/json\":\"{}\"}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/HEAD/integration/responses/204")
+                .then()
+                .statusCode(201);
     }
 
     @Test @Order(3)
@@ -120,6 +150,17 @@ class ApiGatewayAwsExecuteIntegrationTest {
     }
 
     @Test @Order(6)
+    void headReachesTheIntegrationAsHeadOnEveryExecutePath() {
+        given().when().head("/_aws/execute-api/" + apiId + "/prod/hello").then().statusCode(204);
+        given().when().head("/execute-api/" + apiId + "/prod/hello").then().statusCode(204);
+        given().when().head("/restapis/" + apiId + "/prod/_user_request_/hello").then().statusCode(204);
+
+        // The GET method still answers a GET as before, so HEAD did not take its place in the match.
+        given().when().get("/restapis/" + apiId + "/prod/_user_request_/hello")
+                .then().statusCode(200).body("message", equalTo("ok"));
+    }
+
+    @Test @Order(7)
     void cleanup() {
         given().when().delete("/restapis/" + apiId).then().statusCode(202);
     }

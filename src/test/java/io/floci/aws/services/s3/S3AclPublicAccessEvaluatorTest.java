@@ -3,6 +3,8 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,25 +15,25 @@ class S3AclPublicAccessEvaluatorTest {
 
     @Test
     void allUsersReadAclAllowsPublicRead() {
-        assertTrue(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl(
+        assertTrue(publicRead(acl(
                 groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"))));
     }
 
     @Test
     void allUsersFullControlAclAllowsPublicRead() {
-        assertTrue(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl(
+        assertTrue(publicRead(acl(
                 groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "FULL_CONTROL"))));
     }
 
     @Test
     void allUsersWriteAclDoesNotAllowPublicRead() {
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl(
+        assertFalse(publicRead(acl(
                 groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"))));
     }
 
     @Test
     void authenticatedUsersReadAclDoesNotAllowPublicRead() {
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl(
+        assertFalse(publicRead(acl(
                 groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"))));
     }
 
@@ -41,7 +43,7 @@ class S3AclPublicAccessEvaluatorTest {
                 groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"),
                 groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"));
 
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl));
+        assertFalse(publicRead(acl));
     }
 
     @Test
@@ -56,7 +58,7 @@ class S3AclPublicAccessEvaluatorTest {
                 </AccessControlPolicy>
                 """.formatted(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
 
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl));
+        assertFalse(publicRead(acl));
     }
 
     @Test
@@ -74,14 +76,87 @@ class S3AclPublicAccessEvaluatorTest {
                 </AccessControlPolicy>
                 """.formatted(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI);
 
-        assertTrue(S3AclPublicAccessEvaluator.aclAllowsPublicRead(acl));
+        assertTrue(publicRead(acl));
     }
 
     @Test
     void invalidAclDoesNotAllowPublicRead() {
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(null));
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead(""));
-        assertFalse(S3AclPublicAccessEvaluator.aclAllowsPublicRead("<AccessControlPolicy>"));
+        assertFalse(publicRead(null));
+        assertFalse(publicRead(""));
+        assertFalse(publicRead("<AccessControlPolicy>"));
+    }
+
+    /**
+     * A grant admits what the S3 user guide's ACL overview maps its permission to, where it is granted: READ on a
+     * bucket lists its objects and their versions and uploads, but reads none, and READ_ACP reads the ACL it is on.
+     */
+    @Test
+    void aGrantAdmitsTheActionsItsPermissionMapsToWhereItIsGranted() {
+        String read = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+        String readAcp = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ_ACP"));
+        String write = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"));
+
+        for (String listing : List.of("s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads")) {
+            assertTrue(S3AclPublicAccessEvaluator.aclAdmitsPublic(read, true, listing), listing);
+        }
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(read, true, "s3:GetObject"));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsPublic(readAcp, true, "s3:GetBucketAcl"));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsPublic(readAcp, false, "s3:GetObjectAcl"));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(readAcp, false, "s3:GetObject"));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsPublic(write, true, "s3:PutObject"));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(write, true, "s3:PutObjectTagging"));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(write, false, "s3:PutObject"));
+    }
+
+    @Test
+    void aCanonicalUsersGrantAdmitsThatUserAlone() {
+        String acl = acl(canonicalUserGrant("cloudfront-canonical-id", "READ"));
+
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(acl, false, "s3:GetObject",
+                "cloudfront-canonical-id"));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(acl, false, "s3:GetObject", "someone-else"));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(acl, false, "s3:GetObject"));
+    }
+
+    /**
+     * A signed caller's account is granted what its canonical user is, and what the AllUsers and AuthenticatedUsers
+     * groups are unless their grants are ignored.
+     */
+    @Test
+    void anAccountIsGrantedWhatItsCanonicalUserAndThePublicGroupsAre() {
+        String own = acl(canonicalUserGrant("account-canonical-id", "READ"));
+        String everyone = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+        String authenticated = acl(groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"));
+
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(own, false, "s3:GetObject", "account-canonical-id",
+                false));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(own, false, "s3:GetObject", "someone-else", true));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(own, false, "s3:PutObjectAcl",
+                "account-canonical-id", true));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(everyone, false, "s3:GetObject", "someone-else", true));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(authenticated, true, "s3:ListBucket", "someone-else",
+                true));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(everyone, false, "s3:GetObject", "someone-else",
+                false));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(authenticated, true, "s3:ListBucket", "someone-else",
+                false));
+    }
+
+    /**
+     * Where Block Public Access ignores public ACLs, it ignores a public one whole: a canonical user's grant beside a
+     * grant to either group admits nothing, and one in an ACL with no public grant still admits its account.
+     */
+    @Test
+    void anIgnoredPublicAclGrantsItsCanonicalUsersNothingEither() {
+        String mixed = acl(canonicalUserGrant("account-canonical-id", "READ"),
+                groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ_ACP"));
+
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsAccount(mixed, false, "s3:GetObject", "account-canonical-id",
+                false));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(mixed, false, "s3:GetObject", "account-canonical-id",
+                true));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(acl(canonicalUserGrant("account-canonical-id", "READ")),
+                false, "s3:GetObject", "account-canonical-id", false));
     }
 
     // Block Public Access asks a broader question than grant evaluation does: an ACL counts as
@@ -172,6 +247,10 @@ class S3AclPublicAccessEvaluatorTest {
         assertFalse(S3AclPublicAccessEvaluator.aclIsPublic(null));
         assertFalse(S3AclPublicAccessEvaluator.aclIsPublic(""));
         assertFalse(S3AclPublicAccessEvaluator.aclIsPublic("<AccessControlPolicy>"));
+    }
+
+    private static boolean publicRead(String acl) {
+        return S3AclPublicAccessEvaluator.aclAdmitsPublic(acl, false, "s3:GetObject");
     }
 
     private static String acl(String... grants) {

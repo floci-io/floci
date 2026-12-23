@@ -4762,7 +4762,8 @@ public class Ec2QueryHandler {
 
     /**
      * CreateSnapshot. The response reports {@code pending} with no progress yet, as AWS does for
-     * a snapshot it has just started; DescribeSnapshots then reports it {@code completed}.
+     * a snapshot it has just started; DescribeSnapshots then reports it {@code completed} once the
+     * volume's data is copied, at once for a snapshot that holds none.
      */
     private Response handleCreateSnapshot(MultivaluedMap<String, String> p, String region) {
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", Set.of("snapshot"));
@@ -7586,6 +7587,9 @@ public class Ec2QueryHandler {
         if (snapshot.getStartTime() != null) {
             xml.elem("startTime", ISO_FMT.format(snapshot.getStartTime()));
         }
+        if (snapshot.getStateMessage() != null) {
+            xml.elem("statusMessage", snapshot.getStateMessage());
+        }
         xml.raw(tagSetXml(snapshot.getTags()));
         return xml.build();
     }
@@ -7642,7 +7646,9 @@ public class Ec2QueryHandler {
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
             // keeps the real call's error (measured); the real call checks them once a ClientToken retry is ruled out.
-            service.requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size);
+            // So does one still pending, or in error (measured for pending). Asking an encrypted snapshot's volume to
+            // be unencrypted is refused by the real call only: AWS answers that dry run with DryRunOperation (measured).
+            Ec2Service.requireCompletedData(service.requireVolumeSnapshot(region, snapshotId, null, volumeType, size));
         }
         // Answered once the parameters and tags are read, everything a real create checks, so a
         // dry run stores no volume and creates no backing file.

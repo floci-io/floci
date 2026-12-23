@@ -32,7 +32,16 @@ naming who may retire it:
 
     https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html
 
-Each page is granted for the one resource type it speaks of, by the namespace and type the Service Reference names it
+The access control list of an S3 bucket or object grants accounts and groups access in the same way, as the S3 user
+guide's "Access control list (ACL) overview" says:
+
+    Each bucket and object has an ACL attached to it as a subresource. It defines which AWS accounts or groups are
+    granted access and the type of access. When a request is received against a resource, Amazon S3 checks the
+    corresponding ACL to verify that the requester has the necessary access permissions.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html
+
+Each page is granted for the resource types it speaks of, by the namespace and types the Service Reference names them
 with, which the IAM request resources table must give an ARN format; a permission a page says the type's policy does
 not give is read from its sentence, and must be one the table has an operation of that type's ask for. A page whose
 paragraph no longer says every sentence is refused rather than read short. Nothing in the output is written by hand.
@@ -50,7 +59,19 @@ and the IAM User Guide's table of the services that work with IAM gives each ser
 read here from the row of each service named. The AWS Organizations user guide lists the actions its one
 resource-based policy, the delegation policy, gives ("The following actions are supported for delegation policy:"),
 each read as the action the IAM request resources table authorizes the operation as; the table must have every one.
-A page no longer saying so, a row no longer giving "No" and a list no longer following its sentence are refused.
+Amazon Managed Service for Prometheus's API Reference says the same of a workspace's resource-based policy, and links
+the page listing the APIs it gives:
+
+    Only Prometheus-compatible APIs can be used for workspace sharing. You can add non-Prometheus-compatible APIs to
+    the policy, but they will be ignored. For more information, see Prometheus-compatible APIs in the Amazon Managed
+    Service for Prometheus User Guide.
+
+    https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html
+
+That page's list is read as tools/aws/regen_aps_prometheus_apis.py reads it, each API as the action the vendored file
+of the endpoint serving it authorizes its page as (tools/aws/regen_rest_routes.py's routed sources, joined by the
+page's URL), which the IAM request resources table must have. A page no longer saying so, a row no longer giving "No",
+a list no longer following its sentence and a sentence linking another page are refused.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_resource_policy_requirements.py           # rewrite the vendored file
@@ -65,8 +86,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import regen_aps_prometheus_apis
 import vendored_sources
 from fetch_eks_conditions import fetch_url
+from regen_rest_routes import routed_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/resource-policy-requirements.json"
@@ -79,19 +102,21 @@ SERVICES_TABLE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws
 SSM_IAM = "https://docs.aws.amazon.com/systems-manager/latest/userguide/security_iam_service-with-iam.html"
 REDSHIFT_IAM = "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html"
 DELEGATION = "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html"
+PUT_RESOURCE_POLICY = "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html"
+ACL_OVERVIEW = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
 # The sections of the output: the types whose own policy must allow a request, the types whose grants allow their
 # grantees, and the permissions a type's policy does not give.
 REQUIREMENTS, GRANTED, NOT_EFFECTIVE = "requirements", "grants", "notEffective"
 # The services whose resources take no resource-based policy, and those whose resource-based policy gives only the
 # actions a page lists.
 UNSUPPORTED, GIVEN_ONLY = "unsupported", "givenOnly"
-# Each page, granted for the one type its paragraph speaks of, in the section it speaks to, with the sentences that
+# Each page, granted for the types its paragraph speaks of, in the section it speaks to, with the sentences that
 # paragraph must say.
 PAGES = {
     KEY_POLICIES: {
         "section": REQUIREMENTS,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key.",
             "Without permission from the key policy, IAM policies that allow permissions have no effect.",
@@ -100,7 +125,7 @@ PAGES = {
     GRANTS: {
         "section": GRANTED,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified "
             "grant operations on the KMS key provided that all conditions specified in the grant are met.",
@@ -109,10 +134,21 @@ PAGES = {
     RETIRING: {
         "section": NOT_EFFECTIVE,
         "namespace": "kms",
-        "resourceType": "key",
+        "resourceTypes": ("key",),
         "says": (
             "Principals specified in the grant can retire a grant without the kms:RetireGrant permission.",
             "The kms:RetireGrant permission is not effective in a key policy or resource control policy.",
+        ),
+    },
+    ACL_OVERVIEW: {
+        "section": GRANTED,
+        "namespace": "s3",
+        "resourceTypes": ("bucket", "object"),
+        "says": (
+            "Each bucket and object has an ACL attached to it as a subresource.",
+            "It defines which AWS accounts or groups are granted access and the type of access.",
+            "When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that "
+            "the requester has the necessary access permissions.",
         ),
     },
 }
@@ -129,12 +165,17 @@ UNSUPPORTING = {
     },
     "ssm": {"page": SSM_IAM, "says": ("Systems Manager doesn't support resource-based policies.",)},
 }
-# Each service whose resource-based policy gives only the actions of the list following the paragraph saying `says`.
+# Each service whose resource-based policy gives only the actions of the list following the paragraph saying `says`,
+# or, where the paragraph saying it links the page listing them (`listedOn`), of the APIs that page lists, read by its
+# own reader (`lists`).
 GIVING_ONLY = {
     "organizations": {"page": DELEGATION, "says": "The following actions are supported for delegation policy:"},
+    "aps": {"page": PUT_RESOURCE_POLICY, "says": "Only Prometheus-compatible APIs can be used for workspace sharing.",
+            "listedOn": regen_aps_prometheus_apis.INDEX_PAGE, "lists": regen_aps_prometheus_apis.read_index},
 }
 SOURCES = tuple(dict.fromkeys([*PAGES, *(entry["page"] for entry in (*UNSUPPORTING.values(),
-                                                                     *GIVING_ONLY.values()))]))
+                                                                     *GIVING_ONLY.values())),
+                               *(entry["listedOn"] for entry in GIVING_ONLY.values() if "listedOn" in entry)]))
 # What --verify compares, the file's date aside.
 FIELDS = (REQUIREMENTS, GRANTED, NOT_EFFECTIVE, UNSUPPORTED, GIVEN_ONLY)
 PARAGRAPH = re.compile(r"<p>(.*?)</p>", re.S)
@@ -213,13 +254,17 @@ def unsupported(fetch, request_resources: dict) -> list[dict]:
     return entries
 
 
-def given_only(fetch, request_resources: dict) -> list[dict]:
+def given_only(fetch, request_resources: dict, routed: dict[str, dict] | None = None) -> list[dict]:
     """Each service whose resource-based policy gives only the actions its page lists, each the action the IAM request
-    resources table authorizes the listed operation as."""
+    resources table authorizes the listed operation as, or the APIs the page it links lists (`linked_actions`)."""
     operations = request_resources.get("operations", {})
     entries = []
     for namespace, source in GIVING_ONLY.items():
         url = source["page"]
+        if "listedOn" in source:
+            entries.append(linked_actions(namespace, source, fetch, operations,
+                                          routed_sources() if routed is None else routed))
+            continue
         actions = []
         for item in listed_after(url, fetch(url), source["says"]):
             operation = operations.get(f"{namespace}:{item}")
@@ -229,6 +274,31 @@ def given_only(fetch, request_resources: dict) -> list[dict]:
             actions.append(operation["action"])
         entries.append({"namespace": namespace, "page": url, "paragraph": source["says"], "actions": actions})
     return entries
+
+
+def linked_actions(namespace: str, source: dict, fetch, operations: dict, routed: dict[str, dict]) -> dict:
+    """The one paragraph of the page saying `says`, whose one link must be to the page listing the APIs, and the action
+    of each API that page lists: the action the vendored file of an endpoint whose routes a fetcher vendors
+    (`routed`, regen_rest_routes.routed_sources) authorizes the API's page as, which must be one of the namespace the
+    IAM request resources table has."""
+    url, says, listed_on = source["page"], source["says"], source["listedOn"]
+    found = [match.group(1) for match in PARAGRAPH.finditer(fetch(url)) if says in text(match.group(1))]
+    if len(found) != 1:
+        raise ValueError(f"{url} says {says!r} in {len(found)} paragraphs, not one: its wording changed")
+    links = re.findall(r'<a href="(https://[^"#]+)"', found[0])
+    if links != [listed_on]:
+        raise ValueError(f"{url} links {links} where it says {says!r}, not {listed_on}: its wording changed")
+    authorized = {api["page"]: api["action"] for vendored in routed.values()
+                  for api in vendored["authorized"].get("apis", [])}
+    actions = []
+    for name, page in source["lists"](fetch(listed_on)):
+        action = authorized.get(page)
+        if action is None or not action.startswith(namespace + ":") or action not in operations:
+            raise ValueError(f"{listed_on} lists {name}, whose page no endpoint's vendored routes authorize as a "
+                             f"{namespace} action the IAM request resources table has")
+        actions.append(action)
+    return {"namespace": namespace, "page": url, "paragraph": text(found[0]), "listedOn": listed_on,
+            "actions": actions}
 
 
 def formats(document: dict) -> dict[str, dict[str, str]]:
@@ -248,28 +318,30 @@ def not_effective_action(url: str, says: tuple[str, ...], resource_type: str, re
     return actions[0]
 
 
-def build(fetch, request_resources: dict | None = None) -> dict:
+def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] | None = None) -> dict:
     if request_resources is None:
         request_resources = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
     known = formats(request_resources)
     sections: dict[str, list[dict]] = {section: [] for section in FIELDS}
     for url, grant in PAGES.items():
-        namespace, resource_type = grant["namespace"], grant["resourceType"]
-        if resource_type not in known.get(namespace, {}):
-            raise ValueError(f"{url} is granted for {namespace}'s {resource_type}, which the IAM request resources "
-                             f"table gives no ARN format")
-        entry = {
-            "namespace": namespace,
-            "resourceType": resource_type,
-            "page": url,
-            "paragraph": paragraph(url, fetch(url), grant["says"]),
-            "says": list(grant["says"]),
-        }
-        if grant["section"] == NOT_EFFECTIVE:
-            entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
-        sections[grant["section"]].append(entry)
+        namespace = grant["namespace"]
+        said = paragraph(url, fetch(url), grant["says"])
+        for resource_type in grant["resourceTypes"]:
+            if resource_type not in known.get(namespace, {}):
+                raise ValueError(f"{url} is granted for {namespace}'s {resource_type}, which the IAM request "
+                                 f"resources table gives no ARN format")
+            entry = {
+                "namespace": namespace,
+                "resourceType": resource_type,
+                "page": url,
+                "paragraph": said,
+                "says": list(grant["says"]),
+            }
+            if grant["section"] == NOT_EFFECTIVE:
+                entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
+            sections[grant["section"]].append(entry)
     sections[UNSUPPORTED] = unsupported(fetch, request_resources)
-    sections[GIVEN_ONLY] = given_only(fetch, request_resources)
+    sections[GIVEN_ONLY] = given_only(fetch, request_resources, routed)
     return {
         "_source": {
             "pages": list(SOURCES),

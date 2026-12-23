@@ -1,7 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -10,7 +14,12 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,18 +38,35 @@ import java.util.stream.Collectors;
  * CloudFormation provisioning for {@code AWS::IAM::ManagedPolicy}, a standalone customer-managed
  * policy with an ARN that must be detached from its principals before deletion. {@code Ref} and
  * {@code Fn::GetAtt PolicyArn} return the policy ARN. A managed policy name is account-global, so
- * the physical name is honoured verbatim from {@code ManagedPolicyName} when set.
+ * the physical name is honoured verbatim from {@code ManagedPolicyName} when set. Without one the
+ * generated name is kept until an update replaces the policy.
  *
  * <p>On {@code UpdateStack} with an unchanged name the policy this stack provisioned already
  * exists, so {@code PolicyDocument} is applied as a new default version in place (pruning the
  * oldest versions to stay under IAM's five-version cap) and principals no longer listed are detached,
  * matching CloudFormation. A failure mid-update restores the version and attachment state this pass
  * changed rather than leaving the policy half-migrated.
+ *
+ * <p>{@code ManagedPolicyName}, {@code Path} and {@code Description} are create-only, so an update
+ * that changes one of them creates a new policy. {@link ReplacementCleanup} deletes the old policy
+ * once the update commits, or the new one when it rolls back. An update that needs a replacement
+ * while keeping {@code ManagedPolicyName} is refused, as CloudFormation refuses it for any
+ * custom-named resource.
  */
 @ApplicationScoped
 public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(IamManagedPolicyCfnProvisioner.class);
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /**
+     * The PolicyId and targets of both policies of a replacement, by policy ARN. The replacement cleanup only hands
+     * back an ARN, and the public attributes describe the live policy.
+     */
+    private static final String REPLACEMENT_TARGETS_ATTR = "__FlociManagedPolicyReplacementTargets";
+    private static final List<String> REPLACEMENT_ATTRIBUTES = List.of("PolicyId",
+            "ManagedPolicyRoleTargets", "ManagedPolicyUserTargets", "ManagedPolicyGroupTargets",
+            "ManagedPolicyRoleTargetIds", "ManagedPolicyUserTargetIds", "ManagedPolicyGroupTargetIds");
 
     private final IamService iamService;
 
@@ -56,15 +82,31 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+        String existingArn = r.getPhysicalId();
+        String existingName = AwsArnUtils.isArn(existingArn) ? AwsArnUtils.parse(existingArn).resourceId() : null;
+        boolean requiresReplacement = ctx.changes(TYPE, props).requiresReplacement();
         String policyName = ctx.resolveOptional(props, "ManagedPolicyName");
         if (policyName == null || policyName.isBlank()) {
-            policyName = ctx.generatePhysicalName(r.getLogicalId(), 128, false);
+            policyName = existingName != null && !requiresReplacement
+                    ? existingName : ctx.generatePhysicalName(r.getLogicalId(), 128, false);
         }
+        String declaredPath = ctx.resolveOptionalWritten(props, "Path");
+        String path = declaredPath == null ? "/" : declaredPath;
+        String description = ctx.resolveOptionalWritten(props, "Description");
         String document = ctx.resolvePolicyDocument(props);
+        checkCreateRequest(policyName, path, description, document);
         List<String> roleNames = ctx.resolveStringList(props, "Roles");
         List<String> userNames = ctx.resolveStringList(props, "Users");
         List<String> groupNames = ctx.resolveStringList(props, "Groups");
-        String existingArn = r.getPhysicalId();
+        // Compared by name alone: a stack provisioned before Path was applied owns its policy at "/".
+        boolean keepsPolicyName = policyName.equals(existingName);
+        boolean replaces = existingName != null && !keepsPolicyName;
+        if (keepsPolicyName && requiresReplacement) {
+            throw CfnExceptions.customNamedReplacement(policyName);
+        }
 
         // Check every declared target before creating a policy or publishing a new version.
         List<IamRole> declaredRoles = roleNames.stream().map(iamService::getRole).toList();
@@ -88,7 +130,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousUserTargetIds = r.getAttributes().get("ManagedPolicyUserTargetIds");
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
         try {
-            policy = iamService.createPolicy(policyName, "/", null, document, Map.of());
+            policy = iamService.createPolicy(policyName, path, description, document, Map.of());
             createdPolicy = true;
         } catch (AwsException e) {
             // Stack UPDATE with an unchanged policy name: the policy this stack provisioned on a
@@ -96,9 +138,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             // updates the policy in place (a new default version) rather than replacing it. Only
             // adopt when the existing physical id is this exact policy: a collision with a policy
             // some other stack owns must still fail like AWS does.
-            boolean stackAlreadyOwnsPolicy = existingArn != null
-                    && existingArn.endsWith(":policy/" + policyName);
-            if (!stackAlreadyOwnsPolicy || !"EntityAlreadyExists".equals(e.getErrorCode())) {
+            if (!keepsPolicyName || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
             policy = iamService.getPolicy(existingArn);
@@ -165,6 +205,9 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
+        if (replaces) {
+            rememberTargets(r, existingArn);
+        }
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         r.getAttributes().put("PolicyId", policy.getPolicyId());
         r.setPhysicalId(policy.getArn());
@@ -184,6 +227,9 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         setTargetAttribute(r, "ManagedPolicyGroupTargetIds", groupTargetIds);
 
         String policyArn = policy.getArn();
+        if (replaces) {
+            rememberTargets(r, policyArn);
+        }
         // On adopt, attachments from the previous pass are not this attempt's to undo.
         Set<String> previouslyAttachedRoles = priorEntities == null
                 ? Set.of() : priorEntities.roles().stream()
@@ -222,8 +268,23 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                     previousRoleTargetIds, previousUserTargetIds, previousGroupTargetIds,
                     previousDefaultVersionId, createdVersionForRollback,
                     prunedVersionsForRollback);
+            if (replaces && r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+                ReplacementCleanup.recordOrphan(r, policyArn, TYPE, ctx.region());
+            }
             throw failure;
         }
+    }
+
+    /** Holds the template's values to the constraints IAM declares for {@code CreatePolicy}. */
+    private static void checkCreateRequest(String policyName, String path, String description, String document) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("PolicyName", policyName);
+        params.putSingle("PolicyDocument", document);
+        params.putSingle("Path", path);
+        if (description != null) {
+            params.putSingle("Description", description);
+        }
+        IamRequestShapes.check("CreatePolicy", params);
     }
 
     /**
@@ -355,6 +416,91 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     private record PrincipalDetachAction(List<String> previousNames, List<String> desiredNames,
                                          BiConsumer<String, String> detach, List<String> detachedNames) {
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, (type, policyArn, region) -> deleteReplaced(resource, policyArn));
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        ReplacementCleanup.clear(resource);
+        keepOwedTargets(resource, replacementTargets(resource));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        boolean rolledBack = ReplacementCleanup.rollback(resource,
+                (type, policyArn, region) -> deleteReplaced(resource, policyArn));
+        keepOwedTargets(resource, replacementTargets(resource));
+        return rolledBack;
+    }
+
+    /** Carries a new policy the failed update could not remove, with the targets its delete detaches. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+        ObjectNode targets = replacementTargets(previous);
+        replacementTargets(attempted).properties().forEach(entry -> targets.set(entry.getKey(), entry.getValue()));
+        keepOwedTargets(previous, targets);
+    }
+
+    private static ObjectNode replacementTargets(StackResource resource) {
+        JsonNode stored = CfnRollback.updateSnapshot(resource, REPLACEMENT_TARGETS_ATTR);
+        return stored == null ? MAPPER.createObjectNode() : (ObjectNode) stored;
+    }
+
+    private static void rememberTargets(StackResource resource, String policyArn) {
+        ObjectNode byArn = replacementTargets(resource);
+        ObjectNode targets = byArn.putObject(policyArn);
+        for (String key : REPLACEMENT_ATTRIBUTES) {
+            String value = resource.getAttributes().get(key);
+            if (value != null) {
+                targets.put(key, value);
+            }
+        }
+        resource.getAttributes().put(REPLACEMENT_TARGETS_ATTR, byArn.toString());
+    }
+
+    /** Stores only the targets of policies the replacement cleanup still owes a delete. */
+    private static void keepOwedTargets(StackResource resource, ObjectNode byArn) {
+        byArn.retain(ReplacementCleanup.owedPhysicalIds(resource));
+        if (byArn.isEmpty()) {
+            resource.getAttributes().remove(REPLACEMENT_TARGETS_ATTR);
+        } else {
+            resource.getAttributes().put(REPLACEMENT_TARGETS_ATTR, byArn.toString());
+        }
+    }
+
+    /**
+     * Deletes one policy of a replacement, detaching the targets recorded for that policy. A policy
+     * recreated under the same ARN has another PolicyId and is left alone, as an update in place does.
+     */
+    private void deleteReplaced(StackResource resource, String policyArn) {
+        StackResource policy = new StackResource();
+        policy.setLogicalId(resource.getLogicalId());
+        policy.setResourceType(TYPE);
+        policy.setPhysicalId(policyArn);
+        replacementTargets(resource).path(policyArn).properties().forEach(target ->
+                policy.getAttributes().put(target.getKey(), JsonNodes.asText(target.getValue())));
+        String policyId = policy.getAttributes().get("PolicyId");
+        if (policyId != null && !ownsPolicy(policyArn, policyId)) {
+            LOG.debugv("IAM policy {0} is no longer the one the stack created, treating as deleted", policyArn);
+            return;
+        }
+        IamManagedPolicyDeletes.detachAndDeletePolicy(iamService, policy);
+    }
+
+    private boolean ownsPolicy(String policyArn, String policyId) {
+        try {
+            return policyId.equals(iamService.getPolicy(policyArn).getPolicyId());
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return false;
+        }
     }
 
     @Override

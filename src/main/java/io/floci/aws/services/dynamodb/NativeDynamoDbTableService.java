@@ -140,11 +140,7 @@ public class NativeDynamoDbTableService {
         }
 
         Throughput throughput = request.provisionedThroughput();
-        if ("PAY_PER_REQUEST".equals(billingMode) && throughput != null) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
-                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
-        }
+        requireNoThroughputOnDemand(billingMode, throughput != null);
 
         if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
             throw new AwsException("ValidationException",
@@ -921,6 +917,22 @@ public class NativeDynamoDbTableService {
         List<String> violations = sseSpecificationViolations(sseType, kmsMasterKeyId);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    static void requireNoThroughputOnDemand(String billingMode, boolean throughputGiven) {
+        if ("PAY_PER_REQUEST".equals(billingMode) && throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
+                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
+        }
+    }
+
+    static void requireThroughputWhenProvisioned(String billingMode, boolean throughputGiven) {
+        if (!"PAY_PER_REQUEST".equals(billingMode) && !throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED", 400);
         }
     }
 

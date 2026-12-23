@@ -1795,11 +1795,13 @@
       "route53:VPCs"
     ],
     "s3:CompleteMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:CopyObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1828,6 +1830,7 @@
       "s3:x-amz-object-ownership"
     ],
     "s3:CreateMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-acl",
       "s3:x-amz-grant-full-control",
       "s3:x-amz-grant-read",
@@ -1839,11 +1842,37 @@
       "s3:x-amz-storage-class",
       "s3:x-amz-website-redirect-location"
     ],
+    "s3:DeleteBucketInventoryConfiguration": [],
     "s3:DeleteObject": [
       "s3:if-match"
     ],
     "s3:DeleteObjectAnnotation": [
       "s3:x-amz-object-if-match"
+    ],
+    "s3:DeleteObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:DeleteObjectVersionAnnotation": [
+      "s3:versionid",
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:DeleteObjectVersionTagging": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAcl": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAnnotation": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAttributes": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionTagging": [
+      "s3:versionid"
     ],
     "s3:HeadBucket": [],
     "s3:ListBucket": [
@@ -1859,6 +1888,11 @@
     "s3:ListObjectAnnotations": [
       "s3:annotation-prefix",
       "s3:max-annotation-results"
+    ],
+    "s3:ListObjectVersionAnnotations": [
+      "s3:annotation-prefix",
+      "s3:max-annotation-results",
+      "s3:versionid"
     ],
     "s3:ListObjectVersions": [
       "s3:delimiter",
@@ -1883,7 +1917,14 @@
       "s3:x-amz-grant-write",
       "s3:x-amz-grant-write-acp"
     ],
+    "s3:PutBucketInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
+    ],
+    "s3:PutInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
+    ],
     "s3:PutObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1908,10 +1949,28 @@
     "s3:PutObjectAnnotation": [
       "s3:x-amz-object-if-match"
     ],
+    "s3:PutObjectVersionAcl": [
+      "s3:versionid",
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObjectVersionAnnotation": [
+      "s3:versionid",
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:PutObjectVersionTagging": [
+      "s3:versionid"
+    ],
     "s3:UploadPart": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:UploadPartCopy": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-copy-source",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
@@ -2258,11 +2317,42 @@
     "ses:ListExportJobs": [
       "ses:ExportSourceType"
     ],
+    "ses:SendBounce": [
+      "ses:FromAddress"
+    ],
     "ses:SendBulkEmail": [
       "ses:TenantName"
     ],
+    "ses:SendBulkTemplatedEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendCustomVerificationEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
     "ses:SendEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients",
       "ses:TenantName"
+    ],
+    "ses:SendRawEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendTemplatedEmail": [
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
     ],
     "signer:RevokeSigningProfile": [
       "signer:ProfileVersion"
@@ -3765,6 +3855,12 @@
     "route53:VPCs": [
       "String"
     ],
+    "s3:InventoryAccessibleOptionalFields": [
+      "ArrayOfString"
+    ],
+    "s3:ObjectCreationOperation": [
+      "Bool"
+    ],
     "s3:annotation-prefix": [
       "String"
     ],
@@ -3787,6 +3883,9 @@
       "Numeric"
     ],
     "s3:prefix": [
+      "String"
+    ],
+    "s3:versionid": [
       "String"
     ],
     "s3:x-amz-acl": [
@@ -3987,8 +4086,17 @@
     "ses:ExportSourceType": [
       "String"
     ],
+    "ses:FeedbackAddress": [
+      "String"
+    ],
     "ses:FromAddress": [
       "String"
+    ],
+    "ses:FromDisplayName": [
+      "String"
+    ],
+    "ses:Recipients": [
+      "ArrayOfString"
     ],
     "ses:TenantName": [
       "String"
@@ -8013,12 +8121,66 @@
         "^x-amz-object-if-match"
       ]
     },
+    "s3:DeleteObjectVersion": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersion": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAcl": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAttributes": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
     "s3:ListObjectAnnotations": {
       "s3:annotation-prefix": [
         "?annotation-prefix"
       ],
       "s3:max-annotation-results": [
         "?max-annotation-results"
+      ]
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "s3:annotation-prefix": [
+        "?annotation-prefix"
+      ],
+      "s3:max-annotation-results": [
+        "?max-annotation-results"
+      ],
+      "s3:versionid": [
+        "?versionId"
       ]
     },
     "s3:ListObjectVersions": {
@@ -8072,6 +8234,11 @@
       ],
       "s3:x-amz-grant-write-acp": [
         "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "s3:InventoryAccessibleOptionalFields": [
+        "OptionalFields.Field"
       ]
     },
     "s3:PutObject": {
@@ -8135,6 +8302,42 @@
     "s3:PutObjectAnnotation": {
       "s3:x-amz-object-if-match": [
         "^x-amz-object-if-match"
+      ]
+    },
+    "s3:PutObjectVersionAcl": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:PutObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
       ]
     },
     "s3:UploadPart": {
@@ -8728,9 +8931,66 @@
         "TenantName"
       ]
     },
+    "ses:SendBulkTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*.Destination.ToAddresses.member.*",
+        "Destinations.member.*.Destination.CcAddresses.member.*",
+        "Destinations.member.*.Destination.BccAddresses.member.*"
+      ]
+    },
     "ses:SendEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
+      ],
       "ses:TenantName": [
         "TenantName"
+      ]
+    },
+    "ses:SendRawEmail": {
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*"
+      ]
+    },
+    "ses:SendTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
       ]
     },
     "signer:RevokeSigningProfile": {
@@ -10594,9 +10854,39 @@
     "s3:DeleteObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
     },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
+    },
     "s3:ListObjectAnnotations": {
       "?annotation-prefix": "AnnotationPrefix",
       "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults",
+      "?versionId": "ObjectVersionId"
     },
     "s3:ListObjectVersions": {
       "?delimiter": "Delimiter",
@@ -10620,6 +10910,9 @@
       "^x-amz-grant-read-acp": "GrantReadACP",
       "^x-amz-grant-write": "GrantWrite",
       "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryOptionalField"
     },
     "s3:PutObject": {
       "^If-Match": "IfMatch",
@@ -10645,6 +10938,22 @@
     },
     "s3:PutObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
     },
     "s3:UploadPart": {
       "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
@@ -10951,8 +11260,31 @@
     "ses:SendBulkEmail": {
       "TenantName": "TenantName"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address",
       "TenantName": "TenantName"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "Address",
+      "Source": "Address"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "ProfileVersion"
@@ -12719,9 +13051,39 @@
     "s3:DeleteObjectAnnotation": {
       "^x-amz-object-if-match": "string"
     },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "string"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "string",
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "string"
+    },
     "s3:ListObjectAnnotations": {
       "?annotation-prefix": "string",
       "?max-annotation-results": "integer"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "string",
+      "?max-annotation-results": "integer",
+      "?versionId": "string"
     },
     "s3:ListObjectVersions": {
       "?delimiter": "string",
@@ -12745,6 +13107,9 @@
       "^x-amz-grant-read-acp": "string",
       "^x-amz-grant-write": "string",
       "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "string"
     },
     "s3:PutObject": {
       "^If-Match": "string",
@@ -12770,6 +13135,22 @@
     },
     "s3:PutObjectAnnotation": {
       "^x-amz-object-if-match": "string"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "string",
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "string"
     },
     "s3:UploadPart": {
       "^x-amz-server-side-encryption-customer-algorithm": "string"
@@ -13076,8 +13457,31 @@
     "ses:SendBulkEmail": {
       "TenantName": "string"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "string",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "string",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string",
       "TenantName": "string"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "string",
+      "Source": "string"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "string"
@@ -13246,6 +13650,26 @@
     "apigateway:UpdateDomainName": {
       "domainNameConfigurations.*.endpointType": [
         "rest-json/2018-11-29"
+      ]
+    },
+    "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.CcAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.ToAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "ReturnPath": [
+        "query/2010-12-01"
+      ],
+      "Source": [
+        "query/2010-12-01"
+      ],
+      "TenantName": [
+        "rest-json/2019-09-27"
       ]
     }
   },
@@ -13640,14 +14064,27 @@
     "s3:CreateMultipartUpload": "rest-xml",
     "s3:DeleteObject": "rest-xml",
     "s3:DeleteObjectAnnotation": "rest-xml",
+    "s3:DeleteObjectVersion": "rest-xml",
+    "s3:DeleteObjectVersionAnnotation": "rest-xml",
+    "s3:DeleteObjectVersionTagging": "rest-xml",
+    "s3:GetObjectVersion": "rest-xml",
+    "s3:GetObjectVersionAcl": "rest-xml",
+    "s3:GetObjectVersionAnnotation": "rest-xml",
+    "s3:GetObjectVersionAttributes": "rest-xml",
+    "s3:GetObjectVersionTagging": "rest-xml",
     "s3:ListObjectAnnotations": "rest-xml",
+    "s3:ListObjectVersionAnnotations": "rest-xml",
     "s3:ListObjectVersions": "rest-xml",
     "s3:ListObjects": "rest-xml",
     "s3:ListObjectsV2": "rest-xml",
     "s3:PutBucketAcl": "rest-xml",
+    "s3:PutBucketInventoryConfiguration": "rest-xml",
     "s3:PutObject": "rest-xml",
     "s3:PutObjectAcl": "rest-xml",
     "s3:PutObjectAnnotation": "rest-xml",
+    "s3:PutObjectVersionAcl": "rest-xml",
+    "s3:PutObjectVersionAnnotation": "rest-xml",
+    "s3:PutObjectVersionTagging": "rest-xml",
     "s3:UploadPart": "rest-xml",
     "s3:UploadPartCopy": "rest-xml",
     "s3tables:CreateTable": "rest-json",
@@ -13729,7 +14166,10 @@
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
     "ses:SendBulkEmail": "rest-json",
-    "ses:SendEmail": "rest-json",
+    "ses:SendBulkTemplatedEmail": "query",
+    "ses:SendEmail": "query",
+    "ses:SendRawEmail": "query",
+    "ses:SendTemplatedEmail": "query",
     "signer:RevokeSigningProfile": "rest-json",
     "sns:Subscribe": "query",
     "ssm:CreateDocument": "json",
@@ -13798,6 +14238,24 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "s3:CompleteMultipartUpload": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CopyObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:PutObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:UploadPart": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:UploadPartCopy": {
+      "s3:ObjectCreationOperation": "false"
     }
   },
   "memberValues": {
@@ -13909,6 +14367,25 @@
       }
     }
   },
+  "uploadKeys": {
+    "s3:CompleteMultipartUpload": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ]
+    },
+    "s3:UploadPart": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "notHeld": "NoSuchUpload"
+    }
+  },
   "entryLists": {
     "aws-marketplace:StartChangeSet": "ChangeSet",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
@@ -13916,6 +14393,46 @@
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
     "sagemaker:CreateTrainingJob": "InputDataConfig"
+  },
+  "addressForms": {
+    "ses:FeedbackAddress": "addrSpec",
+    "ses:FromAddress": "addrSpec",
+    "ses:FromDisplayName": "displayName",
+    "ses:Recipients": "addrSpec"
+  },
+  "memberHeaders": {
+    "ses:SendRawEmail": {
+      "ses:FeedbackAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "Return-Path"
+        ],
+        "instances": "first"
+      },
+      "ses:FromAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:FromDisplayName": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:Recipients": {
+        "in": "RawMessage.Data",
+        "names": [
+          "To",
+          "Cc",
+          "Bcc"
+        ],
+        "instances": "every"
+      }
+    }
   },
   "arnKeyResources": {
     "bedrock:Converse": {

@@ -359,7 +359,7 @@ public class RoleResourceAccessAuthorizer {
                 IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
                         documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
                         !documents.isEmpty(), resourceArn),
-                requestPrincipal, action, resourceArn, context, request);
+                requestPrincipal, action, resourceArn, context, request == null ? null : () -> request);
         ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
                 principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);

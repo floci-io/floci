@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
@@ -60,8 +61,8 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
      * server in its own per-test callback, so a {@code @BeforeAll} would still see the default port.
      */
     @BeforeEach
-    void ensureWorkgroup() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for Redshift Serverless runtime tests");
+    void ensureWorkgroup() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for Redshift Serverless runtime tests");
         RestAssuredJsonUtils.configureAwsContentTypes();
         if (created) {
             return;
@@ -83,16 +84,6 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
         if (created) {
             service.deleteWorkgroup(WORKGROUP, REGION);
             service.deleteNamespace(NAMESPACE, REGION);
-        }
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
         }
     }
 

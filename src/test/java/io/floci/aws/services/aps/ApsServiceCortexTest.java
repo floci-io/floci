@@ -9,6 +9,7 @@ import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -338,6 +340,33 @@ class ApsServiceCortexTest {
         AwsException again = assertThrows(AwsException.class,
                 () -> service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION));
         assertEquals("ConflictException", again.getErrorCode());
+    }
+
+    @Test
+    void aWorkspaceKeepsItsKeyAcrossARestartSoACortexSetByItsUrlKeepsSigningWithIt() {
+        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
+        StorageFactory shared = mock(StorageFactory.class);
+        when(shared.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
+                invocation.getArgument(1), file -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
+        ApsService before = restartable(shared, new ApsAlertManagerKeys(shared));
+        String workspace = before.createWorkspace(REGION, "restarted", null, null).getWorkspaceId();
+        before.createAlertManagerDefinition(REGION, workspace, DEFINITION);
+
+        ServicePrincipalKeys restarted = new ApsAlertManagerKeys(shared);
+        String arn = restartable(shared, restarted).describeWorkspace(REGION, workspace).getArn();
+
+        // Kept in AMP's storage, under its storage mode, as the workspaces are.
+        verify(shared, times(2)).create(eq("aps"), eq("aps-alert-manager-keys.json"), any());
+        // The key the definition was handed with is the one the Floci that starts finds for the workspace.
+        verify(cortex).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
+                contains("access_key: " + restarted.issue("aps", arn, ACCOUNT).accessKeyId()));
+    }
+
+    private ApsService restartable(StorageFactory storageFactory, ServicePrincipalKeys keys) {
+        return new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
+                new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
+                cortex, () -> FLOCI, new ApsLoggingStore(storageFactory), (name, groupRegion) -> false,
+                new ApsScraperStore(storageFactory), new ApsAnomalyDetectorStore(storageFactory), keys);
     }
 
     @Test

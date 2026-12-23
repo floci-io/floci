@@ -1,6 +1,8 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -14,6 +16,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.ScraperLoggingConfiguration;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.quarkus.runtime.ShutdownEvent;
@@ -53,9 +56,9 @@ import java.util.stream.Collectors;
  * collect to a workspace or a CloudWatch dataset, each run by {@link ScraperCollectors}. A scraper is answered
  * CREATING, UPDATING or DELETING at once, as AMP answers 202, and settles in the background: ACTIVE once its collector
  * runs, CREATION_FAILED or UPDATE_FAILED with the reason it cannot, and gone once its collector is. A scraper whose
- * source cluster runs no API server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. A managed Kafka
- * exporter is checked when the scraper is created or updated; a managed OpenSearch exporter fails the scraper with a
- * reason.
+ * source cluster runs no API server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. A managed
+ * exporter's job, and a managed Kafka exporter's cluster, are checked when the scraper is created or updated; a
+ * managed OpenSearch exporter's domain is resolved as its collector starts.
  *
  * <p>Every change of a collector runs on one thread, in the order asked, so a delete always follows the start it
  * overtakes. Every write of a scraper holds {@link ApsScraperStore}'s lock. A tick every minute renews the running
@@ -78,7 +81,8 @@ public class ApsScraperService {
 
     private static final Logger LOG = Logger.getLogger(ApsScraperService.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
+    /** The principal AMP's scrapers act as. */
+    static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
     private static final String SCRAPER_PREFIX = "s-";
     /** The characters of a scraper's UUID its role's name carries, as the user guide's example role name does. */
     private static final int ROLE_SUFFIX_LENGTH = 15;
@@ -94,6 +98,7 @@ public class ApsScraperService {
     private final RegionResolver regionResolver;
     private final IamService iam;
     private final ScraperCollectors collectors;
+    private final ScraperAccessEntries accessEntries;
     private final BiPredicate<String, String> logGroups;
     /** An account's MSK cluster by its ARN. */
     private final BiFunction<String, String, Optional<MskCluster>> mskClusters;
@@ -103,21 +108,22 @@ public class ApsScraperService {
 
     @Inject
     public ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam,
-                             ScraperCollectorManager collectors, CloudWatchLogsService logsService, MskService msk,
-                             EmulatorConfig config) {
-        this(store, regionResolver, iam, collectors, logsService::logGroupExists, msk::getClusterForAccount,
-                newLifecycleThread(), config.services().aps().enabled());
+                             ScraperCollectorManager collectors, ScraperAccessEntries accessEntries,
+                             CloudWatchLogsService logsService, MskService msk, EmulatorConfig config) {
+        this(store, regionResolver, iam, collectors, accessEntries, logsService::logGroupExists,
+                msk::getClusterForAccount, newLifecycleThread(), config.services().aps().enabled());
     }
 
     /** With {@code lifecycle} running the collectors' changes; the tests' runs each at once. */
     ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam, ScraperCollectors collectors,
-                      BiPredicate<String, String> logGroups,
+                      ScraperAccessEntries accessEntries, BiPredicate<String, String> logGroups,
                       BiFunction<String, String, Optional<MskCluster>> mskClusters, Executor lifecycle,
                       boolean enabled) {
         this.store = store;
         this.regionResolver = regionResolver;
         this.iam = iam;
         this.collectors = collectors;
+        this.accessEntries = accessEntries;
         this.logGroups = logGroups;
         this.mskClusters = mskClusters;
         this.lifecycle = lifecycle;
@@ -184,9 +190,10 @@ public class ApsScraperService {
             scraper.setScraperId(scraperId);
             scraper.setArn(regionResolver.buildArn("aps", region, ApsScraperStore.SCRAPER_PREFIX + scraperId));
             scraper.setAlias(text(request, "alias"));
-            scraper.setRoleArn(iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
-                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH),
-                    null).getArn());
+            IamRole role = iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
+                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH), null);
+            scraper.setRoleArn(role.getArn());
+            scraper.setRoleId(role.getRoleId());
             scraper.setStatus(CREATING);
             scraper.setCreatedAt(now);
             scraper.setLastModifiedAt(now);
@@ -279,6 +286,8 @@ public class ApsScraperService {
             if (request.has("exporters")) {
                 scraper.setExporters(jsonOrNull(request.get("exporters")));
             }
+            // An update resolves the OpenSearch domain anew, as a recreated one needs.
+            scraper.setOpenSearchDomainCreatedAt(null);
             scraper.setStatus(UPDATING);
             scraper.setStatusReason(null);
             scraper.setLastModifiedAt(Instant.now());
@@ -419,7 +428,9 @@ public class ApsScraperService {
      * Starts the collector of a scraper that is CREATING or UPDATING, and stores what came of it: ACTIVE, or
      * {@code failed} with the reason. A scraper that cannot run keeps no collector, not even the one it ran before an
      * update. A scraper deleted meanwhile is left to its delete, which runs next; a start a reset or the shutdown
-     * stopped settles nothing, so the next tick, after a restart too, starts it again.
+     * stopped settles nothing, so the next tick, after a restart too, starts it again. A scraper turns ACTIVE with the
+     * access entry AMP makes on the EKS cluster it scrapes, one a failed creation missed included; an entry not made
+     * settles nothing either.
      */
     private void settle(String accountId, String region, String scraperId, String failed) {
         Scraper scraper;
@@ -431,18 +442,14 @@ public class ApsScraperService {
         if (scraper == null || !(CREATING.equals(scraper.getStatus()) || UPDATING.equals(scraper.getStatus()))) {
             return;
         }
-        Optional<String> failure = unsupported(scraper);
+        Optional<String> failure;
         try {
-            if (failure.isEmpty()) {
-                failure = collectors.start(accountId, region, scraper);
-            } else {
-                collectors.stop(accountId, region, scraper);
-            }
+            failure = collectors.start(accountId, region, scraper);
         } catch (ScraperCollectors.Stopped e) {
             return;
         } catch (RuntimeException e) {
-            LOG.warnv(e, "The collector of AMP scraper {0} did not start or stop", scraperId);
-            failure = Optional.of(failure.orElse("The collector did not start: " + e.getMessage()));
+            LOG.warnv(e, "The collector of AMP scraper {0} did not start", scraperId);
+            failure = Optional.of("The collector did not start: " + e.getMessage());
         }
         Scraper current;
         synchronized (store.lock()) {
@@ -452,10 +459,21 @@ public class ApsScraperService {
                     // Deleted meanwhile: its delete stops the collector.
                     return;
                 }
+                if (failure.isEmpty()) {
+                    // Under the lock a delete takes, so the delete's revoke comes after the entry is made.
+                    try {
+                        accessEntries.grant(accountId, region, scraper);
+                    } catch (RuntimeException e) {
+                        LOG.warnv(e, "Could not give AMP scraper {0} its access entry on its EKS cluster; the next "
+                                + "tick settles it again", scraperId);
+                        return;
+                    }
+                }
                 current.setStatus(failure.isEmpty() ? ACTIVE : failed);
                 current.setStatusReason(failure.map(ApsScraperService::statusReason).orElse(null));
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
                 current.setCollectorAddress(scraper.getCollectorAddress());
+                current.setOpenSearchDomainCreatedAt(scraper.getOpenSearchDomainCreatedAt());
                 store.scrapers().put(ApsScraperStore.key(region, scraperId), current);
             }
         }
@@ -463,15 +481,14 @@ public class ApsScraperService {
             stopOrphan(accountId, region, scraper);
             return;
         }
-        if (failure.isPresent()) {
-            LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, failure.get());
-        }
+        failure.ifPresent(reason -> LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, reason));
     }
 
     /**
-     * Stops the scraper's collector, then deletes the scraper, its logging configuration and the receipts of its
-     * updates and logging requests. The receipts of the create and delete outlive it, as CreateWorkspace's do. A
-     * collector Docker did not remove keeps the scraper DELETING, and the next tick tries again.
+     * Stops the scraper's collector, then deletes the access entry of its role on its EKS cluster, its service-linked
+     * role, the scraper, its logging configuration and the receipts of its updates and logging requests. The
+     * receipts of the create and delete outlive it, as CreateWorkspace's do. A collector Docker did not remove, or an
+     * access entry or role not deleted, keeps the scraper DELETING, and the next tick tries again.
      */
     private void remove(String accountId, String region, String scraperId) {
         Scraper scraper = store.scraperIn(accountId, region, scraperId).orElse(null);
@@ -482,6 +499,21 @@ public class ApsScraperService {
             collectors.stop(accountId, region, copy(scraper));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the collector of AMP scraper {0}; its delete is tried again", scraperId);
+            return;
+        }
+        try {
+            accessEntries.revoke(accountId, region, scraper);
+            // "Amazon Managed Service for Prometheus cleans up the resources and deletes the service-linked role for
+            // you" once every collector of the role is deleted, and each scraper has its own. Only the role its create
+            // got is deleted: a role the account deleted already, or one made since under the same name, is left as
+            // it is, as is the role of a scraper stored before its role's id was kept.
+            if (scraper.getRoleId() != null && AwsArnUtils.isArn(scraper.getRoleArn())) {
+                AwsArnShapes.roleName(AwsArnUtils.parse(scraper.getRoleArn()))
+                        .ifPresent(name -> iam.deleteServiceLinkedRoleIfPresent(name, scraper.getRoleId()));
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not delete the access entry or the service-linked role of AMP scraper {0}; its delete "
+                    + "is tried again", scraperId);
             return;
         }
         synchronized (store.lock()) {
@@ -565,6 +597,7 @@ public class ApsScraperService {
                 }
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
                 current.setCollectorAddress(scraper.getCollectorAddress());
+                current.setOpenSearchDomainCreatedAt(scraper.getOpenSearchDomainCreatedAt());
                 store.scrapers().put(ApsScraperStore.key(region, scraper.getScraperId()), current);
             }
         }
@@ -588,30 +621,32 @@ public class ApsScraperService {
 
     // ── Helpers ──
 
-    /** Why Floci cannot run the scraper: it has a managed OpenSearch exporter, which Floci does not run yet. */
-    private static Optional<String> unsupported(Scraper scraper) {
-        if (scraper.getExporters() != null) {
-            for (JsonNode exporter : JSON.readTree(scraper.getExporters())) {
-                if (exporter.has("openSearchConfiguration")) {
-                    return Optional.of("Floci does not run a managed OpenSearch exporter yet.");
-                }
-            }
-        }
-        return Optional.empty();
-    }
-
     /**
-     * Rejects a managed Kafka exporter that cannot run as asked, as AWS validates the cluster when a scraper is created
-     * or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"): a filter
-     * the model does not allow, a cluster that misses one of its prerequisites, or a scrape configuration without the
-     * {@value KafkaExporter#JOB} job, which "is rejected". {@code exporters} and {@code configurationBlob} are the
-     * scraper's once the request applies: an update without exporters keeps the ones it has.
+     * Rejects a managed exporter that cannot run as asked: a scrape configuration without the exporter's job, which
+     * "is rejected" for either exporter, and for a Kafka exporter, as AWS validates the cluster when a scraper is
+     * created or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"), a
+     * filter the model does not allow or a cluster that misses one of its prerequisites. The guide documents no such
+     * check of an OpenSearch domain, which the collector resolves as it starts. {@code exporters} and
+     * {@code configurationBlob} are the scraper's once the request applies: an update without exporters keeps the ones
+     * it has.
      */
     private void requireRunnableExporter(String region, String exporters, String configurationBlob) {
-        JsonNode kafka = KafkaExporter.configuration(exporters);
-        if (kafka == null) {
+        ManagedExporter exporter = ManagedExporter.of(exporters);
+        if (exporter == null) {
             return;
         }
+        if (exporter.kind() == ManagedExporter.Kind.KAFKA) {
+            requireRunnableKafkaExporter(region, exporter.configuration());
+        }
+        if (!ManagedExporter.hasJob(configurationBlob, exporter.kind().job())) {
+            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
+                    + exporter.kind().job() + " for the managed " + exporter.kind().title() + " exporter.",
+                    "FIELD_VALIDATION_FAILED");
+        }
+    }
+
+    /** {@link #requireRunnableExporter}'s checks of the {@code kafka} exporter's filters and cluster. */
+    private void requireRunnableKafkaExporter(String region, JsonNode kafka) {
         for (String filter : List.of("topicFilter", "consumerGroupFilter")) {
             Optional<String> invalid = KafkaExporter.invalidFilter("kafkaConfiguration." + filter, text(kafka, filter));
             if (invalid.isPresent()) {
@@ -624,10 +659,6 @@ public class ApsScraperService {
                 mskClusters.apply(accountId, clusterArn).orElse(null), accountId, region);
         if (unmet.isPresent()) {
             throw ApsRequestShapes.validation(unmet.get(), "FIELD_VALIDATION_FAILED");
-        }
-        if (!KafkaExporter.hasJob(configurationBlob)) {
-            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
-                    + KafkaExporter.JOB + " for the managed Kafka exporter.", "FIELD_VALIDATION_FAILED");
         }
     }
 
@@ -742,6 +773,7 @@ public class ApsScraperService {
         copy.setArn(source.getArn());
         copy.setAlias(source.getAlias());
         copy.setRoleArn(source.getRoleArn());
+        copy.setRoleId(source.getRoleId());
         copy.setStatus(source.getStatus());
         copy.setStatusReason(source.getStatusReason());
         copy.setCreatedAt(source.getCreatedAt());
@@ -754,6 +786,7 @@ public class ApsScraperService {
         copy.setExporters(source.getExporters());
         copy.setCollectorSubnetId(source.getCollectorSubnetId());
         copy.setCollectorAddress(source.getCollectorAddress());
+        copy.setOpenSearchDomainCreatedAt(source.getOpenSearchDomainCreatedAt());
         return copy;
     }
 

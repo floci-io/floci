@@ -21,6 +21,10 @@ public class EnvironmentRuntime {
     private String dbPassword;
     private String fernetKey;
     private String airflowAdminPassword;
+    /** The settings the update in progress goes back to, also when Floci stops before it is over. */
+    private Environment updatingFrom;
+    /** The copy of the metadata database a rollback has not put back yet. */
+    private String databaseSnapshot;
 
     public EnvironmentRuntime() {}
 
@@ -31,6 +35,8 @@ public class EnvironmentRuntime {
         runtime.setDbPassword(environment.getDbPassword());
         runtime.setFernetKey(environment.getFernetKey());
         runtime.setAirflowAdminPassword(environment.getAirflowAdminPassword());
+        runtime.setUpdatingFrom(environment.getUpdatingFrom());
+        runtime.setDatabaseSnapshot(environment.getDatabaseSnapshot());
         return runtime;
     }
 
@@ -42,6 +48,12 @@ public class EnvironmentRuntime {
 
     public String getFernetKey() { return fernetKey; }
     public void setFernetKey(String fernetKey) { this.fernetKey = fernetKey; }
+
+    public String getDatabaseSnapshot() { return databaseSnapshot; }
+    public void setDatabaseSnapshot(String databaseSnapshot) { this.databaseSnapshot = databaseSnapshot; }
+
+    public Environment getUpdatingFrom() { return updatingFrom; }
+    public void setUpdatingFrom(Environment updatingFrom) { this.updatingFrom = updatingFrom; }
 
     public String getAirflowAdminPassword() { return airflowAdminPassword; }
     public void setAirflowAdminPassword(String airflowAdminPassword) { this.airflowAdminPassword = airflowAdminPassword; }

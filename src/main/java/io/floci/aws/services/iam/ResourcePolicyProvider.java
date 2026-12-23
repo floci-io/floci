@@ -10,6 +10,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Supplies the resource-based policy documents that apply to a given (credentialScope, resourceArn).
@@ -64,15 +65,16 @@ public interface ResourcePolicyProvider {
     /**
      * What a provider supplies for a resource whose policy is attached to it: {@code document}, with the resource as
      * the {@code Resource} of each statement that names none ({@link #withResource}), owned by the account the ARN
-     * names; nothing when the resource has no policy ({@code document} null or blank), whose owner
-     * {@link ResourcePolicyProviders#ownerAccount} then reads from the ARN all the same.
+     * names. A resource with no policy ({@code document} null or blank) is still that account's, with no document:
+     * a request of another account on it is decided across accounts, where its absent policy grants nothing, as one on
+     * a resource whose policy grants it nothing is. Nothing for an ARN naming no account.
      */
     static List<ResourcePolicy> attached(ObjectMapper objectMapper, String resourceArn, String document) {
+        String owner = AwsArnUtils.parse(resourceArn).accountId();
         if (document == null || document.isBlank()) {
-            return List.of();
+            return AccountResolver.isAccountId(owner) ? List.of(new ResourcePolicy(null, owner)) : List.of();
         }
-        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn),
-                AwsArnUtils.parse(resourceArn).accountId()));
+        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn), owner));
     }
 
     /**
@@ -122,17 +124,18 @@ public interface ResourcePolicyProvider {
     /**
      * The principals the grants this service keeps let make the request for {@code action} on
      * {@code resourceArn}, as the service decides a grant applies to the request: {@code context} holds
-     * the request's condition keys, and {@code request} its JSON body, null when it is not known. None by
-     * default, for a service that keeps no grants.
+     * the request's condition keys, and {@code request} reads its JSON body, null when it is not known. The
+     * body is read only when a service asks for it, so a request no grant is decided by, such as an S3
+     * upload, is never buffered for it. None by default, for a service that keeps no grants.
      *
      * @param resourceArn the resource the request is decided on, or {@code *} when it names none
      * @param action      the action the request is decided for, e.g. "kms:Decrypt"
      * @param context     the request's condition keys
-     * @param request     the request's JSON body, or null
+     * @param request     reads the request's JSON body, which may be null; or null itself
      * @return the grantee principals, as each grant names it
      */
     default List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
-                                  JsonNode request) {
+                                  Supplier<JsonNode> request) {
         return List.of();
     }
 }

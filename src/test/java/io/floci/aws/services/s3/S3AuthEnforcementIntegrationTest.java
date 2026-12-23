@@ -1262,6 +1262,35 @@ class S3AuthEnforcementIntegrationTest {
             .body(containsString("AccessDenied"));
     }
 
+    /**
+     * A public ACL admits what the S3 user guide's ACL overview maps its permission to: READ on a bucket lists its
+     * object versions and uploads as well as its objects, READ_ACP on it reads its ACL, and WRITE maps to
+     * s3:PutObject alone, so a new object whose request also sets tags, which needs s3:PutObjectTagging, is refused.
+     */
+    @Test
+    @Order(38)
+    void aPublicAclAdmitsTheActionsTheAclOverviewMapsItsPermissionTo() {
+        String bucket = "auth-acl-mapping-bucket";
+        createBucketWithoutPublicAccessBlock(bucket);
+        enableLegacyAcls(bucket);
+        String allUsers = "uri=\"http://acs.amazonaws.com/groups/global/AllUsers\"";
+        given().filter(LOCAL_SIGNER).header("x-amz-grant-read", allUsers).header("x-amz-grant-read-acp", allUsers)
+                .header("x-amz-grant-write", allUsers)
+        .when()
+            .put("/" + bucket + "?acl")
+        .then()
+            .statusCode(200);
+
+        given().when().get("/" + bucket + "?versions").then().statusCode(200);
+        given().when().get("/" + bucket + "?uploads").then().statusCode(200);
+        given().when().get("/" + bucket + "?acl").then().statusCode(200).body(containsString("AllUsers"));
+        given().body("new").when().put("/" + bucket + "/untagged.txt").then().statusCode(200);
+        given().header("x-amz-tagging", "team=web").body("new").when().put("/" + bucket + "/tagged.txt")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+    }
+
     @Test
     @Order(39)
     void explicitPolicyDenyOverridesPublicWriteAcl() {
@@ -2005,6 +2034,11 @@ class S3AuthEnforcementIntegrationTest {
             .statusCode(204);
     }
 
+    /**
+     * A bucket policy granting anyone PutBucketPolicy and DeleteBucketPolicy does not let an anonymous caller manage
+     * it: botocore's S3 model says only an identity in the bucket owner's account may, and that a caller holding the
+     * permission outside that account gets 405 Method Not Allowed.
+     */
     @Test
     @Order(50)
     void bucketPolicyCannotGrantAnonymousBucketPolicyWrites() {
@@ -2034,15 +2068,15 @@ class S3AuthEnforcementIntegrationTest {
         .when()
             .put("/" + BUCKET_CONFIG_BUCKET + "?policy")
         .then()
-            .statusCode(403)
-            .body(containsString("AccessDenied"));
+            .statusCode(405)
+            .body(containsString("MethodNotAllowed"));
 
         given()
         .when()
             .delete("/" + BUCKET_CONFIG_BUCKET + "?policy")
         .then()
-            .statusCode(403)
-            .body(containsString("AccessDenied"));
+            .statusCode(405)
+            .body(containsString("MethodNotAllowed"));
 
         given()
             .filter(LOCAL_SIGNER)
@@ -2688,7 +2722,7 @@ class S3AuthEnforcementIntegrationTest {
 
     /**
      * S3 decides a write by the keys the request sends, as IAM decides a request it checks: a bucket policy denying
-     * the tags a PutBucketTagging sets refuses the request setting them, an anonymous one or a signed one, and not one
+     * the tags a PutObjectTagging sets refuses the request setting them, an anonymous one or a signed one, and not one
      * setting others.
      */
     @Test
@@ -2696,29 +2730,31 @@ class S3AuthEnforcementIntegrationTest {
     void aBucketPolicyDenyOnTheTagsARequestSetsRefusesIt() {
         String bucket = "auth-request-tag-deny-bucket";
         createBucketWithoutPublicAccessBlock(bucket);
+        given().filter(LOCAL_SIGNER).body("tagged").when().put("/" + bucket + "/object.txt").then().statusCode(200);
         given()
             .filter(LOCAL_SIGNER)
             .contentType("application/json")
             .body("""
                     {"Version":"2012-10-17","Statement":[
-                     {"Effect":"Allow","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s"},
-                     {"Effect":"Deny","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s",
-                      "Condition":{"StringEquals":{"aws:RequestTag/protected":"true"}}}]}""".formatted(bucket))
+                     {"Effect":"Allow","Principal":"*","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*"},
+                     {"Effect":"Deny","Principal":"*","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*",
+                      "Condition":{"StringEquals":{"s3:RequestObjectTag/protected":"true"}}}]}""".formatted(bucket))
         .when()
             .put("/" + bucket + "?policy")
         .then()
             .statusCode(200);
         String allowed = "<Tagging><TagSet><Tag><Key>team</Key><Value>web</Value></Tag></TagSet></Tagging>";
         String denied = "<Tagging><TagSet><Tag><Key>protected</Key><Value>true</Value></Tag></TagSet></Tagging>";
+        String object = "/" + bucket + "/object.txt?tagging";
 
-        given().contentType("application/xml").body(allowed).when().put("/" + bucket + "?tagging")
+        given().contentType("application/xml").body(allowed).when().put(object)
         .then()
-            .statusCode(204);
-        given().contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+            .statusCode(200);
+        given().contentType("application/xml").body(denied).when().put(object)
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));
-        given().filter(LOCAL_SIGNER).contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+        given().filter(LOCAL_SIGNER).contentType("application/xml").body(denied).when().put(object)
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));

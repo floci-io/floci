@@ -22,6 +22,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -198,7 +199,8 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode createGrant = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", key)
                 .put("GranteePrincipal", "arn:aws:iam::" + ACCOUNT + ":role/child");
         createGrant.putArray("Operations").add("Decrypt");
-        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(), eq(createGrant)))
+        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(),
+                argThat(request -> request != null && createGrant.equals(request.get()))))
                 .thenReturn(List.of(ROLE));
 
         assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", SentRequest.json(createGrant), "aws",
@@ -265,8 +267,8 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A request a service sends as the role is checked as the same request made directly: Invoke as the
      * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
-     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
-     * action the function alone.
+     * written into the name, or given as Qualifier, is part of it: AWS checks an invoke giving Qualifier on
+     * function:<name>:<qualifier> (#11687).
      */
     @Test
     void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
@@ -276,10 +278,12 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
         assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
-        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
-        String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
-        assertThat(refusal, containsString("lambda:InvokeFunction"));
-        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+        for (ObjectNode qualified : List.of(invoke.deepCopy().put("Qualifier", "live"),
+                invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live"))) {
+            String refusal = requestRefusal(qualified).orElseThrow();
+            assertThat(refusal, containsString("lambda:InvokeFunction"));
+            assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+        }
     }
 
     /**

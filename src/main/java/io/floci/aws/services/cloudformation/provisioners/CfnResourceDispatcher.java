@@ -61,6 +61,10 @@ public class CfnResourceDispatcher {
         return registry.isCustomResourceType(resourceType);
     }
 
+    public boolean createsInParallel(String resourceType) {
+        return registry.forType(resourceType).map(owner -> owner.createsInParallel(resourceType)).orElse(false);
+    }
+
     /** Resolve an attribute using its resource owner's declared type. */
     public JsonNode attributeValue(String resourceType, String attributeName, String value) {
         return registry.forType(resourceType)

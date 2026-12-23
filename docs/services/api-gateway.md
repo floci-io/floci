@@ -684,7 +684,10 @@ is implemented separately and is not counted as management-plane operations. A d
 API is also available at `http://{apiId}.execute-api.localhost.floci.io:4566/{stage}/{path}`
 (or with the region label, `{apiId}.execute-api.{region}.localhost.floci.io`)
 and `/execute-api/{apiId}/{stage}/{path}`. All three forms use the same method authorization
-and mappings. It supports these integration types; others return an error:
+and mappings, and each dispatches the verb the caller used: a `HEAD` matches the resource's `HEAD`
+method, or its `ANY` one where `HEAD` is not declared, is signed and authorized as `HEAD`, and is
+what a proxy integration is called with. The answer carries the integration's status without a body,
+as a `HEAD` response does. It supports these integration types; others return an error:
 
 | Type | Support |
 | --- | --- |
@@ -716,7 +719,10 @@ where they differ. A resource that does not declare the request's method yields 
 An `AWS_PROXY` integration receives the request path as the caller encoded it, as on AWS: nothing
 in `path`, `requestContext.path` or `pathParameters` is decoded. `/files/a%2Fb/c` on
 `/files/{proxy+}` gives `proxy` the value `a%2Fb/c`, and `/items/caf%C3%A9` on `/items/{id}`
-gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path.
+gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path. When the path
+as received matches that resource too, the parameters keep the caller's encoding: `/files/a%2Fb/c` on
+`/files/{kind}/{rest+}` gives `kind` = `a%2Fb` and `rest` = `c`. When it does not, they keep the values
+the decoded path was matched with: `/files%2Fa/b/c`, which AWS refuses, gives `kind` = `a` and `rest` = `b/c`.
 
 REST `HTTP_PROXY` and `HTTP` integrations also accept `context.*` sources in header, query
 and path parameter mappings. Supported request fields are `accountId`, `apiId`, `deploymentId`,
@@ -1215,6 +1221,9 @@ a longer literal prefix such as `GET /pets/dogs/{proxy+}` wins over
 `GET /pets/{proxy+}`. For equally specific paths, a method-specific route
 wins over `ANY`; `$default` handles requests no other route matches. Route
 selection determines which route's authorizer and integration handle the request.
+A `HEAD` is one of the verbs a route key may name and is matched as itself, so
+`HEAD /pets/dog` answers it where that route exists and `GET /pets/dog` does not;
+a `HEAD` an `ANY` or `$default` route handles is forwarded as `HEAD` too.
 
 HTTP API Lambda REQUEST authorizers resolve header, query string, context, and
 stage variable sources once, in configured order. Format `2.0` carries the values

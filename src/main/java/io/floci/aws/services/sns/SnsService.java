@@ -821,6 +821,22 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
+     * The key the topic an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: its {@code KmsMasterKeyId} attribute, a key id, alias name or key or alias ARN as it was set. Empty when
+     * there is no such topic, or it is not encrypted.
+     */
+    public Optional<String> findTopicKey(String topicArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
+        String key = topicKey(arn.region(), topicArn);
+        Optional<Topic> topic = topicStore instanceof AccountAwareStorageBackend<Topic> aware
+                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                        stored -> topicArn.equals(stored.getTopicArn()))
+                : topicStore.get(key);
+        return topic.map(stored -> stored.getAttributes().get("KmsMasterKeyId"))
+                .filter(keyId -> !keyId.isBlank());
+    }
+
+    /**
      * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
      * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
      * topic and its owner.

@@ -1,17 +1,28 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.LogsRequests;
+import io.floci.aws.testing.QueryRequests;
+import io.floci.aws.testing.SignedIamUsers;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.net.URI;
+import java.util.List;
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * MWAA REST flow against {@code floci.services.mwaa.mock=true} (see test {@code application.yml}),
@@ -24,6 +35,9 @@ class MwaaIntegrationTest {
 
     private static final String JSON = "application/json";
     private static final String ENV = "mwaa-it-env";
+
+    @TestHTTPResource("/")
+    URI endpoint;
 
     private static String createBody(String extraFields) {
         return "{\"ExecutionRoleArn\":\"arn:aws:iam::000000000000:role/mwaa-execution-role\","
@@ -108,7 +122,8 @@ class MwaaIntegrationTest {
     @Order(4)
     void aRequestThatBreaksTheModelsConstraintsIsRefused() {
         String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
-                createBody("\"MaxWorkers\":\"ten\"")};
+                createBody("\"MaxWorkers\":\"ten\""),
+                createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"WARN\"}}")};
         for (String body : invalid) {
             given().contentType(JSON).body(body)
                     .when().put("/environments/mwaa-it-invalid")
@@ -129,6 +144,41 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(4)
+    void webServerCountsTheMaintenanceWindowAndFileVersionsAreKeptAndUpdated() {
+        String name = "mwaa-it-counts";
+        given().contentType(JSON).body(createBody(
+                        "\"MinWebservers\":3,\"MaxWebservers\":4,\"WeeklyMaintenanceWindowStart\":\"TUE:03:30\","
+                                + "\"PluginsS3Path\":\"plugins.zip\",\"PluginsS3ObjectVersion\":\"p1\","
+                                + "\"RequirementsS3ObjectVersion\":\"r1\",\"StartupScriptS3ObjectVersion\":\"s1\""))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(4))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("TUE:03:30"));
+
+        given().contentType(JSON).body("{\"PluginsS3ObjectVersion\":\"p2\",\"MaxWebservers\":5,\"WeeklyMaintenanceWindowStart\":\"SUN:22:00\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(200);
+        given().contentType(JSON).body("{\"WeeklyMaintenanceWindowStart\":\"SUN:22:15\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(5))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("SUN:22:00"))
+                .body("Environment.PluginsS3ObjectVersion", equalTo("p2"))
+                .body("Environment.RequirementsS3ObjectVersion", equalTo("r1"))
+                .body("Environment.StartupScriptS3ObjectVersion", equalTo("s1"));
+
+        given().when().delete("/environments/" + name).then().statusCode(200);
+    }
+
+    @Test
     @Order(5)
     void updateEnvironmentAppliesMetadataOnlyChange() {
         given().contentType(JSON)
@@ -145,11 +195,37 @@ class MwaaIntegrationTest {
 
     @Test
     @Order(6)
-    void updateEnvironmentRejectsAirflowVersionChange() {
+    void updateEnvironmentChangesTheVersionAndOptions() {
+        given().contentType(JSON)
+                .body("{\"AirflowVersion\":\"3.0.6\",\"AirflowConfigurationOptions\":{\"core.parallelism\":\"8\"},"
+                        + "\"WorkerReplacementStrategy\":\"GRACEFUL\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(200);
+
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.AirflowVersion", equalTo("3.0.6"))
+                .body("Environment.AirflowConfigurationOptions.'core.parallelism'", equalTo("8"))
+                .body("Environment.LastUpdate.Status", equalTo("SUCCESS"))
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"))
+                .body("Environment.LastUpdate", not(hasKey("Error")));
+
         given().contentType(JSON)
                 .body("{\"AirflowVersion\":\"2.9.3\"}")
                 .when().patch("/environments/" + ENV)
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", equalTo("Airflow version 3.0.6 does not support updates to version 2.9.3"));
+
+        given().contentType(JSON)
+                .body("{\"WorkerReplacementStrategy\":\"SOMETIMES\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("enum value set: [FORCED, GRACEFUL]"));
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"));
     }
 
     @Test
@@ -200,6 +276,41 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(7)
+    void aWebLoginTokenNamesTheIdentityThatAskedForIt() throws Exception {
+        assertEquals("root", iamIdentity("test"));
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "mwaa-login-")) {
+            assertEquals("user/" + user.name(), iamIdentity(user.accessKeyId()));
+        }
+
+        String role = "mwaa-login-" + UUID.randomUUID().toString().substring(0, 8);
+        QueryRequests.request("test", "iam", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"*\"},\"Action\":\"sts:AssumeRole\"}]}")
+                .when().post("/").then().statusCode(200);
+        try {
+            String session = QueryRequests.request("test", "sts", "AssumeRole")
+                    .formParam("RoleArn", "arn:aws:iam::000000000000:role/" + role)
+                    .formParam("RoleSessionName", "your-name")
+                    .when().post("/").then().statusCode(200)
+                    .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
+            assertEquals("assumed-role/" + role + "/your-name", iamIdentity(session));
+        } finally {
+            QueryRequests.request("test", "iam", "DeleteRole").formParam("RoleName", role)
+                    .when().post("/").then().statusCode(200);
+        }
+    }
+
+    private static String iamIdentity(String accessKeyId) {
+        return given().contentType(JSON)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + accessKeyId
+                        + "/20261022/us-east-1/airflow/aws4_request, SignedHeaders=host, Signature=abc")
+                .when().post("/webtoken/" + ENV)
+                .then().statusCode(200)
+                .extract().path("IamIdentity");
+    }
+
+    @Test
     @Order(8)
     void invokeRestApiValidatesItsInputAndNeedsAnAirflow() {
         String valid = "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":{\"paused\":false}}";
@@ -231,6 +342,41 @@ class MwaaIntegrationTest {
                 .then().statusCode(404)
                 .body("__type", equalTo("ResourceNotFoundException"))
                 .body("message", containsString("mock mode"));
+    }
+
+    @Test
+    @Order(12)
+    void anEnabledLogTypeHasALogGroupThatOutlivesTheEnvironment() {
+        String name = "mwaa-it-logs-" + UUID.randomUUID().toString().substring(0, 8);
+        String taskGroup = "airflow-" + name + "-Task";
+        given().contentType(JSON)
+                .body(createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"INFO\"},"
+                        + "\"WorkerLogs\":{\"Enabled\":false,\"LogLevel\":\"INFO\"}}"))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            given().contentType(JSON).when().get("/environments/" + name)
+                    .then().statusCode(200)
+                    .body("Environment.LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn",
+                            equalTo("arn:aws:logs:us-east-1:000000000000:log-group:" + taskGroup + ":*"))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.Enabled", equalTo(false))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.CloudWatchLogGroupArn", nullValue());
+            assertEquals(List.of(taskGroup), logGroups(name));
+
+            given().contentType(JSON)
+                    .body("{\"LoggingConfiguration\":{\"SchedulerLogs\":{\"Enabled\":true,\"LogLevel\":\"ERROR\"}}}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(200);
+        } finally {
+            given().when().delete("/environments/" + name).then().statusCode(200);
+        }
+
+        assertEquals(List.of("airflow-" + name + "-Scheduler", taskGroup), logGroups(name));
+    }
+
+    private static List<String> logGroups(String environment) {
+        return LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + environment + "-\"}")
+                .then().statusCode(200).extract().jsonPath().getList("logGroups.logGroupName");
     }
 
     @Test

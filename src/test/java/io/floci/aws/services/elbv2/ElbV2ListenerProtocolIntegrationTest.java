@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Certificate;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.InvalidConfigurationRequestException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Listener;
 
 import java.util.List;
@@ -66,6 +67,20 @@ class ElbV2ListenerProtocolIntegrationTest {
                         }
                     });
         }
+    }
+
+    @Test
+    void tlsCreationWithoutADefaultCertificateLeavesThePortAvailable() {
+        createLoadBalancer("network");
+        InvalidConfigurationRequestException failure = assertThrows(InvalidConfigurationRequestException.class,
+                () -> createListener("TLS", SSL_POLICY, null));
+        assertEquals(400, failure.statusCode());
+        assertEquals("InvalidConfigurationRequest", failure.awsErrorDetails().errorCode());
+        assertEquals("You must provide exactly one certificate.", failure.awsErrorDetails().errorMessage());
+        assertTrue(elb.describeListeners(r -> r.loadBalancerArn(loadBalancer)).listeners().isEmpty());
+
+        Listener created = createListener("TLS", SSL_POLICY, certificate);
+        assertEquals(certificate, describe(created.listenerArn()).certificates().getFirst().certificateArn());
     }
 
     @Test

@@ -4,13 +4,16 @@
       "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
       "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
       "https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/security_iam_service-with-iam.html",
-      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html"
+      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html",
+      "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html",
+      "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html"
     ],
     "fetcher": "tools/aws/fetch_resource_policy_requirements.py",
-    "retrieved": "2026-12-19",
+    "retrieved": "2026-12-22",
     "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, copied as it stands: each resource type whose own policy must allow a request, which identity policies cannot grant without it within the account either (requirements); each whose grants allow their grantees what policies do not (grants); each permission a type's policy does not give (notEffective); by the Service Reference's namespace, each service whose resources take no resource-based policy, with its page's sentence or its row of the IAM User Guide's table (unsupported); and each service whose resource-based policy gives only the actions its page lists (givenOnly)."
   },
   "requirements": [
@@ -33,6 +36,28 @@
       "paragraph": "Grants are a very flexible and useful access control mechanism. When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met.",
       "says": [
         "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met."
+      ]
+    },
+    {
+      "namespace": "s3",
+      "resourceType": "bucket",
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
+      "paragraph": "Amazon S3 access control lists (ACLs) enable you to manage access to buckets and objects. Each bucket and object has an ACL attached to it as a subresource. It defines which AWS accounts or groups are granted access and the type of access. When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that the requester has the necessary access permissions.",
+      "says": [
+        "Each bucket and object has an ACL attached to it as a subresource.",
+        "It defines which AWS accounts or groups are granted access and the type of access.",
+        "When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that the requester has the necessary access permissions."
+      ]
+    },
+    {
+      "namespace": "s3",
+      "resourceType": "object",
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
+      "paragraph": "Amazon S3 access control lists (ACLs) enable you to manage access to buckets and objects. Each bucket and object has an ACL attached to it as a subresource. It defines which AWS accounts or groups are granted access and the type of access. When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that the requester has the necessary access permissions.",
+      "says": [
+        "Each bucket and object has an ACL attached to it as a subresource.",
+        "It defines which AWS accounts or groups are granted access and the type of access.",
+        "When a request is received against a resource, Amazon S3 checks the corresponding ACL to verify that the requester has the necessary access permissions."
       ]
     }
   ],
@@ -114,6 +139,30 @@
         "organizations:TagResource",
         "organizations:UntagResource",
         "organizations:UpdatePolicy"
+      ]
+    },
+    {
+      "namespace": "aps",
+      "page": "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html",
+      "paragraph": "Only Prometheus-compatible APIs can be used for workspace sharing. You can add non-Prometheus-compatible APIs to the policy, but they will be ignored. For more information, see Prometheus-compatible APIs in the Amazon Managed Service for Prometheus User Guide.",
+      "listedOn": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html",
+      "actions": [
+        "aps:CreateAlertManagerAlerts",
+        "aps:DeleteAlertManagerSilence",
+        "aps:GetAlertManagerStatus",
+        "aps:GetAlertManagerSilence",
+        "aps:GetLabels",
+        "aps:GetMetricMetadata",
+        "aps:GetSeries",
+        "aps:ListAlerts",
+        "aps:ListAlertManagerAlerts",
+        "aps:ListAlertManagerAlertGroups",
+        "aps:ListAlertManagerReceivers",
+        "aps:ListAlertManagerSilences",
+        "aps:ListRules",
+        "aps:PutAlertManagerSilences",
+        "aps:QueryMetrics",
+        "aps:RemoteWrite"
       ]
     }
   ]

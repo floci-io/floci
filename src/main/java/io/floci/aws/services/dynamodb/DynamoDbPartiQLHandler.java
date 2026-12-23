@@ -64,6 +64,20 @@ class DynamoDbPartiQLHandler {
         };
     }
 
+    static void requireValidNames(Stmt stmt) {
+        String index = switch (stmt) {
+            case Stmt.Select select -> select.index();
+            case Stmt.Insert ignored -> null;
+            case Stmt.Update update -> update.index();
+            case Stmt.Delete delete -> delete.index();
+            case Stmt.Exists exists -> exists.select().index();
+        };
+        if (!DynamoDbTableNames.isValidName(stmt.table())
+                || index != null && !DynamoDbTableNames.isValidName(index)) {
+            throw new AwsException("ValidationException", DynamoDbPartiQLParser.INVALID_TABLE_NAME, 400);
+        }
+    }
+
     // --- SELECT ---
 
     // DynamoDB refuses a read of an index whose key has more than one HASH or RANGE attribute before it
@@ -828,6 +842,8 @@ class DynamoDbPartiQLHandler {
             case Operand.Attribute attribute -> ean.alias(attribute.path());
             case Operand.ListAppend append -> "list_append(" + operandExpr(append.first(), eav, ean)
                     + ", " + operandExpr(append.second(), eav, ean) + ")";
+            case Operand.IfNotExists missing -> "if_not_exists(" + ean.alias(missing.path())
+                    + ", " + operandExpr(missing.fallback(), eav, ean) + ")";
         };
     }
 

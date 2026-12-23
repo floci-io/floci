@@ -60,6 +60,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -82,6 +83,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
@@ -3923,6 +3925,94 @@ class CognitoServiceTest {
     }
 
     @Test
+    void initiateAuthWithSrpCapsSimulatedSessionsWithoutEvictingRealSessions() throws Exception {
+        CognitoService clockedService = serviceWithClock(
+                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+        Function<String, Map<String, Object>> start = username -> clockedService.initiateAuth(client.getClientId(),
+                "USER_SRP_AUTH", Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA()));
+
+        Map<String, Object> realResult = start.apply("alice");
+        Map<String, Object> firstResult = start.apply("missing-0");
+        Map<String, Object> secondResult = start.apply("missing-1");
+        IntStream.range(2, CognitoAuthFlowHandler.MAX_USER_AUTH_SESSIONS_PER_PARTITION).parallel()
+                .forEach(index -> start.apply("missing-" + index));
+        Map<String, Object> newestResult = start.apply("missing-overflow");
+
+        AwsException firstException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-0", firstResult));
+        assertEquals("Session not found", firstException.getMessage());
+        AwsException secondException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-1", secondResult));
+        assertEquals("Incorrect username or password.", secondException.getMessage());
+        AwsException newestException = assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client,
+                "missing-overflow", newestResult));
+        assertEquals("Incorrect username or password.", newestException.getMessage());
+        assertNotNull(proveSrp(clockedService, pool, client, "alice", realResult).get("AuthenticationResult"));
+    }
+
+    @Test
+    void expiredSrpSessionsAnswerAlikeForKnownAndUnknownUsers() throws Exception {
+        MutableClock clock = new MutableClock();
+        CognitoService clockedService = serviceWithClock(clock);
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+
+        List<List<String>> answers = new ArrayList<>();
+        for (String username : List.of("alice", "nobody")) {
+            Map<String, Object> challenge = clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH",
+                    Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA()));
+            clock.advance(Duration.ofMinutes(20));
+            List<String> answer = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                answer.add(assertThrows(AwsException.class, () -> proveSrp(clockedService, pool, client, username,
+                        challenge)).getMessage());
+            }
+            answers.add(answer);
+        }
+        assertEquals(answers.get(0), answers.get(1));
+        assertEquals("Session not found", answers.get(0).get(1));
+    }
+
+    @Test
+    void initiateAuthWithSrpPurgesExpiredSessionsForKnownAndUnknownUsers() {
+        MutableClock clock = new MutableClock();
+        CognitoService clockedService = serviceWithClock(clock);
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        UserPoolClient client = openClient(clockedService, pool.getId(), "c", false);
+        clockedService.describeUserPoolClient(client.getClientId()).setPreventUserExistenceErrors("ENABLED");
+        clockedService.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!");
+        clockedService.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+
+        for (String username : List.of("alice", "nobody")) {
+            Map<String, String> parameters = Map.of("USERNAME", username, "SRP_A", CognitoSrpTestClient.publicA());
+            Map<String, Object> expired =
+                    clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH", parameters);
+            clock.advance(Duration.ofMinutes(20));
+            clockedService.initiateAuth(client.getClientId(), "USER_SRP_AUTH", parameters);
+
+            AwsException exception = assertThrows(AwsException.class,
+                    () -> proveSrp(clockedService, pool, client, username, expired));
+            assertEquals("Session not found", exception.getMessage(), username);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> proveSrp(CognitoService service, UserPool pool, UserPoolClient client,
+                                                String username, Map<String, Object> challenge) throws Exception {
+        return service.respondToAuthChallenge(client.getClientId(), "PASSWORD_VERIFIER",
+                (String) challenge.get("Session"), CognitoSrpTestClient.proof(pool.getId(), username, "Perm1234!",
+                        (Map<String, Object>) challenge.get("ChallengeParameters")));
+    }
+
+    @Test
     void initiateAuthWithUserAuthCapsRealSessionsWithinTheirPartition() {
         MutableClock clock = new MutableClock();
         CognitoService clockedService = serviceWithClock(clock);
@@ -4367,6 +4457,94 @@ class CognitoServiceTest {
                 Map.of("USERNAME", "alice"));
 
         assertEquals(List.of("EMAIL_OTP"), result.get("AvailableChallenges"));
+    }
+
+    /** Observed on AWS: a passwordless user with an unverified email is emailed a code, which verifies it. */
+    @Test
+    void userAuthEmailOtpReachesAnUnverifiedEmailAndVerifiesIt() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        assertEquals("EMAIL_OTP", challenge.get("ChallengeName"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        assertEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "alice")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthEmailOtpDoesNotVerifyAnAddressChangedAfterTheCodeWasSent() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        serviceWithVerification.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("email", "other@example.com"));
+        serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "alice")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthEmailOtpLeavesAnAliasAnotherUserHoldsUnverified() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("shared@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = serviceWithVerification.createUserPool(Map.of("PoolName", "AliasPool",
+                "AliasAttributes", List.of("email"),
+                "Policies", Map.of("SignInPolicy",
+                        Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP")))), "us-east-1");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "shared@example.com", "email_verified", "true"), null);
+        serviceWithVerification.adminCreateUser(pool.getId(), "bob", Map.of("email", "shared@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "bob", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "bob", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        assertNotEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "bob")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthOffersNoCodeForABlankPhoneNumber() {
+        CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP", "SMS_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "phone_number", " "), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice"));
+
+        assertTrue(String.valueOf(challenge.get("AvailableChallenges")).contains("EMAIL_OTP"));
+        assertFalse(String.valueOf(challenge.get("AvailableChallenges")).contains("SMS_OTP"));
     }
 
     /** Observed on AWS: a pool created without a SignInPolicy, on any tier, describes it as PASSWORD alone. */

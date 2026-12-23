@@ -16,7 +16,7 @@ class S3AclPolicyTest {
         S3AclPolicy.Grant grant = policy.grants().getFirst();
         assertEquals(S3AclPolicy.ALL_USERS_GROUP_URI, grant.grantee().uri());
         assertEquals(S3AclPolicy.Permission.READ, grant.permission());
-        assertTrue(grant.allowsPublicRead());
+        assertTrue(grant.admits(false, "s3:GetObject"));
     }
 
     @Test
@@ -32,7 +32,7 @@ class S3AclPolicyTest {
 
         assertEquals(1, policy.grants().size());
         assertEquals(S3AclPolicy.Permission.FULL_CONTROL, policy.grants().getFirst().permission());
-        assertTrue(policy.grants().getFirst().allowsPublicRead());
+        assertTrue(policy.grants().getFirst().admits(false, "s3:GetObject"));
     }
 
     @Test
@@ -49,7 +49,8 @@ class S3AclPolicyTest {
 
         S3AclPolicy.Grant grant = policy.grants().getFirst();
         assertEquals("cloudfront-canonical-id", grant.grantee().id());
-        assertTrue(grant.allowsCanonicalUserRead("cloudfront-canonical-id"));
+        assertTrue(grant.grantee().isCanonicalUser("cloudfront-canonical-id"));
+        assertTrue(grant.admits(false, "s3:GetObject"));
     }
 
     @Test

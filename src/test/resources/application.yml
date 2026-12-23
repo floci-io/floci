@@ -389,7 +389,8 @@ floci:
       max-published-ports-per-instance: 20
       socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
-      volume-helper-image: alpine:3.21
+      # Floci's own helper, built from alpine with zstd, so the Docker checks copy snapshot data as Floci does.
+      volume-helper-image: floci/ec2-volume-helper:local
       mock: true
       mock-public-addresses: none
       instance-resource-limits: true

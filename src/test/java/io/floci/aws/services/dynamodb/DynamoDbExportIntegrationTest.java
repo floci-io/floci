@@ -77,7 +77,8 @@ class DynamoDbExportIntegrationTest {
                     "AttributeDefinitions": [
                         {"AttributeName": "pk", "AttributeType": "S"},
                         {"AttributeName": "sk", "AttributeType": "S"}
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """.formatted(TABLE_NAME))
             .when().post("/").then().statusCode(200);

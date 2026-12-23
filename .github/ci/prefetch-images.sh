@@ -118,7 +118,7 @@ starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerInt
        BatchDockerRunnerDockerIntegrationTest SageMakerDockerNightlyIntegrationTest DockerPoolSaturationNightlyIntegrationTest \
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
 # Bind-directory ownership uses the default OpenSearch image, whose cold pull can outlast a test, and the nightly
-# OpenSearchDomainRestartNightlyIntegrationTest runs a domain on it.
+# OpenSearchDomainRestartNightlyIntegrationTest and ApsScraperDockerNightlyIntegrationTest run a domain on it.
 OPENSEARCH_VERSIONS="$(find src/main/java -name OpenSearchVersions.java -print -quit)"
 opensearch_default_image() {
     file="${OPENSEARCH_VERSIONS:-/dev/null}"
@@ -133,10 +133,10 @@ opensearch_default_image() {
 }
 OPENSEARCH_IMAGE="$(opensearch_default_image)"
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
-    && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
+    ApsScraperDockerNightlyIntegrationTest && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
 # MwaaEnvironmentRestartDockerNightlyIntegrationTest runs an environment on the default Airflow version, whose image
-# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and one on
-# the latest Airflow 2.
+# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and ones on
+# the latest Airflow 2 and on 3.0.6, which one test updates to.
 if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     MWAA_CONFIG="$(sed -n '/^    mwaa:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null)"
     MWAA_VERSION="$(printf '%s\n' "$MWAA_CONFIG" | grep -oE 'default-version: "[0-9.]+"' | cut -d '"' -f 2)"
@@ -148,6 +148,7 @@ if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     if [ -n "$MWAA_VERSION" ] && [ -n "$MWAA_POSTGRES_IMAGE" ]; then
         pull "apache/airflow:$MWAA_VERSION-$MWAA_PYTHON"
         pull "apache/airflow:2.11.2-python3.12"
+        pull "apache/airflow:3.0.6-python3.12"
         pull "$MWAA_POSTGRES_IMAGE"
     else
         echo "$(date -u +%H:%M:%S) prefetch skipped: MWAA default images not readable" >> "$PREFETCH_LOG"
@@ -288,8 +289,9 @@ grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_IMAGE" ] && pull "$SQLSERVER_IMAGE"
-# The S3 Select checks run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
-if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest; then
+# The S3 Select checks and Athena's CREATE TABLE AS check run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
+if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest \
+        AthenaCreateTableAsDockerNightlyIntegrationTest; then
     DUCK_IMAGE="$(sed -n '/^    duck:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null \
         | grep -oE 'default-image: *"[^"]+"' | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$DUCK_IMAGE" ] && pull "$DUCK_IMAGE"
@@ -298,8 +300,8 @@ fi
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
@@ -323,8 +325,9 @@ starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransac
 # AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
 # Prometheus image, or on the configured OpenTelemetry collector image for a CloudWatch destination, against a k3s
 # cluster (pulled below), a managed Kafka exporter on the configured kafka_exporter image against an MSK cluster's
-# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, and an
-# anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
+# Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, a managed
+# OpenSearch exporter on the configured elasticsearch_exporter image against an OpenSearch domain (its image above),
+# and an anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
 # through the Floci it runs, which reads the same configuration.
 starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
     ApsAnomalyDetectorDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
@@ -334,6 +337,7 @@ starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyInt
     && configured_image aps scraper-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps cloudwatch-collector-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps kafka-exporter-image
+starts ApsScraperDockerNightlyIntegrationTest && configured_image aps opensearch-exporter-image
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
     && configured_image msk default-image
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \

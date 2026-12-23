@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -789,19 +791,21 @@ class ScheduleInvokerTest {
         invoke(universalTarget("cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                 + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\",\"/b\"]}}}"), "us-east-1");
 
-        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(invalidation ->
-                "r".equals(invalidation.getCallerReference())
-                        && List.of("/a", "/b").equals(invalidation.getPaths())));
+        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(batch ->
+                "r".equals(batch.get().getCallerReference())
+                        && List.of("/a", "/b").equals(batch.get().getPaths())));
     }
 
     @Test
-    void universalCloudFrontCreateInvalidationWithAWrongQuantityNeverCallsTheService() {
+    void universalCloudFrontCreateInvalidationLeavesAWrongQuantityToTheService() {
+        when(cloudFrontService.createInvalidation(anyString(), any())).thenAnswer(
+                call -> call.<Supplier<Invalidation>>getArgument(1).get());
+
         AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
                 "cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                         + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\"]}}}"), "us-east-1"));
 
         assertEquals("InconsistentQuantities", thrown.getErrorCode());
-        verifyNoInteractions(cloudFrontService);
     }
 
     @ParameterizedTest
@@ -1067,6 +1071,21 @@ class ScheduleInvokerTest {
         assertEquals("my.app", entry.get("Source"));
         assertEquals("Order Placed", entry.get("DetailType"));
         assertEquals("{\"hello\":\"world\"}", entry.get("Detail"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "{} {}", "[1]"})
+    @SuppressWarnings("unchecked")
+    void eventBusTargetSendsAnyJsonInputAsItsDetail(String input) {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+        target.setInput(input);
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        assertEquals(input, captor.getValue().get(0).get("Detail"));
     }
 
     @Test

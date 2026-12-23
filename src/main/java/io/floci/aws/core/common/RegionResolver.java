@@ -335,15 +335,17 @@ public class RegionResolver {
     public String getRegion() {
         if (requestContextInstance != null) {
             try {
-                String region = requestContext().getRegion();
-                if (region != null) {
-                    return region;
-                }
+                return regionOrDefault(requestContext().getRegion(), defaultRegion);
             } catch (ContextNotActiveException ignored) {
                 // outside request scope — fall through to default
             }
         }
         return defaultRegion;
+    }
+
+    /** The supplied Region, including blank or custom labels, or the fallback only when it is null. */
+    public static String regionOrDefault(String region, String defaultRegion) {
+        return region == null ? defaultRegion : region;
     }
 
     /**

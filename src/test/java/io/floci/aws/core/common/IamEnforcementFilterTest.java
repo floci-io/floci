@@ -35,6 +35,9 @@ import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -58,11 +61,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -3609,6 +3614,43 @@ class IamEnforcementFilterTest {
         verify(evaluator, never()).evaluateResourcePolicyFor(any(), any(), any(), any(), any());
     }
 
+    /** A policy denying an address has to hold for a write made after the request from that address was answered. */
+    @Test
+    void aCheckAskedAfterTheRequestIsMadeInTheContextOfItsConnection() {
+        signedForExecuteApi("ASIAROLEB");
+        requestContext.setAccessKeyId("ASIAROLEB");
+        requestContext.setAccountId("111122223333");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:PutObject"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(4000, "203.0.113.9"));
+        when(request.getHeader("User-Agent")).thenReturn("agent/1");
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(request);
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        when(current.getCurrent()).thenReturn(routing);
+        IamEnforcementFilter filter = newFilter(current);
+
+        Optional<String> during = filter.serviceRequestRefusal("s3:PutObject", "arn:aws:s3:::data/t/f");
+        BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck();
+        when(current.getCurrent()).thenReturn(null);
+        Optional<String> after = check.apply("s3:PutObject", "arn:aws:s3:::data/t/f");
+
+        assertTrue(during.isPresent());
+        assertEquals(during, after);
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, times(2)).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(),
+                context.capture());
+        assertTrue(context.getValue().toString().contains("agent/1"), context.getValue().toString());
+        Map<String, List<String>> asked = new HashMap<>(context.getAllValues().getFirst());
+        Map<String, List<String>> askedAfter = new HashMap<>(context.getValue());
+        for (String clock : List.of("aws:CurrentTime", "aws:EpochTime")) {
+            asked.remove(clock);
+            askedAfter.remove(clock);
+        }
+        assertEquals(asked, askedAfter);
+    }
+
     @Test
     void aSignedCallerAPolicyRefusesIsReturnedAsTheCallerAndThePolicyTypeThatRefusedIt() {
         String auth = signedForExecuteApi("ASIAROLEB");
@@ -3732,5 +3774,24 @@ class IamEnforcementFilterTest {
                 ? new DecisionRecord(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null,
                         new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null))
                 : new DecisionRecord(Outcome.ALLOW, PolicyLayer.IDENTITY, null);
+    }
+
+    /**
+     * A completion's If-Match read, checked as s3:GetObject, is offered none of the encryption its upload recorded,
+     * which the request condition key table gives the completion for s3:PutObject only; the completion's own check
+     * keeps it, and a PutObject's encryption, sent in its own headers, is kept for its read as well.
+     */
+    @Test
+    void aPreconditionReadIsOfferedNoneOfWhatTheUploadRecordedForTheActionAlone() {
+        Map<String, List<String>> completion = Map.of(
+                "s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of("arn:aws:kms:us-east-1:000000000000:key/k"),
+                "s3:if-match", List.of("\"etag\""));
+        assertEquals(List.of(Map.of("s3:if-match", List.of("\"etag\""))), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:GetObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:PutObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:PutObject", "s3:PutObject", "s3:GetObject"));
     }
 }

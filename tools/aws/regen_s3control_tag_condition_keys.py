@@ -5,7 +5,12 @@ guide and the pages on how S3 requests are signed.
 S3 and S3 Control authorization give an action each S3 key the S3 user guide equates with a global key, the value
 the global key holds, rather than a request member's; each S3 key AWS's pages say holds a property of how the request
 was signed or sent; and `s3:ExistingObjectTag/<key>`, from the tags of the object version the request targets, when
-the action takes the key. `equatedKeys` gives each such S3 key with its global key, as
+the action takes the key, as `fetch_s3_object_tag_keys.py` vendors the guide's bullet saying it verifies "that an
+existing object tag has the specific tag key and value" (`existingObjectTag`, the key and the start of each tag's key),
+and whether a check deciding an object's deletion or overwrite reads it (`onOverwriteOrDelete`), false where the
+bullet's note says "you cannot create a policy to grant or deny a user permissions to delete or overwrite an object
+based on its existing tags".
+`equatedKeys` gives each such S3 key with its global key, as
 `fetch_s3_equated_condition_keys.py` vendors the guide's sentences ("You can use either the aws:ResourceAccount or
 s3:ResourceAccount condition key"). `signingKeys` gives each signing key with what gives its value, as
 `fetch_s3_signing_condition_keys.py` vendors the pages' sentences: `valueFrom`, one of the fetcher's `VALUE_SOURCES`;
@@ -43,13 +48,13 @@ import urllib.request
 from pathlib import Path
 
 import fetch_s3_equated_condition_keys
+import fetch_s3_object_tag_keys
 import fetch_s3_signing_condition_keys
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/s3control-tag-condition-keys.json"
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
 NAMESPACE = "s3"
-EXISTING_OBJECT_TAG = "s3:ExistingObjectTag/<key>"
 
 def equated_keys(source: dict | None = None) -> dict[str, str]:
     """Each key of the namespace the vendored S3 user guide sentences equate with a global key, with that key."""
@@ -69,9 +74,27 @@ def signing_keys(source: dict | None = None) -> dict[str, dict]:
             for entry in source["keys"] if entry["key"].split(":", 1)[0] == NAMESPACE}
 
 
-def keys_of(equated: dict[str, str], signing: dict[str, dict] | None = None) -> tuple[str, ...]:
+def existing_object_tag(source: dict | None = None) -> dict[str, str | bool]:
+    """The key of the namespace the vendored S3 user guide bullet says holds the tags of the existing object, a key for
+    each (`existingTags`), as the Service Reference spells it, with the start of each tag's key, the key up to its
+    placeholder: `s3:ExistingObjectTag/<key>` and `s3:ExistingObjectTag/`; and whether a check deciding an object's
+    deletion or overwrite reads it, false where the bullet's note says no policy decides those by it."""
+    if source is None:
+        source = json.loads(fetch_s3_object_tag_keys.OUTPUT.read_text(encoding="utf-8"))
+    found = [entry for entry in source["keys"]
+             if entry["holds"] == "existingTags" and entry["key"].split(":", 1)[0] == NAMESPACE]
+    if len(found) != 1 or "/" not in found[0]["key"]:
+        raise ValueError(f"{fetch_s3_object_tag_keys.OUTPUT.name} gives {[entry['key'] for entry in found]} as the key "
+                         f"of {NAMESPACE} holding an existing object's tags, not one key for each tag")
+    key = found[0]["key"]
+    return {"key": key, "prefix": key.partition("/")[0] + "/",
+            "onOverwriteOrDelete": "overwriteOrDeleteSentence" not in found[0].get("notSupported", {})}
+
+
+def keys_of(equated: dict[str, str], signing: dict[str, dict] | None = None,
+            existing: dict[str, str | bool] | None = None) -> tuple[str, ...]:
     """The keys the table gives the actions of: the equated and the signing ones, then the existing-object-tag key."""
-    return (*sorted(set(equated) | set(signing or {})), EXISTING_OBJECT_TAG)
+    return (*sorted(set(equated) | set(signing or {})), (existing or existing_object_tag())["key"])
 
 
 def action_keys(reference: dict, equated: dict[str, str] | None = None,
@@ -113,7 +136,7 @@ def _signing_key_problems(key: str, facts: object) -> list[str]:
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than merely out of date."""
     actions, equated = document.get("actions"), document.get("equatedKeys")
-    signing = document.get("signingKeys")
+    signing, existing = document.get("signingKeys"), document.get("existingObjectTag")
     if not isinstance(actions, dict) or not actions:
         return ["actions is missing or empty"]
     if not isinstance(equated, dict) or not equated or not all(
@@ -125,7 +148,12 @@ def validate(document: dict) -> list[str]:
     problems = [problem for key, facts in signing.items() for problem in _signing_key_problems(key, facts)]
     if problems:
         return problems
-    keys = keys_of(equated, signing)
+    if not isinstance(existing, dict) or set(existing) != {"key", "prefix", "onOverwriteOrDelete"} \
+            or not isinstance(existing["onOverwriteOrDelete"], bool) \
+            or not str(existing["key"]).startswith(f"{NAMESPACE}:") \
+            or existing["prefix"] != str(existing["key"]).partition("/")[0] + "/":
+        return ["existingObjectTag is no key of the namespace with the start of each tag's key"]
+    keys = keys_of(equated, signing, existing)
     return [f"{action} lists a key other than {' or '.join(keys)}" for action, listed in actions.items()
             if not listed or listed != [key for key in keys if key in listed]]
 
@@ -134,7 +162,7 @@ def verify_sentences() -> list[str]:
     """Where the vendored sentences no longer say what the pages do, as each fetcher's own `--verify` finds it:
     online."""
     problems = []
-    for fetcher in (fetch_s3_equated_condition_keys, fetch_s3_signing_condition_keys):
+    for fetcher in (fetch_s3_equated_condition_keys, fetch_s3_signing_condition_keys, fetch_s3_object_tag_keys):
         try:
             pages = fetcher.read_pages()
         except OSError as e:
@@ -166,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"equatedKeys differ from {fetch_s3_equated_condition_keys.OUTPUT.name}")
         if document.get("signingKeys") != signing_keys():
             problems.append(f"signingKeys differ from {fetch_s3_signing_condition_keys.OUTPUT.name}")
+        if document.get("existingObjectTag") != existing_object_tag():
+            problems.append(f"existingObjectTag differs from {fetch_s3_object_tag_keys.OUTPUT.name}")
         if args.verify and document["actions"] != action_keys(_reference(args.source)):
             problems.append("actions differ from the AWS Service Reference")
         if args.verify:
@@ -176,10 +206,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sentences = fetch_s3_equated_condition_keys.OUTPUT.relative_to(fetch_s3_equated_condition_keys.REPO_ROOT)
     signing = fetch_s3_signing_condition_keys.OUTPUT.relative_to(fetch_s3_signing_condition_keys.REPO_ROOT)
+    tags = fetch_s3_object_tag_keys.OUTPUT.relative_to(fetch_s3_object_tag_keys.REPO_ROOT)
     document = {"_source": {"generator": "tools/aws/regen_s3control_tag_condition_keys.py", "reference": URL,
                             "sentences": str(sentences), "signingSentences": str(signing),
+                            "objectTagSentences": str(tags),
                             "note": "make s3control-tag-condition-keys-verify checks actions against AWS."},
                 "equatedKeys": equated_keys(), "signingKeys": signing_keys(),
+                "existingObjectTag": existing_object_tag(),
                 "actions": action_keys(_reference(args.source))}
     problems = validate(document)
     if problems:

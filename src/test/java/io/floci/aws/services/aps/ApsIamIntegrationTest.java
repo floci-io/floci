@@ -1,7 +1,14 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.aps.model.Scraper;
+import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -17,23 +24,37 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
 /**
  * Amazon Managed Service for Prometheus requests are checked against the caller's policies through its generated
  * routes: a workspace call on the workspace its path names, a rule groups namespace call on the namespace its
  * workspace and name give, a tag call on the resource its ARN names however the ARN is sent, and a create that tags
- * what it makes also as {@code aps:TagResource}.
+ * what it makes also as {@code aps:TagResource}; and a workspace's Prometheus-compatible APIs, each as the action AWS
+ * authorizes it as, on the workspace its path names, which the workspace's resource policy can give. A workspace's
+ * Alertmanager publishes to SNS as AMP acting for the workspace, which only the topic's policy can let in.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -44,6 +65,7 @@ class ApsIamIntegrationTest {
             .encodeToString("groups: []\n".getBytes(StandardCharsets.UTF_8));
 
     private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "aps");
+    private final AwsRequestSigner snsAdmin = AwsRequestSigner.signedAs("test", "test", "sns");
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -51,9 +73,25 @@ class ApsIamIntegrationTest {
     @Inject
     IamService iam;
 
+    @Inject
+    ServicePrincipalKeys keys;
+
+    @Inject
+    ScraperCollectorManager collectors;
+
+    @Inject
+    EcsTaskRoleCredentials sessions;
+
+    @Inject
+    ApsService aps;
+
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
     CortexAdminClient cortex;
+
+    /** No Cortex starts: what IAM lets through to the data plane is answered by the mock. */
+    @InjectMock
+    CortexSidecarClient prometheus;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -265,6 +303,369 @@ class ApsIamIntegrationTest {
                 .body("ruleGroupsNamespace.arn", equalTo(untagged));
     }
 
+    /**
+     * As for a workspace, for the anomaly detector a request names by its workspace and id. DescribeAnomalyDetector is
+     * on the detector and on its workspace, so the workspace has the tag too, and the detector's tags decide.
+     */
+    @Test
+    void aResourceTagConditionReadsTheTagsOfTheAnomalyDetectorARequestNames() throws Exception {
+        String account = TestAccounts.randomId();
+        AwsRequestSigner owner = user(account, "aps-owner", allow("\"aps:*\"", "*"));
+        AwsRequestSigner caller = user(account, "aps-tags", onTeamMetrics("aps:DescribeAnomalyDetector"));
+        String detectors = "/workspaces/" + workspace(owner, TEAM_METRICS).id() + "/anomalydetectors";
+        Response created = send(owner, "POST", detectors, detector("tagged", ",\"tags\":{\"team\":\"metrics\"}"));
+        created.then().statusCode(202);
+        String tagged = created.path("anomalyDetectorId");
+        String arn = created.path("arn");
+        created = send(owner, "POST", detectors, detector("untagged", ""));
+        created.then().statusCode(202);
+        String untagged = created.path("anomalyDetectorId");
+        String untaggedArn = created.path("arn");
+
+        send(caller, "GET", detectors + "/" + tagged, null).then().statusCode(200)
+                .body("anomalyDetector.arn", equalTo(arn));
+        denied(send(caller, "GET", detectors + "/" + untagged, null), "aps:DescribeAnomalyDetector");
+        send(owner, "DELETE", "/tags/" + encoded(arn) + "?tagKeys=team", null).then().statusCode(200);
+        denied(send(caller, "GET", detectors + "/" + tagged, null), "aps:DescribeAnomalyDetector");
+        send(owner, "POST", "/tags/" + encoded(untaggedArn), TEAM_METRICS).then().statusCode(200);
+        send(caller, "GET", detectors + "/" + untagged, null).then().statusCode(200)
+                .body("anomalyDetector.arn", equalTo(untaggedArn));
+    }
+
+    @Test
+    void aWorkspacesPrometheusApisAreCheckedAsTheirOwnActionsOnTheWorkspaceTheirPathNames() throws Exception {
+        String allowed = createWorkspace();
+        String other = createWorkspace();
+        when(prometheus.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        String actions = "[\"aps:QueryMetrics\",\"aps:DeleteAlertManagerSilence\"]";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow(actions, workspaceArn(allowed)))) {
+            String workspace = "/workspaces/" + allowed;
+            send(user, "GET", workspace + "/api/v1/query?query=up", null).then().statusCode(200)
+                    .body("status", equalTo("success"));
+            send(user, "GET", workspace + "/api/v1/query_range?query=up&start=1&end=2&step=1", null).then()
+                    .statusCode(200);
+            denied(send(user, "GET", "/workspaces/" + other + "/api/v1/query?query=up", null), "aps:QueryMetrics");
+            send(user, "DELETE", workspace + "/alertmanager/api/v2/silence/a1b2", null).then().statusCode(200);
+            denied(send(user, "DELETE", "/workspaces/" + other + "/alertmanager/api/v2/silence/a1b2", null),
+                    "aps:DeleteAlertManagerSilence");
+            denied(send(user, "GET", workspace + "/api/v1/labels", null), "aps:GetLabels");
+            denied(send(user, "POST", workspace + "/api/v1/remote_write", "samples"), "aps:RemoteWrite");
+            denied(send(user, "GET", workspace + "/anomalydetectors/preview?query=up", null),
+                    "aps:PreviewAnomalyDetector");
+        } finally {
+            deleteWorkspace(allowed);
+            deleteWorkspace(other);
+        }
+    }
+
+    @Test
+    void anAllowedRemoteWriteAndPreviewReachTheDataPlaneWithTheirRequestsUnread() throws Exception {
+        String workspaceId = createWorkspace();
+        String payload = "\u0000\u0001\n\u007f not JSON";
+        AtomicReference<String> forwarded = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    try (InputStream body = invocation.getArgument(6)) {
+                        forwarded.set(new String(body.readAllBytes(), StandardCharsets.UTF_8));
+                    }
+                    return reply("");
+                });
+        String actions = "[\"aps:RemoteWrite\",\"aps:PreviewAnomalyDetector\"]";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow(actions, workspaceArn(workspaceId)))) {
+            SignedRestRequests.send(endpoint, user.signer("aps"), "POST",
+                    "/workspaces/" + workspaceId + "/api/v1/remote_write", payload, "application/x-protobuf")
+                    .then().statusCode(200);
+            assertEquals(payload, forwarded.get());
+            // Past IAM, the preview answers a query that is no RCF function as Prometheus answers a bad one.
+            send(user, "GET", "/workspaces/" + workspaceId + "/anomalydetectors/preview?query=up", null).then()
+                    .statusCode(400).body("errorType", equalTo("bad_data"));
+        } finally {
+            deleteWorkspace(workspaceId);
+        }
+    }
+
+    @Test
+    void aWorkspacesResourcePolicyGivesAPolicylessCallerThePrometheusCompatibleApisItNamesAndNothingElse()
+            throws Exception {
+        String workspaceId = createWorkspace();
+        String arn = workspaceArn(workspaceId);
+        when(prometheus.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-")) {
+            String query = "/workspaces/" + workspaceId + "/api/v1/query?query=up";
+            String preview = "/workspaces/" + workspaceId + "/anomalydetectors/preview?query=up";
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                    + "\"arn:aws:iam::000000000000:user/" + user.name() + "\"},\"Action\":[\"aps:QueryMetrics\","
+                    + "\"aps:DescribeWorkspace\",\"aps:PreviewAnomalyDetector\"],\"Resource\":\"" + arn + "\"}]}";
+            send(admin, "PUT", "/workspaces/" + workspaceId + "/policy",
+                    "{\"policyDocument\":" + quoted(policy) + "}").then().statusCode(202);
+            try {
+                send(user, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+                // The policy gives no control plane action, nor the preview, which the guide does not list among the
+                // Prometheus-compatible APIs.
+                denied(send(user, "GET", "/workspaces/" + workspaceId, null), "aps:DescribeWorkspace");
+                denied(send(user, "GET", preview, null), "aps:PreviewAnomalyDetector");
+            } finally {
+                send(admin, "DELETE", "/workspaces/" + workspaceId + "/policy", null).then().statusCode(202);
+            }
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+        } finally {
+            deleteWorkspace(workspaceId);
+        }
+    }
+
+    @Test
+    void anAlertmanagersPublishIsDecidedAsAmpActingForTheWorkspaceByTheTopicsPolicyAlone() throws Exception {
+        String workspaceId = createWorkspace();
+        String arn = workspaceArn(workspaceId);
+        String account = arn.split(":")[4];
+        String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                .then().statusCode(200)
+                .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+        Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+        try {
+            AwsRequestSigner amp;
+            try {
+                String definition = "alertmanager_config: |\n  route:\n    receiver: default\n  receivers:\n"
+                        + "    - name: default\n      sns_configs:\n        - topic_arn: " + topicArn + "\n"
+                        + "          sigv4:\n            region: us-east-1\n";
+                send(admin, "POST", "/workspaces/" + workspaceId + "/alertmanager/definition", "{\"data\":\""
+                        + Base64.getEncoder().encodeToString(definition.getBytes(StandardCharsets.UTF_8)) + "\"}")
+                        .then().statusCode(202);
+                // The key the definition's receivers sign with, issued for the workspace when the definition was made.
+                ServicePrincipalKeys.Key key = keys.issue("aps", arn, account);
+                amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+
+                // A policy that lets only the topic's account in leaves AMP out: no identity policy speaks for it.
+                setTopicPolicy(topicArn, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + account + ":root\"},\"Action\":\"sns:Publish\","
+                        + "\"Resource\":\"" + topicArn + "\"}]}");
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish(topicArn, "[\"sns:Publish\",\"sns:GetTopicAttributes\"]", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+                sns(amp.withSecret("wrong"), "Publish", publish).then().statusCode(403);
+                // A long-term key comes without a session token.
+                sns(amp.withSessionToken("token"), "Publish", publish).then().statusCode(403);
+                // AMP acting for another workspace is not let in, nor to an action AMP's guide does not give it.
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:*\"", arn.replace(workspaceId, "ws-other")));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:*\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+                sns(amp, "SetTopicAttributes", Map.of("TopicArn", topicArn, "AttributeName", "DisplayName",
+                        "AttributeValue", "taken")).then().statusCode(403);
+            } finally {
+                deleteWorkspace(workspaceId);
+            }
+            // The key goes with its workspace.
+            sns(amp, "Publish", publish).then().statusCode(403);
+        } finally {
+            sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+        }
+    }
+
+    /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
+    private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
+                + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
+                + "\"Resource\":\"" + topicArn + "\"}]}";
+    }
+
+    private void setTopicPolicy(String topicArn, String policy) throws Exception {
+        sns(snsAdmin, "SetTopicAttributes", Map.of("TopicArn", topicArn, "AttributeName", "Policy",
+                "AttributeValue", policy)).then().statusCode(200);
+    }
+
+    private Response sns(AwsRequestSigner signer, String action, Map<String, String> parameters) throws Exception {
+        return SignedRestRequests.query(endpoint, signer, action, "2010-03-31", parameters);
+    }
+
+    @Test
+    void aScraperTakesItsRolesOnlyAsTheirTrustsLetAmpsScraperPrincipalAndItsSourceRole() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        // The trusts the user guide's cross-account setup gives, the source's for any scraper of this test.
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole",
+                 "Condition":{"ArnLike":{"aws:SourceArn":%s},"StringEquals":{"AWS:SourceAccount":"000000000000"}}}]}
+                """.formatted(quoted(scraperArn + "*")));
+        String target = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s}}}]}
+                """.formatted(quoted(source), quoted(scraperArn)));
+
+        assertEquals(Optional.empty(), collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn),
+                source, target));
+        // Another scraper the source role trusts writes as no target whose trust names the first scraper.
+        String refused = collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn + "-other"),
+                source, target).orElseThrow();
+        assertTrue(refused.contains(target), refused);
+        // A scraper the source role does not trust scrapes as nothing.
+        refused = collectors.roleRefusal("000000000000", "us-east-1",
+                scraper("arn:aws:aps:us-east-1:000000000000:scraper/other-" + id), source, null).orElseThrow();
+        assertTrue(refused.contains("does not trust scraper.aps.amazonaws.com"), refused);
+    }
+
+    @Test
+    void aSourceRoleAllowedToAssumeEveryRoleStillNeedsTheTargetsTrust() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        allowRole(source, "sts:AssumeRole");
+        // Trusting another principal, or the source for another scraper, lets the source in for no scraper of its own.
+        String elsewhere = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"sts:ExternalId":"another"}}}]}
+                """, Map.of());
+        String forAnother = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s}}}]}
+                """.formatted(quoted(source), quoted(scraperArn + "-other")), Map.of());
+
+        for (String target : List.of(elsewhere, forAnother)) {
+            String refused = collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn), source, target)
+                    .orElseThrow(() -> new AssertionError(target + " was assumed without its trust"));
+            assertTrue(refused.contains(target), refused);
+        }
+    }
+
+    @Test
+    void aTargetsTrustReadsTheTargetRolesOwnTags() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        String trust = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s,
+                 "aws:ResourceTag/Environment":"metrics"}}}]}
+                """.formatted(quoted(source), quoted(scraperArn));
+        String tagged = role("aps-scraper-target-", trust, Map.of("Environment", "metrics"));
+        String otherwise = role("aps-scraper-target-", trust, Map.of("Environment", "logs"));
+
+        assertEquals(Optional.empty(), collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn),
+                source, tagged));
+        assertTrue(collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn), source, otherwise)
+                .isPresent());
+    }
+
+    @Test
+    void aSourceRoleTakesAnotherAccountsTargetRoleOnlyAsItsOwnPoliciesAllowItToo() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        // The user guide's cross-account setup: the target role is the workspace's account's, trusting the source.
+        String target = role(TestAccounts.randomId(), "aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s}}}]}
+                """.formatted(quoted(source), quoted(scraperArn)), Map.of());
+
+        // Across accounts the target's trust is not enough: the source role's own policies have to allow it too.
+        String refused = collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn), source, target)
+                .orElseThrow();
+        assertTrue(refused.contains(target), refused);
+        allowRole(source, "sts:AssumeRole");
+        assertEquals(Optional.empty(), collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn),
+                source, target));
+    }
+
+    @Test
+    void aScraperWritesToAnotherAccountsWorkspaceWithASessionOfItsTargetRoleThere() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of(), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        String target = role(other, "aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        allowRole(target, "aps:RemoteWrite");
+        String id = "s-" + UUID.randomUUID();
+        Scraper scraper = scraper("arn:aws:aps:us-east-1:000000000000:scraper/" + id);
+        scraper.setScraperId(id);
+        scraper.setRoleConfiguration("{\"targetRoleArn\": " + quoted(target) + "}");
+        AtomicReference<String> tenant = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    tenant.set(invocation.getArgument(1));
+                    return reply("");
+                });
+
+        // The session the collector writes with, as it takes it: the target role's, in the role's own account.
+        ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
+                ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
+        cleanup.register(() -> writer.revoke(sessions));
+        SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
+        AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),
+                "aps").withSessionToken(session.getSessionToken());
+
+        SignedRestRequests.send(endpoint, signer, "POST",
+                "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/remote_write", "samples",
+                "application/x-protobuf").then().statusCode(200);
+        assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+    }
+
+    /** A role of the default account with the trust {@code trust}, named from {@code prefix}, deleted after the test. */
+    private String role(String prefix, String trust) {
+        return role(prefix, trust, Map.of());
+    }
+
+    /** A role as {@link #role(String, String)} makes it, tagged {@code tags}. */
+    private String role(String prefix, String trust, Map<String, String> tags) {
+        return role("000000000000", prefix, trust, tags);
+    }
+
+    /** A role as {@link #role(String, String, Map)} makes it, of {@code account}. */
+    private String role(String account, String prefix, String trust, Map<String, String> tags) {
+        String name = prefix + UUID.randomUUID().toString().substring(0, 8);
+        String arn = RequestScopes.callAs(account, () -> iam.createRole(name, "/", trust, null, 3600, tags)).getArn();
+        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteRole(name)));
+        return arn;
+    }
+
+    /** Gives the role {@code roleArn}, of any account, an inline policy allowing {@code action} on every resource. */
+    private void allowRole(String roleArn, String action) {
+        String account = AwsArnUtils.parse(roleArn).accountId();
+        String name = roleArn.substring(roleArn.lastIndexOf('/') + 1);
+        RequestScopes.runAs(account, () -> iam.putRolePolicy(name, "allow", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%s,"Resource":"*"}]}
+                """.formatted(quoted(action))));
+        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteRolePolicy(name, "allow")));
+    }
+
+    private static Scraper scraper(String arn) {
+        Scraper scraper = new Scraper();
+        scraper.setArn(arn);
+        return scraper;
+    }
+
+    /** {@code value} as a JSON string. */
+    private static String quoted(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static CortexSidecarClient.Reply reply(String body) {
+        return new CortexSidecarClient.Reply(200, Map.of("Content-Type", List.of("application/json")),
+                new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
     /** A user of {@code account} with the inline policy {@code policy}, removed after the test, signing for AMP. */
     private AwsRequestSigner user(String account, String name, String policy) {
         AccessKey key = SignedIamUsers.createUser(iam, cleanup, account, name, "access", policy);
@@ -305,6 +706,12 @@ class ApsIamIntegrationTest {
 
     private static String namespace(String name) {
         return "{\"name\":\"" + name + "\",\"data\":\"" + RULES + "\"}";
+    }
+
+    /** A detector's CreateAnomalyDetector body, aliased {@code alias}, with {@code more} members after its own. */
+    private static String detector(String alias, String more) {
+        return "{\"alias\":\"" + alias + "\",\"configuration\":{\"randomCutForest\":{\"query\":\"avg(x)\"}}"
+                + more + "}";
     }
 
     private static String tagged(String team) {

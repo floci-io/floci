@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.address.SesAddressLength;
@@ -303,6 +304,10 @@ public class SesService {
             SesTemplateService.requireSendTemplateName(template.templateName());
         }
         if (requireVerifiedSender) {
+            requireIdentityArns(List.of(
+                    new AuthorizationArn("From", request.sourceArn(), request.source()),
+                    new AuthorizationArn("Return Path", request.returnPathArn(), request.returnPath())),
+                    request.region());
             requireVerifiedSenders(List.of(
                     new SendingAddress(request.source(), request.sourceArn()),
                     new SendingAddress(request.returnPath(), request.returnPathArn())), request.region());
@@ -328,6 +333,75 @@ public class SesService {
     private record SendingAddress(String address, String identityArn) {
     }
 
+    /**
+     * A sending-authorization ARN a send states, the member SES names it by in a refusal
+     * ({@code From}, {@code Source} or {@code Return Path}), and the address it authorizes, null
+     * when the send states none.
+     */
+    private record AuthorizationArn(String member, String arn, String address) {
+    }
+
+    /**
+     * Each sending-authorization ARN a send states names an SES identity, of the request's Region
+     * and partition and of any account (the identity owner's), that covers the address it
+     * authorizes: "the ARN of the identity that is associated with the sending authorization
+     * policy that permits you to use the email address specified in the ... parameter". AWS
+     * refuses one naming no identity as "The From ARN <not-an-identity-arn> is not a valid SES
+     * identity." and one whose identity does not cover its address as "The address
+     * 'a@example.com' does not align with the given ARN '...'." (wire captures of v1 SendEmail and
+     * SendRawEmail and v2 SendEmail), so the identity a send is authorized and checked on always
+     * covers the address it sends from. An ARN of an address the send does not state has no
+     * address to align with. The ARN is read as written ({@link #arnIdentityName}).
+     */
+    private void requireIdentityArns(List<AuthorizationArn> arns, String region) {
+        for (AuthorizationArn stated : arns) {
+            if (stated.arn() == null || stated.arn().isBlank()) {
+                continue;
+            }
+            String arn = stated.arn();
+            String identity = AwsArnUtils.parseIfArnIn(arn, "ses", region)
+                    .map(AwsArnUtils.Arn::resource)
+                    .flatMap(SesService::arnIdentityName)
+                    .orElseThrow(() -> new AwsException("InvalidParameterValue",
+                            "The " + stated.member() + " ARN <" + arn + "> is not a valid SES identity.", 400));
+            if (stated.address() == null || stated.address().isBlank()) {
+                continue;
+            }
+            String address = extractEmailAddress(stated.address());
+            if (!SesIdentityService.covers(identity, address)) {
+                throw new AwsException("InvalidParameterValue", "The address '" + address
+                        + "' does not align with the given ARN '" + arn + "'.", 400);
+            }
+        }
+    }
+
+    /**
+     * The sending-authorization ARNs a raw send states, each with the address it authorizes, in
+     * the order AWS weighs them. v1 pairs each X-SES-*-ARN header with a member of its own, the
+     * member winning; v2's FromEmailAddressIdentityArn "overrides the X-SES-SOURCE-ARN and
+     * X-SES-FROM-ARN headers" as the one ARN of its From address. The From ARN authorizes the
+     * message's From mailbox, or the Source where it has none, and the return path ARN its
+     * Return-Path line on v1 and its FeedbackForwardingEmailAddress on v2.
+     */
+    private static List<AuthorizationArn> rawAuthorizationArns(SendEmailRequest request, EmailContent.Raw raw,
+                                                               SesRawMessage.Headers headers, String source) {
+        String from = headers.fromAddresses().isEmpty() ? source : headers.fromAddresses().getFirst();
+        if (raw.oneArnOverridesHeaders()) {
+            AuthorizationArn feedback = new AuthorizationArn("Return Path", request.returnPathArn(),
+                    request.returnPath());
+            if (request.sourceArn() != null && !request.sourceArn().isBlank()) {
+                return List.of(new AuthorizationArn("From", request.sourceArn(), source), feedback);
+            }
+            return List.of(new AuthorizationArn("Source", headers.sourceArn(), source),
+                    new AuthorizationArn("From", headers.fromArn(), from), feedback);
+        }
+        return List.of(
+                new AuthorizationArn("Source", firstNonBlank(request.sourceArn(), headers.sourceArn()), source),
+                new AuthorizationArn("From", firstNonBlank(request.fromArn(), headers.fromArn()), from),
+                new AuthorizationArn("Return Path", firstNonBlank(request.returnPathArn(), headers.returnPathArn()),
+                        headers.returnPath()));
+    }
+
     // "The message must be sent from a verified email address or domain" (API_SendEmail), and the
     // error "could apply to the "From", "Source", "Sender", or "Return-Path" address" (developer
     // guide, Email sending errors). It runs after the request's own validation: a missing
@@ -339,7 +413,8 @@ public class SesService {
         // A blank address is not used, and neither is the null reverse-path "<>".
         List<String> unverified = senders.stream()
                 .filter(sender -> sender.address() != null)
-                .filter(sender -> !isAnotherAccountsIdentity(sender.identityArn(), accountId))
+                .filter(sender -> !isAnotherAccountsIdentity(sender.identityArn(), accountId)
+                        || !coversAddress(sender.identityArn(), sender.address()))
                 .map(sender -> extractEmailAddress(sender.address()))
                 .filter(address -> !address.isEmpty())
                 .filter(address -> !identityService.isVerifiedSender(address, region))
@@ -353,13 +428,41 @@ public class SesService {
     }
 
     // Sending authorization: an ARN naming another account's identity puts the address under that
-    // account's identity and policy. Floci evaluates neither, so it lets the delegate through. An
-    // ARN of the caller's own account, or one that names no SES identity, changes nothing.
+    // account's identity and policy. The policy is judged by IAM enforcement, before the send gets
+    // here (SesResourcePolicyProvider); whether the identity is verified in that account is not looked
+    // up, so the delegate passes. An ARN of the caller's own account, or one that names no SES
+    // identity, changes nothing.
     private static boolean isAnotherAccountsIdentity(String identityArn, String accountId) {
         return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
                 .filter(resource -> resource.startsWith("identity/"))
                 .isPresent()
                 && AwsArnUtils.isForeignAccount(AwsArnUtils.parse(identityArn), accountId);
+    }
+
+    // Whether the identity an ARN names covers the address, as an identity only permits sending
+    // from the addresses it covers ("the ARN of the identity that is associated with the sending
+    // authorization policy that permits you to use the email address"): an ARN a raw send's From
+    // or Return-Path address inherits from its source ARN, or one of several From mailboxes shares,
+    // leaves an address of another domain to be verified in the caller's account.
+    private static boolean coversAddress(String identityArn, String address) {
+        return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
+                .flatMap(SesService::arnIdentityName)
+                .filter(identity -> SesIdentityService.covers(identity, extractEmailAddress(address)))
+                .isPresent();
+    }
+
+    /**
+     * The name of the identity an SES ARN's resource names, as written: the IAM filter weighs a send stating the ARN on
+     * the ARN as written, so the identity the send is checked and made under is that one. A comment is part of the
+     * name, as AWS's emulator of SES reads one, so {@code identity/a@example.com(note)} names no identity covering
+     * {@code a@example.com}; so are a display name and padding, which the emulator reads past to the address. Empty
+     * for a resource that is no identity, or an identity with no name.
+     */
+    private static Optional<String> arnIdentityName(String resource) {
+        return Optional.of(resource)
+                .filter(named -> named.startsWith("identity/"))
+                .map(named -> named.substring("identity/".length()))
+                .filter(name -> !name.isEmpty());
     }
 
     // A raw send's senders. The From header counts wherever the send reads it: always on v1, and on
@@ -368,13 +471,15 @@ public class SesService {
     // source ARN also covers the From and return-path addresses that have no ARN of their own ("If
     // you only specify the SourceArn, Amazon SES sets the "From" address and the "Return Path"
     // addresses to the identity that you specified in SourceArn"). AWS names no ARN for the Sender.
+    // X-SES-RETURN-PATH-ARN is v1's alone (EmailContent.Raw#readsReturnPathArnHeader).
     // Whether AWS still checks a Return-Path header that the request's return path overrides has
     // not been probed; every address present is checked.
     private static List<SendingAddress> rawSendingAddresses(SendEmailRequest request, EmailContent.Raw raw,
                                                             SesRawMessage.Headers headers) {
         String sourceArn = firstNonBlank(request.sourceArn(), headers.sourceArn());
         String fromArn = firstNonBlank(request.fromArn(), headers.fromArn(), sourceArn);
-        String returnPathArn = firstNonBlank(request.returnPathArn(), headers.returnPathArn(), sourceArn);
+        String returnPathArn = firstNonBlank(request.returnPathArn(),
+                raw.readsReturnPathArnHeader() ? headers.returnPathArn() : null, sourceArn);
         List<SendingAddress> senders = new ArrayList<>();
         senders.add(new SendingAddress(request.source(), sourceArn));
         if (raw.checksFromHeader(request.hasSource())) {
@@ -602,6 +707,7 @@ public class SesService {
         SesAddressSyntax.requireFromHeaderAt(request, raw, parsed.message());
         SesAddressLength.requireRaw(request, raw, parsed.message());
         if (requireVerifiedSender) {
+            requireIdentityArns(rawAuthorizationArns(request, raw, headers, effectiveSource), region);
             requireVerifiedSenders(rawSendingAddresses(request, raw, headers), region);
             // v2 refuses a paused account only here, after the sender check; v1 SendRawEmail has
             // already refused it ahead of every check (probe-confirmed).
@@ -807,14 +913,12 @@ public class SesService {
     private record IdentityNotificationTarget(String identity, String topicArn, boolean includeHeaders) {}
 
     // Package-private: the metric aggregation normalizes a stored Source the same way the
-    // send path does, so "Name <addr>" still matches an EMAIL_IDENTITY dimension.
+    // send path does, so "Name <addr>" still matches an EMAIL_IDENTITY dimension. Read as the
+    // send's syntax check and its ses:FromAddress read it, so neither a display name quoting
+    // brackets nor a comment holding some names another mailbox. An empty angle-addr, the null
+    // reverse-path "<>" a bounce is sent with, names no address.
     static String extractEmailAddress(String source) {
-        int open = source.indexOf('<');
-        int close = source.indexOf('>', open + 1);
-        if (open >= 0 && close > open) {
-            return source.substring(open + 1, close).trim();
-        }
-        return source.trim();
+        return MimeMessages.addrSpec(source);
     }
 
     public void setEmailIdentityConfigurationSet(String identityValue, String configurationSetName,
@@ -1831,6 +1935,10 @@ public class SesService {
         // template lookup is a choice. A paused configuration set is refused after the sender check
         // too (probe-confirmed); placing it ahead of the paused account, as on a single send, is a
         // choice.
+        requireIdentityArns(List.of(
+                new AuthorizationArn("From", request.sourceArn(), request.source()),
+                new AuthorizationArn("Return Path", request.returnPathArn(), request.returnPath())),
+                request.region());
         requireVerifiedSenders(List.of(
                 new SendingAddress(request.source(), request.sourceArn()),
                 new SendingAddress(request.returnPath(), request.returnPathArn())), request.region());

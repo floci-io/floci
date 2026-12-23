@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,7 +67,7 @@ class IamPolicyAttachmentConcurrencyTest {
             case GROUP -> iam.createGroup("principal", "/");
             case ROLE -> iam.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         }
-        arn = iam.createPolicy("policy", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        arn = iam.createPolicy("policy", "/", null, IDENTITY_POLICY, Map.of()).getArn();
     }
 
     private void overlapAttachment(Kind kind, Runnable operation) throws Exception {

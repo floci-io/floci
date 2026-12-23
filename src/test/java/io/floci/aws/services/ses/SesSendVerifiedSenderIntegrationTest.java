@@ -87,9 +87,13 @@ class SesSendVerifiedSenderIntegrationTest {
     }
 
     private static void verifyOwnerAddress() {
+        verifyOwnerAddress(OWNER_ADDRESS);
+    }
+
+    private static void verifyOwnerAddress(String address) {
         SesV1Requests.query("AWS4-HMAC-SHA256 Credential=" + OWNER_ACCOUNT + "/20260101/us-east-1/email/aws4_request",
                 "VerifyEmailIdentity")
-            .formParam("EmailAddress", OWNER_ADDRESS)
+            .formParam("EmailAddress", address)
             .when().post("/").then().statusCode(200);
     }
 
@@ -171,6 +175,38 @@ class SesSendVerifiedSenderIntegrationTest {
         verifyEmailIdentity(VERIFIED);
 
         assertSent(sendEmail(SesV1Requests.AUTH, "Verified Sender <" + VERIFIED + ">"), "SendEmail");
+    }
+
+    /**
+     * A display name may quote angle brackets, so the Source's address is its last angle-addr, as
+     * {@code ses:FromAddress} and the identity the send is checked on read it.
+     */
+    @Test
+    void v1SendEmail_displayNameQuotingBracketsBeforeAVerifiedAddress_succeeds() {
+        verifyEmailIdentity(VERIFIED);
+
+        assertSent(sendEmail(SesV1Requests.AUTH, "\"Team <" + UNVERIFIED + ">\" <" + VERIFIED + ">"), "SendEmail");
+    }
+
+    /**
+     * A comment after the mailbox is no address the send is from, so a verified address in one leaves the
+     * mailbox's own to be verified.
+     */
+    @Test
+    void v1SendEmail_verifiedAddressInACommentAfterAnUnverifiedMailbox_returnsMessageRejected() {
+        verifyEmailIdentity(VERIFIED);
+
+        assertMessageRejected(sendEmail(SesV1Requests.AUTH, "Sender <" + UNVERIFIED + "> (note <" + VERIFIED + ">)"),
+                UNVERIFIED);
+        assertNothingCapturedFrom(UNVERIFIED);
+    }
+
+    /** The null reverse-path a bounce is sent with names no address, so there is none to verify. */
+    @Test
+    void v1SendRawEmail_nullReturnPath_succeeds() {
+        verifyEmailIdentity(VERIFIED);
+
+        assertSent(sendRawEmail(SesV1Requests.AUTH, rawMessage(VERIFIED, "Return-Path: <>")), "SendRawEmail");
     }
 
     @Test
@@ -430,15 +466,168 @@ class SesSendVerifiedSenderIntegrationTest {
     }
 
     @Test
-    void v1SendEmail_sourceArnThatNamesNoSesIdentity_returnsMessageRejected() {
+    void v1SendEmail_sourceArnThatNamesNoSesIdentity_isRefusedAsTheFromArn() {
         verifyOwnerAddress();
 
-        assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS)
-            .formParam("SourceArn", "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":configuration-set/owner"),
-                OWNER_ADDRESS);
-        assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS)
-            .formParam("SourceArn", "arn:aws:sns:us-east-1:" + OWNER_ACCOUNT + ":identity/" + OWNER_ADDRESS),
-                OWNER_ADDRESS);
+        for (String arn : List.of("arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":configuration-set/owner",
+                "arn:aws:sns:us-east-1:" + OWNER_ACCOUNT + ":identity/" + OWNER_ADDRESS, "not-an-identity-arn",
+                "arn:aws:ses:us-west-2:" + OWNER_ACCOUNT + ":identity/" + OWNER_ADDRESS)) {
+            assertInvalidParameter(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS).formParam("SourceArn", arn),
+                    "The From ARN <" + arn + "> is not a valid SES identity.");
+        }
+    }
+
+    @Test
+    void v1SendEmail_returnPathArnThatNamesNoSesIdentity_isRefusedWithoutAReturnPath() {
+        assertInvalidParameter(sendEmail(SesV1Requests.AUTH, VERIFIED)
+            .formParam("ReturnPathArn", "not-an-identity-arn"),
+                "The Return Path ARN <not-an-identity-arn> is not a valid SES identity.");
+    }
+
+    @Test
+    void v1SendEmail_sourceArnOfADomainOutsideTheSource_doesNotAlign() {
+        String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/user.owner.floci.test";
+
+        assertInvalidParameter(sendEmail(DELEGATE_AUTH_V1, "Owner <" + OWNER_ADDRESS + ">").formParam("SourceArn", arn),
+                "The address '" + OWNER_ADDRESS + "' does not align with the given ARN '" + arn + "'.");
+        assertInvalidParameter(sendTemplatedEmail(DELEGATE_AUTH_V1, VERIFIED)
+            .formParam("ReturnPath", OWNER_ADDRESS)
+            .formParam("ReturnPathArn", arn),
+                "The address '" + OWNER_ADDRESS + "' does not align with the given ARN '" + arn + "'.");
+    }
+
+    @Test
+    void v1SendEmail_sourceArnOfTheSourcesDomainOrAParentOfIt_aligns() {
+        verifyOwnerAddress();
+
+        for (String domain : List.of("owner.floci.test", "OWNER.Floci.test", "floci.test")) {
+            assertSent(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS)
+                .formParam("SourceArn", "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/" + domain),
+                    "SendEmail");
+        }
+    }
+
+    /** The domain of a mailbox whose quoted local part holds an {@code @} is what follows its last one. */
+    @Test
+    void v1SendEmail_sourceArnOfTheDomainOfAQuotedLocalPartHoldingAnAt_aligns() {
+        String quoted = "\"a@b\"@owner.floci.test";
+        verifyOwnerAddress(quoted);
+
+        assertSent(sendEmail(DELEGATE_AUTH_V1, quoted)
+            .formParam("SourceArn", "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/owner.floci.test"),
+                "SendEmail");
+    }
+
+    @Test
+    void v1SendRawEmail_arnsThatNameNoSesIdentity_areRefusedAsTheirMembers() {
+        assertInvalidParameter(sendRawEmail(SesV1Requests.AUTH, rawMessage(VERIFIED))
+            .formParam("FromArn", "not-an-identity-arn"),
+                "The From ARN <not-an-identity-arn> is not a valid SES identity.");
+        assertInvalidParameter(sendRawEmail(SesV1Requests.AUTH, rawMessage(VERIFIED))
+            .formParam("Source", VERIFIED)
+            .formParam("SourceArn", "not-an-identity-arn"),
+                "The Source ARN <not-an-identity-arn> is not a valid SES identity.");
+        assertInvalidParameter(sendRawEmail(SesV1Requests.AUTH, rawMessage(VERIFIED,
+                "X-SES-RETURN-PATH-ARN: not-an-identity-arn")),
+                "The Return Path ARN <not-an-identity-arn> is not a valid SES identity.");
+    }
+
+    @Test
+    void v1SendRawEmail_fromArnHeaderOutsideTheFromLine_doesNotAlign() {
+        String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/other.floci.test";
+
+        assertInvalidParameter(sendRawEmail(DELEGATE_AUTH_V1, rawMessage(OWNER_ADDRESS, "X-SES-FROM-ARN: " + arn)),
+                "The address '" + OWNER_ADDRESS + "' does not align with the given ARN '" + arn + "'.");
+    }
+
+    @Test
+    void v1SendBulkTemplatedEmail_sourceArnThatNamesNoSesIdentity_isRefusedAsTheFromArn() {
+        createTemplate(SesV1Requests.AUTH);
+
+        assertInvalidParameter(sendBulkTemplatedEmail(SesV1Requests.AUTH, VERIFIED)
+            .formParam("SourceArn", "not-an-identity-arn"),
+                "The From ARN <not-an-identity-arn> is not a valid SES identity.");
+    }
+
+    @Test
+    void v2SendEmail_identityArnsThatNameNoSesIdentityOrDoNotAlign_areRefused() {
+        String misaligned = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/absent.floci.test";
+
+        assertBadRequestV2(v2(DELEGATE_AUTH_V2).body(simpleBody(OWNER_ADDRESS).replace("\"FromEmailAddress\"",
+                "\"FromEmailAddressIdentityArn\": \"" + OWNER_ADDRESS + "\", \"FromEmailAddress\"")),
+                "The From ARN <" + OWNER_ADDRESS + "> is not a valid SES identity.");
+        assertBadRequestV2(v2(DELEGATE_AUTH_V2).body(simpleBody(OWNER_ADDRESS).replace("\"FromEmailAddress\"",
+                "\"FromEmailAddressIdentityArn\": \"" + misaligned + "\", \"FromEmailAddress\"")),
+                "The address '" + OWNER_ADDRESS + "' does not align with the given ARN '" + misaligned + "'.");
+        assertBadRequestV2(v2(DELEGATE_AUTH_V2).body(simpleBody(OWNER_ADDRESS).replace("\"FromEmailAddress\"",
+                "\"FeedbackForwardingEmailAddress\": \"bounces@owner.floci.test\", "
+                        + "\"FeedbackForwardingEmailAddressIdentityArn\": \"absent.floci.test\", "
+                        + "\"FromEmailAddress\"")),
+                "The Return Path ARN <absent.floci.test> is not a valid SES identity.");
+    }
+
+    @Test
+    void v2SendEmail_raw_arnHeadersThatNameNoSesIdentity_areRefusedAsTheirHeaders() {
+        String from = "raw-arn-headers@unverified-sender.floci.test";
+
+        assertBadRequestV2(v2(SesV2Requests.AUTH).body(rawBody(from,
+                rawMessage("raw-header@unverified-sender.floci.test", "X-SES-FROM-ARN: not-an-arn-header"))),
+                "The From ARN <not-an-arn-header> is not a valid SES identity.");
+        assertBadRequestV2(v2(SesV2Requests.AUTH).body(rawBody(from,
+                rawMessage("raw-header@unverified-sender.floci.test", "X-SES-SOURCE-ARN: not-an-arn-header"))),
+                "The Source ARN <not-an-arn-header> is not a valid SES identity.");
+        // v2 reads no X-SES-RETURN-PATH-ARN, and FromEmailAddressIdentityArn stands for the two others: neither
+        // header is weighed, and the send reaches the sender check.
+        assertMessageRejectedV2(v2(SesV2Requests.AUTH).body(rawBody(from,
+                rawMessage("raw-header@unverified-sender.floci.test", "X-SES-RETURN-PATH-ARN: not-an-arn-header"))),
+                from);
+        String overriding = rawBody(from, rawMessage("raw-header@unverified-sender.floci.test",
+                "X-SES-FROM-ARN: not-an-arn-header")).replace("\"FromEmailAddress\"",
+                "\"FromEmailAddressIdentityArn\": \"arn:aws:ses:us-east-1:000000000000:identity/" + from
+                        + "\", \"FromEmailAddress\"");
+        assertMessageRejectedV2(v2(SesV2Requests.AUTH).body(overriding), from);
+    }
+
+    @Test
+    void v2SendBulkEmail_fromIdentityArnThatNamesNoSesIdentity_isRefused() {
+        v2(SesV2Requests.AUTH).body(bulkBody(VERIFIED, "\"FromEmailAddressIdentityArn\": \"not-an-identity-arn\",",
+                "[{\"Destination\": {\"ToAddresses\": [\"to@example.com\"]}}]"))
+        .when()
+            .post("/v2/email/outbound-bulk-emails")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("The From ARN <not-an-identity-arn> is not a valid SES identity."));
+    }
+
+    private static String rawBody(String from, String rawMessage) {
+        return """
+                {
+                    "FromEmailAddress": "%s",
+                    "Destination": {"ToAddresses": ["to@example.com"]},
+                    "Content": {"Raw": {"Data": "%s"}}
+                }
+                """.formatted(from, rawMessage);
+    }
+
+    private static void assertInvalidParameter(RequestSpecification request, String message) {
+        request
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+            .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
+    private static void assertBadRequestV2(RequestSpecification request, String message) {
+        request
+        .when()
+            .post("/v2/email/outbound-emails")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo(message));
     }
 
     @Test
@@ -467,6 +656,31 @@ class SesSendVerifiedSenderIntegrationTest {
 
         assertSent(sendRawEmail(DELEGATE_AUTH_V1, rawMessage(OWNER_ADDRESS,
                 "X-SES-SOURCE-ARN: " + OWNER_IDENTITY_ARN, "Return-Path: <" + OWNER_ADDRESS + ">")), "SendRawEmail");
+    }
+
+    @Test
+    void v1SendRawEmail_sourceArnOfAnotherAccount_leavesAFromLineItDoesNotCoverToBeVerified() {
+        verifyOwnerAddress();
+
+        assertMessageRejected(sendRawEmail(DELEGATE_AUTH_V1, rawMessage(UNVERIFIED))
+            .formParam("Source", OWNER_ADDRESS)
+            .formParam("SourceArn", OWNER_IDENTITY_ARN), UNVERIFIED);
+    }
+
+    @Test
+    void v1SendRawEmail_sourceArnOfAnotherAccount_leavesAReturnPathItDoesNotCoverToBeVerified() {
+        verifyOwnerAddress();
+
+        assertMessageRejected(sendRawEmail(DELEGATE_AUTH_V1, rawMessage(OWNER_ADDRESS,
+                "X-SES-SOURCE-ARN: " + OWNER_IDENTITY_ARN, "Return-Path: <" + UNVERIFIED + ">")), UNVERIFIED);
+    }
+
+    @Test
+    void v1SendRawEmail_fromArnOfAnotherAccount_leavesAFromMailboxItDoesNotCoverToBeVerified() {
+        verifyOwnerAddress();
+
+        assertMessageRejected(sendRawEmail(DELEGATE_AUTH_V1, rawMessage(OWNER_ADDRESS + ", " + UNVERIFIED,
+                "X-SES-FROM-ARN: " + OWNER_IDENTITY_ARN)), UNVERIFIED);
     }
 
     @Test
@@ -535,6 +749,24 @@ class SesSendVerifiedSenderIntegrationTest {
                 }
                 """.formatted(OWNER_IDENTITY_ARN, rawMessage(OWNER_ADDRESS,
                         "X-SES-SOURCE-ARN: " + DELEGATE_IDENTITY_ARN, "X-SES-FROM-ARN: " + DELEGATE_IDENTITY_ARN))));
+    }
+
+    @Test
+    void v2SendEmail_raw_returnPathArnHeaderNamesNoIdentity() {
+        // v2 names X-SES-SOURCE-ARN and X-SES-FROM-ARN alone for raw content, so the return path
+        // stays the sender's own and has to be verified in its account.
+        String from = "rp-arn-header-v2@delegate.floci.test";
+        SesV1Requests.query(DELEGATE_AUTH_V1, "VerifyEmailIdentity").formParam("EmailAddress", from)
+            .when().post("/").then().statusCode(200);
+        verifyOwnerAddress();
+
+        assertMessageRejectedV2(v2(DELEGATE_AUTH_V2).body("""
+                {
+                    "Destination": {"ToAddresses": ["to@example.com"]},
+                    "Content": {"Raw": {"Data": "%s"}}
+                }
+                """.formatted(rawMessage(from, "X-SES-RETURN-PATH-ARN: " + OWNER_IDENTITY_ARN,
+                        "Return-Path: <" + OWNER_ADDRESS + ">"))), OWNER_ADDRESS);
     }
 
     private static RequestSpecification sendBulkTemplatedEmail(String authorization, String source) {

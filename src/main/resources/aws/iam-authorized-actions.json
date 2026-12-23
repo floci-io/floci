@@ -3631,6 +3631,40 @@
         }
       ]
     },
+    "ses": {
+      "SendBulkEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SendEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "states": {
       "CreateStateMachine": [
         {
@@ -3921,8 +3955,58 @@
     "s3": {
       "GetObject": "s3:ListBucket",
       "GetObjectAttributes": "s3:ListBucket",
-      "HeadObject": "s3:ListBucket"
+      "HeadObject": "s3:ListBucket",
+      "SelectObjectContent": "s3:ListBucket"
     }
+  },
+  "copySource": {
+    "s3": {
+      "CopyObject": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      },
+      "UploadPartCopy": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      }
+    }
+  },
+  "ownerAccount": {
+    "s3": {
+      "DeleteBucketPolicy": {
+        "action": "s3:DeleteBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "GetBucketPolicy": {
+        "action": "s3:GetBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "PutBucketPolicy": {
+        "action": "s3:PutBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      }
+    }
+  },
+  "anonymousRefused": {
+    "s3": [
+      "CreateBucket",
+      "SelectObjectContent"
+    ]
+  },
+  "defaultKmsKey": {
+    "s3": "alias/aws/s3"
   },
   "settingHeaders": {
     "s3": {
@@ -4444,7 +4528,89 @@
     "s3:PutObject"
   ],
   "postObjectFields": "s3:PutObject",
+  "aclGrants": {
+    "permissions": {
+      "FULL_CONTROL": {
+        "bucket": [
+          "s3:GetBucketAcl",
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions",
+          "s3:PutBucketAcl",
+          "s3:PutObject"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersion",
+          "s3:GetObjectVersionAcl",
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      },
+      "READ": {
+        "bucket": [
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ]
+      },
+      "READ_ACP": {
+        "bucket": [
+          "s3:GetBucketAcl"
+        ],
+        "object": [
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersionAcl"
+        ]
+      },
+      "WRITE": {
+        "bucket": [
+          "s3:PutObject"
+        ],
+        "object": []
+      },
+      "WRITE_ACP": {
+        "bucket": [
+          "s3:PutBucketAcl"
+        ],
+        "object": [
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      }
+    },
+    "newObjectsOnly": [
+      "s3:PutObject"
+    ]
+  },
   "serviceGrants": {
+    "aps": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "secretsmanager": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "sns": [
+        "sns:GetTopicAttributes",
+        "sns:Publish"
+      ]
+    },
+    "cognito-idp": {
+      "ses": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
+      ]
+    },
     "iam": {
       "sns": [
         "sns:Publish"
@@ -4465,9 +4631,15 @@
         "sqs:SendMessage"
       ]
     },
+    "scraper.aps": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
     "ses": {
       "kms": [
         "kms:Decrypt",
+        "kms:DescribeKey",
         "kms:GenerateDataKey",
         "kms:GenerateDataKeyPair",
         "kms:GenerateDataKeyPairWithoutPlaintext",
@@ -4477,7 +4649,16 @@
         "lambda:InvokeFunction"
       ],
       "s3": [
-        "s3:PutObject"
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging"
+      ],
+      "secretsmanager": [
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetSecretValue"
       ],
       "sns": [
         "sns:Publish"
@@ -4493,6 +4674,275 @@
       "sqs": [
         "sqs:SendMessage"
       ]
+    }
+  },
+  "serviceShapeGrants": {
+    "ses": {
+      "LambdaAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "S3Action": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "SNSAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      }
+    }
+  },
+  "topicKeyGrants": {
+    "cloudwatch": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "codecommit": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dms": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dynamodb": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events.rds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "glacier": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "importexport": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "redshift": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "s3": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ses": [
+      "kms:GenerateDataKey",
+      "kms:Decrypt"
+    ],
+    "ssm-contacts": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ssm-incidents": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ]
+  },
+  "serviceRoleGrants": {
+    "ses": {
+      "configuration-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"
+        ],
+        "grants": {
+          "firehose": [
+            {
+              "type": "deliverystream",
+              "arnFormats": [
+                "arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"
+              ],
+              "actions": [
+                "firehose:PutRecordBatch"
+              ]
+            }
+          ]
+        }
+      },
+      "mailmanager-rule-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"
+        ],
+        "grants": {
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:GenerateDataKey"
+              ]
+            }
+          ],
+          "lambda": [
+            {
+              "type": "function",
+              "arnFormats": [
+                "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+              ],
+              "actions": [
+                "lambda:InvokeFunction"
+              ]
+            }
+          ],
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:PutObject"
+              ]
+            }
+          ],
+          "ses": [
+            {
+              "type": "identity",
+              "arnFormats": [
+                "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"
+              ],
+              "actions": [
+                "ses:SendBounce"
+              ]
+            }
+          ],
+          "sns": [
+            {
+              "type": "topic",
+              "arnFormats": [
+                "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+              ],
+              "actions": [
+                "sns:Publish"
+              ]
+            }
+          ],
+          "workmail": [
+            {
+              "type": "organization",
+              "arnFormats": [
+                "arn:${Partition}:workmail:${Region}:${Account}:organization/${ResourceId}"
+              ],
+              "actions": [
+                "workmail:DeliverToMailbox"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "resourceRequests": {
+    "aps": {
+      "scraper": {
+        "action": "sts:AssumeRole",
+        "keys": {
+          "sts:ExternalId": {
+            "namespace": "aps",
+            "type": "scraper"
+          }
+        }
+      }
     }
   },
   "loadBalancerLogDelivery": {
@@ -4523,6 +4973,492 @@
       "us-gov-west-1": "048591011584",
       "us-west-1": "027434742980",
       "us-west-2": "797873946194"
+    }
+  },
+  "cognitoSesSenders": {
+    "member": "EmailSendingAccount",
+    "value": "COGNITO_DEFAULT",
+    "configuration": "EmailConfiguration",
+    "sourceArn": "SourceArn",
+    "regions": {
+      "af-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "af-south-1"
+        ]
+      },
+      "ap-east-1": {
+        "principal": "cognito-idp.ap-east-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "ap-northeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-northeast-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-northeast-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-northeast-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-3"
+        ]
+      },
+      "ap-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-south-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-south-2": {
+        "principal": "cognito-idp.ap-south-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-south-1",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-southeast-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-southeast-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-3"
+        ]
+      },
+      "ap-southeast-4": {
+        "principal": "cognito-idp.ap-southeast-4",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-5": {
+        "principal": "cognito-idp.ap-southeast-5",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-7": {
+        "principal": "cognito-idp.ap-southeast-7",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "ap-south-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ca-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ca-central-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ca-west-1": {
+        "principal": "cognito-idp.ca-west-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ca-central-1",
+          "us-west-1"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-central-2": {
+        "principal": "cognito-idp.eu-central-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "eu-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-north-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-north-1"
+        ]
+      },
+      "eu-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-south-1"
+        ]
+      },
+      "eu-south-2": {
+        "principal": "cognito-idp.eu-south-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-3",
+          "eu-north-1"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-west-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-west-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-west-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-3"
+        ]
+      },
+      "il-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "il-central-1"
+        ]
+      },
+      "me-central-1": {
+        "principal": "cognito-idp.me-central-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "eu-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "me-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "me-south-1"
+        ]
+      },
+      "mx-central-1": {
+        "principal": "cognito-idp.mx-central-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "sa-east-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "sa-east-1"
+        ]
+      },
+      "us-east-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "us-east-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "us-west-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-west-1"
+        ]
+      },
+      "us-west-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      }
+    },
+    "other": {
+      "value": "DEVELOPER",
+      "regions": {
+        "ap-east-1": {
+          "principal": "cognito-idp.ap-east-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-1"
+          ]
+        },
+        "ap-south-2": {
+          "principal": "cognito-idp.ap-south-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-south-1"
+          ]
+        },
+        "ap-southeast-4": {
+          "principal": "cognito-idp.ap-southeast-4",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-2"
+          ]
+        },
+        "ap-southeast-5": {
+          "principal": "cognito-idp.ap-southeast-5",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-2"
+          ]
+        },
+        "ap-southeast-7": {
+          "principal": "cognito-idp.ap-southeast-7",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-1"
+          ]
+        },
+        "ca-west-1": {
+          "principal": "cognito-idp.ca-west-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ca-central-1"
+          ]
+        },
+        "eu-central-2": {
+          "principal": "cognito-idp.eu-central-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-central-1"
+          ]
+        },
+        "eu-south-2": {
+          "principal": "cognito-idp.eu-south-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-west-3"
+          ]
+        },
+        "me-central-1": {
+          "principal": "cognito-idp.me-central-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-central-1"
+          ]
+        },
+        "mx-central-1": {
+          "principal": "cognito-idp.mx-central-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "us-east-1"
+          ]
+        }
+      }
     }
   },
   "subscriberDelivery": {

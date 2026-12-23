@@ -3,8 +3,10 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Info;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.CachedImageStubs;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -26,18 +28,26 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -362,18 +372,121 @@ class Ec2VolumeBlockDeviceManagerTest {
      * next operation creates the helper through the returned builder and its commands succeed.
      */
     private ContainerBuilder.Builder helperToBeCreatedOn(Path hostPersistentPath) {
+        return helperToBeCreatedOn(hostPersistentPath, HELPER_IMAGE);
+    }
+
+    private ContainerBuilder.Builder helperToBeCreatedOn(Path hostPersistentPath, String image) {
+        return helperToBeCreatedOn(hostPersistentPath, image, null);
+    }
+
+    /** As above, with {@code found} as the helper container found first, if not null. */
+    private ContainerBuilder.Builder helperToBeCreatedOn(Path hostPersistentPath, String image,
+                                                        InspectContainerResponse found) {
         when(config.storage().hostPersistentPath()).thenReturn(hostPersistentPath.toString());
-        when(config.services().ec2().volumeHelperImage()).thenReturn(HELPER_IMAGE);
-        when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("no such container"));
+        when(config.services().ec2().volumeHelperImage()).thenReturn(image);
+        if (found != null) {
+            when(dockerClient.inspectContainerCmd(anyString()).exec()).thenReturn(found);
+        } else {
+            when(dockerClient.inspectContainerCmd(anyString()).exec())
+                    .thenThrow(new NotFoundException("no such container"));
+        }
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerSpec spec = new ContainerSpec(HELPER_IMAGE);
-        when(containerBuilder.newContainer(HELPER_IMAGE)).thenReturn(builder);
+        ContainerSpec spec = new ContainerSpec(image);
+        when(containerBuilder.newContainer(image)).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         when(lifecycleManager.createAndStart(spec))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CREATED_HELPER_ID, Map.of()));
         ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
         return builder;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"current, false", "stale, true"})
+    void flocisOwnHelperImageIsBuiltFromItsRecipeWhenItIsNotCurrent(String cached, boolean builds,
+                                                                    @TempDir Path directory) {
+        helperToBeCreatedOn(directory, Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
+        when(containerBuilder.resolveImage(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE))
+                .thenReturn(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
+        when(dockerClient.infoCmd().exec()).thenReturn(new Info().withArchitecture("x86_64").withOsType("linux"));
+        CachedImageStubs.image(dockerClient, Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE, "linux", "amd64",
+                "current".equals(cached) ? CachedImageStubs.recipe(Ec2VolumeBlockDeviceManager.HELPER_DOCKERFILE)
+                        : "an older recipe");
+
+        manager.prepareHelper();
+
+        verify(dockerClient, builds ? times(1) : never()).buildImageCmd(any(InputStream.class));
+        if (!builds) {
+            verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
+        }
+    }
+
+    /**
+     * The first helper container a process finds may have been left by an earlier one that stopped uncleanly, on
+     * another image (the alpine default from before snapshots held data, without zstd): it is created again on the
+     * configured image. One on the configured image is used as it is.
+     */
+    @ParameterizedTest
+    @CsvSource({"floci/ec2-volume-helper:old, true", "alpine:3.21, false"})
+    void aHelperLeftOnAnotherImageIsCreatedAgainOnTheConfiguredOne(String foundImage, boolean recreated,
+                                                                  @TempDir Path directory) {
+        InspectContainerResponse found = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(found.getId()).thenReturn(HELPER_ID);
+        when(found.getState().getRunning()).thenReturn(true);
+        when(found.getConfig().getImage()).thenReturn(foundImage);
+        helperToBeCreatedOn(directory, HELPER_IMAGE, found);
+
+        manager.prepareHelper();
+
+        verify(lifecycleManager, recreated ? times(1) : never()).stopAndRemove(HELPER_ID, null, 0);
+        verify(containerBuilder, recreated ? times(1) : never()).newContainer(HELPER_IMAGE);
+    }
+
+    @Test
+    void aHelperImageThatCannotBeBuiltLeavesTheHelperOnItsAlpineBase(@TempDir Path directory) {
+        // Offline: the build fails, and the base alone still gives volumes their loop devices.
+        helperToBeCreatedOn(directory, Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
+        when(config.services().ec2().volumeHelperImage()).thenReturn(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
+        when(containerBuilder.resolveImage(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE))
+                .thenReturn(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
+        when(dockerClient.infoCmd().exec()).thenReturn(new Info().withArchitecture("x86_64").withOsType("linux"));
+        CachedImageStubs.image(dockerClient, Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE, "linux", "amd64",
+                "an older recipe");
+        when(dockerClient.buildImageCmd(any(InputStream.class))).thenThrow(new RuntimeException("no network"));
+
+        assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "/dev/xvdf"));
+
+        verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
+    }
+
+    @Test
+    void flocisOwnHelperImageAddsZstdToAlpine() throws Exception {
+        try (InputStream dockerfile = Ec2VolumeBlockDeviceManager.class
+                .getResourceAsStream(Ec2VolumeBlockDeviceManager.HELPER_DOCKERFILE)) {
+            String recipe = new String(Objects.requireNonNull(dockerfile).readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(recipe.startsWith("FROM docker.io/library/" + Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE
+                    + "\n"), recipe);
+            assertTrue(recipe.contains("apk add --no-cache zstd"), recipe);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, true", "127, false"})
+    void snapshotsHoldDataOnlyWhenTheHelperHasZstdWhichIsAskedOnce(int exitCode, boolean copies) {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "", "");
+
+        assertEquals(copies, manager.copiesSnapshotData());
+        assertEquals(copies, manager.copiesSnapshotData());
+
+        assertEquals(List.of(List.of("sh", "-c", "command -v zstd >/dev/null")), commands);
+    }
+
+    @Test
+    void snapshotsHoldNoDataWithoutBlockDevices() {
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(false);
+
+        assertFalse(manager.copiesSnapshotData());
+        verify(dockerClient, never()).execCreateCmd(anyString());
     }
 
     private Instance runningInstance() {
@@ -549,10 +662,7 @@ class Ec2VolumeBlockDeviceManagerTest {
                 + "    *) return 1;;\n"
                 + "  esac\n"
                 + "}\n";
-        List<String> args = new ArrayList<>(List.of("sh", "-c",
-                fakeCommands + command.get(2).replace("/volumes/", volumes + "/")));
-        command.subList(3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes + "/")));
-        int exitCode = HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
+        int exitCode = helperScriptExitCode(command, fakeCommands, directory);
         String output = HelperShellFixture.output(directory).trim();
         assertEquals(0, exitCode, output);
         return output.isEmpty() ? List.of() : List.of(output.split("\n"));
@@ -658,5 +768,393 @@ class Ec2VolumeBlockDeviceManagerTest {
                 mock(ContainerDetector.class), config);
 
         assertFalse(disabledManager.resizeVolume("vol-1", 16));
+    }
+
+    @Test
+    void snapshotVolumeCopiesTheBackingFileIntoTheSnapshotUnderATimeout() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        assertTrue(manager.snapshotVolume("vol-1", null, "snap-1", 2));
+
+        assertEquals(1, commands.size());
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("timeout", "120", "sh", "-c"), command.subList(0, 4));
+        assertEquals(List.of("snapshot", "/volumes/snapshots/snap-1.raw.zst", "/volumes/vol-1.raw"),
+                command.subList(5, command.size()));
+        assertTrue(command.get(4).contains("zstd -q -T0 -3 -c <&3"), command.get(4));
+    }
+
+    @Test
+    void restoreVolumeCopiesTheSnapshotIntoTheBackingFileUnderATimeout() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        assertTrue(manager.restoreVolume("snap-1", "vol-2", 3, false));
+
+        assertEquals(1, commands.size());
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("timeout", "150", "sh", "-c"), command.subList(0, 4));
+        assertEquals(List.of("restore", "/volumes/snapshots/snap-1.raw.zst", "/volumes/vol-2.raw", "3", "replace"),
+                command.subList(5, command.size()));
+        assertTrue(command.get(4).contains("zstd -q -d --sparse -c <&3"), command.get(4));
+    }
+
+    @Test
+    void copySnapshotDataLinksTheSourcesFileUnderATimeout() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        assertTrue(manager.copySnapshotData("snap-1", "snap-2", 4));
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("timeout", "180", "sh", "-c"), command.subList(0, 4));
+        assertEquals(List.of("copy", "/volumes/snapshots/snap-1.raw.zst", "/volumes/snapshots/snap-2.raw.zst"),
+                command.subList(5, command.size()));
+        assertTrue(command.get(4).contains("ln -f \"$src\" \"$dst\""));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, true", "1, false"})
+    void linkSnapshotDataHardLinksTheSourcesFile(int exitCode, boolean linked) {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "",
+                "");
+
+        assertEquals(linked, manager.linkSnapshotData("snap-1", "snap-2"));
+
+        assertEquals(List.of(List.of("ln", "-f", "/volumes/snapshots/snap-1.raw.zst",
+                "/volumes/snapshots/snap-2.raw.zst")), commands);
+    }
+
+    @Test
+    void deleteSnapshotDataDeletesTheFileAndAnyCopyCutShortOrPinned() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        assertTrue(manager.deleteSnapshotData("snap-1"));
+
+        assertEquals(List.of(List.of("rm", "-f", "/volumes/snapshots/snap-1.raw.zst",
+                "/volumes/snapshots/snap-1.raw.zst.part", "/volumes/snapshots/snap-1.raw.zst.src",
+                "/volumes/snapshots/snap-1.raw.zst.src.zst")), commands);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"snapshot", "restore", "copy"})
+    void aFailedCopyIsReportedWithoutThrowing(String copy) {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1, "", "No space left on device");
+
+        assertFalse(switch (copy) {
+            case "snapshot" -> manager.snapshotVolume("vol-1", null, "snap-1", 1);
+            case "restore" -> manager.restoreVolume("snap-1", "vol-1", 1, false);
+            default -> manager.copySnapshotData("snap-1", "snap-2", 1);
+        });
+    }
+
+    @Test
+    void copiesAndDeletionsOfSnapshotDataDoNothingWithoutBlockDevices() {
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(false);
+
+        assertFalse(manager.snapshotVolume("vol-1", null, "snap-1", 1));
+        assertFalse(manager.restoreVolume("snap-1", "vol-1", 1, false));
+        assertFalse(manager.copySnapshotData("snap-1", "snap-2", 1));
+        assertFalse(manager.linkSnapshotData("snap-1", "snap-2"));
+        assertFalse(manager.deleteSnapshotData("snap-1"));
+        verifyNoInteractions(lifecycleManager);
+        verify(dockerClient, never()).execCreateCmd(anyString());
+    }
+
+    @Test
+    void deleteVolumeAndClearAlsoDeleteCopiesCutShortOrPinnedAndEverySnapshotsData() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        manager.deleteVolume("vol-1");
+        manager.clear();
+
+        assertTrue(commands.get(0).get(2).endsWith("rm -f \"$raw\" \"$raw.part\" \"$raw.src\""));
+        assertTrue(commands.get(1).get(2).endsWith(
+                "rm -f /volumes/*.raw.part /volumes/*.raw.src\nrm -rf /volumes/snapshots"));
+    }
+
+    @Test
+    void aSnapshotHoldsTheVolumesDataCompressedAndARestoreGivesItBackSparseAndGrown(@TempDir Path directory)
+            throws Exception {
+        assumeZstd();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.snapshotVolume("vol-1", null, "snap-1", 1);
+        manager.restoreVolume("snap-1", "vol-2", 1, false);
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Path volume = volumes.resolve("vol-1.raw");
+        long volumeBytes = 64L << 20;
+        try (RandomAccessFile file = new RandomAccessFile(volume.toFile(), "rw")) {
+            file.setLength(volumeBytes);
+            file.seek(5L << 20);
+            file.write("floci-snapshot-data".getBytes(StandardCharsets.UTF_8));
+            file.seek(volumeBytes - 3);
+            file.write("end".getBytes(StandardCharsets.UTF_8));
+        }
+
+        runCopyScript(commands.get(0), directory);
+        Path snapshot = volumes.resolve("snapshots/snap-1.raw.zst");
+        assertArrayEquals(Files.readAllBytes(volume), decompressed(snapshot));
+        assertFalse(Files.exists(volumes.resolve("snapshots/snap-1.raw.zst.part")));
+        // 64 MiB of zeros but for two short runs: a few KiB once compressed.
+        assertTrue(Files.size(snapshot) < 64L << 10, "snapshot of " + Files.size(snapshot) + " bytes");
+
+        Files.delete(volume);
+        runCopyScript(commands.get(1), directory);
+        Path restored = volumes.resolve("vol-2.raw");
+        assertEquals(1L << 30, Files.size(restored));
+        try (RandomAccessFile file = new RandomAccessFile(restored.toFile(), "r")) {
+            byte[] data = new byte[19];
+            file.seek(5L << 20);
+            file.readFully(data);
+            assertEquals("floci-snapshot-data", new String(data, StandardCharsets.UTF_8));
+            byte[] end = new byte[3];
+            file.seek(volumeBytes - 3);
+            file.readFully(end);
+            assertEquals("end", new String(end, StandardCharsets.UTF_8));
+        }
+        // Sparse: only the blocks around the two runs are written, the rest of the GiB stays holes.
+        assertTrue(allocatedBytes(restored) <= 1L << 20, "allocated " + allocatedBytes(restored));
+    }
+
+    @Test
+    void aSnapshotOfAVolumeWithNoBackingFileYetRestoresAsZerosOfItsSize(@TempDir Path directory) throws Exception {
+        assumeZstd();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.snapshotVolume("vol-1", null, "snap-1", 2);
+        manager.restoreVolume("snap-1", "vol-2", 2, false);
+        Files.createDirectories(directory.resolve("volumes"));
+
+        runCopyScript(commands.get(0), directory);
+        Path snapshot = directory.resolve("volumes/snapshots/snap-1.raw.zst");
+        assertTrue(Files.size(snapshot) < 1L << 10, "snapshot of " + Files.size(snapshot) + " bytes");
+        runCopyScript(commands.get(1), directory);
+
+        Path restored = directory.resolve("volumes/vol-2.raw");
+        assertEquals(2L << 30, Files.size(restored));
+        assertTrue(allocatedBytes(restored) < 1L << 20);
+    }
+
+    @Test
+    void aCopyOfASnapshotIsTheSameFile(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.copySnapshotData("snap-1", "snap-2", 1);
+        Path snapshots = Files.createDirectories(directory.resolve("volumes/snapshots"));
+        Files.writeString(snapshots.resolve("snap-1.raw.zst"), "snapshot data");
+
+        runCopyScript(commands.getFirst(), directory);
+
+        assertTrue(Files.isSameFile(snapshots.resolve("snap-1.raw.zst"), snapshots.resolve("snap-2.raw.zst")));
+    }
+
+    @Test
+    void pinsLinkWhatACopyIsToReadBesideItsTarget() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        manager.pinForSnapshot("vol-1", null, "snap-1");
+        manager.pinForSnapshot("vol-1", "snap-0", "snap-2");
+        manager.pinForRestore("snap-1", "vol-2");
+
+        // Pairs of a pin and its source; a pin named .src.zst holds a snapshot's file, one named .src a volume's data.
+        assertEquals(List.of("pin", "/volumes/snapshots/snap-1.raw.zst.src", "/volumes/vol-1.raw"),
+                commands.get(0).subList(3, commands.get(0).size()));
+        assertEquals(List.of("pin",
+                "/volumes/snapshots/snap-2.raw.zst.src.zst", "/volumes/vol-1.raw.src",
+                "/volumes/snapshots/snap-2.raw.zst.src.zst", "/volumes/snapshots/snap-0.raw.zst",
+                "/volumes/snapshots/snap-2.raw.zst.src", "/volumes/vol-1.raw"),
+                commands.get(1).subList(3, commands.get(1).size()));
+        assertEquals(List.of("pin", "/volumes/vol-2.raw.src", "/volumes/snapshots/snap-1.raw.zst"),
+                commands.get(2).subList(3, commands.get(2).size()));
+    }
+
+    @Test
+    void aVolumeDeletedAfterItsSnapshotWasPinnedStillGivesTheSnapshotItsData(@TempDir Path directory)
+            throws Exception {
+        assumeZstd();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.pinForSnapshot("vol-1", null, "snap-1");
+        manager.snapshotVolume("vol-1", null, "snap-1", 1);
+        manager.pinForRestore("snap-1", "vol-2");
+        manager.restoreVolume("snap-1", "vol-2", 1, true);
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Path volume = volumes.resolve("vol-1.raw");
+        try (RandomAccessFile file = new RandomAccessFile(volume.toFile(), "rw")) {
+            file.setLength(8L << 20);
+            file.seek(1L << 20);
+            file.write("pinned-data".getBytes(StandardCharsets.UTF_8));
+        }
+
+        runPinScript(commands.get(0), directory);
+        Files.delete(volume);
+        runCopyScript(commands.get(1), directory);
+        Path snapshot = volumes.resolve("snapshots/snap-1.raw.zst");
+        assertFalse(Files.exists(volumes.resolve("snapshots/snap-1.raw.zst.src")));
+        runPinScript(commands.get(2), directory);
+        Files.delete(snapshot);
+        runCopyScript(commands.get(3), directory);
+
+        assertFalse(Files.exists(volumes.resolve("vol-2.raw.src")));
+        try (RandomAccessFile file = new RandomAccessFile(volumes.resolve("vol-2.raw").toFile(), "r")) {
+            byte[] data = new byte[11];
+            file.seek(1L << 20);
+            file.readFully(data);
+            assertEquals("pinned-data", new String(data, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void nothingIsPinnedForAVolumeWithNoBackingFileYet(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.pinForSnapshot("vol-1", null, "snap-1");
+        Files.createDirectories(directory.resolve("volumes"));
+
+        runPinScript(commands.getFirst(), directory);
+
+        assertFalse(Files.exists(directory.resolve("volumes/snapshots/snap-1.raw.zst.src")));
+    }
+
+    /** The restore pins say whether they hold the data, so a caller without one can hold the snapshot's file itself. */
+    @ParameterizedTest
+    @CsvSource({"0, true", "1, false"})
+    void restorePinsSayWhetherTheyPinned(int exitCode, boolean pinned) {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "", "");
+
+        assertEquals(pinned, manager.pinForRestore("snap-1", "vol-1"));
+        assertEquals(pinned, manager.pinForRestores(Map.of("vol-2", "snap-1")));
+        assertTrue(manager.pinForRestores(Map.of()));
+    }
+
+    @Test
+    void aLaunchPinsTheSnapshotDataOfAllItsVolumesInOneExec(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        Map<String, String> pins = new LinkedHashMap<>();
+        pins.put("vol-1", "snap-1");
+        pins.put("vol-2", "snap-gone");
+        pins.put("vol-3", "snap-1");
+        manager.pinForRestores(pins);
+        Path snapshots = Files.createDirectories(directory.resolve("volumes/snapshots"));
+        Files.writeString(snapshots.resolve("snap-1.raw.zst"), "snapshot-data");
+
+        assertEquals(1, commands.size());
+        runPinScript(commands.getFirst(), directory);
+
+        Path volumes = directory.resolve("volumes");
+        assertEquals("snapshot-data", Files.readString(volumes.resolve("vol-1.raw.src")));
+        assertFalse(Files.exists(volumes.resolve("vol-2.raw.src")));
+        assertEquals("snapshot-data", Files.readString(volumes.resolve("vol-3.raw.src")));
+    }
+
+    @Test
+    void aSnapshotOfALaunchVolumeYetToGetItsDataTakesTheVolumesOwnPinOfIt(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.pinForSnapshot("vol-1", "snap-0", "snap-1");
+        manager.snapshotVolume("vol-1", "snap-0", "snap-1", 1);
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        // The launch pinned snap-0 for the volume, and snap-0 itself was deleted since.
+        Files.writeString(volumes.resolve("vol-1.raw.src"), "launch-snapshot-data");
+
+        runPinScript(commands.get(0), directory);
+        runCopyScript(commands.get(1), directory);
+
+        // Copied as it is: the pin is a snapshot's file, already compressed, so it is not compressed again.
+        assertEquals("launch-snapshot-data", Files.readString(volumes.resolve("snapshots/snap-1.raw.zst")));
+        assertFalse(Files.exists(volumes.resolve("snapshots/snap-1.raw.zst.src.zst")));
+        assertTrue(Files.exists(volumes.resolve("vol-1.raw.src")), "the volume keeps its own pin");
+    }
+
+    @Test
+    void aSnapshotOfALaunchVolumeWhoseCopyJustEndedPinsTheVolumesOwnFile(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.pinForSnapshot("vol-1", "snap-0", "snap-1");
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        // The launch's copy put the data in and took its pin; snap-0 was deleted before.
+        Files.writeString(volumes.resolve("vol-1.raw"), "restored-data");
+
+        runPinScript(commands.getFirst(), directory);
+        Files.delete(volumes.resolve("vol-1.raw"));
+
+        assertEquals("restored-data", Files.readString(volumes.resolve("snapshots/snap-1.raw.zst.src")));
+        assertFalse(Files.exists(volumes.resolve("snapshots/snap-1.raw.zst.src.zst")));
+    }
+
+    @Test
+    void aSnapshotOfALaunchVolumeWhoseSourceSnapshotIsGoneReadsTheVolumesOwnFile(@TempDir Path directory)
+            throws Exception {
+        assumeZstd();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.snapshotVolume("vol-1", "snap-0", "snap-1", 1);
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        // The launch's copy had just put the data in when the snapshot was taken, and snap-0 was deleted since.
+        Files.writeString(volumes.resolve("vol-1.raw"), "restored-data");
+
+        runCopyScript(commands.getFirst(), directory);
+
+        assertEquals("restored-data",
+                new String(decompressed(volumes.resolve("snapshots/snap-1.raw.zst")), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aLaunchRestoreKeepsABackingFileThatAppearedMeanwhile(@TempDir Path directory) throws Exception {
+        assumeZstd();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.restoreVolume("snap-1", "vol-1", 1, true);
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Files.createDirectories(volumes.resolve("snapshots"));
+        compress("snapshot-data".getBytes(StandardCharsets.UTF_8), volumes.resolve("snapshots/snap-1.raw.zst"));
+        Files.writeString(volumes.resolve("vol-1.raw"), "attached-elsewhere");
+
+        assertEquals(3, helperScriptExitCode(commands.getFirst(), "", directory));
+
+        assertEquals(18, Files.size(volumes.resolve("vol-1.raw")));
+        assertEquals("attached-elsewhere", Files.readString(volumes.resolve("vol-1.raw")));
+        assertFalse(Files.exists(volumes.resolve("vol-1.raw.part")));
+    }
+
+    private static void runPinScript(List<String> command, Path directory) throws Exception {
+        assertEquals(0, helperScriptExitCode(command, "", directory), HelperShellFixture.output(directory));
+    }
+
+    /** Runs a copy command, without its BusyBox {@code timeout}, on the files under {@code directory}/volumes. */
+    private static void runCopyScript(List<String> command, Path directory) throws Exception {
+        assertEquals(0, helperScriptExitCode(command, "", directory), HelperShellFixture.output(directory));
+    }
+
+    /**
+     * Runs the {@code sh -c} script of helper {@code command} on the files under {@code directory}/volumes, with
+     * {@code fakeCommands} defined first; words before {@code sh}, such as a BusyBox {@code timeout}, are left out.
+     */
+    private static int helperScriptExitCode(List<String> command, String fakeCommands, Path directory)
+            throws Exception {
+        String volumes = directory.resolve("volumes") + "/";
+        int sh = command.indexOf("sh");
+        List<String> args = new ArrayList<>(List.of("sh", "-c",
+                fakeCommands + command.get(sh + 2).replace("/volumes/", volumes)));
+        command.subList(sh + 3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes)));
+        return HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
+    }
+
+    /** Skips a test that runs the helper's zstd on this host, which lacks it. */
+    private static void assumeZstd() {
+        assumeTrue(HelperShellFixture.onPath("zstd").isPresent(), "zstd is not installed on this host");
+    }
+
+    private static byte[] decompressed(Path file) throws Exception {
+        Process zstd = new ProcessBuilder("zstd", "-q", "-d", "-c", file.toString()).start();
+        byte[] data = zstd.getInputStream().readAllBytes();
+        assertEquals(0, zstd.waitFor(), new String(zstd.getErrorStream().readAllBytes(), StandardCharsets.UTF_8));
+        return data;
+    }
+
+    private static void compress(byte[] data, Path file) throws Exception {
+        Process zstd = new ProcessBuilder("zstd", "-q", "-o", file.toString()).start();
+        try (OutputStream in = zstd.getOutputStream()) {
+            in.write(data);
+        }
+        assertEquals(0, zstd.waitFor(), new String(zstd.getErrorStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    /** The bytes the file system has allocated to {@code file}, which a sparse file's holes do not take. */
+    private static long allocatedBytes(Path file) throws Exception {
+        Process stat = new ProcessBuilder("stat", "-c", "%b %B", file.toString()).redirectErrorStream(true).start();
+        String[] blocks = new String(stat.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim().split(" ");
+        assertEquals(0, stat.waitFor());
+        return Long.parseLong(blocks[0]) * Long.parseLong(blocks[1]);
     }
 }

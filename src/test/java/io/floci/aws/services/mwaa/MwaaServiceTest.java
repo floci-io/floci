@@ -13,6 +13,8 @@ import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
+import io.floci.aws.services.mwaa.model.LoggingConfiguration;
+import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
@@ -26,6 +28,8 @@ import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -38,7 +42,6 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,8 +50,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +67,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -96,7 +102,7 @@ class MwaaServiceTest {
         S3Service s3Service = Mockito.mock(S3Service.class);
         clock = new MutableClock();
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), Runnable::run, clock);
     }
 
     @Test
@@ -407,7 +413,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service);
+                s3Service, Mockito.mock(MwaaLogShipper.class));
     }
 
     @Test
@@ -430,13 +436,101 @@ class MwaaServiceTest {
     }
 
     @Test
-    void aMicroEnvironmentHasOneSchedulerByDefaultAndAnyOtherTwo() {
+    void aMicroEnvironmentDefaultsToOneSchedulerAndWebServerAndAnyOtherToTwo() {
         CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
         micro.setEnvironmentClass("mw1.micro");
 
-        assertEquals(1, mwaaService.createEnvironment("micro-env", micro).getSchedulers());
-        assertEquals(2, mwaaService.createEnvironment("small-env",
-                createRequest("arn:aws:s3:::my-bucket", "dags")).getSchedulers());
+        Environment one = mwaaService.createEnvironment("micro-env", micro);
+        Environment two = mwaaService.createEnvironment("small-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+        assertEquals(List.of(1, 1, 1), serverCounts(one));
+        assertEquals(List.of(2, 2, 2), serverCounts(two));
+    }
+
+    private static List<Integer> serverCounts(Environment environment) {
+        return List.of(environment.getSchedulers(), environment.getMinWebservers(), environment.getMaxWebservers());
+    }
+
+    @Test
+    void aChangeToOrFromMicroGivesTheCountsTheRequestOmitsTheNewClassDefaults() {
+        CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
+        micro.setEnvironmentClass("mw1.micro");
+        mwaaService.createEnvironment("resized-env", micro);
+
+        UpdateEnvironmentRequest toSmall = new UpdateEnvironmentRequest();
+        toSmall.setEnvironmentClass("mw1.small");
+        toSmall.setMaxWebservers(4);
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toSmall)));
+
+        UpdateEnvironmentRequest toMedium = new UpdateEnvironmentRequest();
+        toMedium.setEnvironmentClass("mw1.medium");
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toMedium)));
+
+        UpdateEnvironmentRequest toMicro = new UpdateEnvironmentRequest();
+        toMicro.setEnvironmentClass("mw1.micro");
+        assertEquals(List.of(1, 1, 1), serverCounts(mwaaService.updateEnvironment("resized-env", toMicro)));
+    }
+
+    @Test
+    void aMinimumOfWebServersAboveTheMaximumIsRefused() {
+        CreateEnvironmentRequest crossed = createRequest("arn:aws:s3:::my-bucket", "dags");
+        crossed.setMinWebservers(5);
+        crossed.setMaxWebservers(2);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("crossed-env", crossed));
+        mwaaService.createEnvironment("uncrossed-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest aboveStored = new UpdateEnvironmentRequest();
+        aboveStored.setMinWebservers(3);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("uncrossed-env", aboveStored));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertEquals("ValidationException", update.getErrorCode());
+        assertEquals(List.of(2, 2, 2), serverCounts(mwaaService.getEnvironment("uncrossed-env")));
+    }
+
+    @Test
+    void anEnvironmentStoredWithoutWebServerCountsHasTheDefaults() {
+        Environment stored = mwaaService.createEnvironment("older-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags"));
+        stored.setSchedulers(4);
+        stored.setMinWebservers(null);
+        stored.setMaxWebservers(null);
+
+        assertEquals(List.of(4, 2, 2), serverCounts(mwaaService.getEnvironment("older-env")));
+    }
+
+    @Test
+    void aServerCountOutsideTwoToFiveIsRefusedAndChangesNothing() {
+        CreateEnvironmentRequest tooMany = createRequest("arn:aws:s3:::my-bucket", "dags");
+        tooMany.setMaxWebservers(6);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("too-many-env", tooMany));
+        mwaaService.createEnvironment("counts-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest tooFew = new UpdateEnvironmentRequest();
+        tooFew.setMaxWorkers(7);
+        tooFew.setMinWebservers(1);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("counts-env", tooFew));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertTrue(create.getMessage().startsWith("MaxWebservers "), create.getMessage());
+        assertTrue(update.getMessage().startsWith("MinWebservers "), update.getMessage());
+        assertEquals(10, mwaaService.getEnvironment("counts-env").getMaxWorkers());
+    }
+
+    @Test
+    void theOptionsAmazonMwaaDoesNotSupportAreRefused() {
+        for (String option : List.of("core.multi_team", "triggerer.queues_enabled")) {
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setAirflowVersion("3.3.1");
+            request.setAirflowConfigurationOptions(Map.of(option, "True"));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> serviceSupporting(List.of("3.3.1")).createEnvironment("unsupported-option-env", request));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains(option), refused.getMessage());
+        }
     }
 
     @Test
@@ -528,42 +622,51 @@ class MwaaServiceTest {
     }
 
     @Test
-    void updateEnvironmentRejectsAirflowVersionChange() {
-        mwaaService.createEnvironment("no-version-change-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-
+    void updateEnvironmentChangesWhatTheContainersStartWith() {
+        CreateEnvironmentRequest create = createRequest("arn:aws:s3:::my-bucket", "dags");
+        create.setStartupScriptS3Path("startup.sh");
+        create.setStartupScriptS3ObjectVersion("v1");
+        create.setAirflowConfigurationOptions(Map.of("core.parallelism", "10"));
+        mwaaService.createEnvironment("changed-env", create);
         UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
         request.setAirflowVersion("2.9.3");
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.updateEnvironment("no-version-change-env", request));
-        assertEquals(400, ex.getHttpStatus());
-    }
-
-    @Test
-    void updateEnvironmentRejectsAirflowConfigurationOptionsChange() {
-        mwaaService.createEnvironment("no-config-change-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-
-        UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
-        request.setAirflowConfigurationOptions(Map.of("core.parallelism", "10"));
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.updateEnvironment("no-config-change-env", request));
-        assertEquals(400, ex.getHttpStatus());
-    }
-
-    @Test
-    void updateEnvironmentRejectsStartupScriptS3PathChange() {
-        CreateEnvironmentRequest createRequest = createRequest("arn:aws:s3:::my-bucket", "dags");
-        createRequest.setStartupScriptS3Path("startup.sh");
-        Environment environment = mwaaService.createEnvironment("no-startup-script-change-env", createRequest);
-        assertEquals("startup.sh", environment.getStartupScriptS3Path());
-
-        UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+        request.setAirflowConfigurationOptions(Map.of("core.default_task_retries", "3"));
+        request.setRequirementsS3Path("requirements.txt");
         request.setStartupScriptS3Path("startup-v2.sh");
+        request.setWorkerReplacementStrategy("GRACEFUL");
 
-        AwsException ex = assertThrows(AwsException.class,
-                () -> mwaaService.updateEnvironment("no-startup-script-change-env", request));
-        assertEquals(400, ex.getHttpStatus());
+        Environment updated = mwaaService.updateEnvironment("changed-env", request);
+
+        assertEquals("2.9.3", updated.getAirflowVersion());
+        assertEquals(Map.of("core.default_task_retries", "3"), updated.getAirflowConfigurationOptions());
+        assertEquals("requirements.txt", updated.getRequirementsS3Path());
+        assertEquals("startup-v2.sh", updated.getStartupScriptS3Path());
+        assertNull(updated.getStartupScriptS3ObjectVersion());
+        assertEquals("GRACEFUL", updated.getLastUpdate().getWorkerReplacementStrategy());
+        assertEquals(EnvironmentStatus.AVAILABLE, updated.getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2.10.5, 3.0.6, false", "2.11.2, 3.0.6, true", "3.0.6, 2.11.2, true", "3.0.6, 2.10.5, false",
+            "2.10.5, 2.11.2, true", "2.11.2, 2.10.5, true", "3.0.6, 3.3.1, true", "2.11.2, 2.4.3, false"})
+    void theMajorVersionOnlyChangesByWayOfAirflow211(String from, String to, boolean supported) {
+        MwaaService service = serviceSupporting(List.of("3.3.1", "3.0.6", "2.11.2", "2.10.5"));
+        CreateEnvironmentRequest create = createRequest("arn:aws:s3:::my-bucket", "dags");
+        create.setAirflowVersion(from);
+        service.createEnvironment("moved-env", create);
+        UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+        request.setAirflowVersion(to);
+        request.setMaxWorkers(7);
+
+        if (supported) {
+            assertEquals(to, service.updateEnvironment("moved-env", request).getAirflowVersion());
+        } else {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.updateEnvironment("moved-env", request));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals(from, service.getEnvironment("moved-env").getAirflowVersion());
+            assertEquals(10, service.getEnvironment("moved-env").getMaxWorkers());
+        }
     }
 
     @Test
@@ -609,9 +712,10 @@ class MwaaServiceTest {
     void createWebLoginTokenReturnsTokenAndHostname() {
         mwaaService.createEnvironment("web-token-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
-        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env");
+        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env", "root");
         assertNotNull(response.get("WebToken"));
         assertNotNull(response.get("WebServerHostname"));
+        assertEquals("root", response.get("IamIdentity"));
         assertEquals("admin", response.get("AirflowIdentity"));
     }
 
@@ -619,7 +723,7 @@ class MwaaServiceTest {
     void webLoginTokenIsValidForSixtySecondsAndOnlyForItsEnvironment() {
         mwaaService.createEnvironment("web-login-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("web-login-env"));
-        String token = (String) mwaaService.createWebLoginToken("web-login-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("web-login-env", "root").get("WebToken");
 
         assertTrue(mwaaService.isValidWebToken(identity, token));
         assertFalse(mwaaService.isValidWebToken("other-env", token));
@@ -635,7 +739,7 @@ class MwaaServiceTest {
         mwaaService.createEnvironment("two-tokens-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("two-tokens-env"));
         String cliToken = (String) mwaaService.createCliToken("two-tokens-env").get("CliToken");
-        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env").get("WebToken");
+        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env", "root").get("WebToken");
 
         assertFalse(mwaaService.isValidWebToken(identity, cliToken));
         assertFalse(mwaaService.isValidCliToken(identity, webToken));
@@ -645,7 +749,7 @@ class MwaaServiceTest {
     void deletingAnEnvironmentDropsItsWebLoginTokens() {
         mwaaService.createEnvironment("deleted-web-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("deleted-web-env"));
-        String token = (String) mwaaService.createWebLoginToken("deleted-web-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("deleted-web-env", "root").get("WebToken");
 
         mwaaService.deleteEnvironment("deleted-web-env");
 
@@ -748,7 +852,8 @@ class MwaaServiceTest {
                     .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
-                    environmentManager, proxyManager, portAllocator, s3Service, queuedInstalls::add, Clock.systemUTC());
+                    environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
+                    queuedInstalls::add, clock);
         }
 
         private Environment availableEnvironment(String name) {
@@ -818,11 +923,11 @@ class MwaaServiceTest {
             Mockito.doAnswer(invocation -> {
                 invocation.getArgument(0, Environment.class).setAirflowAdminPassword("generated-pw");
                 return null;
-            }).when(environmentManager).startEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).startEnvironment(any(), any(), any(), any(), any());
 
             Environment environment = realModeService.createEnvironment("login-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String token = (String) realModeService.createWebLoginToken("login-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("login-env", "root").get("WebToken");
 
             ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokenValidator =
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
@@ -842,10 +947,10 @@ class MwaaServiceTest {
             Environment first = realModeService.createEnvironment("reused-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
             String identity = realModeService.environmentIdentity(first);
-            String firstToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String firstToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
             realModeService.deleteEnvironment("reused-env");
             realModeService.createEnvironment("reused-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String secondToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
 
             verify(proxyManager, Mockito.times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
                     validators.capture(), any());
@@ -911,13 +1016,84 @@ class MwaaServiceTest {
         }
 
         @Test
+        void filesAreReadAtTheVersionTheRequestNames() {
+            byte[] plugins = {1};
+            byte[] startup = {2};
+            byte[] requirements = {3};
+            when(s3Service.getObject("my-bucket", "plugins.zip", "v1"))
+                    .thenReturn(new S3Object("my-bucket", "plugins.zip", plugins, "application/zip"));
+            when(s3Service.getObject("my-bucket", "startup.sh", "v2"))
+                    .thenReturn(new S3Object("my-bucket", "startup.sh", startup, "text/plain"));
+            when(s3Service.getObject("my-bucket", "requirements.txt", "v3"))
+                    .thenReturn(new S3Object("my-bucket", "requirements.txt", requirements, "text/plain"));
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setPluginsS3Path("plugins.zip");
+            request.setPluginsS3ObjectVersion("v1");
+            request.setStartupScriptS3Path("startup.sh");
+            request.setStartupScriptS3ObjectVersion("v2");
+            request.setRequirementsS3Path("requirements.txt");
+            request.setRequirementsS3ObjectVersion("v3");
+
+            Environment environment = realModeService.createEnvironment("pinned-env", request);
+
+            verify(environmentManager).startEnvironment(environment, "2.10.5", startup, requirements, plugins);
+        }
+
+        @Test
+        void aPluginsPathAnUpdateChangesDropsTheVersionOfTheFileBefore() {
+            Environment environment = storedEnvironment("moved-plugins-env", EnvironmentStatus.AVAILABLE);
+            environment.setPluginsS3Path("plugins.zip");
+            environment.setPluginsS3ObjectVersion("v1");
+            UpdateEnvironmentRequest samePath = new UpdateEnvironmentRequest();
+            samePath.setPluginsS3Path("plugins.zip");
+            assertEquals("v1", realModeService.updateEnvironment("moved-plugins-env", samePath)
+                    .getPluginsS3ObjectVersion());
+
+            UpdateEnvironmentRequest newPath = new UpdateEnvironmentRequest();
+            newPath.setPluginsS3Path("plugins-2.zip");
+            assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath).getPluginsS3ObjectVersion());
+        }
+
+        @Test
+        void aSourceBucketAnUpdateChangesDropsTheVersionsItDoesNotName() {
+            Environment environment = storedEnvironment("moved-bucket-env", EnvironmentStatus.AVAILABLE);
+            environment.setPluginsS3ObjectVersion("v1");
+            environment.setRequirementsS3ObjectVersion("v2");
+            environment.setStartupScriptS3ObjectVersion("v3");
+            UpdateEnvironmentRequest sameBucket = new UpdateEnvironmentRequest();
+            sameBucket.setSourceBucketArn(environment.getSourceBucketArn());
+            assertEquals("v1", realModeService.updateEnvironment("moved-bucket-env", sameBucket)
+                    .getPluginsS3ObjectVersion());
+
+            UpdateEnvironmentRequest newBucket = new UpdateEnvironmentRequest();
+            newBucket.setSourceBucketArn("arn:aws:s3:::my-other-bucket");
+            newBucket.setRequirementsS3ObjectVersion("v4");
+            Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
+
+            assertNull(updated.getPluginsS3ObjectVersion());
+            assertEquals("v4", updated.getRequirementsS3ObjectVersion());
+            assertNull(updated.getStartupScriptS3ObjectVersion());
+        }
+
+        @Test
+        void aPluginsFileThatIsNotInS3FailsTheCreate() {
+            when(s3Service.getObject("my-bucket", "plugins.zip"))
+                    .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setPluginsS3Path("plugins.zip");
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED,
+                    realModeService.createEnvironment("no-plugins-env", request).getStatus());
+        }
+
+        @Test
         void requirementsReachTheContainerBeforeAirflowStartsAndTheFirstSyncDoesNotReinstall() {
             byte[] requirements = "boto3==1.35.0\n".getBytes(StandardCharsets.UTF_8);
 
             Environment environment = createWithRequirements("req-env", requirements);
             realModeService.syncDags(environment);
 
-            verify(environmentManager).startEnvironment(environment, "2.10.5", null, requirements);
+            verify(environmentManager).startEnvironment(environment, "2.10.5", null, requirements, null);
             assertTrue(queuedInstalls.isEmpty());
         }
 
@@ -991,7 +1167,7 @@ class MwaaServiceTest {
             Environment environment = realModeService.createEnvironment("faulty-req-env", request);
 
             assertEquals(EnvironmentStatus.CREATE_FAILED, environment.getStatus());
-            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -1004,7 +1180,7 @@ class MwaaServiceTest {
             Environment environment = realModeService.createEnvironment("missing-req-env", request);
 
             assertEquals(EnvironmentStatus.CREATING, environment.getStatus());
-            verify(environmentManager).startEnvironment(environment, "2.10.5", null, null);
+            verify(environmentManager).startEnvironment(environment, "2.10.5", null, null, null);
         }
 
         @Test
@@ -1055,14 +1231,14 @@ class MwaaServiceTest {
 
             assertEquals(EnvironmentStatus.AVAILABLE, environment.getStatus());
             verify(environmentManager, Mockito.never()).isReady(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
         }
 
         @Test
         void anAvailableEnvironmentWhoseContainerExitedComesBackOnItsOwnProxyPort() {
             Environment stored = storedEnvironment("killed-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
-            String token = (String) realModeService.createWebLoginToken("killed-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("killed-env", "root").get("WebToken");
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
 
             realModeService.checkReadiness(stored);
@@ -1070,7 +1246,7 @@ class MwaaServiceTest {
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("killed-env").getStatus());
             verify(proxyManager).stopProxy(realModeService.environmentIdentity(stored));
             verify(environmentManager, Mockito.timeout(10_000)).restartEnvironment(any(), eq("2.10.5"), isNull(),
-                    isNull());
+                    isNull(), isNull());
             ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokens =
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8705), any(), anyInt(), any(), any(),
@@ -1085,7 +1261,7 @@ class MwaaServiceTest {
             Mockito.doAnswer(invocation -> {
                 assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
                 return null;
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             Environment created = realModeService.createEnvironment("pulled-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
@@ -1103,13 +1279,28 @@ class MwaaServiceTest {
         void createWhoseImageCannotBeDownloadedFails() {
             when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
             Mockito.doThrow(new IllegalStateException("no such image"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             realModeService.createEnvironment("unpulled-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
             await().atMost(10, TimeUnit.SECONDS)
                     .until(() -> stored("unpulled-env").getStatus() == EnvironmentStatus.CREATE_FAILED);
             verify(environmentManager, Mockito.timeout(10_000)).stopEnvironment(any());
+        }
+
+        @Test
+        void aPluginsFileThatIsNotInS3FailsACreateThatDownloadsItsImages() {
+            when(environmentManager.needsImagePull("2.10.5")).thenReturn(true);
+            when(s3Service.getObject("my-bucket", "plugins.zip"))
+                    .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setPluginsS3Path("plugins.zip");
+
+            realModeService.createEnvironment("pulled-no-plugins-env", request);
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("pulled-no-plugins-env").getStatus() == EnvironmentStatus.CREATE_FAILED);
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -1124,7 +1315,7 @@ class MwaaServiceTest {
             assertEquals(EnvironmentStatus.CREATE_FAILED, created.getStatus());
             assertEquals(EnvironmentStatus.CREATE_FAILED, stored("leftover-env").getStatus());
             verify(environmentManager).stopEnvironment(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -1133,7 +1324,7 @@ class MwaaServiceTest {
             storedSecrets(stored);
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
             Mockito.doThrow(new IllegalStateException("no such image"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             realModeService.checkReadiness(stored);
 
@@ -1153,7 +1344,7 @@ class MwaaServiceTest {
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
             CountDownLatch release = new CountDownLatch(1);
             Mockito.doAnswer(invocation -> release.await(10, TimeUnit.SECONDS))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
             when(environmentManager.listDagFiles(stored)).thenAnswer(invocation -> {
                 realModeService.checkReadiness(stored);
                 return List.of();
@@ -1182,7 +1373,7 @@ class MwaaServiceTest {
             realModeService.checkReadiness(stored);
 
             verify(proxyManager, Mockito.never()).stopProxy(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -1226,7 +1417,7 @@ class MwaaServiceTest {
                 started.setFernetKey("fernet-key");
                 started.setAirflowAdminPassword("admin-pw");
                 return null;
-            }).when(environmentManager).startEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).startEnvironment(any(), any(), any(), any(), any());
 
             Environment environment = realModeService.createEnvironment("secret-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
@@ -1290,12 +1481,12 @@ class MwaaServiceTest {
                 assertEquals("saved-db-pw", environment.getDbPassword());
                 assertEquals("saved-fernet-key", environment.getFernetKey());
                 return null;
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             realModeService.restorePersistedRuntime().join();
 
-            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull());
-            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any());
+            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull(), isNull());
+            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
             verify(environmentManager, Mockito.never()).recoverSecrets(any());
             verify(environmentManager, Mockito.never()).giveNewSecrets(any());
             verify(portAllocator).markReserved(8705);
@@ -1357,7 +1548,7 @@ class MwaaServiceTest {
 
             assertEquals(EnvironmentStatus.UNAVAILABLE, stored("unreclaimable-env").getStatus());
             verify(environmentManager, Mockito.never()).adoptRunningEnvironment(unreclaimable);
-            verify(environmentManager).restartEnvironment(eq(other), any(), any(), any());
+            verify(environmentManager).restartEnvironment(eq(other), any(), any(), any(), any());
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("reclaimable-env").getStatus());
         }
 
@@ -1374,6 +1565,20 @@ class MwaaServiceTest {
         }
 
         @Test
+        void anEnvironmentIsRestoredWithoutPluginsThatAreGoneFromS3() {
+            when(s3Service.getObject("my-bucket", "plugins.zip", "v1"))
+                    .thenThrow(new AwsException("NoSuchVersion", "The specified version does not exist.", 404));
+            Environment stored = storedEnvironment("plugins-restore-env", EnvironmentStatus.AVAILABLE);
+            stored.setPluginsS3Path("plugins.zip");
+            stored.setPluginsS3ObjectVersion("v1");
+            storedSecrets(stored);
+
+            realModeService.restorePersistedRuntime().join();
+
+            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull(), isNull());
+        }
+
+        @Test
         void restoreInstallsTheRequirementsInTheNewContainerAsCreateDoesAndTheFirstSyncDoesNotAgain() {
             byte[] requirements = "boto3==1.35.0\n".getBytes(StandardCharsets.UTF_8);
             when(s3Service.getObject("my-bucket", "requirements.txt"))
@@ -1387,7 +1592,7 @@ class MwaaServiceTest {
             stored.setStatus(EnvironmentStatus.AVAILABLE);
             realModeService.syncDags(stored);
 
-            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), eq(requirements));
+            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), eq(requirements), isNull());
             assertTrue(queuedInstalls.isEmpty());
         }
 
@@ -1484,7 +1689,7 @@ class MwaaServiceTest {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
                 return null;
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             CompletableFuture<Void> restore = realModeService.restorePersistedRuntime();
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("maintained-env").getStatus());
@@ -1522,8 +1727,8 @@ class MwaaServiceTest {
 
             realModeService.restorePersistedRuntime().join();
 
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
-            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
             Mockito.verifyNoInteractions(s3Service);
             verify(proxyManager).startProxy(eq("000000000000/us-east-1/survivor-env"), eq(8705), any(), anyInt(),
                     any(), any(), any(), eq(new MwaaWebProxy.AirflowAccount("admin", "running-admin-pw", "2.10.5")));
@@ -1545,7 +1750,7 @@ class MwaaServiceTest {
 
             InOrder inOrder = Mockito.inOrder(environmentManager);
             inOrder.verify(environmentManager).giveNewSecrets(any());
-            inOrder.verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull());
+            inOrder.verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull(), isNull());
             EnvironmentRuntime runtime = runtimeStore.getForAccount("000000000000", "us-east-1/legacy-secrets-env")
                     .orElseThrow();
             assertEquals("new-db-pw", runtime.getDbPassword());
@@ -1565,7 +1770,7 @@ class MwaaServiceTest {
 
             realModeService.restorePersistedRuntime().join();
 
-            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull());
+            verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), isNull(), isNull());
             verify(environmentManager, Mockito.never()).giveNewSecrets(any());
             assertEquals("left-fernet-key", runtimeStore.getForAccount("000000000000", "us-east-1/recovered-env")
                     .orElseThrow().getFernetKey());
@@ -1581,8 +1786,8 @@ class MwaaServiceTest {
 
             assertEquals(EnvironmentStatus.UNAVAILABLE, stored("unanswered-env").getStatus());
             verify(environmentManager, Mockito.never()).giveNewSecrets(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
-            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
             verify(environmentManager, Mockito.never()).stopEnvironment(any());
         }
 
@@ -1597,7 +1802,7 @@ class MwaaServiceTest {
                 return null;
             }).when(environmentManager).giveNewSecrets(any());
             Mockito.doThrow(new IllegalStateException("Postgres did not start"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             assertThrows(CompletionException.class, () -> realModeService.restorePersistedRuntime().join());
 
@@ -1658,7 +1863,7 @@ class MwaaServiceTest {
             restore.get(10, TimeUnit.SECONDS);
 
             verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
             verify(portAllocator).release(8705);
             Environment recreated = storedEnvironment("gone-early-env", EnvironmentStatus.CREATING);
             recreated.setCreatedAt(Instant.parse("2026-11-20T00:00:00Z"));
@@ -1676,7 +1881,7 @@ class MwaaServiceTest {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
                 throw new IllegalStateException("Airflow did not start");
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             CompletableFuture<Void> restore = realModeService.restorePersistedRuntime();
             assertTrue(started.await(10, TimeUnit.SECONDS));
@@ -1720,7 +1925,7 @@ class MwaaServiceTest {
             Environment stored = storedEnvironment("unstartable-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
             Mockito.doThrow(new IllegalStateException("Postgres did not start"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             CompletionException failure = assertThrows(CompletionException.class,
                     () -> realModeService.restorePersistedRuntime().join());
@@ -1738,12 +1943,12 @@ class MwaaServiceTest {
             storedSecrets(storedEnvironment("first-failing-env", EnvironmentStatus.AVAILABLE));
             storedSecrets(storedEnvironment("second-failing-env", EnvironmentStatus.AVAILABLE));
             Mockito.doThrow(new IllegalStateException("no Docker"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             CompletionException failure = assertThrows(CompletionException.class,
                     () -> realModeService.restorePersistedRuntime().join());
 
-            verify(environmentManager, Mockito.times(2)).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.times(2)).restartEnvironment(any(), any(), any(), any(), any());
             assertEquals(1, failure.getCause().getSuppressed().length);
         }
 
@@ -1753,7 +1958,7 @@ class MwaaServiceTest {
 
             realModeService.restorePersistedRuntime().join();
 
-            verify(environmentManager).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("retried-env").getStatus());
         }
 
@@ -1766,7 +1971,7 @@ class MwaaServiceTest {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
                 throw new IllegalStateException("Airflow did not start");
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             CompletableFuture<Void> restore = realModeService.restorePersistedRuntime();
             assertEquals(EnvironmentStatus.CREATING, stored("creating-env").getStatus());
@@ -1783,7 +1988,7 @@ class MwaaServiceTest {
             realModeService.restorePersistedRuntime().join();
 
             verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
             verify(portAllocator, Mockito.never()).markReserved(anyInt());
             assertEquals(EnvironmentStatus.CREATE_FAILED, stored("create-failed-env").getStatus());
         }
@@ -1797,7 +2002,7 @@ class MwaaServiceTest {
 
             verify(environmentManager).stopEnvironment(stored);
             verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
             assertTrue(environmentStore.getForAccount("000000000000", "us-east-1/still-deleting-env").isEmpty());
             assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/still-deleting-env").isEmpty());
         }
@@ -1848,7 +2053,7 @@ class MwaaServiceTest {
             restore.get(10, TimeUnit.SECONDS);
 
             verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
-            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
             verify(environmentManager).stopEnvironment(stored);
             assertTrue(environmentStore.getForAccount("000000000000", "us-east-1/deleted-early-env").isEmpty());
         }
@@ -1912,11 +2117,11 @@ class MwaaServiceTest {
             storedSecrets(storedEnvironment("not-reached-env", EnvironmentStatus.AVAILABLE));
             when(environmentManager.isShuttingDown()).thenReturn(false, true);
             Mockito.doThrow(new MwaaEnvironmentManager.ShuttingDownException("Floci is shutting down"))
-                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
 
             realModeService.restorePersistedRuntime().join();
 
-            verify(environmentManager).restartEnvironment(any(), any(), any(), any());
+            verify(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("overtaken-env").getStatus());
             assertEquals(EnvironmentStatus.MAINTENANCE, stored("not-reached-env").getStatus());
             verify(environmentManager, Mockito.never()).stopOwnContainers(any());
@@ -1949,6 +2154,417 @@ class MwaaServiceTest {
             verify(environmentManager).stopOwnContainers(stored);
         }
 
+        // Flags, as the mock must not be stubbed again while an update's thread calls it.
+        private final AtomicBoolean ready = new AtomicBoolean();
+        private final AtomicBoolean exited = new AtomicBoolean();
+
+        private Environment updatable(String name) {
+            Environment environment = storedEnvironment(name, EnvironmentStatus.AVAILABLE);
+            when(environmentManager.isReady(environment)).thenAnswer(call -> ready.get());
+            when(environmentManager.hasAnyContainerExited(environment)).thenAnswer(call -> exited.get());
+            storedSecrets(environment);
+            environment.setDbPassword("saved-db-pw");
+            environment.setFernetKey("saved-fernet-key");
+            environment.setAirflowAdminPassword("saved-admin-pw");
+            environment.setProxyPort(8705);
+            environment.setAirflowConfigurationOptions(Map.of("core.parallelism", "10"));
+            return environment;
+        }
+
+        private static UpdateEnvironmentRequest toVersion(String version) {
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setAirflowVersion(version);
+            return request;
+        }
+
+        private static UpdateEnvironmentRequest withOptions(Map<String, String> options) {
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setAirflowConfigurationOptions(options);
+            return request;
+        }
+
+        /** Waits for the update's containers to have been started {@code times} times, and its proxy with them. */
+        private void awaitStarts(int times) {
+            verify(proxyManager, Mockito.timeout(10_000).times(times)).startProxy(any(), eq(8705), any(), anyInt(),
+                    any(), any(), any(), any());
+        }
+
+        private EnvironmentStatus polled(Environment environment) {
+            realModeService.checkReadiness(environment);
+            return environment.getStatus();
+        }
+
+        private void assertUpdateFailed(Environment environment, String errorCode) {
+            ready.set(true);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> polled(environment) == EnvironmentStatus.UPDATE_FAILED);
+            Environment stored = stored(environment.getName());
+            assertEquals("2.10.5", stored.getAirflowVersion());
+            assertEquals(Map.of("core.parallelism", "10"), stored.getAirflowConfigurationOptions());
+            assertEquals("FAILED", stored.getLastUpdate().getStatus());
+            assertEquals(errorCode, stored.getLastUpdate().getError().errorCode());
+            assertNull(runtimeStore.getForAccount("000000000000", "us-east-1/" + environment.getName())
+                    .orElseThrow().getUpdatingFrom());
+        }
+
+        @Test
+        void anUpdateReplacesTheContainersAndIsUpdatingUntilAirflowAnswers() throws Exception {
+            Environment environment = updatable("options-env");
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = blockRestart(started);
+
+            realModeService.updateEnvironment("options-env", withOptions(Map.of("core.parallelism", "32")));
+
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertEquals(EnvironmentStatus.UPDATING, stored("options-env").getStatus());
+            assertEquals("PENDING", stored("options-env").getLastUpdate().getStatus());
+            assertThrows(AwsException.class, () -> realModeService.updateEnvironment("options-env",
+                    withOptions(Map.of("core.parallelism", "64"))));
+            UpdateEnvironmentRequest metadata = new UpdateEnvironmentRequest();
+            metadata.setMaxWorkers(3);
+            assertThrows(AwsException.class, () -> realModeService.updateEnvironment("options-env", metadata));
+            release.countDown();
+            awaitStarts(1);
+            ready.set(true);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+
+            assertEquals("SUCCESS", stored("options-env").getLastUpdate().getStatus());
+            assertEquals(Map.of("core.parallelism", "32"), stored("options-env").getAirflowConfigurationOptions());
+            verify(proxyManager).stopProxy(realModeService.environmentIdentity(environment));
+            verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
+            verify(environmentManager, Mockito.never()).snapshotDatabase(any(), any());
+        }
+
+        @Test
+        void anUpdateThatChangesNothingTheContainersStartWithLeavesThemRunning() {
+            Environment environment = updatable("same-env");
+            environment.setStartupScriptS3Path("startup.sh");
+            UpdateEnvironmentRequest request = withOptions(Map.of("core.parallelism", "10"));
+            request.setAirflowVersion("2.10.5");
+            request.setStartupScriptS3Path("startup.sh");
+            request.setMaxWorkers(7);
+
+            assertEquals(EnvironmentStatus.AVAILABLE,
+                    realModeService.updateEnvironment("same-env", request).getStatus());
+
+            assertEquals(7, stored("same-env").getMaxWorkers());
+            verify(proxyManager, Mockito.never()).stopProxy(any());
+        }
+
+        @Test
+        void aVersionChangeCopiesTheDatabaseAndTakesItDownForAnOlderVersion() {
+            Environment environment = updatable("older-env");
+            List<EnvironmentStatus> statuses = new ArrayList<>();
+            Mockito.doAnswer(call -> statuses.add(stored("older-env").getStatus()))
+                    .when(environmentManager).snapshotDatabase(any(), any());
+            Mockito.doAnswer(call -> statuses.add(stored("older-env").getStatus()))
+                    .when(environmentManager).downgradeDatabase(any(), any(), any());
+
+            realModeService.updateEnvironment("older-env", toVersion("2.9.3"));
+            awaitStarts(1);
+
+            InOrder order = Mockito.inOrder(environmentManager);
+            order.verify(environmentManager).pullAirflowImage("2.9.3");
+            order.verify(environmentManager).ensureDatabase(environment);
+            order.verify(environmentManager).snapshotDatabase(eq(environment), startsWith("airflow_before_"));
+            order.verify(environmentManager).downgradeDatabase(environment, "2.10.5", "2.9.3");
+            order.verify(environmentManager).restartEnvironment(eq(environment), eq("2.9.3"), any(), any(), any());
+            assertEquals(List.of(EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.UPDATING), statuses);
+            ready.set(true);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+            verify(environmentManager).dropSnapshots(environment);
+        }
+
+        @Test
+        void aNewerVersionBringsTheDatabaseUpItself() {
+            Environment environment = updatable("newer-env");
+            environment.setAirflowVersion("2.8.4");
+
+            realModeService.updateEnvironment("newer-env", toVersion("2.10.5"));
+            awaitStarts(1);
+
+            verify(environmentManager).snapshotDatabase(eq(environment), any());
+            verify(environmentManager, Mockito.never()).downgradeDatabase(any(), any(), any());
+        }
+
+        @Test
+        void anUpdateWhoseContainersDoNotStartGoesBackToTheSettingsBefore() {
+            Environment environment = updatable("unstarted-env");
+            List<String> snapshots = new ArrayList<>();
+            Mockito.doThrow(new IllegalStateException("no such image")).doAnswer(call -> {
+                assertEquals(EnvironmentStatus.ROLLING_BACK, stored("unstarted-env").getStatus());
+                snapshots.add(environment.getDatabaseSnapshot());
+                return null;
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+
+            realModeService.updateEnvironment("unstarted-env", toVersion("2.9.3"));
+            awaitStarts(1);
+
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+            assertEquals(1, snapshots.size());
+            assertTrue(snapshots.getFirst().startsWith("airflow_before_"));
+            assertNull(environment.getDatabaseSnapshot());
+        }
+
+        @Test
+        void anUpdateToAStartupScriptThatIsNotInS3GoesBack() {
+            Environment environment = updatable("missing-script-env");
+            when(s3Service.getObject("my-bucket", "missing.sh"))
+                    .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setStartupScriptS3Path("missing.sh");
+
+            realModeService.updateEnvironment("missing-script-env", request);
+            awaitStarts(1);
+
+            assertUpdateFailed(environment, "INCORRECT_CONFIGURATION");
+            assertNull(stored("missing-script-env").getStartupScriptS3Path());
+        }
+
+        @Test
+        void anUpdateWhoseContainersExitGoesBackAndCanBeUpdatedAgain() {
+            Environment environment = updatable("exited-env");
+            realModeService.updateEnvironment("exited-env", withOptions(Map.of("core.executor", "None")));
+            awaitStarts(1);
+            exited.set(true);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> polled(environment) == EnvironmentStatus.ROLLING_BACK);
+            exited.set(false);
+            awaitStarts(2);
+
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+            UpdateEnvironmentRequest metadata = new UpdateEnvironmentRequest();
+            metadata.setMaxWorkers(3);
+            assertEquals(EnvironmentStatus.AVAILABLE,
+                    realModeService.updateEnvironment("exited-env", metadata).getStatus());
+        }
+
+        @Test
+        void anEnvironmentThatCannotGoBackIsUnavailableAndGoesBackAtTheNextStart() {
+            Environment environment = updatable("stuck-env");
+            Mockito.doThrow(new IllegalStateException("Docker is gone"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+
+            realModeService.updateEnvironment("stuck-env", toVersion("2.9.3"));
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("stuck-env").getStatus() == EnvironmentStatus.UNAVAILABLE);
+            assertEquals("FAILED", stored("stuck-env").getLastUpdate().getStatus());
+            Mockito.doNothing().when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+            realModeService.restorePersistedRuntime().join();
+
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+        }
+
+        @Test
+        void theCopyARollbackCouldNotPutBackIsStillTheOneToRestoreAfterAnotherUpdate() {
+            Environment environment = updatable("twice-stuck-env");
+            Mockito.doThrow(new IllegalStateException("Docker is gone"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+            Mockito.doNothing().doThrow(new IllegalStateException("Docker is still gone"))
+                    .when(environmentManager).ensureDatabase(any());
+            realModeService.updateEnvironment("twice-stuck-env", toVersion("2.9.3"));
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("twice-stuck-env").getStatus() == EnvironmentStatus.UNAVAILABLE);
+            String copy = environment.getDatabaseSnapshot();
+            assertNotNull(copy);
+
+            await().atMost(10, TimeUnit.SECONDS).ignoreExceptionsInstanceOf(AwsException.class).until(() ->
+                    realModeService.updateEnvironment("twice-stuck-env", toVersion("2.8.4")) != null);
+            verify(environmentManager, Mockito.timeout(10_000).times(3))
+                    .restartEnvironment(any(), any(), any(), any(), any());
+
+            assertEquals(copy, runtimeStore.getForAccount("000000000000", "us-east-1/twice-stuck-env")
+                    .orElseThrow().getDatabaseSnapshot());
+        }
+
+        @Test
+        void anUpdateWhoseAirflowNeverBecomesHealthyGoesBackAndThenIsUnavailable() {
+            Environment environment = updatable("hung-env");
+            realModeService.updateEnvironment("hung-env", withOptions(Map.of("core.parallelism", "32")));
+            awaitStarts(1);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> {
+                clock.advance(Duration.ofSeconds(1101));
+                return polled(environment) == EnvironmentStatus.ROLLING_BACK;
+            });
+            awaitStarts(2);
+            assertEquals(Map.of("core.parallelism", "10"), stored("hung-env").getAirflowConfigurationOptions());
+
+            await().atMost(10, TimeUnit.SECONDS).until(() -> {
+                clock.advance(Duration.ofSeconds(1101));
+                return polled(environment) == EnvironmentStatus.UNAVAILABLE;
+            });
+
+            assertEquals("FAILED", stored("hung-env").getLastUpdate().getStatus());
+            assertEquals("Airflow was not healthy in time", stored("hung-env").getLastUpdate().getError().errorMessage());
+        }
+
+        @Test
+        void anUpdateHasTheWholeTimeToBecomeHealthy() {
+            Environment environment = updatable("slow-env");
+            realModeService.updateEnvironment("slow-env", withOptions(Map.of("core.parallelism", "32")));
+            awaitStarts(1);
+            clock.advance(Duration.ofSeconds(1090));
+
+            assertEquals(EnvironmentStatus.UPDATING, polled(environment));
+        }
+
+        @Test
+        void noOtherUpdateIsTakenWhileTheLastOnesDatabaseCopyIsRemoved() {
+            Environment environment = updatable("ending-env");
+            List<String> refused = new CopyOnWriteArrayList<>();
+            Mockito.doAnswer(call -> {
+                refused.add(assertThrows(AwsException.class, () -> realModeService.updateEnvironment("ending-env",
+                        toVersion("2.8.4"))).getErrorCode());
+                return null;
+            }).when(environmentManager).dropSnapshots(any());
+            realModeService.updateEnvironment("ending-env", toVersion("2.9.3"));
+            awaitStarts(1);
+            ready.set(true);
+
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+
+            assertEquals(List.of("ValidationException"), refused);
+            assertEquals("2.9.3", stored("ending-env").getAirflowVersion());
+            assertEquals("SUCCESS", stored("ending-env").getLastUpdate().getStatus());
+        }
+
+        @Test
+        void anUpdateFlociStoppedBeforeRecordingChangesNothing() {
+            Environment environment = updatable("unrecorded-env");
+            Environment before = new Environment();
+            before.copySettingsFrom(environment);
+            runtimeStore.getForAccount("000000000000", "us-east-1/unrecorded-env").orElseThrow()
+                    .setUpdatingFrom(before);
+
+            realModeService.restorePersistedRuntime().join();
+            ready.set(true);
+
+            assertEquals(EnvironmentStatus.AVAILABLE, polled(environment));
+            assertEquals("2.10.5", stored("unrecorded-env").getAirflowVersion());
+            assertNull(stored("unrecorded-env").getLastUpdate());
+        }
+
+        @Test
+        void aLogTypeSetToDebugReplacesTheContainers() {
+            Environment environment = updatable("debug-env");
+            ModuleLoggingConfiguration tasks = new ModuleLoggingConfiguration();
+            tasks.setEnabled(true);
+            tasks.setLogLevel("DEBUG");
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setLoggingConfiguration(new LoggingConfiguration());
+            request.getLoggingConfiguration().setTaskLogs(tasks);
+
+            realModeService.updateEnvironment("debug-env", request);
+
+            awaitStarts(1);
+            assertEquals(EnvironmentStatus.UPDATING, stored("debug-env").getStatus());
+        }
+
+        @Test
+        void anEnvironmentWhoseUpdateFailedIsStillUpdateFailedAfterARestart() {
+            Environment environment = updatable("failed-before-env");
+            environment.setStatus(EnvironmentStatus.UPDATE_FAILED);
+            environment.setLastUpdate(new Environment.LastUpdate("FAILED", Instant.parse("2026-12-01T00:00:00Z"),
+                    "FORCED"));
+            environment.getLastUpdate().setError(
+                    new Environment.UpdateError("AIRFLOW_COMPONENT_FAILURE", "A container exited"));
+
+            realModeService.restorePersistedRuntime().join();
+
+            assertEquals(EnvironmentStatus.MAINTENANCE, stored("failed-before-env").getStatus());
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+        }
+
+        @Test
+        void aRollbackFlociStoppedAtTheEndOfIsStillAFailedUpdate() {
+            Environment environment = updatable("almost-back-env");
+            environment.setStatus(EnvironmentStatus.ROLLING_BACK);
+            environment.setLastUpdate(new Environment.LastUpdate("PENDING", Instant.parse("2026-12-01T00:00:00Z"),
+                    "FORCED"));
+            environment.getLastUpdate().setError(
+                    new Environment.UpdateError("AIRFLOW_COMPONENT_FAILURE", "A container exited"));
+
+            realModeService.restorePersistedRuntime().join();
+
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+        }
+
+        @Test
+        void aStartThatEndsLateLeavesTheOneAfterItToItself() throws Exception {
+            Environment environment = updatable("late-env");
+            CountDownLatch ending = new CountDownLatch(1);
+            CountDownLatch retrying = new CountDownLatch(1);
+            CountDownLatch retry = new CountDownLatch(1);
+            Mockito.doThrow(new IllegalStateException("Docker is gone")).doThrow(new IllegalStateException("still"))
+                    .doAnswer(call -> {
+                        retrying.countDown();
+                        assertTrue(retry.await(10, TimeUnit.SECONDS));
+                        return null;
+                    }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+            // The record's write as UNAVAILABLE is the last thing the failed rollback does before it ends.
+            Mockito.doAnswer(call -> {
+                call.callRealMethod();
+                if (environment.getStatus() == EnvironmentStatus.UNAVAILABLE && ending.getCount() > 0) {
+                    ending.countDown();
+                    realModeService.updateEnvironment("late-env", withOptions(Map.of("core.parallelism", "64")));
+                }
+                return null;
+            }).when(environmentStore).putForAccount(any(), eq("us-east-1/late-env"), any());
+
+            realModeService.updateEnvironment("late-env", withOptions(Map.of("core.parallelism", "32")));
+            assertTrue(ending.await(10, TimeUnit.SECONDS));
+            assertTrue(retrying.await(10, TimeUnit.SECONDS));
+            ready.set(true);
+
+            await().during(Duration.ofMillis(300)).atMost(10, TimeUnit.SECONDS)
+                    .until(() -> polled(environment) == EnvironmentStatus.UPDATING);
+            retry.countDown();
+            awaitStarts(1);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> polled(environment) == EnvironmentStatus.AVAILABLE);
+        }
+
+        @Test
+        void anUpdateFlociStoppedDuringGoesBackAtTheNextStart() {
+            Environment environment = storedEnvironment("interrupted-env", EnvironmentStatus.CREATING_SNAPSHOT);
+            environment.setAirflowConfigurationOptions(Map.of("core.parallelism", "10"));
+            Environment before = new Environment();
+            before.copySettingsFrom(environment);
+            environment.setAirflowVersion("2.9.3");
+            environment.setLastUpdate(new Environment.LastUpdate("PENDING", Instant.parse("2026-12-01T00:00:00Z"),
+                    "FORCED"));
+            storedSecrets(environment);
+            runtimeStore.getForAccount("000000000000", "us-east-1/interrupted-env").orElseThrow()
+                    .setUpdatingFrom(before);
+
+            realModeService.restorePersistedRuntime().join();
+
+            assertEquals(EnvironmentStatus.ROLLING_BACK, stored("interrupted-env").getStatus());
+            assertEquals("airflow_before_" + Instant.parse("2026-12-01T00:00:00Z").toEpochMilli(),
+                    environment.getDatabaseSnapshot());
+            verify(environmentManager, Mockito.never()).adoptRunningEnvironment(any());
+            verify(environmentManager).restartEnvironment(eq(environment), eq("2.10.5"), any(), any(), any());
+            when(environmentManager.isReady(environment)).thenReturn(true);
+            assertUpdateFailed(environment, "AIRFLOW_COMPONENT_FAILURE");
+        }
+
+        @Test
+        void anEnvironmentDeletedDuringItsUpdateIsRemoved() throws Exception {
+            updatable("deleted-update-env");
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = blockRestart(started);
+            realModeService.updateEnvironment("deleted-update-env", toVersion("2.9.3"));
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+
+            assertEquals(EnvironmentStatus.DELETING,
+                    realModeService.deleteEnvironment("deleted-update-env").getStatus());
+            release.countDown();
+
+            await().atMost(10, TimeUnit.SECONDS).until(() -> environmentStore
+                    .getForAccount("000000000000", "us-east-1/deleted-update-env").isEmpty());
+            verify(environmentManager).stopEnvironment(any());
+        }
+
         /** Holds the restore's restart, once it has begun, until the returned latch is released. */
         private CountDownLatch blockRestart(CountDownLatch started) {
             CountDownLatch release = new CountDownLatch(1);
@@ -1956,7 +2572,7 @@ class MwaaServiceTest {
                 started.countDown();
                 assertTrue(release.await(10, TimeUnit.SECONDS));
                 return null;
-            }).when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            }).when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
             return release;
         }
 

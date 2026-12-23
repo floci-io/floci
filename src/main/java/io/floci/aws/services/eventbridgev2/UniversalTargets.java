@@ -1,9 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -11,10 +11,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -33,17 +31,10 @@ final class UniversalTargets {
     private static final String PREFIX = "aws-sdk";
     private static final Pattern SERVICE = Pattern.compile("[a-z0-9-]+");
     private static final Pattern ACTION = Pattern.compile("[A-Za-z][A-Za-z0-9]*");
-    private static final Map<String, Map<String, List<String>>> INDEX = VendoredResources.read(
-            "aws/eventbridgev2-universal-targets.json", "EventBridge V2 universal target index",
-            input -> index(JacksonConfig.jsonMapper().readTree(input).path("services")));
     private static final JsonMapper STRICT_JSON = JacksonConfig.jsonMapperBuilder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
-    private static final Set<String> BLOCKED_READS = Set.of("dynamodb:query", "dynamodb:scan",
-            "dynamodb:batchGetItem", "dynamodb:transactGetItems", "sqs:receiveMessage", "cloudtrail:lookupEvents",
-            "cloudformation:validateTemplate", "servicecatalog:searchProducts", "bedrockruntime:invokeModel");
-
     /** The service and API action a universal target ARN names, as written. */
     record Action(String service, String name) {
 
@@ -92,20 +83,6 @@ final class UniversalTargets {
         return new Action(service, name);
     }
 
-    private static Map<String, Map<String, List<String>>> index(JsonNode services) {
-        Map<String, Map<String, List<String>>> index = new HashMap<>();
-        for (Map.Entry<String, JsonNode> service : services.properties()) {
-            Map<String, List<String>> actions = new HashMap<>();
-            for (Map.Entry<String, JsonNode> action : service.getValue().properties()) {
-                List<String> required = new ArrayList<>();
-                action.getValue().forEach(member -> required.add(member.stringValue(null)));
-                actions.put(action.getKey(), List.copyOf(required));
-            }
-            index.put(service.getKey(), actions);
-        }
-        return index;
-    }
-
     private static RuntimeException unsupportedTarget() {
         return EventBridgeV2Service.invalidInput("InvokeConfiguration.TargetArn: TargetArn is not a supported "
                 + "subscriber target");
@@ -142,7 +119,7 @@ final class UniversalTargets {
     }
 
     private static List<String> requiredMembers(Action action) {
-        List<String> required = INDEX.getOrDefault(action.service(), Map.of()).get(action.name());
+        List<String> required = AwsSdkActions.requiredMembers(action.service(), action.name());
         if (required == null) {
             throw EventBridgeV2Service.invalidInput("The api " + action.name() + " is not valid for the service "
                     + action.service());
@@ -186,8 +163,7 @@ final class UniversalTargets {
             throw EventBridgeV2Service.invalidInput("The api eventbridgev2:" + name
                     + " is not yet available as a USI target");
         }
-        if (name.startsWith("get") || name.startsWith("list") || name.startsWith("describe")
-                || BLOCKED_READS.contains(service + ":" + name)) {
+        if (AwsSdkActions.isRead(name)) {
             throw EventBridgeV2Service.invalidInput(name + " API is not supported");
         }
     }
