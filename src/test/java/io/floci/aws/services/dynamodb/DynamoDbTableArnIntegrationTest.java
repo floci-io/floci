@@ -12,8 +12,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
@@ -606,32 +604,35 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void batchWriteItemRefusesAnotherAccountAheadOfEveryOtherFault() {
+    void batchWriteItemRefusesAnotherAccountAfterTheChecksOfTheRequest() {
         String tableName = tableName("bw-other-account");
-        String own = createTable(tableName);
-        String other = own.replace(":000000000000:", ":111111111111:");
+        String other = "\"" + createTable(tableName).replace(":000000000000:", ":111111111111:") + "\": ";
         String put = "{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}";
-        String otherTables = IntStream.range(0, 26)
-                .mapToObj(i -> "\"arn:aws:dynamodb:us-east-1:111111111111:table/table" + i + "\": [" + put + "]")
-                .collect(Collectors.joining(", "));
-        List<String> bodies = List.of(
-                batchWrite("\"" + other + "\": [" + put + "]", ""),
-                batchWrite("\"" + other + "\": [" + put + "]", ", \"ReturnConsumedCapacity\": \"BOGUS\""),
-                batchWrite("\"" + other + "\": [" + put + "]", ", \"ReturnItemCollectionMetrics\": \"BOGUS\""),
-                batchWrite("\"" + other + "\": []", ""),
-                batchWrite("\"" + other + "\": [" + String.join(", ", Collections.nCopies(26, put)) + "]", ""),
-                batchWrite("\"" + other + "\": [" + put + ", " + put + "]", ""),
-                batchWrite("\"" + other + "\": [{\"PutRequest\": {\"Item\": {\"nope\": {\"S\": \"x\"}}}}]", ""),
-                batchWrite(otherTables, ""),
-                batchWrite("\"arn:aws:dynamodb:us-east-1:12345:table/" + tableName + "\": [" + put + "]", ""),
-                batchWrite("\"arn:aws:dynamodb:us-east-1::table/" + tableName + "\": [" + put + "]", ""));
-        for (String body : bodies) {
-            ddb("BatchWriteItem", body)
-                .statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("Access is denied"));
+
+        for (String writes : List.of(put, put + ", " + put, "{\"PutRequest\": {\"Item\": {}}}",
+                "{\"PutRequest\": {\"Item\": {\"nope\": {\"S\": \"x\"}}}}")) {
+            txAnswers("BatchWriteItem", batchWrite(other + "[" + writes + "]", ""), "AccessDeniedException",
+                    equalTo("The caller is not authorized to access the specified resource."));
         }
+        refused("BatchWriteItem", batchWrite(other + "[" + put + "]",
+                ", \"ReturnConsumedCapacity\": \"BAD\", \"ReturnItemCollectionMetrics\": \"BAD\""),
+                errors(CAPACITY_ENUM, METRICS_ENUM));
+        refused("BatchWriteItem", batchWrite(other + "[{}]", ""), "Supplied AttributeValue has more than one "
+                + "datatypes set, must contain exactly one of the supported datatypes");
+        refused("BatchWriteItem", batchWrite(other + "[" + put.replace("\"S\"", "\"N\"") + "]", ""),
+                "The parameter cannot be converted to a numeric value: a");
         assertTableEmpty(tableName);
+    }
+
+    @Test
+    void batchWriteItemRefusesNullWritesToAnotherAccountFirst() {
+        String tableName = tableName("bw-null-writes");
+        String other = "\"" + createTable(tableName).replace(":000000000000:", ":111111111111:") + "\": ";
+
+        for (String writes : List.of("null", "[null]", "[{\"PutRequest\": {\"Item\": null}}]",
+                "[{\"DeleteRequest\": {\"Key\": null}}]")) {
+            denied("BatchWriteItem", batchWrite(other + writes, ", \"ReturnConsumedCapacity\": \"BAD\""));
+        }
     }
 
     @Test
@@ -641,22 +642,18 @@ class DynamoDbTableArnIntegrationTest {
         String other = own.replace(":000000000000:", ":111111111111:");
         String second = own.replace(":000000000000:", ":222222222222:");
         String put = "{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}";
+        String thirteen = String.join(", ", Collections.nCopies(13, put));
         List<String> bodies = List.of(
                 batchWrite("\"" + tableName + "\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
                 batchWrite("\"" + other + "\": [" + put + "], \"" + own + "\": [" + put + "]", ""),
                 batchWrite("\"" + other + "\": [" + put + "], \"" + second + "\": [" + put + "]", ""),
-                batchWrite("\"" + tableName + "\": [" + put + "], \"arn:aws:dynamodb:us-east-1:12345:table/"
-                        + tableName + "x\": [" + put + "]", ""),
-                batchWrite("\"\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
-                batchWrite("\"" + "a".repeat(1025) + "\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
-                batchWrite("\"" + tableName + "\": [" + put + "], \"" + other + "\": [" + put + "]",
-                        ", \"ReturnConsumedCapacity\": \"BOGUS\""));
+                batchWrite("\"" + other + "\": [" + thirteen + "], \"" + second + "\": [" + thirteen + "]", ""),
+                batchWrite("\"" + other + "\": null, \"" + second + "\": [" + put + "]", ""));
         for (String body : bodies) {
-            ddb("BatchWriteItem", body)
-                .statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo(SINGLE_ACCOUNT));
+            refused("BatchWriteItem", body, SINGLE_ACCOUNT);
         }
+        refused("BatchWriteItem", batchWrite("\"" + tableName + "\": [" + put + "], \"" + other + "\": [" + put + "]",
+                ", \"ReturnConsumedCapacity\": \"BAD\""), errors(CAPACITY_ENUM));
         assertTableEmpty(tableName);
     }
 

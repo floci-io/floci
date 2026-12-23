@@ -153,6 +153,20 @@ public final class DynamoDbBatchRequestItems {
         }
     }
 
+    static boolean holdsNullWrites(JsonNode requestItems) {
+        for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
+            if (table.getValue().isNull()) {
+                return true;
+            }
+            for (JsonNode writeRequest : table.getValue()) {
+                if (writeRequest.isNull()) {
+                    return true;
+                }
+            }
+        }
+        return !nullMemberViolations(requestItems).isEmpty();
+    }
+
     private static List<String> nullMemberViolations(JsonNode requestItems) {
         List<String> violations = new ArrayList<>();
         for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
