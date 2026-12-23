@@ -87,6 +87,8 @@ public class DmsService implements Resettable {
     private static final String STOP_REASON_NORMAL = "Stop Reason NORMAL";
     private static final String STOP_REASON_FULL_LOAD_FINISHED = "Stop Reason FULL_LOAD_ONLY_FINISHED";
     private static final String STOP_REASON_FATAL_ERROR = "Stop Reason FATAL_ERROR";
+    private static final String STOP_REASON_AT_SERVER_TIME = "Stop Reason STOPPED_AT_SERVER_TIME";
+    private static final String STOP_REASON_AT_COMMIT_TIME = "Stop Reason STOPPED_AT_COMMIT_TIME";
     /** DescribeTableStatistics pages up to 500 rather than the 100 of the other describes. */
     private static final int TABLE_STATISTICS_MAX_RECORDS = 500;
     private static final Map<String, String> TABLE_STATISTICS_FILTERS = Map.of(
@@ -402,8 +404,16 @@ public class DmsService implements Resettable {
     public synchronized DmsResource deleteReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
         requireNotRunning(found, member(found.resource(), "Status"), "deleted");
+        Optional<DmsMigrationWorker> worker = workerFor(found.resource().getAttributes(), region);
+        DmsTaskRunner.Submission capture = worker.isPresent() && worker.get().replicatesChanges()
+                && !"full-load".equals(member(found.resource(), "MigrationType"))
+                ? submission(found.key(), region, found.resource(), List.of(), Set.of(), false, false, null, null)
+                : null;
         DmsResource removed = remove(found);
         deleteTableStatistics(found.key());
+        if (capture != null) {
+            taskRunner.releaseChanges(capture, worker.get());
+        }
         removed.getAttributes().put("Status", "deleting");
         return removed;
     }
@@ -424,6 +434,10 @@ public class DmsService implements Resettable {
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         attributes.put("ReplicationTaskStartDate", now());
         attributes.remove(List.of("StopReason", "LastFailureMessage"));
+        putText(attributes, request, "CdcStartPosition");
+        putText(attributes, request, "CdcStopPosition");
+        Double cdcStartTime = request.hasNonNull("CdcStartTime") && request.get("CdcStartTime").isNumber()
+                ? request.get("CdcStartTime").asDouble() : null;
 
         Optional<DmsMigrationWorker> worker = workerFor(attributes, region);
         if (worker.isEmpty()) {
@@ -440,6 +454,7 @@ public class DmsService implements Resettable {
         double now = now();
         if (fresh) {
             stats.put("FreshStartDate", now);
+            attributes.remove("RecoveryCheckpoint");
             previousTables = List.of();
             deleteTableStatistics(found.key());
         }
@@ -449,7 +464,8 @@ public class DmsService implements Resettable {
         countTables(stats, previousTables);
         attributes.put("Status", TASK_STARTING);
         DmsResource saved = save(found, attributes);
-        submitRun(found.key(), region, saved, worker.get(), previousTables);
+        taskRunner.submit(submission(found.key(), region, saved, previousTables, Set.of(), !fresh, false,
+                        member(saved, "CdcStartPosition"), cdcStartTime), worker.get(), journal);
         return saved;
     }
 
@@ -708,7 +724,7 @@ public class DmsService implements Resettable {
         }
         DmsResource saved = save(found, attributes);
         if (!taskRunner.isActive(taskArn)) {
-            submitRun(found.key(), region, saved, worker.get(), storedTables(found.key()), reloads);
+            submitRun(found.key(), region, saved, worker.get(), storedTables(found.key()), reloads, true);
         }
         return taskArn;
     }
@@ -750,6 +766,11 @@ public class DmsService implements Resettable {
                     String value = JsonNodes.asText(table.path(TABLE_STATISTICS_FILTERS.get(filter.getKey())), null);
                     return value != null && filter.getValue().stream().anyMatch(value::equalsIgnoreCase);
                 }))
+                .map(table -> {
+                    ObjectNode shown = table.deepCopy();
+                    shown.remove(DmsTaskRunner.CHANGES_COUNTED_THROUGH);
+                    return shown;
+                })
                 .toList();
         return Pagination.paginate(matching,
                 table -> tableCursor(JsonNodes.asText(table.path("SchemaName")),
@@ -801,19 +822,30 @@ public class DmsService implements Resettable {
             return;
         }
         Set<TableName> reloads = reloadingTables(key);
+        String migrationType = member(found.resource(), "MigrationType");
+        if (worker.get().replicatesChanges() && !"full-load".equals(migrationType)) {
+            // The source holds the changes no run applied, so the task carries on from its checkpoint.
+            boolean loaded = fullLoadDone || "cdc".equals(migrationType);
+            LOG.infov("Resuming the changes of replication task {0}, which a restart interrupted",
+                    arnOf(tasks, found.resource()));
+            attributes.put("Status", TASK_STARTING);
+            DmsResource saved = save(found, attributes);
+            submitRun(key, region, saved, worker.get(), storedTables(key), loaded ? reloads : Set.of(), loaded);
+            return;
+        }
         // A cdc task has no full load to finish, so only its reloading tables show a reload was cut off.
-        if (fullLoadDone || "cdc".equals(member(found.resource(), "MigrationType")) && !reloads.isEmpty()) {
+        if (fullLoadDone || "cdc".equals(migrationType) && !reloads.isEmpty()) {
             if (!reloads.isEmpty()) {
                 LOG.infov("Reloading {0} table(s) of replication task {1}, which a restart interrupted",
                         reloads.size(), arnOf(tasks, found.resource()));
-                submitRun(key, region, found.resource(), worker.get(), storedTables(key), reloads);
+                submitRun(key, region, found.resource(), worker.get(), storedTables(key), reloads, true);
             }
             return;
         }
         LOG.infov("Resuming replication task {0}, which a restart interrupted", arnOf(tasks, found.resource()));
         attributes.put("Status", TASK_STARTING);
         DmsResource saved = save(found, attributes);
-        submitRun(key, region, saved, worker.get(), storedTables(key));
+        submitRun(key, region, saved, worker.get(), storedTables(key), Set.of(), false);
     }
 
     private Set<TableName> reloadingTables(String key) {
@@ -827,22 +859,26 @@ public class DmsService implements Resettable {
         return reloading;
     }
 
+    /** Runs a task a restart interrupted, or tables of it a reload asked for, as the run it carries on from. */
     private void submitRun(String key, String region, DmsResource task, DmsMigrationWorker worker,
-                           List<ObjectNode> previousTables) {
-        submitRun(key, region, task, worker, previousTables, Set.of());
+                           List<ObjectNode> previousTables, Set<TableName> reloadTables, boolean fullLoadDone) {
+        taskRunner.submit(submission(key, region, task, previousTables, reloadTables, true, fullLoadDone, null, null),
+                worker, journal);
     }
 
-    private void submitRun(String key, String region, DmsResource task, DmsMigrationWorker worker,
-                           List<ObjectNode> previousTables, Set<TableName> reloadTables) {
-        taskRunner.submit(new DmsTaskRunner.Submission(regionResolver.getAccountId(), region, key,
+    private DmsTaskRunner.Submission submission(String key, String region, DmsResource task,
+                                                List<ObjectNode> previousTables, Set<TableName> reloadTables,
+                                                boolean resumed, boolean fullLoadDone, String cdcStartPosition,
+                                                Double cdcStartTime) {
+        return new DmsTaskRunner.Submission(regionResolver.getAccountId(), region, key,
                 arnOf(tasks, task), member(task, "MigrationType"),
                 endpointAttributes(member(task, "SourceEndpointArn"), region),
                 endpointAttributes(member(task, "TargetEndpointArn"), region),
                 endpointPassword(member(task, "SourceEndpointArn"), region),
                 endpointPassword(member(task, "TargetEndpointArn"), region),
                 member(task, "TableMappings"), member(task, "ReplicationTaskSettings"), previousTables,
-                reloadTables),
-                worker, journal);
+                reloadTables, resumed, fullLoadDone, cdcStartPosition, cdcStartTime,
+                member(task, "CdcStopPosition"), member(task, "RecoveryCheckpoint"));
     }
 
     /**
@@ -1104,6 +1140,21 @@ public class DmsService implements Resettable {
         }
 
         @Override
+        public void fullLoadFinished(DmsTaskRunner.Submission run, BooleanSupplier current) {
+            update(run, current, attributes -> {
+                if (attributes.get("ReplicationTaskStats") instanceof ObjectNode stats) {
+                    stats.put("FullLoadFinishDate", now());
+                }
+            });
+        }
+
+        @Override
+        public void checkpoint(DmsTaskRunner.Submission run, BooleanSupplier current,
+                               String checkpoint) {
+            update(run, current, attributes -> attributes.put("RecoveryCheckpoint", checkpoint));
+        }
+
+        @Override
         public void finished(DmsTaskRunner.Submission run, BooleanSupplier current, DmsTaskRunner.Outcome outcome,
                              String failure, Runnable release) {
             update(run, current, attributes -> {
@@ -1130,6 +1181,8 @@ public class DmsService implements Resettable {
                         updateElapsed(stats, now);
                     }
                     case STOPPED -> markStopped(attributes, STOP_REASON_NORMAL);
+                    case STOPPED_AT_SERVER_TIME -> markStopped(attributes, STOP_REASON_AT_SERVER_TIME);
+                    case STOPPED_AT_COMMIT_TIME -> markStopped(attributes, STOP_REASON_AT_COMMIT_TIME);
                     case FAILED -> {
                         markStopped(attributes, STOP_REASON_FATAL_ERROR);
                         attributes.put("Status", "failed");

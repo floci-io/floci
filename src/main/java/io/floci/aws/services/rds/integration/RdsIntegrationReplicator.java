@@ -560,13 +560,7 @@ public class RdsIntegrationReplicator implements Resettable {
         Map<String, Value> row = row(relation, update.row());
         Map<String, Value> oldRow = update.oldRow() != null ? row(relation, update.oldRow()) : null;
         if (oldRow != null) {
-            // Under REPLICA IDENTITY FULL, which a customer may set, the old row carries the values the new one
-            // leaves out. An old key alone gives NULL for every other column, and a value left out is never NULL.
-            row.replaceAll((column, value) -> {
-                Value prior = oldRow.get(column);
-                return value.kind() == Value.Kind.UNCHANGED && prior != null && prior.kind() == Value.Kind.TEXT
-                        ? prior : value;
-            });
+            PgOutputMessages.takeUnchangedFromOldRow(row, oldRow);
         }
         List<ColumnValue> newKeys = keys(table, row);
         List<RowChange> changes = new ArrayList<>();
@@ -618,12 +612,7 @@ public class RdsIntegrationReplicator implements Resettable {
 
     /** A tuple's values by column name. */
     private static Map<String, Value> row(Relation relation, Tuple tuple) {
-        Map<String, Value> row = new LinkedHashMap<>();
-        List<String> columns = relation.columns();
-        for (int i = 0; i < columns.size() && i < tuple.values().size(); i++) {
-            row.put(columns.get(i), tuple.values().get(i));
-        }
-        return row;
+        return PgOutputMessages.named(relation, tuple);
     }
 
     /** The row's values of the replicated columns, leaving out those the target lacks. */
