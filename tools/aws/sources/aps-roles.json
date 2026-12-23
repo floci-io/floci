@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "namespace": "aps",
+    "pages": [
+      "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_RoleConfiguration.html",
+      "https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-23",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "RoleConfiguration",
+      "member": "targetRoleArn",
+      "page": "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_RoleConfiguration.html",
+      "description": "The Amazon Resource Name (ARN) of the role used in the target account to enable cross-account scraping. For information about the contents of this policy, see Cross-account setup .",
+      "sentence": "The Amazon Resource Name (ARN) of the role used in the target account to enable cross-account scraping.",
+      "guidePage": "https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html",
+      "guideSentence": "add the following trust policy, which allows the source role to assume it.",
+      "passesNone": true
+    }
+  ]
+}

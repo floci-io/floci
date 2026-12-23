@@ -395,10 +395,12 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
   service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
   which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
-  they end and revoked when the collector stops. The roles and the workspace or dataset must be the
-  scraper's account's: AWS writes across accounts when the other account's role trusts the scraper,
-  and Floci does not take another account's role yet, so a role, workspace or dataset of another
-  account fails the scraper with a reason saying so. Under IAM enforcement the roles are taken as
+  they end and revoked when the collector stops. Each session is one of its role's own account, so a
+  scraper writes to another account's workspace or dataset as the user guide's cross-account setups
+  have it: as a `targetRoleArn` of that account, while its `sourceRoleArn` is its own account's, as
+  IAM passes a role only "to a service that shares the same AWS account". A source role of another
+  account, or a workspace or dataset of another account than the role the scraper writes as, fails
+  the scraper with a reason saying so. Under IAM enforcement the roles are taken as
   AMP takes them, by their trust policies (see [IAM](#iam)). An update of the destination without a
   `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
   the user guide describes.
@@ -517,8 +519,9 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
   stopped, or whose domain's node came back at another address, is restarted the same way.
 - **Not yet.** A domain whose node runs the Security plugin, or will once its image downloads
   (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), fails the scraper, as Floci does
-  not sign the exporter's requests. A domain in another account, which AWS reaches through
-  `roleConfiguration`, fails the scraper as every cross-account scraper does. The domain is not
+  not sign the exporter's requests. A domain of another account than the scraper's fails the scraper:
+  the guide's cross-account setup keeps the domain in the scraper's account, with only the workspace
+  in another, which the scraper writes to as its target role (see Collectors). The domain is not
   placed in its VPC, so the exporter reads its node on Floci's network whatever subnets the scraper
   names, even a domain in another VPC or Region that AWS's collector could not reach, and the
   domain's security groups do not filter that traffic. The exporter's own log lines are not sent to the scraper's log
@@ -583,10 +586,16 @@ actions from what the guide documents of them.
   as, `targetRoleArn`, is assumed by a session of the source role with `sts:ExternalId` the
   scraper's ARN, the request those pages' target role trust conditions, which
   `tools/aws/fetch_service_principal_grants.py` vendors from them; the target's trust, and the
-  source role's own policies when that trust names only its account, decide it as for any
-  `sts:AssumeRole`: the trust has to allow it whatever the source role's own policies allow, and it
-  reads the target role's tags as `aws:ResourceTag`. A scraper that either role refuses fails with
-  the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
+  source role's own policies when that trust names only its account or the target role is another
+  account's, decide it as for any `sts:AssumeRole`: the trust has to allow it whatever the source
+  role's own policies allow, and it reads the target role's tags as `aws:ResourceTag`. The guide's
+  cross-account setups give only the target role's trust; as for any role assumed across accounts,
+  the source role's own policies have to allow `sts:AssumeRole` on the target role too. A scraper
+  that either role refuses fails with the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
+- `CreateScraper` and `UpdateScraper` need `iam:PassRole` on `roleConfiguration.sourceRoleArn`
+  only: the reference's `targetRoleArn` is "the role used in the target account", which the
+  scraper's source role assumes, as the guide's cross-account setups have it, and passes to no
+  service.
 - A workspace's resource policy gives a caller the Prometheus-compatible APIs it allows, as the
   [PutResourcePolicy](https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html)
   reference says: "Only Prometheus-compatible APIs can be used for workspace sharing". Those are
