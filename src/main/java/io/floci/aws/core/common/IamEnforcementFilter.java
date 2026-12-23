@@ -2498,7 +2498,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * statement's result to the caller's output location.
      */
     public Optional<String> serviceRequestRefusal(String action, String resource) {
-        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)));
+        return serviceRequestRefusal(action, resource, Map.of());
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(String, String)}, for a request that carries the condition keys
+     * {@code requestKeys} itself, such as the tags of what it creates.
+     */
+    public Optional<String> serviceRequestRefusal(String action, String resource,
+                                                  Map<String, List<String>> requestKeys) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                requestConnection(), requestKeys);
     }
 
     /**
@@ -2530,6 +2540,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
                                                    RequestConnection connection) {
+        return serviceRequestRefusal(requests, connection, Map.of());
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
+                                                   RequestConnection connection,
+                                                   Map<String, List<String>> requestKeys) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -2540,7 +2556,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (serviceKey.isPresent()) {
             return requests.stream()
                     .filter(request -> !serviceAllowed(serviceKey.get(), request.action(), request.resource(),
-                            Map.of()))
+                            requestKeys))
                     .findFirst().map(request -> accessDeniedMessage(request.action()));
         }
         Caller caller = callerOf(akid, accountId, clock.instant(), false);
@@ -2549,7 +2565,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         String region = requestRegion();
         for (RequestResources.StatementRequest request : requests) {
-            Map<String, List<String>> callContext = new HashMap<>();
+            Map<String, List<String>> callContext = new HashMap<>(requestKeys);
             caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
             IamConditionContextResolver.putForwardedCallValues(callContext);
             Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,

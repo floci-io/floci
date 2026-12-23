@@ -1,0 +1,499 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cloudcontrol_handler_requests.py",
+    "sources": [
+      "tools/aws/sources/cloudcontrol-handler-calls.json",
+      "src/main/resources/aws/cfn-handler-permissions.json",
+      "src/main/resources/aws/iam-request-resources.json",
+      "src/main/resources/aws/request-condition-keys.json"
+    ],
+    "note": "make cloudcontrol-handler-requests-check checks the file against its sources, and cloudcontrol-handler-requests-verify the calls against AWS."
+  },
+  "types": {
+    "AWS::AppConfig::Application": {
+      "identifier": [
+        "ApplicationId"
+      ],
+      "operations": {
+        "create": {
+          "call": "appconfig:CreateApplication",
+          "members": {}
+        },
+        "update": {
+          "call": "appconfig:UpdateApplication",
+          "members": {
+            "ApplicationId": "ApplicationId"
+          }
+        },
+        "delete": {
+          "call": "appconfig:DeleteApplication",
+          "members": {
+            "ApplicationId": "ApplicationId"
+          }
+        }
+      }
+    },
+    "AWS::AppConfig::ConfigurationProfile": {
+      "identifier": [
+        "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "operations": {
+        "create": {
+          "call": "appconfig:CreateConfigurationProfile",
+          "members": {
+            "ApplicationId": "ApplicationId"
+          }
+        },
+        "update": {
+          "call": "appconfig:UpdateConfigurationProfile",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "ConfigurationProfileId": "ConfigurationProfileId"
+          }
+        },
+        "delete": {
+          "call": "appconfig:DeleteConfigurationProfile",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "ConfigurationProfileId": "ConfigurationProfileId"
+          }
+        }
+      }
+    },
+    "AWS::AppConfig::Environment": {
+      "identifier": [
+        "ApplicationId",
+        "EnvironmentId"
+      ],
+      "operations": {
+        "create": {
+          "call": "appconfig:CreateEnvironment",
+          "members": {
+            "ApplicationId": "ApplicationId"
+          }
+        },
+        "update": {
+          "call": "appconfig:UpdateEnvironment",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "EnvironmentId": "EnvironmentId"
+          }
+        },
+        "delete": {
+          "call": "appconfig:DeleteEnvironment",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "EnvironmentId": "EnvironmentId"
+          }
+        }
+      }
+    },
+    "AWS::AppConfig::HostedConfigurationVersion": {
+      "identifier": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "VersionNumber"
+      ],
+      "operations": {
+        "create": {
+          "call": "appconfig:CreateHostedConfigurationVersion",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "ConfigurationProfileId": "ConfigurationProfileId"
+          }
+        },
+        "delete": {
+          "call": "appconfig:DeleteHostedConfigurationVersion",
+          "members": {
+            "ApplicationId": "ApplicationId",
+            "ConfigurationProfileId": "ConfigurationProfileId"
+          }
+        }
+      }
+    },
+    "AWS::CloudWatch::Alarm": {
+      "identifier": [
+        "AlarmName"
+      ],
+      "operations": {
+        "create": {
+          "call": "cloudwatch:PutMetricAlarm",
+          "members": {
+            "AlarmName": "AlarmName"
+          },
+          "conditions": {
+            "AlarmActions": "AlarmActions"
+          },
+          "generated": [
+            "AlarmName"
+          ]
+        },
+        "update": {
+          "call": "cloudwatch:PutMetricAlarm",
+          "members": {
+            "AlarmName": "AlarmName"
+          }
+        },
+        "delete": {
+          "call": "cloudwatch:DeleteAlarms",
+          "members": {
+            "AlarmNames[]": "AlarmName"
+          }
+        }
+      }
+    },
+    "AWS::DynamoDB::Table": {
+      "identifier": [
+        "TableName"
+      ],
+      "operations": {
+        "create": {
+          "call": "dynamodb:CreateTable",
+          "members": {
+            "TableName": "TableName"
+          },
+          "generated": [
+            "TableName"
+          ]
+        },
+        "update": {
+          "call": "dynamodb:UpdateTable",
+          "members": {
+            "TableName": "TableName"
+          }
+        },
+        "delete": {
+          "call": "dynamodb:DeleteTable",
+          "members": {
+            "TableName": "TableName"
+          }
+        }
+      }
+    },
+    "AWS::IAM::ManagedPolicy": {
+      "identifier": [
+        "PolicyArn"
+      ],
+      "operations": {
+        "update": {
+          "call": "iam:CreatePolicyVersion",
+          "members": {
+            "PolicyArn": "PolicyArn"
+          }
+        },
+        "delete": {
+          "call": "iam:DeletePolicy",
+          "members": {
+            "PolicyArn": "PolicyArn"
+          }
+        }
+      }
+    },
+    "AWS::Kinesis::StreamConsumer": {
+      "identifier": [
+        "ConsumerARN"
+      ],
+      "operations": {
+        "create": {
+          "call": "kinesis:RegisterStreamConsumer",
+          "members": {
+            "StreamARN": "StreamARN"
+          }
+        },
+        "delete": {
+          "call": "kinesis:DeregisterStreamConsumer",
+          "members": {
+            "ConsumerARN": "ConsumerARN"
+          }
+        }
+      }
+    },
+    "AWS::Logs::Destination": {
+      "identifier": [
+        "DestinationName"
+      ],
+      "operations": {
+        "create": {
+          "call": "logs:PutDestination",
+          "members": {
+            "destinationName": "DestinationName"
+          }
+        },
+        "update": {
+          "call": "logs:PutDestination",
+          "members": {
+            "destinationName": "DestinationName"
+          }
+        },
+        "delete": {
+          "call": "logs:DeleteDestination",
+          "members": {
+            "destinationName": "DestinationName"
+          }
+        }
+      }
+    },
+    "AWS::Logs::LogGroup": {
+      "identifier": [
+        "LogGroupName"
+      ],
+      "operations": {
+        "create": {
+          "call": "logs:CreateLogGroup",
+          "members": {
+            "logGroupName": "LogGroupName"
+          },
+          "generated": [
+            "LogGroupName"
+          ]
+        },
+        "read": {
+          "call": "logs:DescribeLogGroups",
+          "members": {}
+        },
+        "delete": {
+          "call": "logs:DeleteLogGroup",
+          "members": {
+            "logGroupName": "LogGroupName"
+          }
+        }
+      }
+    },
+    "AWS::Logs::LogStream": {
+      "identifier": [
+        "LogGroupName",
+        "LogStreamName"
+      ],
+      "operations": {
+        "create": {
+          "call": "logs:CreateLogStream",
+          "members": {
+            "logGroupName": "LogGroupName",
+            "logStreamName": "LogStreamName"
+          },
+          "generated": [
+            "LogStreamName"
+          ]
+        },
+        "read": {
+          "call": "logs:DescribeLogStreams",
+          "members": {
+            "logGroupName": "LogGroupName"
+          }
+        },
+        "delete": {
+          "call": "logs:DeleteLogStream",
+          "members": {
+            "logGroupName": "LogGroupName",
+            "logStreamName": "LogStreamName"
+          }
+        }
+      }
+    },
+    "AWS::S3::Bucket": {
+      "identifier": [
+        "BucketName"
+      ],
+      "operations": {
+        "create": {
+          "call": "s3:CreateBucket",
+          "members": {
+            "Bucket": "BucketName"
+          },
+          "generated": [
+            "BucketName"
+          ]
+        },
+        "delete": {
+          "call": "s3:DeleteBucket",
+          "members": {
+            "Bucket": "BucketName"
+          }
+        }
+      }
+    },
+    "AWS::SNS::Topic": {
+      "identifier": [
+        "TopicArn"
+      ],
+      "operations": {
+        "create": {
+          "call": "sns:CreateTopic",
+          "members": {
+            "Name": "TopicName"
+          },
+          "generated": [
+            "TopicName"
+          ]
+        },
+        "update": {
+          "call": "sns:SetTopicAttributes",
+          "members": {
+            "TopicArn": "TopicArn"
+          }
+        },
+        "delete": {
+          "call": "sns:DeleteTopic",
+          "members": {
+            "TopicArn": "TopicArn"
+          }
+        }
+      }
+    },
+    "AWS::SQS::Queue": {
+      "client": "Sqs",
+      "identifier": [
+        "QueueUrl"
+      ],
+      "operations": {
+        "create": {
+          "call": "sqs:CreateQueue",
+          "members": {
+            "QueueName": "QueueName"
+          },
+          "generated": [
+            "QueueName"
+          ]
+        },
+        "update": {
+          "call": "sqs:SetQueueAttributes",
+          "members": {
+            "QueueUrl": "QueueUrl"
+          }
+        },
+        "delete": {
+          "call": "sqs:DeleteQueue",
+          "members": {
+            "QueueUrl": "QueueUrl"
+          }
+        }
+      }
+    },
+    "AWS::SSM::Parameter": {
+      "identifier": [
+        "Name"
+      ],
+      "operations": {
+        "create": {
+          "call": "ssm:PutParameter",
+          "members": {
+            "Name": "Name"
+          },
+          "conditions": {
+            "Policies": "Policies"
+          },
+          "generated": [
+            "Name"
+          ]
+        },
+        "update": {
+          "call": "ssm:PutParameter",
+          "members": {
+            "Name": "Name"
+          }
+        },
+        "delete": {
+          "call": "ssm:DeleteParameter",
+          "members": {
+            "Name": "Name"
+          }
+        }
+      }
+    },
+    "AWS::Scheduler::ScheduleGroup": {
+      "identifier": [
+        "Name"
+      ],
+      "operations": {
+        "create": {
+          "call": "scheduler:CreateScheduleGroup",
+          "members": {
+            "Name": "Name"
+          },
+          "generated": [
+            "Name"
+          ]
+        },
+        "delete": {
+          "call": "scheduler:DeleteScheduleGroup",
+          "members": {
+            "Name": "Name"
+          }
+        }
+      }
+    },
+    "AWS::SecretsManager::Secret": {
+      "identifier": [
+        "Id"
+      ],
+      "operations": {
+        "create": {
+          "call": "secretsmanager:CreateSecret",
+          "members": {
+            "Name": "Name"
+          },
+          "conditions": {
+            "Description": "Description",
+            "Type": "Type"
+          },
+          "generated": [
+            "Name"
+          ]
+        },
+        "update": {
+          "call": "secretsmanager:UpdateSecret",
+          "members": {
+            "SecretId": "Id"
+          }
+        },
+        "delete": {
+          "call": "secretsmanager:DeleteSecret",
+          "members": {
+            "SecretId": "Id"
+          }
+        }
+      }
+    },
+    "AWS::StepFunctions::StateMachine": {
+      "identifier": [
+        "Arn"
+      ],
+      "operations": {
+        "create": {
+          "call": "states:CreateStateMachine",
+          "members": {
+            "name": "StateMachineName"
+          },
+          "generated": [
+            "StateMachineName"
+          ]
+        },
+        "update": {
+          "call": "states:UpdateStateMachine",
+          "members": {
+            "stateMachineArn": "Arn"
+          }
+        },
+        "delete": {
+          "call": "states:DeleteStateMachine",
+          "members": {
+            "stateMachineArn": "Arn"
+          }
+        }
+      }
+    }
+  },
+  "leftOut": {
+    "AWS::ApiGateway::RestApi create": "makes apigateway:POST, which names no operation the request table reads",
+    "AWS::ApiGateway::RestApi delete": "makes apigateway:DELETE, which names no operation the request table reads",
+    "AWS::ApiGateway::RestApi update": "makes apigateway:PATCH, which names no operation the request table reads",
+    "AWS::EC2::KeyPair create": "makes several calls: ec2:CreateKeyPair, ec2:ImportKeyPair",
+    "AWS::EC2::KeyPair delete": "makes ec2:DeleteKeyPair, which names its resource by no member the request table reads",
+    "AWS::IAM::ManagedPolicy create": "makes iam:CreatePolicy, which names its resource by PolicyName",
+    "AWS::Kinesis::Stream create": "makes several calls: kinesis:CreateStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:StartStreamEncryption, kinesis:AddTagsToStream",
+    "AWS::Kinesis::Stream delete": "makes kinesis:DeleteStream, which names its resource by StreamARN or StreamName",
+    "AWS::Kinesis::Stream update": "makes several calls: kinesis:AddTagsToStream, kinesis:RemoveTagsFromStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:DecreaseStreamRetentionPeriod",
+    "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
+  }
+}
