@@ -80,6 +80,7 @@ final class CognitoAuthFlowHandler {
             "SELECT_MFA_TYPE", "MFA_SETUP", "PASSWORD_VERIFIER", "CUSTOM_CHALLENGE", "SELECT_CHALLENGE",
             "DEVICE_SRP_AUTH", "DEVICE_PASSWORD_VERIFIER", "ADMIN_NO_SRP_AUTH", "NEW_PASSWORD_REQUIRED", "SMS_OTP",
             "PASSWORD", "WEB_AUTHN", "PASSWORD_SRP");
+    private static final String CONFIRMED_SIGN_UP = "CONFIRM_SIGN_UP";
     private static final String MANAGED_LOGIN = "ManagedLogin";
     private static final String MANAGED_LOGIN_NEW_PASSWORD = "This user must set a new password, which this "
             + "sign-in page does not support. Set a permanent password with AdminSetUserPassword.";
@@ -136,7 +137,14 @@ final class CognitoAuthFlowHandler {
      * caller trigger an OTP send without ever starting a flow.
      */
     private record UserAuthSession(String userPoolId, String username, String clientId, String challengeName,
-                                   Instant expiresAt, boolean userExists, byte[] webAuthnChallenge) {}
+                                   Instant expiresAt, boolean userExists, byte[] webAuthnChallenge,
+                                   SignUpProof signUp) {}
+
+    private record SignUpProof(String sub, String attribute, String destination) {
+        String factor() {
+            return "email".equals(attribute) ? "EMAIL_OTP" : "SMS_OTP";
+        }
+    }
 
     static final class CustomAuthSession {
         final String userPoolId;
@@ -204,7 +212,7 @@ final class CognitoAuthFlowHandler {
     // ──────────────────────────── Public entry points ────────────────────────────
 
     Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
-                                      Map<String, String> clientMetadata) {
+                                      String session, Map<String, String> clientMetadata) {
         UserPoolClient client = service.describeUserPoolClient(clientId);
         UserPool pool = service.describeUserPool(client.getUserPoolId());
 
@@ -229,19 +237,20 @@ final class CognitoAuthFlowHandler {
             }
             case "USER_AUTH" -> {
                 requireFlowEnabled(client, authFlow, "ALLOW_USER_AUTH");
-                yield handleUserAuth(pool, client, authParameters, clientMetadata);
+                yield handleUserAuth(pool, client, authParameters, session, clientMetadata);
             }
             default -> throw unsupportedAuthFlow(authFlow);
         };
     }
 
     Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
-                                           Map<String, String> authParameters, Map<String, String> clientMetadata) {
+                                           Map<String, String> authParameters, String session,
+                                           Map<String, String> clientMetadata) {
         UserPoolClient client = service.describeUserPoolClient(userPoolId, clientId);
         UserPool pool = service.describeUserPool(userPoolId);
 
         String username = authParameters.get("USERNAME");
-        if (username != null) {
+        if (username != null && (session == null || !"USER_AUTH".equals(authFlow))) {
             try {
                 CognitoUser user = service.adminGetUser(userPoolId, username);
                 if ("RESET_REQUIRED".equals(user.getUserStatus())) {
@@ -283,7 +292,7 @@ final class CognitoAuthFlowHandler {
             }
             case "USER_AUTH" -> {
                 requireAdminFlowEnabled(client, "ALLOW_USER_AUTH");
-                yield handleUserAuth(pool, client, authParameters, clientMetadata);
+                yield handleUserAuth(pool, client, authParameters, session, clientMetadata);
             }
             default -> throw unsupportedAuthFlow(authFlow);
         };
@@ -1209,20 +1218,64 @@ final class CognitoAuthFlowHandler {
 
     // ──────────────────────────── USER_AUTH (choice-based) ────────────────────────────
 
+    /** Only the OTP factor matching the confirmed contact can stand in for the first sign-in. */
+    String confirmedSignUpSession(UserPool pool, UserPoolClient client, CognitoUser user, String attribute) {
+        SignUpProof proof = new SignUpProof(user.getAttributes().get("sub"), attribute,
+                user.getAttributes().get(attribute));
+        if (!eligibleForConfirmation(pool, client, user, proof)) {
+            return null;
+        }
+        return storeUserAuthSession(pool, client, user.getUsername(), CONFIRMED_SIGN_UP, true, null, proof);
+    }
+
+    private boolean eligibleForConfirmation(UserPool pool, UserPoolClient client, CognitoUser user, SignUpProof proof) {
+        return user.isEnabled() && "CONFIRMED".equals(user.getUserStatus()) && !user.isTemporaryPassword()
+                && !"ON".equals(pool.getMfaConfiguration())
+                && managedLoginFirstFactors(pool, client).contains(proof.factor())
+                && allowedUserAuthChallenges(pool, user).contains(proof.factor())
+                && proof.sub() != null && proof.sub().equals(user.getAttributes().get("sub"))
+                && proof.destination().equals(user.getAttributes().get(proof.attribute()))
+                && Boolean.parseBoolean(user.getAttributes().get(proof.attribute() + "_verified"));
+    }
+
+    /** The session determines the user and factor. Recheck eligibility in case either changed since confirmation. */
+    private CognitoUser authenticateConfirmation(UserPool pool, UserPoolClient client, UserAuthSession state,
+                                                Map<String, String> metadata) {
+        CognitoUser user = service.adminGetUser(pool.getId(), state.username());
+        if (!eligibleForConfirmation(pool, client, user, state.signUp())) {
+            throw new AwsException("NotAuthorizedException", "Invalid sign-up session", 400);
+        }
+        firePreAuthentication(pool, client, user, null, metadata, false);
+        return user;
+    }
+
+    CognitoUser signInAfterConfirmation(UserPool pool, UserPoolClient client, String session) {
+        UserAuthSession state = consumeUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
+        CognitoUser user = authenticateConfirmation(pool, client, state, Map.of());
+        firePostAuthentication(pool, client, user, Map.of(), false);
+        return user;
+    }
+
     /**
      * Entry point for the {@code USER_AUTH} choice-based flow. {@code PASSWORD} and
      * {@code PASSWORD_SRP} reuse {@link #authenticateWithPassword} and {@link #handleUserSrpAuth}
      * unchanged rather than reverifying the same credential a second way.
-     *
-     * <p>Not implemented: the {@code ConfirmSignUp} session as a first-factor shortcut (tracked as a
-     * follow-up on the issue this was added for).
      */
     private Map<String, Object> handleUserAuth(UserPool pool, UserPoolClient client,
-                                                Map<String, String> params, Map<String, String> clientMetadata) {
+                                                Map<String, String> params, String session,
+                                                Map<String, String> clientMetadata) {
         // AWS requires the Essentials tier or higher for USER_AUTH.
         if ("LITE".equals(pool.getUserPoolTier())) {
             throw new AwsException("InvalidParameterException",
                     "USER_AUTH requires the user pool to be in the Essentials tier or higher", 400);
+        }
+        if (session != null) {
+            UserAuthSession state = consumeUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
+            String login = state.signUp().destination().equals(params.get("USERNAME"))
+                    ? state.signUp().destination() : state.username();
+            validateSecretHash(client, params, login);
+            CognitoUser confirmed = authenticateConfirmation(pool, client, state, clientMetadata);
+            return completePrimaryAuth(pool, client, confirmed, "TokenGeneration_Authentication", clientMetadata);
         }
         String username = params.get("USERNAME");
         if (username == null) {
@@ -1451,6 +1504,20 @@ final class CognitoAuthFlowHandler {
                                                             String challengeName, List<String> available,
                                                             Map<String, String> challengeParameters,
                                                             boolean userExists, byte[] webAuthnChallenge) {
+        String session = storeUserAuthSession(pool, client, username, challengeName, userExists,
+                webAuthnChallenge, null);
+        Map<String, Object> result = new HashMap<>();
+        result.put("ChallengeName", challengeName);
+        result.put("Session", session);
+        result.put("ChallengeParameters", challengeParameters);
+        if (available != null) {
+            result.put("AvailableChallenges", available);
+        }
+        return result;
+    }
+
+    private String storeUserAuthSession(UserPool pool, UserPoolClient client, String username, String challengeName,
+                                        boolean userExists, byte[] webAuthnChallenge, SignUpProof proof) {
         String session = userAuthSessionToken(pool.getId(), client.getClientId());
         synchronized (userAuthSessionLock) {
             Instant issuedAt = clock.instant();
@@ -1465,16 +1532,9 @@ final class CognitoAuthFlowHandler {
                 tokens.remove();
             }
             store.put(session, new UserAuthSession(pool.getId(), username, client.getClientId(),
-                    challengeName, sessionExpiry(client, issuedAt), userExists, webAuthnChallenge));
+                    challengeName, sessionExpiry(client, issuedAt), userExists, webAuthnChallenge, proof));
         }
-        Map<String, Object> result = new HashMap<>();
-        result.put("ChallengeName", challengeName);
-        result.put("Session", session);
-        result.put("ChallengeParameters", challengeParameters);
-        if (available != null) {
-            result.put("AvailableChallenges", available);
-        }
-        return result;
+        return session;
     }
 
     /**

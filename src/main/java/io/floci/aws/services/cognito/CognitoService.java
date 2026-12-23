@@ -4165,8 +4165,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         if (requiresConfirmationCode) {
             try {
-                String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
-                        VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+                String code = issueSignUpCode(pool, triggerUser, deliveryTarget);
                 if (!sendThroughCustomEmailSender(pool, client.getClientId(), triggerUser,
                         deliveryTarget.deliveryMedium(), "CustomEmailSender_SignUp",
                         VerificationCode.Purpose.SIGNUP_CONFIRMATION, code, clientMetadata)) {
@@ -4208,6 +4207,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    private String issueSignUpCode(UserPool pool, CognitoUser user, DeliveryTarget target) {
+        Map<String, Object> template = pool.getVerificationMessageTemplate();
+        boolean link = "EMAIL".equals(target.deliveryMedium()) && template != null
+                && "CONFIRM_WITH_LINK".equals(template.get("DefaultEmailOption"));
+        return verificationCodeService.issueTo(pool.getId(), user.getUsername(),
+                VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24),
+                link ? null : user.getAttributes().get(target.attributeName()));
+    }
+
     public void confirmSignUp(String clientId, String username) {
         confirmSignUp(clientId, username, null, Map.of());
     }
@@ -4216,19 +4224,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         confirmSignUp(clientId, username, confirmationCode, Map.of());
     }
 
-    public void confirmSignUp(String clientId, String username, String confirmationCode,
-                              Map<String, String> clientMetadata) {
+    public String confirmSignUp(String clientId, String username, String confirmationCode,
+                                Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         String userPoolId = client.getUserPoolId();
         CognitoUser resolvedUser = adminGetUserForClient(userPoolId, username);
         UserPool pool;
-        CognitoUser triggerUser;
+        SignUpConfirmation confirmation;
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
             pool = poolStore.get(userPoolId).orElseThrow(() -> userPoolNotFound(userPoolId));
-            triggerUser = confirmSignUpUnderUserLock(client, pool, resolvedUser.getUsername(), confirmationCode);
+            confirmation = confirmSignUpUnderUserLock(client, pool, resolvedUser.getUsername(), confirmationCode);
         }
-        authFlowHandler.firePostConfirmation(pool, client, triggerUser,
+        authFlowHandler.firePostConfirmation(pool, client, confirmation.user(),
                 clientMetadata, "PostConfirmation_ConfirmSignUp");
+        return confirmation.attribute() == null ? null
+                : authFlowHandler.confirmedSignUpSession(pool, client, confirmation.user(), confirmation.attribute());
     }
 
     /**
@@ -4249,33 +4259,37 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         confirmSignUp(clientId, username, confirmationCode, Map.of());
     }
 
-    private CognitoUser confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
+    private record SignUpConfirmation(CognitoUser user, String attribute) {}
+
+    private SignUpConfirmation confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
             String confirmationCode) {
         CognitoUser user = adminGetUser(client.getUserPoolId(), username);
         requireUnconfirmed(user);
+        String attribute = null;
         if (verificationCodeService != null && isSignUpConfirmationEnabled(pool)) {
+            String destination;
             try {
-                verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
+                destination = verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
                         VerificationCode.Purpose.SIGNUP_CONFIRMATION,
                         confirmationCode == null ? "" : confirmationCode);
             } catch (VerificationCodeException e) {
                 throw mapVerificationCodeException(e);
             }
 
-            DeliveryTarget signupDeliveryTarget = resolveSignUpDeliveryTarget(pool, user);
-
-            if (signupDeliveryTarget != null) {
-                if ("email".equals(signupDeliveryTarget.attributeName())) {
-                    user.getAttributes().put("email_verified", "true");
-                } else if ("phone_number".equals(signupDeliveryTarget.attributeName())) {
-                    user.getAttributes().put("phone_number_verified", "true");
+            DeliveryTarget target = resolveSignUpDeliveryTarget(pool, user);
+            if (target != null) {
+                String name = target.attributeName();
+                // Links and codes issued before destination binding can confirm, but cannot start a sign-in.
+                if (destination == null || destination.equals(user.getAttributes().get(name))) {
+                    user.getAttributes().put(name + "_verified", "true");
+                    attribute = destination == null ? null : name;
                 }
             }
         }
         user.setUserStatus("CONFIRMED");
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(client.getUserPoolId(), user.getUsername()), user);
-        return MAPPER.convertValue(user, CognitoUser.class);
+        return new SignUpConfirmation(MAPPER.convertValue(user, CognitoUser.class), attribute);
     }
 
     Map<String, String> signUpCodeDeliveryDetails(CognitoUser user) {
@@ -4316,8 +4330,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
                 VerificationCode.Purpose.SIGNUP_CONFIRMATION);
         try {
-            String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
-                    VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+            String code = issueSignUpCode(pool, user, deliveryTarget);
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user,
                     deliveryTarget.deliveryMedium(), "CustomEmailSender_ResendCode",
                     VerificationCode.Purpose.SIGNUP_CONFIRMATION, code, clientMetadata)) {
@@ -4379,23 +4392,39 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     // ──────────────────────────── Auth ────────────────────────────
 
     public Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters) {
-        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, Map.of());
+        return initiateAuth(clientId, authFlow, authParameters, Map.of());
     }
 
     public Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
                                              Map<String, String> clientMetadata) {
-        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, clientMetadata);
+        return initiateAuth(clientId, authFlow, authParameters, null, clientMetadata);
+    }
+
+    Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
+                                      String session, Map<String, String> clientMetadata) {
+        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, session, clientMetadata);
     }
 
     public Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
                                                   Map<String, String> authParameters) {
-        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, Map.of());
+        return adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, Map.of());
     }
 
     public Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
                                                   Map<String, String> authParameters,
                                                   Map<String, String> clientMetadata) {
-        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, clientMetadata);
+        return adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, null, clientMetadata);
+    }
+
+    Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
+                                           Map<String, String> authParameters, String session,
+                                           Map<String, String> clientMetadata) {
+        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, session,
+                clientMetadata);
+    }
+
+    CognitoUser signInAfterConfirmation(UserPoolClient client, String session) {
+        return authFlowHandler.signInAfterConfirmation(describeUserPool(client.getUserPoolId()), client, session);
     }
 
     Map<String, Object> answerManagedLoginMfa(UserPoolClient client, String username, String challenge,

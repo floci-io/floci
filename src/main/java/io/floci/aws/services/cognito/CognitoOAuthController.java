@@ -1112,7 +1112,7 @@ public class CognitoOAuthController {
                     CognitoUser user = cognitoService.signUp(request.clientId(), email, password,
                             attributes, Map.of(), Map.of());
                     if ("CONFIRMED".equals(user.getUserStatus())) {
-                        return afterConfirmation(context, request, email);
+                        return afterConfirmation(context, request, email, null);
                     }
                 } catch (AwsException e) {
                     if (!"UsernameExistsException".equals(e.getErrorCode())) {
@@ -1155,8 +1155,8 @@ public class CognitoOAuthController {
                 error = "Enter the confirmation code.";
             } else {
                 try {
-                    cognitoService.confirmSignUp(request.clientId(), email, code);
-                    return afterConfirmation(context, request, email);
+                    String session = cognitoService.confirmSignUp(request.clientId(), email, code, Map.of());
+                    return afterConfirmation(context, request, email, session);
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "CodeMismatchException", "ExpiredCodeException" -> "Invalid or expired code.";
@@ -1174,8 +1174,18 @@ public class CognitoOAuthController {
                 "<button type=submit name=resend value=true formnovalidate>Resend code</button>"));
     }
 
-    private Response afterConfirmation(ContainerRequestContext context, AuthorizationRequest request, String email) {
+    private Response afterConfirmation(ContainerRequestContext context, AuthorizationRequest request, String email,
+                                       String session) {
         UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
+        if (session != null) {
+            try {
+                CognitoUser user = cognitoService.signInAfterConfirmation(client, session);
+                return completeSignIn(context, request, client, true,
+                        managedLoginService.openSession(client, user), email);
+            } catch (AwsException e) {
+                return usernamePage(context, request, Response.Status.BAD_REQUEST, signInError(e), email);
+            }
+        }
         return firstPage(context, request, !managedLoginService.choiceBasedFactors(client).isEmpty(),
                 Response.Status.OK, null, email);
     }
