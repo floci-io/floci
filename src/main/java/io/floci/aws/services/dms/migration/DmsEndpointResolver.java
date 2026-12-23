@@ -76,7 +76,19 @@ public class DmsEndpointResolver {
     record ConnectionDetails(String host, int port, String database, String username, String password) {
     }
 
+    /** An RDS backend's network address and the gate lease keeping it awake; closing releases the lease. */
+    public record SourceEndpoint(EndpointInfo endpoint, RdsBackendGate.Lease lease) implements AutoCloseable {
+        @Override
+        public void close() {
+            if (lease != null) {
+                lease.close();
+            }
+        }
+    }
+
     private final RdsEndpointLocator rdsLocator;
+    private final RdsBackendGate backendGate;
+    private final RdsBackendEndpointResolver backendEndpointResolver;
     private final RdsBackendConnector backendConnector;
     private final RedshiftJdbcTargets redshiftTargets;
     private final RoleSecretReader secretReader;
@@ -85,7 +97,8 @@ public class DmsEndpointResolver {
     public DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
                                RdsBackendEndpointResolver backendEndpointResolver,
                                RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
-        this(rdsLocator, new RdsBackendConnector(backendGate, backendEndpointResolver, DmsEndpointResolver::open),
+        this(rdsLocator, backendGate, backendEndpointResolver,
+                new RdsBackendConnector(backendGate, backendEndpointResolver, DmsEndpointResolver::open),
                 redshiftTargets, secretReader);
     }
 
@@ -106,7 +119,15 @@ public class DmsEndpointResolver {
 
     DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendConnector backendConnector,
                         RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
+        this(rdsLocator, null, null, backendConnector, redshiftTargets, secretReader);
+    }
+
+    DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
+                        RdsBackendEndpointResolver backendEndpointResolver, RdsBackendConnector backendConnector,
+                        RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
         this.rdsLocator = rdsLocator;
+        this.backendGate = backendGate;
+        this.backendEndpointResolver = backendEndpointResolver;
         this.backendConnector = backendConnector;
         this.redshiftTargets = redshiftTargets;
         this.secretReader = secretReader;
@@ -204,6 +225,29 @@ public class DmsEndpointResolver {
     public BackendConnection openSource(SourceDatabase source) throws SQLException, InterruptedException {
         return backendConnector.connect(source.runtimeId(), source.engine(), source.database(), source.username(),
                 source.password(), true);
+    }
+
+    /**
+     * Resolves the network address of {@code source} and acquires the gate lease keeping it awake, for a non-JDBC
+     * client such as a MySQL binary log reader. Closing the returned endpoint releases the lease.
+     */
+    public SourceEndpoint openSourceEndpoint(SourceDatabase source) throws InterruptedException {
+        if (backendGate == null || backendEndpointResolver == null) {
+            throw new IllegalStateException("No RDS backend endpoint resolver is configured.");
+        }
+        RdsBackendGate.Lease lease = backendGate.enterRuntime(source.runtimeId(), true);
+        try {
+            EndpointInfo endpoint;
+            try {
+                endpoint = backendEndpointResolver.resolveBackendEndpoint(source.runtimeId(), source.engine());
+            } catch (RuntimeException e) {
+                throw new RdsBackendConnector.EndpointUnavailableException(source.runtimeId(), e);
+            }
+            return new SourceEndpoint(endpoint, lease);
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
     }
 
     private Optional<RedshiftJdbcTargets.Backend> awsShapedTarget(DmsMigrationRun run, ConnectionDetails details) {

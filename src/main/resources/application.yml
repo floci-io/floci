@@ -156,6 +156,21 @@ quarkus:
         - org/xerial/snappy/native/Linux/s390x/**
         - org/xerial/snappy/native/Linux/x86/**
         - org/xerial/snappy/native/Linux/x86_64-musl/**
+        # zstd-jni (transitive via mysql-binlog-connector-java) bundles native libraries for
+        # 19 platforms. Keep only Linux x86_64/aarch64, macOS, and (on Windows builds) win/amd64.
+        - aix/**
+        - freebsd/**
+        - linux/arm/**
+        - linux/i386/**
+        - linux/loongarch64/**
+        - linux/mips64/**
+        - linux/ppc64/**
+        - linux/ppc64le/**
+        - linux/riscv64/**
+        - linux/s390x/**
+        - win/aarch64/**
+        - win/x86/**
+        - win/amd64/${floci.native.windows-jni-exclude:**}
     # No --allow-incomplete-classpath and no --report-unsupported-elements-at-runtime: both have
     # been no-ops since GraalVM 22.1 (incomplete classpaths are the default, and Quarkus passes
     # --link-at-build-time itself, so a reachable class missing from the classpath fails the build).
@@ -199,6 +214,9 @@ quarkus:
       # bundled JNI library from the static initializers of these two classes.
       - --initialize-at-run-time=org.xerial.snappy.Snappy
       - --initialize-at-run-time=org.xerial.snappy.SnappyLoader
+      # zstd-jni (transitive via mysql-binlog-connector-java) loads its bundled native library
+      # in ZstdInputStreamNoFinalizer's static initializer.
+      - --initialize-at-run-time=com.github.luben.zstd
       - --initialize-at-run-time=org.postgresql.util.PasswordUtil$SecureRandomHolder
       - --initialize-at-run-time=org.postgresql.util.LazyCleanerImpl
       # Build-time property. The MySQL driver's AbandonedConnectionCleanupThread starts an
