@@ -10,6 +10,9 @@ import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
@@ -28,6 +31,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -41,6 +46,7 @@ import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ScraperCollectorManagerTest {
@@ -49,6 +55,9 @@ class ScraperCollectorManagerTest {
     private static final String WORKSPACE = "arn:aws:aps:eu-west-1:000000000000:workspace/ws-1";
     private static final String CLUSTER_ARN = "arn:aws:eks:eu-west-1:000000000000:cluster/c-1";
     private static final String DOMAIN_ARN = "arn:aws:es:eu-west-1:000000000000:domain/logs";
+    private static final String SCRAPER_ARN = "arn:aws:aps:eu-west-1:000000000000:scraper/s-1";
+    private static final String SOURCE_ROLE = "arn:aws:iam::000000000000:role/Source";
+    private static final String TARGET_ROLE = "arn:aws:iam::000000000000:role/Target";
     private static final String FLOCI = "http://floci:4566";
     private static final Instant MINTED = Instant.parse("2026-12-21T08:00:00Z");
     private static final long SESSION_SECONDS = 21600;
@@ -91,6 +100,64 @@ class ScraperCollectorManagerTest {
         assertEquals(Optional.of("The role " + otherRole + " is not in account 000000000000: Floci does not run"
                 + " cross-account scrapers yet."),
                 ScraperCollectorManager.otherAccount("000000000000", "workspace", WORKSPACE, role, otherRole));
+    }
+
+    @Test
+    void aScraperScrapesAsARoleThatTrustsAmpsScraperPrincipalForIt() {
+        Roles roles = new Roles();
+        when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", SCRAPER_ARN, List.of()))
+                .thenReturn(Optional.of("The role " + SOURCE_ROLE + " does not trust scraper.aps.amazonaws.com."));
+
+        assertEquals(Optional.of("The role " + SOURCE_ROLE + " does not trust scraper.aps.amazonaws.com."),
+                roles.manager.roleRefusal("000000000000", "eu-west-1", scraper(), SOURCE_ROLE, TARGET_ROLE));
+        verifyNoInteractions(roles.access);
+    }
+
+    @Test
+    void aScraperWritesAsItsTargetRoleOnlyAsItsSourceRoleMayAssumeItForTheScraper() {
+        Roles roles = new Roles();
+        when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", SCRAPER_ARN, List.of()))
+                .thenReturn(Optional.empty());
+        IamAuthorizedActions.ResourceRequest request = IamAuthorizedActions.requestFor(SCRAPER_ARN).orElseThrow();
+        Map<String, List<String>> keys = Map.of(request.keys().keySet().iterator().next(), List.of(SCRAPER_ARN));
+        when(roles.access.refusal(SOURCE_ROLE, request.action(), TARGET_ROLE, "eu-west-1", keys))
+                .thenReturn(Optional.of("not authorized"));
+
+        assertEquals(1, request.keys().size());
+        assertEquals(Optional.of("not authorized"),
+                roles.manager.roleRefusal("000000000000", "eu-west-1", scraper(), SOURCE_ROLE, TARGET_ROLE));
+        assertEquals(Optional.empty(),
+                roles.manager.roleRefusal("000000000000", "eu-west-1", scraper(), SOURCE_ROLE, null));
+    }
+
+    @Test
+    void withoutIamEnforcedAScrapersRolesAreNotDecided() {
+        Roles roles = new Roles();
+        when(roles.config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertEquals(Optional.empty(),
+                roles.manager.roleRefusal("000000000000", "eu-west-1", scraper(), SOURCE_ROLE, TARGET_ROLE));
+        verifyNoInteractions(roles.service, roles.access);
+    }
+
+    /** A manager deciding a scraper's roles under IAM enforcement, by the authorizers it holds. */
+    private static final class Roles {
+        final EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        final ServiceRoleAuthorizer service = Mockito.mock(ServiceRoleAuthorizer.class);
+        final RoleAssumptionAuthorizer access = Mockito.mock(RoleAssumptionAuthorizer.class);
+        final ScraperCollectorManager manager;
+
+        Roles() {
+            when(config.services().iam().enforcementEnabled()).thenReturn(true);
+            manager = new ScraperCollectorManager(null, Mockito.mock(ContainerLifecycleManager.class), config, null,
+                    null, null, null, null, null, null, null, null, null, null, service, access);
+        }
+    }
+
+    private static Scraper scraper() {
+        Scraper scraper = new Scraper();
+        scraper.setArn(SCRAPER_ARN);
+        return scraper;
     }
 
     @Test
@@ -512,7 +579,7 @@ class ScraperCollectorManagerTest {
         ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
         when(containers.resolveDockerNetwork(Mockito.any())).thenReturn(Optional.empty());
         return new ScraperCollectorManager(containers, docker, config, null, null, null, null, sessions, endpoint, null,
-                null, msk, redpanda, openSearch, clock);
+                null, msk, redpanda, openSearch, null, null, clock);
     }
 
     private static SessionCredential session(String accessKeyId) {
@@ -537,7 +604,7 @@ class ScraperCollectorManagerTest {
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker, EksService eks,
                                                    ContainerCredentialsEndpoint endpoint) {
         return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
-                null, eks, null, null, null, endpoint, null, null, null, null, null);
+                null, eks, null, null, null, endpoint, null, null, null, null, null, null, null);
     }
 
     private static EksService eksWith(Cluster cluster) {

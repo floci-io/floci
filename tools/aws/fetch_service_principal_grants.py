@@ -20,8 +20,9 @@ statement standing alone, and a Lambda permission's (its "Principal" a string), 
 names as the page gives them (`grants`). CLI examples are not policy statements. A page of `PAGES` giving no such
 statement, or a non-command block naming a service principal that is not JSON, is refused so a layout change cannot
 drop a check. Every page the table of contents of a guide of `GUIDES` lists is read too, its statements taken where it
-gives any: the SES developer guide gives them on many pages, for receipt rules, event destinations, imports and Mail
-Manager.
+gives any, and each guide must give one somewhere: the SES developer guide gives them on many pages, for receipt
+rules, event destinations, imports and Mail Manager, and the Amazon Managed Service for Prometheus user guide for the
+roles a scraper assumes beside its scripts and command outputs.
 
 A page that lets a service assume a role (a statement allowing the service principal sts:AssumeRole) gives that role's
 policy beside it, its statements naming no principal:
@@ -33,6 +34,16 @@ policy beside it, its statements naming no principal:
 
 Those statements are copied too, with the service whose role they are and the `aws:SourceArn` its trust there names,
 what the service assumes the role for (`rolePolicies`).
+
+Every statement of every page read allowing an AWS principal, an account, a user or a role, is copied as well, with
+the principals, actions, resources and conditions it names (`awsPrincipalGrants`). Among them is the trust a role gives
+another role a service acts as, conditioning the request on the resource the service acts for, as the AMP user
+guide's cross-account setup does:
+
+    {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:role/Source"}, "Action": "sts:AssumeRole",
+     "Condition": {"StringEquals": {"sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}}
+
+    https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html
 
 An AWS service publishing to a topic encrypted with a customer managed key needs the key's policy to let it, as the
 Amazon SNS developer guide says once for every such service, naming the service by a placeholder its table fills:
@@ -75,13 +86,13 @@ PAGES = (
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
     "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
 )
-GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/",)
+GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/")
 TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
 TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
-FIELDS = ("grants", "rolePolicies", "topicKeys")
+FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -180,6 +191,16 @@ def read_role_policies(url: str, page: str) -> list[dict]:
             for statement in statements if "Principal" not in statement]
 
 
+def read_aws_principal_grants(url: str, page: str) -> list[dict]:
+    """Each statement of the page allowing an AWS principal (`"Principal": {"AWS": ...}`), with the principals,
+    actions, resources and conditions it names."""
+    return [{"page": url, "principals": _strings(statement["Principal"].get("AWS")),
+             "actions": _strings(statement.get("Action")), "resources": _strings(statement.get("Resource")),
+             "conditions": statement.get("Condition") or {}}
+            for statement in _page_statements(url, page, strict=False)
+            if isinstance(statement.get("Principal"), dict) and "AWS" in statement["Principal"]]
+
+
 def _section(page: str, section: str) -> str:
     """The part of a page under the heading with the id `section`, up to the next heading of its level or above."""
     start = next((found for found in SECTION_RE.finditer(page) if found.group("id") == section), None)
@@ -238,9 +259,10 @@ def build(fetch) -> dict:
     grants = [grant for url in PAGES for grant in read_grants(url, fetch(url))]
     discovered = [url for url in urls if url not in PAGES]
     grants += [grant for url in discovered for grant in read_grants(url, fetch(url), required=False)]
-    if not any(grant["page"] in discovered for grant in grants):
-        raise ValueError(f"no page of {', '.join(GUIDES)} gives a policy statement allowing a service principal: "
-                         f"the guides' layout changed")
+    for guide in GUIDES:
+        if not any(grant["page"] in discovered and grant["page"].startswith(guide) for grant in grants):
+            raise ValueError(f"no page of {guide} gives a policy statement allowing a service principal: the guide's "
+                             f"layout changed")
     return {
         "_source": {
             "pages": list(PAGES) + [guide + "toc-contents.json" for guide in GUIDES] + [TOPIC_KEYS_PAGE],
@@ -248,12 +270,14 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Every statement of each page's policies allowing a service principal, with the actions and "
                     "resources it names, copied as the page gives them; the statements naming no principal of a page "
-                    "letting a service assume a role, as that role's, with the aws:SourceArn its trust names; and the "
-                    "Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with "
+                    "letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every "
+                    "statement allowing an AWS principal, with its principals, actions, resources and conditions; and "
+                    "the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with "
                     "the principals and linked page of each event source its table lists.",
         },
         "grants": grants,
         "rolePolicies": [policy for url in urls for policy in read_role_policies(url, fetch(url))],
+        "awsPrincipalGrants": [grant for url in urls for grant in read_aws_principal_grants(url, fetch(url))],
         "topicKeys": read_topic_keys(fetch(TOPIC_KEYS_PAGE), fetch),
     }
 

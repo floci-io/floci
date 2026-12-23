@@ -24,6 +24,9 @@ import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
@@ -52,6 +55,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -129,6 +133,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     private final MskService msk;
     private final RedpandaManager redpanda;
     private final OpenSearchService openSearch;
+    private final ServiceRoleAuthorizer serviceRoles;
+    private final RoleAssumptionAuthorizer roleAssumptions;
     private final VpcContainerLeases vpcLeases;
     /** Removes the collectors an earlier Floci left, warning once about a failure that repeats. */
     private final ContainerReconciler leftovers;
@@ -157,9 +163,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                                    Ec2Service ec2, ApsService aps, EcsTaskRoleCredentials sessions,
                                    ContainerCredentialsEndpoint endpoint, ContainerReachableEndpoint floci,
                                    ScraperLogShipper logShipper, MskService msk, RedpandaManager redpanda,
-                                   OpenSearchService openSearch) {
+                                   OpenSearchService openSearch, ServiceRoleAuthorizer serviceRoles,
+                                   RoleAssumptionAuthorizer roleAssumptions) {
         this(containerBuilder, lifecycleManager, config, regionResolver, eks, ec2, aps, sessions, endpoint, floci,
-                logShipper, msk, redpanda, openSearch, Clock.systemUTC());
+                logShipper, msk, redpanda, openSearch, serviceRoles, roleAssumptions, Clock.systemUTC());
     }
 
     /** {@link #ScraperCollectorManager} on {@code clock}, for tests that renew a collector's session. */
@@ -167,7 +174,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                             EmulatorConfig config, RegionResolver regionResolver, EksService eks, Ec2Service ec2,
                             ApsService aps, EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint,
                             ContainerReachableEndpoint floci, ScraperLogShipper logShipper, MskService msk,
-                            RedpandaManager redpanda, OpenSearchService openSearch, Clock clock) {
+                            RedpandaManager redpanda, OpenSearchService openSearch, ServiceRoleAuthorizer serviceRoles,
+                            RoleAssumptionAuthorizer roleAssumptions, Clock clock) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
@@ -182,6 +190,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         this.msk = msk;
         this.redpanda = redpanda;
         this.openSearch = openSearch;
+        this.serviceRoles = serviceRoles;
+        this.roleAssumptions = roleAssumptions;
         this.vpcLeases = new VpcContainerLeases(ec2, "AMP scraper", lifecycleManager::getDockerClient);
         this.leftovers = new ContainerReconciler(lifecycleManager, LOG);
         this.clock = clock;
@@ -266,6 +276,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
         Role writer = role(scraper, targetRoleArn, "writer");
         Role source = role(scraper, sourceRoleArn, "source");
+        Optional<String> refused = roleRefusal(accountId, region, scraper, source.roleArn(), targetRoleArn);
+        if (refused.isPresent()) {
+            return refused;
+        }
         Instant now = clock.instant();
         Optional<SessionCredential> writerSession = writer.current(sessions, accountId, now);
         if (writerSession.isEmpty()) {
@@ -988,6 +1002,34 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     private static boolean isRemoteWrite(NodeTuple member) {
         return member.getKeyNode() instanceof ScalarNode key
                 && "remote_write".equals(key.getValue());
+    }
+
+    /**
+     * Why the scraper may not act as its roles, as AMP takes them: the role it scrapes as, {@code sourceRoleArn}, has
+     * to trust AMP's scraper principal for the scraper ({@link ServiceRoleAuthorizer}), and the role it writes as, when
+     * its role configuration names one, has to let the role it scrapes as assume it with the request a scraper makes
+     * for it ({@link IamAuthorizedActions#requestFor}), its trust and the scraping role's own policies deciding as
+     * for any role a service has assume another ({@link RoleAssumptionAuthorizer}). Empty when IAM is not enforced,
+     * or when both hold.
+     */
+    Optional<String> roleRefusal(String accountId, String region, Scraper scraper, String sourceRoleArn,
+                                 String targetRoleArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        Optional<String> untrusted = serviceRoles.refusal(sourceRoleArn, accountId, ApsScraperService.SCRAPER_SERVICE,
+                scraper.getArn(), List.of());
+        if (untrusted.isPresent() || targetRoleArn == null) {
+            return untrusted;
+        }
+        Optional<IamAuthorizedActions.ResourceRequest> request = IamAuthorizedActions.requestFor(scraper.getArn());
+        if (request.isEmpty()) {
+            return Optional.of("The role " + targetRoleArn + " cannot be assumed: no AWS guide gives the request a"
+                    + " scraper makes for it.");
+        }
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        request.get().keys().keySet().forEach(key -> keys.put(key, List.of(scraper.getArn())));
+        return roleAssumptions.refusal(sourceRoleArn, request.get().action(), targetRoleArn, region, keys);
     }
 
     /**

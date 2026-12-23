@@ -78,7 +78,8 @@ public class ApsScraperService {
 
     private static final Logger LOG = Logger.getLogger(ApsScraperService.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
+    /** The principal AMP's scrapers act as. */
+    static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
     private static final String SCRAPER_PREFIX = "s-";
     /** The characters of a scraper's UUID its role's name carries, as the user guide's example role name does. */
     private static final int ROLE_SUFFIX_LENGTH = 15;

@@ -140,7 +140,16 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 StepFunctionsTasks stepFunctionsTasks) {
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks) {
+    }
+
+    /**
+     * The request a service makes for one of its resources, as the policies AWS's guides give an AWS principal
+     * condition it: the action, and each condition key the service gives it with the resource whose ARN it holds, the
+     * resource's own. The AMP user guide's role a scraper writes as trusts the role it scrapes as for
+     * {@code sts:AssumeRole} with {@code sts:ExternalId} the scraper's ARN.
+     */
+    public record ResourceRequest(String action, Map<String, ArnOfType> keys) {
     }
 
     /**
@@ -1218,6 +1227,18 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The request a service makes for the resource {@code resourceArn}, of the namespace and type of the table's
+     * {@code resourceRequests}; none for a resource no guide's policy conditions a request on.
+     */
+    public static Optional<ResourceRequest> requestFor(String resourceArn) {
+        return Holder.TABLE.resourceRequests().entrySet().stream()
+                .flatMap(namespace -> namespace.getValue().entrySet().stream()
+                        .filter(type -> RequestResources.isOfType(namespace.getKey(), type.getKey(), resourceArn))
+                        .map(Map.Entry::getValue))
+                .findFirst();
+    }
+
+    /**
      * What {@code operation}, as {@code <namespace>:<Operation>}, needs of the caller on the resource a parameter it
      * reads references; empty for an operation reading none.
      */
@@ -1567,7 +1588,35 @@ public final class IamAuthorizedActions {
                 aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
+                resourceRequests(document.path("resourceRequests")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
+    }
+
+    private static Map<String, Map<String, ResourceRequest>> resourceRequests(JsonNode namespaces) {
+        Map<String, Map<String, ResourceRequest>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, ResourceRequest> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                ResourceRequest request = new ResourceRequest(JsonNodes.asText(type.getValue().path("action"), ""),
+                        arnKeys(type.getValue().path("keys")));
+                if (request.action().indexOf(':') <= 0 || request.keys().isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives resourceRequests." + namespace.getKey()
+                            + "." + type.getKey() + " no action and condition keys");
+                }
+                types.put(type.getKey(), request);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** Each condition key of {@code keys} with the namespace and the resource type of the ARN it holds. */
+    private static Map<String, ArnOfType> arnKeys(JsonNode keys) {
+        Map<String, ArnOfType> found = new LinkedHashMap<>();
+        keys.properties().forEach(key -> found.put(key.getKey(),
+                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
+                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        return Map.copyOf(found);
     }
 
     private static Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants(JsonNode services) {
@@ -1923,10 +1972,7 @@ public final class IamAuthorizedActions {
             checks.add(new TaskCheck(action, type, Map.copyOf(keys)));
         }
         JsonNode role = tasks.path("assumedRole");
-        Map<String, ArnOfType> keys = new LinkedHashMap<>();
-        role.path("keys").properties().forEach(key -> keys.put(key.getKey(),
-                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
-                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        Map<String, ArnOfType> keys = arnKeys(role.path("keys"));
         String assumeRole = JsonNodes.asText(role.path("action"), "");
         Map<String, List<TaskCheck>> distributedMap = new LinkedHashMap<>();
         tasks.path("distributedMap").properties().forEach(purpose -> {

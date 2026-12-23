@@ -397,8 +397,9 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
   they end and revoked when the collector stops. The roles and the workspace or dataset must be the
   scraper's account's: AWS writes across accounts when the other account's role trusts the scraper,
-  and Floci does not read that trust policy yet, so a role, workspace or dataset of another account
-  fails the scraper with a reason saying so. An update of the destination without a
+  and Floci does not take another account's role yet, so a role, workspace or dataset of another
+  account fails the scraper with a reason saying so. Under IAM enforcement the roles are taken as
+  AMP takes them, by their trust policies (see [IAM](#iam)). An update of the destination without a
   `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
   the user guide describes.
 - **Collectors come back.** Every minute, Floci starts the collector of each `ACTIVE` scraper that
@@ -572,6 +573,20 @@ actions from what the guide documents of them.
   `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
   account. A scraper writing to another account's workspace writes as the target role its role
   configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A scraper takes its roles as AMP does. The role it discovers with, `sourceRoleArn`, has to trust
+  AMP's scraper principal `scraper.aps.amazonaws.com` for the scraper, with `aws:SourceArn` the
+  scraper's ARN and `aws:SourceAccount` its account, as the trust policies of the guide's
+  [EKS](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html),
+  [MSK](https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html) and
+  [OpenSearch](https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html)
+  scraper pages can condition it; the scraper's service-linked role trusts it. The role it writes
+  as, `targetRoleArn`, is assumed by a session of the source role with `sts:ExternalId` the
+  scraper's ARN, the request those pages' target role trust conditions, which
+  `tools/aws/fetch_service_principal_grants.py` vendors from them; the target's trust, and the
+  source role's own policies when that trust names only its account, decide it as for any
+  `sts:AssumeRole`: the trust has to allow it whatever the source role's own policies allow, and it
+  reads the target role's tags as `aws:ResourceTag`. A scraper that either role refuses fails with
+  the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
 - A workspace's resource policy gives a caller the Prometheus-compatible APIs it allows, as the
   [PutResourcePolicy](https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html)
   reference says: "Only Prometheus-compatible APIs can be used for workspace sharing". Those are
@@ -585,6 +600,8 @@ actions from what the guide documents of them.
   has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
   account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
   no identity policy of the workspace's account speaks for it.
+- **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
+  is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
   AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
   `kms:Decrypt` on the key is not needed.
