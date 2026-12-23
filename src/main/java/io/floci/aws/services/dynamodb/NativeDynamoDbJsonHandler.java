@@ -97,6 +97,7 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final DynamoDbBulkOperationService bulkOperations;
     private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
+    private final DynamoDbGlobalTableSettings globalTableSettings;
     private final Object importLock = new Object();
 
     @Inject
@@ -120,6 +121,7 @@ public class NativeDynamoDbJsonHandler {
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
         this.replicaAutoScaling = replicaAutoScaling;
+        this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
     }
 
     /** Package-private constructor for testing. */
@@ -188,6 +190,8 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
+            case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
+            case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
             case "DescribeTableReplicaAutoScaling" ->
                     Response.ok(replicaAutoScaling.describe(request, region)).build();
             case "UpdateTableReplicaAutoScaling" ->
@@ -238,7 +242,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
                 new DynamoDbResourcePolicies.Target(tableName, null), region);
         Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(createTableViolations(request));
         requireMember(request, "KeySchema", "keySchema");
         requireMember(request, "AttributeDefinitions", "attributeDefinitions");
@@ -556,6 +560,41 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTableDescription", globalTableDescription(table, name));
         return Response.ok(root).build();
+    }
+
+    private Response handleDescribeGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+        return Response.ok(globalTableSettings.describe(name, table)).build();
+    }
+
+    /**
+     * Everything is checked before anything is written: the replicas and indexes named, then the auto scaling
+     * changes, then the table's own changes, which go through UpdateTable and are refused by its rules.
+     */
+    private Response handleUpdateGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition updated;
+        Runnable autoScalingChanges;
+        // Held across the read, UpdateTable and the replica values, so no other change lands between them.
+        synchronized (dynamoDbService.tableControlLock(name, region)) {
+            TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+            globalTableSettings.validate(request, table);
+            ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
+            autoScalingChanges = autoScaling == null ? null : replicaAutoScaling.plan(autoScaling, region);
+            ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
+            if (tableUpdate != null) {
+                dynamoDbService.updateReplicaSettings(name, region,
+                        stored -> globalTableSettings.seedReplicaValues(request, stored));
+                handleUpdateTable(tableUpdate, region);
+            }
+            updated = dynamoDbService.updateReplicaSettings(name, region,
+                    stored -> globalTableSettings.keepReplicaValues(request, stored));
+        }
+        if (autoScalingChanges != null) {
+            autoScalingChanges.run();
+        }
+        return Response.ok(globalTableSettings.describe(name, updated)).build();
     }
 
     private Response handleListGlobalTables(JsonNode request, String region) {
@@ -2196,7 +2235,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleUpdateTable(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
@@ -2871,8 +2910,7 @@ public class NativeDynamoDbJsonHandler {
         return violations;
     }
 
-    private static void requireKnownTableClass(JsonNode request) {
-        String tableClass = textOrNull(request, "TableClass");
+    static void requireKnownTableClass(String tableClass) {
         if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
             throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
                     + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);

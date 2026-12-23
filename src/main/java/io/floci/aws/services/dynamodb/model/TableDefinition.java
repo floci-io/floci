@@ -8,6 +8,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -60,6 +61,9 @@ public class TableDefinition {
     // Replica regions for a global table (single-process emulator backs them all with this table's
     // data; the list drives the DescribeTable Replicas/GlobalTableVersion projection).
     private List<String> replicaRegions;
+    private Map<String, Long> replicaReadCapacity = new LinkedHashMap<>();
+    private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
+    private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
     private String globalTableHomeRegion;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
@@ -319,6 +323,22 @@ public class TableDefinition {
     }
     public void setReplicaRegions(List<String> replicaRegions) {
         this.replicaRegions = replicaRegions != null ? replicaRegions : new ArrayList<>();
+    }
+
+    public Map<String, Long> getReplicaReadCapacity() { return replicaReadCapacity; }
+    public void setReplicaReadCapacity(Map<String, Long> replicaReadCapacity) {
+        this.replicaReadCapacity = replicaReadCapacity != null ? replicaReadCapacity : new LinkedHashMap<>();
+    }
+
+    public Map<String, Long> getReplicaIndexReadCapacity() { return replicaIndexReadCapacity; }
+    public void setReplicaIndexReadCapacity(Map<String, Long> replicaIndexReadCapacity) {
+        this.replicaIndexReadCapacity = replicaIndexReadCapacity != null ? replicaIndexReadCapacity
+                : new LinkedHashMap<>();
+    }
+
+    public Map<String, String> getReplicaTableClasses() { return replicaTableClasses; }
+    public void setReplicaTableClasses(Map<String, String> replicaTableClasses) {
+        this.replicaTableClasses = replicaTableClasses != null ? replicaTableClasses : new LinkedHashMap<>();
     }
 
     // The region that owns the table once it has become a global table. On AWS a global table lists
