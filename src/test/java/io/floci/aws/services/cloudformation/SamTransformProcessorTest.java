@@ -146,6 +146,21 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void webFunctionWritesTheNodeEntryPointVariableForAPythonRuntime() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Properties":{
+                    "Runtime":"python3.14","AuthType":"IamAuth","CodeUri":"s3://packages/app.zip",
+                    "EntryPoint":"app.py"}}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals(objectMapper.readTree("""
+                {"AWS_LAMBDA_NODEJS_ENTRYPOINT":"app.py"}
+                """), resources.at("/SiteRevision/Properties/ServiceConfig/EnvironmentVariables"));
+    }
+
+    @Test
     void webFunctionCannotOverwriteAnExistingEndpointLogicalId() {
         JsonNode template = objectMapper.readTree("""
                 {"Transform":"AWS::Serverless-2016-10-31","Resources":{

@@ -1895,7 +1895,7 @@ class SamTransformProcessor {
         revisionProps.set("FunctionName", ref(id));
         copyRenamed(properties, "RevisionDescription", revisionProps, "Description");
         copyIfPresent(properties, "KmsKeyArn", revisionProps);
-        configureWebRevision(id, properties, resolved, revisionProps, roleArn);
+        configureWebRevision(id, properties, revisionProps, roleArn);
 
         ObjectNode endpoint = passthroughAttributes(source).put("Type", "AWS::Lambda::WebFunctionEndpoint");
         endpoint.putArray("DependsOn").add(id).add(revisionId);
@@ -1951,8 +1951,7 @@ class SamTransformProcessor {
         }
     }
 
-    private void configureWebRevision(String id, JsonNode properties, JsonNode resolved,
-                                      ObjectNode revisionProps, JsonNode roleArn) {
+    private void configureWebRevision(String id, JsonNode properties, ObjectNode revisionProps, JsonNode roleArn) {
         ObjectNode build = revisionProps.putObject("BuildConfig");
         JsonNode uri = properties.path("CodeUri");
         if (properties.hasNonNull("InlineCode")) {
@@ -1993,9 +1992,8 @@ class SamTransformProcessor {
                 JsonNode value = entry.getValue();
                 env.set(entry.getKey(), value.isNumber() || value.isBoolean() ? StringNode.valueOf(JsonNodes.asText(value)) : value);
             });
-            String runtime = JsonNodes.asText(resolved.path("Runtime"), "");
-            copyRenamed(properties, "EntryPoint", env, runtime.startsWith("python")
-                    ? "AWS_LAMBDA_PYTHON_ENTRYPOINT" : "AWS_LAMBDA_NODEJS_ENTRYPOINT");
+            // aws-sam-translator 1.118.0 writes the Node.js variable for every runtime.
+            copyRenamed(properties, "EntryPoint", env, "AWS_LAMBDA_NODEJS_ENTRYPOINT");
         }
     }
 
