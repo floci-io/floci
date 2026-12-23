@@ -364,6 +364,22 @@ The last event, `message_stop` or the last chunk, also carries `amazon-bedrock-i
 
 As with `ConverseStream`, an error before the command's first content event is a regular HTTP error, and one after it is the stream exception from the table above, sent in place of a `chunk`. The one difference is a timeout after the first content event: this operation's `ResponseStream` has its own `modelTimeoutException` member, so Floci's request deadline and a `timeout` error from the command are sent as `modelTimeoutException`, where `ConverseStream` sends `modelStreamErrorException`.
 
+### Matching Bedrock's answers
+
+Floci does not act on `inferenceConfig` or `additionalModelRequestFields` itself. A Converse request's fields reach the command unchanged, and an InvokeModel body's fields reach it translated as described above. How close an answer comes to Bedrock's depends on the command. On Bedrock, measured with Claude models:
+
+| Request field | Bedrock's answer | What the command prints to match it |
+|---|---|---|
+| `inferenceConfig.maxTokens` | Stops after that many output tokens, with `stopReason` `max_tokens` and `outputTokens` equal to the limit. | `messageStop` with `max_tokens` once the limit is reached, and the usage. |
+| `inferenceConfig.stopSequences` | Ends the answer just before the earliest match, without the sequence, with `stopReason` `stop_sequence`. Of two sequences that match at the same position, the longer counts. InvokeModel reports the sequence in `stop_sequence`. Converse reports it in `additionalModelResponseFields.stop_sequence` when `additionalModelResponseFieldPaths` asks for `/stop_sequence`; ConverseStream never reports it. | The text up to the match, then `messageStop` with `stop_sequence` and the sequence in `additionalModelResponseFields.stop_sequence`. |
+| `inferenceConfig.temperature`, `inferenceConfig.topP`, `additionalModelRequestFields.top_k` | Sampling parameters of the model. | Floci cannot tell whether the command applied them. |
+
+Carrying the matched sequence in `additionalModelResponseFields.stop_sequence` is Floci's convention, since the command cannot tell Converse from InvokeModel. It becomes `stop_sequence` in an Anthropic Claude Messages response (`message_delta` when streaming). Converse returns it only when its `additionalModelResponseFieldPaths` asks for `/stop_sequence`; ConverseStream never does, see [Supported Operations](#supported-operations).
+
+Measured with Claude models, Bedrock refuses some values before the model runs, such as a `maxTokens` above the model's limit or a blank stop sequence. A command that checks them answers with a `validation` error carrying Bedrock's message (see [Protocol](#protocol-version-1)).
+
+Floci passes the command's `usage` on, filling in only the counters it leaves out, into Converse's `usage`, the `usage` of an InvokeModel response, and InvokeModel's token-count headers and `amazon-bedrock-invocationMetrics`. A command that sends its model more than the caller's request, such as its own instructions, reports more `inputTokens` than Bedrock would for the same request.
+
 ### Example: a minimal command
 
 ```python
