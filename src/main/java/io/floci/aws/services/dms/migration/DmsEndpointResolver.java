@@ -124,11 +124,6 @@ public class DmsEndpointResolver {
                 RdsBackendConnector.connectionProperties(engine, username, password));
     }
 
-    DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendConnector backendConnector,
-                        RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
-        this(rdsLocator, null, null, backendConnector, redshiftTargets, secretReader);
-    }
-
     DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
                         RdsBackendEndpointResolver backendEndpointResolver, RdsBackendConnector backendConnector,
                         RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
@@ -239,9 +234,6 @@ public class DmsEndpointResolver {
      * client such as a MySQL binary log reader. Closing the returned endpoint releases the lease.
      */
     public SourceEndpoint openSourceEndpoint(SourceDatabase source) throws InterruptedException {
-        if (backendGate == null || backendEndpointResolver == null) {
-            throw new IllegalStateException("No RDS backend endpoint resolver is configured.");
-        }
         RdsBackendGate.Lease lease = backendGate.enterRuntime(source.runtimeId(), true);
         try {
             EndpointInfo endpoint;
