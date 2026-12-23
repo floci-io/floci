@@ -448,15 +448,31 @@ class Ec2VolumeBlockDeviceManagerTest {
         helperToBeCreatedOn(directory);
         manager.prepareHelper();
 
-        when(helper.getId()).thenReturn(CREATED_HELPER_ID);
-        when(helper.getConfig().getImage()).thenReturn("sha256:" + "a".repeat(64));
-        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        when(inspect.exec()).thenReturn(helper);
-        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
+        inspectRunningHelper(CREATED_HELPER_ID, "sha256:" + "a".repeat(64));
         manager.prepareHelper();
 
         verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
         verify(containerBuilder).newContainer(HELPER_IMAGE);
+    }
+
+    @Test
+    void replacesASameNameHelperRunningTheWrongImage(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
+        manager.prepareHelper();
+
+        inspectRunningHelper(HELPER_ID, "floci/ec2-volume-helper:old");
+        manager.prepareHelper();
+
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+        verify(containerBuilder, times(2)).newContainer(HELPER_IMAGE);
+    }
+
+    private void inspectRunningHelper(String id, String image) {
+        when(helper.getId()).thenReturn(id);
+        when(helper.getConfig().getImage()).thenReturn(image);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
     }
 
     @Test
@@ -473,6 +489,10 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "/dev/xvdf"));
 
+        inspectRunningHelper(CREATED_HELPER_ID, Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
         verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
     }
 
