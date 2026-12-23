@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs.container;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -132,7 +133,7 @@ public class EcsServiceConnectProxy {
                 exec(helperId, new String[]{"sh", "-c",
                         startScript(aliases, aliasPorts, redirect == Redirect.ABSENT)}, List.of());
             }
-            writeTargets(helperId, aliases);
+            writeTargets(taskArn, helperId, aliases);
             started.add(taskArn);
         }
     }
@@ -152,7 +153,7 @@ public class EcsServiceConnectProxy {
             List<String> listenAddresses = aliases.stream().map(alias -> listenAddress).toList();
             exec(helperId, new String[]{"sh", "-c",
                     startScript(aliases, listenAddresses, listenerPorts, false, true)}, List.of());
-            writeTargets(helperId, aliases);
+            writeTargets(taskArn, helperId, aliases);
             started.add(taskArn);
             return listenerPorts;
         }
@@ -286,7 +287,7 @@ public class EcsServiceConnectProxy {
             if (!started.contains(taskArn)) {
                 return;
             }
-            writeTargets(helper, aliases);
+            writeTargets(taskArn, helper, aliases);
         }
     }
 
@@ -379,12 +380,13 @@ public class EcsServiceConnectProxy {
     }
 
     /** Writes the target files of {@code aliases}. */
-    private void writeTargets(String helper, List<ServiceConnectAlias> aliases) {
+    private void writeTargets(String taskArn, String helper, List<ServiceConnectAlias> aliases) {
+        String region = AwsArnUtils.regionIfArn(taskArn).orElseThrow();
         StringBuilder indices = new StringBuilder();
         StringBuilder lines = new StringBuilder();
         for (int i = 0; i < aliases.size(); i++) {
             indices.append(i).append(' ');
-            for (String target : targets(aliases.get(i).cloudMapServiceId())) {
+            for (String target : targets(aliases.get(i).cloudMapServiceId(), region)) {
                 lines.append(i).append(' ').append(target).append('\n');
             }
         }
@@ -422,10 +424,10 @@ public class EcsServiceConnectProxy {
      * Floci runs on the host, is left out: a task reaches no port published on the host's loopback. A service that
      * is gone has none.
      */
-    List<String> targets(String cloudMapServiceId) {
+    List<String> targets(String cloudMapServiceId, String region) {
         List<Instance> instances;
         try {
-            instances = cloudMapService.listInstances(cloudMapServiceId);
+            instances = cloudMapService.listInstances(cloudMapServiceId, region);
         } catch (AwsException e) {
             if ("ServiceNotFound".equals(e.getErrorCode())) {
                 // Its endpoint was deleted, as DeleteService does: nothing to route to, as expected.
