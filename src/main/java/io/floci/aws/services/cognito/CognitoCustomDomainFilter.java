@@ -27,7 +27,7 @@ import java.util.Optional;
  * {@code https://<domain>/oauth2/token}, {@code /oauth2/revoke}, {@code /oauth2/userInfo},
  * {@code /oauth2/authorize}, {@code /oauth2/idpresponse}, a SAML provider's {@code /saml2/idpresponse},
  * managed login's {@code /login} and
- * {@code /logout}, the registration pages {@code /signup} and {@code /confirm}, and {@code /confirmUser}; Floci maps those onto
+ * {@code /logout}, registration and password recovery pages, and {@code /confirmUser}. Floci maps those onto
  * the {@code /cognito-idp/...} handlers and pins the pool and
  * the account that own the domain, since the request itself carries no AWS credential. Any other
  * path under {@code /oauth2/} is answered here with AWS's JSON 404, and a served path called with a
@@ -63,6 +63,8 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
             Map.entry("/login", FORM_METHODS),
             Map.entry("/signup", FORM_METHODS),
             Map.entry("/confirm", FORM_METHODS),
+            Map.entry("/forgotPassword", FORM_METHODS),
+            Map.entry("/confirmforgotPassword", FORM_METHODS),
             // AWS refuses a HEAD here rather than sign the browser out.
             Map.entry("/logout", List.of(HttpMethod.GET)),
             Map.entry(CONFIRM_USER_PATH, List.of(HttpMethod.GET, HttpMethod.HEAD)));
