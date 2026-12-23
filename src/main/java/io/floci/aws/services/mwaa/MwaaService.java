@@ -19,6 +19,7 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
@@ -138,6 +139,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final MwaaEventPublisher events;
     private final MwaaKmsKey kmsKeys;
     private final MwaaVpcEndpoints vpcEndpoints;
+    private final MwaaIdentityCenter identityCenter;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
@@ -178,9 +180,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                        PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                       MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints) {
+                       MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
+                       MwaaIdentityCenter identityCenter) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
-                logShipper, events, kmsKeys, vpcEndpoints,
+                logShipper, events, kmsKeys, vpcEndpoints, identityCenter,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -193,7 +196,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                 PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
                 MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
-                Executor requirementsInstaller, Clock clock) {
+                MwaaIdentityCenter identityCenter, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -210,6 +213,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.events = events;
         this.kmsKeys = kmsKeys;
         this.vpcEndpoints = vpcEndpoints;
+        this.identityCenter = identityCenter;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -804,6 +808,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setEnvironmentClass(environmentClass);
         environment.setWebserverAccessMode(request.getWebserverAccessMode() != null
                 ? request.getWebserverAccessMode() : "PUBLIC_ONLY");
+        environment.setIdentityCenterConfiguration(request.getIdentityCenterConfiguration());
+        MwaaIdentityCenter.check(environment);
         environment.setMaxWorkers(request.getMaxWorkers() != null ? request.getMaxWorkers() : 10);
         environment.setMinWorkers(request.getMinWorkers() != null ? request.getMinWorkers() : 1);
         serverCounts.setOn(environment);
@@ -938,7 +944,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 cliCommand -> environmentManager.runAirflowCli(airflowContainerId, version, cliCommand),
                 (proxyIdentity, token) -> isUnexpired(webTokens, token),
                 new MwaaWebProxy.AirflowAccount(MwaaEnvironmentManager.AIRFLOW_ADMIN_USER,
-                        environment.getAirflowAdminPassword(), version));
+                        environment.getAirflowAdminPassword(), version),
+                MwaaIdentityCenter.isEnabled(environment)
+                        ? identityCenter.signInTo(environment, environmentRegion(environment)) : null);
     }
 
     /**
@@ -1014,9 +1022,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /**
      * Changes the settings the request names. A change to what the containers start with (the Airflow version, its
-     * options, or one of the files read from S3) answers at once and replaces them in the background: the environment
-     * is {@code UPDATING} until Airflow runs with it, or goes back to the settings before and is
-     * {@code UPDATE_FAILED}. Any other change is in place when this returns.
+     * options, its IAM Identity Center, or one of the files read from S3) answers at once and replaces them in the
+     * background: the environment is {@code UPDATING} until Airflow runs with it, or goes back to the settings before
+     * and is {@code UPDATE_FAILED}. Any other change is in place when this returns.
      */
     public Environment updateEnvironment(String name, UpdateEnvironmentRequest request) {
         getEnvironment(name);
@@ -1075,12 +1083,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 + environment.getStatus() + " status and cannot be updated.", 400);
     }
 
-    /** Whether containers started with either settings run the same Airflow, options, log level, role and files. */
+    /** Whether containers started with either settings run the same Airflow, options, log level, role, login, files. */
     private static boolean startsAlike(Environment left, Environment right) {
         return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
                 && optionsOf(left).equals(optionsOf(right))
                 && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
                 && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
+                && Objects.equals(left.getIdentityCenterConfiguration(), right.getIdentityCenterConfiguration())
                 && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
                         .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
                 && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
@@ -1208,6 +1217,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (request.getWeeklyMaintenanceWindowStart() != null) {
             environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         }
+        if (request.getIdentityCenterConfiguration() != null) {
+            // Once an environment has it on it stays on, so an update only gives it other values.
+            IdentityCenterConfiguration held = environment.getIdentityCenterConfiguration();
+            environment.setIdentityCenterConfiguration(held == null ? request.getIdentityCenterConfiguration()
+                    : held.with(request.getIdentityCenterConfiguration()));
+        }
+        MwaaIdentityCenter.check(environment);
     }
 
     /** Starts the environment's containers again off the caller's thread. */
@@ -1465,6 +1481,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public Map<String, Object> invokeRestApi(String name, InvokeRestApiRequest request) {
         validateRestApiRequest(request);
         Environment environment = getEnvironment(name);
+        if (MwaaIdentityCenter.isEnabled(environment)) {
+            throw new AwsException("ValidationException", "InvokeRestApi is not supported on environment " + name
+                    + ", as it has IAM Identity Center integration enabled.", 400);
+        }
         if (config.services().mwaa().mock()) {
             throw new AwsException("ResourceNotFoundException", "Environment " + name
                     + " has no Airflow webserver: MWAA runs in mock mode", 404);

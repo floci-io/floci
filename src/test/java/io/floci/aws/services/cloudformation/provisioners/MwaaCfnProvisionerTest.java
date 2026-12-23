@@ -8,6 +8,7 @@ import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
@@ -271,6 +272,19 @@ class MwaaCfnProvisionerTest {
         provisioner.provision(provisioned(), changed, ctx("etl", template()));
 
         assertEquals(Map.of("core.parallelism", "32"), updateSent().getAirflowConfigurationOptions());
+    }
+
+    @Test
+    void identityCenterReachesUpdateEnvironment() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        ObjectNode changed = template();
+        changed.putObject("IdentityCenterConfiguration").put("StartUrl", "https://example.awsapps.com/start")
+                .put("IdentityStoreId", "d-1234567890");
+
+        provisioner.provision(provisioned(), changed, ctx("etl", template()));
+
+        assertEquals(new IdentityCenterConfiguration("https://example.awsapps.com/start", "d-1234567890"),
+                updateSent().getIdentityCenterConfiguration());
     }
 
     @Test

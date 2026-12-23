@@ -97,7 +97,7 @@ class MwaaWebProxyRestApiTest {
                 (environmentName, cliToken) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, webToken) -> false,
-                new MwaaWebProxy.AirflowAccount("admin", "s3cret", airflowVersion), timeout);
+                new MwaaWebProxy.AirflowAccount("admin", "s3cret", airflowVersion), null, timeout);
         proxy.start(FreePorts.anyInterfacePort());
     }
 

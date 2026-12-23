@@ -80,6 +80,9 @@ public class Environment {
     @JsonProperty("LoggingConfiguration")
     private LoggingConfiguration loggingConfiguration;
 
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -253,6 +256,11 @@ public class Environment {
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
 
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
+
     public String getWebserverUrl() { return webserverUrl; }
     public void setWebserverUrl(String webserverUrl) { this.webserverUrl = webserverUrl; }
 
@@ -342,6 +350,7 @@ public class Environment {
         airflowConfigurationOptions = other.airflowConfigurationOptions;
         environmentClass = other.environmentClass;
         webserverAccessMode = other.webserverAccessMode;
+        identityCenterConfiguration = other.identityCenterConfiguration;
         webserverVpcEndpointService = other.webserverVpcEndpointService;
         maxWorkers = other.maxWorkers;
         minWorkers = other.minWorkers;

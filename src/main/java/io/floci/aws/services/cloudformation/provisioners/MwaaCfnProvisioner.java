@@ -60,7 +60,8 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             "RequirementsS3ObjectVersion", "StartupScriptS3Path", "StartupScriptS3ObjectVersion",
             "AirflowConfigurationOptions", "EnvironmentClass", "MaxWorkers", "MinWorkers", "MaxWebservers",
             "MinWebservers", "Schedulers", "NetworkConfiguration", "LoggingConfiguration",
-            "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy");
+            "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy",
+            "IdentityCenterConfiguration");
     /** The schema's read-only properties, which a user cannot set. */
     private static final List<String> READ_ONLY = List.of("Arn", "WebserverUrl", "CeleryExecutorQueue",
             "DatabaseVpcEndpointService", "WebserverVpcEndpointService");

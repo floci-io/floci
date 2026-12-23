@@ -293,7 +293,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /** The account whose IAM Identity Center instance holds the identity store; empty for a store no instance holds. */
     public Optional<String> identityStoreOwner(String identityStoreId) {
-        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId).map(SsoInstance::ownerAccountId);
+        return instanceOfIdentityStore(identityStoreId).map(SsoInstance::ownerAccountId);
+    }
+
+    /** The IAM Identity Center instance that holds the identity store, whichever account it is in. */
+    public Optional<SsoInstance> instanceOfIdentityStore(String identityStoreId) {
+        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId);
     }
 
     /**
