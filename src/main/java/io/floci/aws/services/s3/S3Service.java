@@ -2102,7 +2102,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(requestConditions);
         tags.forEach((tagKey, value) -> conditions.putIfAbsent(
-                IamConditionContextResolver.EXISTING_OBJECT_TAG_PREFIX + tagKey, List.of(value)));
+                S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX + tagKey, List.of(value)));
         return conditions;
     }
 

@@ -2,7 +2,6 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -500,10 +499,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (bucket == null || bucket.isBlank() || key == null) {
             return List.of();
         }
-        return List.of(new Permission(S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"),
-                versionId),
-                s3ObjectArn(machine, bucket, key),
-                versionId == null ? Map.of() : Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId))));
+        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        return List.of(new Permission(action, s3ObjectArn(machine, bucket, key),
+                S3ObjectActions.versionConditions(action, versionId)));
     }
 
     /**
@@ -518,7 +516,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         // The reader lists with ListObjectsV2 ("arn:aws:states:::s3:listObjectsV2"), checked as its action.
         return List.of(new Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
                 s3BucketArn(machine, bucket),
-                prefix == null ? Map.of() : Map.of(S3ConditionKeys.PREFIX, List.of(prefix))));
+                S3ConditionKeys.namedListing(prefix)));
     }
 
     /**

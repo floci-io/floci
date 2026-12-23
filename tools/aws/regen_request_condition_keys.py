@@ -298,7 +298,8 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # arn:aws:kms:region:acct-id:key/key-id format" and that "the AWS KMS key ID that Amazon S3 uses for object encryption
 # must match the AWS KMS key ID in the policy", the Service Authorization Reference's list of services gives "AWS Key
 # Management Service (kms)", and that service's table of resource types gives `key` that ARN;
-# tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them. And granted for Step
+# tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them, and the user guide's page
+# on S3 and IAM, which `same_name` reads. And granted for Step
 # Functions: the developer guide's page on authorizing versions and aliases says "A qualifier refers to a version number
 # or an alias name", shows a state machine ARN that "uses an alias named PROD as the qualifier", names
 # `states:StateMachineQualifier` as the key scoping a version or an alias down, and lists the actions taking it; AWS's
@@ -356,6 +357,53 @@ PARAMETER_SOURCES: dict[str, dict] = {
     "ec2-instance-connect": {"source": REPO_ROOT / "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
                              "fetcher": fetch_eic_tunnel_parameters},
 }
+
+
+@functools.cache
+def same_name() -> dict[str, dict]:
+    """Each namespace a vendored page (`CONDITION_SOURCES`) says every key of is given by the request member of the
+    key's own name (`sameName`), with what the page says: the S3 user guide's page on S3 and IAM, "Each Amazon S3
+    condition key maps to the same name request header allowed by the API on which the condition can be set", with its
+    example, "the condition key s3:VersionId used to grant conditional permission for the s3:GetObjectVersion
+    permission defines behavior of the versionId query parameter that you set in a GET Object request"."""
+    found = {}
+    for granted in (each for sources in CONDITION_SOURCES.values() for each in sources):
+        page = json.loads(granted["source"].read_text(encoding="utf-8")).get("sameName")
+        if page is not None:
+            if page["namespace"] in found:
+                raise ValueError(f"two vendored pages say what gives each key of {page['namespace']}")
+            found[page["namespace"]] = page
+    return found
+
+
+@functools.cache
+def versioned() -> dict[str, dict]:
+    """Each operation AWS authorizes as another action when its request names a version, by namespace: the action
+    without the version, the one with it, and the parameter naming it (`s3:GetObjectVersion`, a GetObject naming a
+    `versionId`), from the generated authorized actions table."""
+    return json.loads(AUTHORIZED_ACTIONS.read_text(encoding="utf-8"))["versioned"]
+
+
+def same_name_locations(namespace: str, models: dict[str, dict]) -> frozenset[str]:
+    """Where botocore sends a member a key of `namespace` is read from under the key's own name, its `locationName`,
+    letter case aside, as a vendored page says (`same_name`): the location the page names, a header, and the location
+    of the parameter its example names in the requests of the operations AWS authorizes as the example's action when
+    they name it (`versioned`), the query string of GetObject's `versionId`. Empty for a namespace no page says it of,
+    whose keys are read under their members' own names alone."""
+    page = same_name().get(namespace)
+    if page is None:
+        return frozenset()
+    example = page["example"]
+    operations = {operation for operation, entry in versioned().get(namespace, {}).items()
+                  if entry["with"] == example["action"] and entry["parameter"] == example["parameter"]}
+    found = {member.get("location") for model in models.values() for name, operation in model["operations"].items()
+             if name in operations and "input" in operation
+             for member in model["shapes"][operation["input"]["shape"]]["members"].values()
+             if member.get("locationName") == example["parameter"]}
+    if len(found) != 1:
+        raise ValueError(f"{namespace}'s page names {example['action']}'s {example['parameter']}, which botocore sends "
+                         f"in {sorted(map(str, found))}, not in one place: the page or the versioned table changed")
+    return frozenset({page["location"], *found})
 
 
 def vendored_service(namespace: str) -> dict:
@@ -548,21 +596,6 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # (`/things/{thingName}/jobs/{jobId}`). Granted for each namespace whose path members a key is read from, by the
 # namespace of the action taking the key; another's are not read.
 PATH_MEMBER_NAMESPACES = ("eks", "iotjobsdata", "s3tables")
-# The namespaces whose keys are read from the member of the query string botocore sends under the key's own name, its
-# `locationName`, letter case aside, and, for an action no operation bears the name of, from the requests of the
-# operations AWS authorizes as it (`authorized_as`). Granted for S3: the Service Authorization Reference gives
-# `s3:ListBucket` and `s3:ListBucketVersions` the keys `s3:delimiter` ("Filters access by delimiter parameter"),
-# `s3:max-keys` ("Filters access by maximum number of keys returned in a ListBucket request") and `s3:prefix` ("Filters
-# access by key name prefix"), and botocore sends the Delimiter, MaxKeys and Prefix of ListObjects, ListObjectsV2 and
-# ListObjectVersions, which AWS authorizes as those actions, in the query string as `delimiter`, `max-keys` and
-# `prefix`. Another namespace's keys are read under its members' own names alone.
-QUERY_NAMED_NAMESPACES = ("s3",)
-# The namespaces whose keys are also read from the header botocore sends under the key's own name, its `locationName`,
-# letter case aside. Granted for S3: the Service Authorization Reference names the header a key is read from
-# (`s3:x-amz-acl`, "Filters access by canned ACL in the request's x-amz-acl header"; `s3:x-amz-grant-read`, "Filters
-# access by x-amz-grant-read (read access) header"), and botocore sends PutObjectAcl's ACL and GrantRead as the
-# `x-amz-acl` and `x-amz-grant-read` headers. Another namespace's keys are read under its members' own names alone.
-HEADER_NAMED_NAMESPACES = ("s3",)
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -917,16 +950,16 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
     are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
     A member in the URI's path is read only for an action of a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming
     a path of members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path
-    (`path_member`). In a namespace `QUERY_NAMED_NAMESPACES` or `HEADER_NAMED_NAMESPACES` grants, a member botocore
-    sends in the query string or a header under the key's own name is named as the key too. A part of an operation
+    (`path_member`). In a namespace a vendored page says every key of is given by the member of its name, a member
+    botocore sends where the page says (`same_name_locations`, a header or the query string) under the key's own name
+    is named as the key too. A part of an operation
     whose request has no member of the name, but one of its shape for each part (`part_holds`), reads its own side's
     in its place (`part_member`): `kms:ReEncryptFrom`'s `kms:EncryptionContext:${EncryptionContextKey}`, from
     ReEncrypt's `SourceEncryptionContext`."""
     namespace, local = key.split(":", 1)
     path_labels = action.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
     pathed = namespace in PATH_KEY_NAMESPACES and ("." in local or "${" in local)
-    query_named = action.split(":", 1)[0] in QUERY_NAMED_NAMESPACES
-    header_named = action.split(":", 1)[0] in HEADER_NAMED_NAMESPACES
+    located = same_name_locations(action.split(":", 1)[0], models)
     found: dict[str, set[str]] = {}
     clients: dict[str, str] = {}
     for client, model in sorted(models.items()):
@@ -943,10 +976,7 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
                 names = {member for member in _member_names(model, shape) if member.lower() == own.lower()}
                 plural = {member for member in _member_names(model, shape) if member.lower() == f"{own}s".lower()} \
                     if listed_key and not names else set()
-                if query_named:
-                    names |= query_named_members(model, shape, local)
-                if header_named:
-                    names |= header_named_members(model, shape, local)
+                names |= location_named_members(model, shape, local, located)
                 paths = member_paths(model, shape, names) if names else []
                 # A member of the plural name names the key where it holds a list, and nowhere else.
                 paths += [path for path in (member_paths(model, shape, plural) if plural else [])
@@ -982,33 +1012,42 @@ def _part_named(action: str, operation: str, local: str, model: dict) -> str:
 def request_operations(action: str, model: dict) -> list[str]:
     """The botocore operations whose requests carry the action's keys: the one of its own name, or, where no operation
     bears its name, each the request resources table checks it as a part of (`part_operations`: ReEncrypt, for
-    `kms:ReEncryptFrom`), or, in a namespace `QUERY_NAMED_NAMESPACES` grants, each the model has that AWS authorizes as
-    the action (`authorized_as`: `s3:ListBucket`'s ListObjects and ListObjectsV2, and HeadBucket, which carries
-    none)."""
+    `kms:ReEncryptFrom`), or, in a namespace a vendored page says every key of is given by the request member of its
+    name on "the API on which the condition can be set" (`same_name`), each the model has that AWS authorizes as the
+    action (`authorized_as`: `s3:ListBucket`'s ListObjects and ListObjectsV2, and HeadBucket, which carries none), or
+    as the action when its request names a version (`versioned`), as the page's example sets `s3:GetObjectVersion`'s
+    `s3:VersionId` in "a GET Object request"."""
     namespace, name = action.split(":", 1)
     if name in model["operations"]:
         return [name]
     parents = part_operations(action, model)
     if parents:
         return parents
-    if namespace not in QUERY_NAMED_NAMESPACES:
+    if namespace not in same_name():
         return []
-    return sorted(operation for operation, authorized in authorized_as().get(namespace, {}).items()
-                  if authorized == action and operation in model["operations"])
+    authorized = {operation for operation, as_action in authorized_as().get(namespace, {}).items()
+                  if as_action == action and operation in model["operations"]}
+    return sorted(authorized | set(versioned_operations(action, model)))
 
 
-def query_named_members(model: dict, shape: str, local: str) -> set[str]:
-    """The members at the top level of the request that botocore sends in the query string under `local`, letter case
-    aside: MaxKeys, as `max-keys`."""
+def versioned_operations(action: str, model: dict) -> list[str]:
+    """The operations of `model` AWS authorizes as `action` when their request names a version (`versioned`, its own
+    action with the version or one checked with it), in a namespace a vendored page says every key of is given by the
+    request member of its name (`same_name`): GetObject and GetObjectAttributes, for `s3:GetObjectVersion`."""
+    namespace = action.split(":", 1)[0]
+    if namespace not in same_name():
+        return []
+    return sorted(operation for operation, entry in versioned().get(namespace, {}).items()
+                  if (entry["with"] == action or action in entry.get("alsoWith", ()))
+                  and operation in model["operations"])
+
+
+def location_named_members(model: dict, shape: str, local: str, locations: frozenset[str]) -> set[str]:
+    """The members at the top level of the request that botocore sends in one of `locations` under `local`, letter
+    case aside: ListObjectsV2's MaxKeys, in the query string as `max-keys`; PutObjectAcl's ACL, as the `x-amz-acl`
+    header."""
     return {name for name, member in model["shapes"][shape]["members"].items()
-            if member.get("location") == "querystring" and member.get("locationName", "").lower() == local.lower()}
-
-
-def header_named_members(model: dict, shape: str, local: str) -> set[str]:
-    """The members at the top level of the request that botocore sends as a header named `local`, letter case aside:
-    PutObjectAcl's ACL, as `x-amz-acl`."""
-    return {name for name, member in model["shapes"][shape]["members"].items()
-            if member.get("location") == "header" and member.get("locationName", "").lower() == local.lower()}
+            if member.get("location") in locations and member.get("locationName", "").lower() == local.lower()}
 
 
 def _wrapped_value(model: dict, shape: str, path: str) -> str:
@@ -2245,12 +2284,22 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                  f"{key.split(':', 1)[1]}")
             model = models[found[0]]
             operation = part_operation(action, model) or operation
-            if operation not in model["operations"]:
-                # An action no operation bears the name of is read from the entries of the operations AWS authorizes
-                # as it (`operation_entries`), each request its own.
-                continue
+            if operation in model["operations"]:
+                carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], found[1])
+            else:
+                # An action AWS authorizes the operations of when their request names a version is read from their
+                # requests, where each carries the key in one place: `s3:GetObjectVersion`'s `s3:versionid`, the
+                # `versionId` of GetObject's and GetObjectAttributes'.
+                read = {named_carried(model, model["operations"][each]["input"]["shape"], found[1])
+                        for each in versioned_operations(action, model)
+                        if re.split(r"[.*]", found[1], maxsplit=1)[0]
+                        in model["shapes"][model["operations"][each]["input"]["shape"]]["members"]}
+                if len(read) != 1:
+                    # An action no operation bears the name of is read from the entries of the operations AWS
+                    # authorizes as it (`operation_entries`), each request its own.
+                    continue
+                carried, shape = next(iter(read))
             protocol = model["metadata"]["protocol"]
-            carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], found[1])
             members.setdefault(action, {})[key] = [carried]
             if protocol:
                 # An operation a vendored source gives the parameters of has no botocore shape.

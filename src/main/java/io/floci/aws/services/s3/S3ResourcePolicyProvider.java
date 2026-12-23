@@ -91,9 +91,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         if (bucketName.isEmpty() || "*".equals(bucketName) || key != null && key.isEmpty()) {
             return List.of();
         }
-        List<String> versions = IamConditionContextResolver.conditionValues(context,
-                IamConditionContextResolver.VERSION_ID);
-        String versionId = versions.isEmpty() ? null : versions.getFirst();
+        String versionId = S3ObjectActions.versionNamed(action, context);
         return s3Service.aclGrantsAccount(bucketName, key, versionId, action, account) ? List.of(account) : List.of();
     }
 

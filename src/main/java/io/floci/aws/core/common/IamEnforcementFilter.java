@@ -41,6 +41,7 @@ import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
+import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
@@ -836,7 +837,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (String needed : IamAuthorizedActions.headerPreconditionActions(resolvedOperation.operation(),
                 ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().containsKey(name))) {
             if (abortIfDenied(ctx, caller, principal, needed, action, credentialScope, checkedOn,
-                    withoutObjectTags(targetContexts), region, accountId, akid)) {
+                    withoutObjectTags(targetContexts, resolvedOperation.operation()), region, accountId, akid)) {
                 return;
             }
         }
@@ -1733,9 +1734,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 akid, action, credentialScope, region);
     }
 
-    /** The same contexts with every object-tag key removed, keeping the principal and global keys. */
+    /**
+     * The same contexts with every object-tag key removed, keeping the principal and global keys: the existing object's
+     * tags ({@link S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_PREFIX}) and the tags the request adds, under the keys
+     * the tag-on-create table checks {@code operation}'s under ({@link TagOnCreateMembers.RequestTagNames}).
+     */
     private static List<Map<String, List<String>>> withoutObjectTags(
-            List<Map<String, List<String>>> targetContexts) {
+            List<Map<String, List<String>>> targetContexts, String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        TagOnCreateMembers.RequestTagNames added = entry == null ? null : entry.requestTagNames();
         List<Map<String, List<String>>> stripped = new ArrayList<>();
         for (Map<String, List<String>> targetContext : targetContexts) {
             if (targetContext == null) {
@@ -1743,10 +1750,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             Map<String, List<String>> copy = new HashMap<>(targetContext);
-            copy.keySet().removeIf(key ->
-                    key.startsWith(IamConditionContextResolver.EXISTING_OBJECT_TAG_PREFIX)
-                            || key.startsWith(IamConditionContextResolver.REQUEST_OBJECT_TAG_PREFIX)
-                            || key.equals(IamConditionContextResolver.REQUEST_OBJECT_TAG_KEYS));
+            copy.keySet().removeIf(key -> key.startsWith(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX)
+                    || added != null && (key.startsWith(added.tag()) || key.equals(added.keys())));
             stripped.add(copy.isEmpty() ? null : copy);
         }
         return stripped;

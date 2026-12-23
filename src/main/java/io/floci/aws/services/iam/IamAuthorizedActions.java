@@ -1235,6 +1235,17 @@ public final class IamAuthorizedActions {
                 .map(Versioned::with).findFirst().orElse(action);
     }
 
+    /**
+     * The parameter a request names to be checked as {@code action}, an operation's version choice's
+     * ({@link Versioned}): {@code versionId}, for {@code s3:GetObjectVersion}; null for an action no choice checks a
+     * request as.
+     */
+    public static String versionParameter(String action) {
+        return Holder.TABLE.versioned().values().stream()
+                .filter(choice -> choice.with().equals(action) || choice.alsoWith().contains(action))
+                .map(Versioned::parameter).findFirst().orElse(null);
+    }
+
     /** Whether {@code action} is checked only for a request naming the parameter of an operation's version choice. */
     public static boolean isVersionedAction(String action) {
         return Holder.TABLE.versioned().values().stream()

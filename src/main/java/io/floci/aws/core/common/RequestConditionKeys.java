@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -46,11 +47,14 @@ final class RequestConditionKeys {
      * The name the table gives a request's members under: its operation's, {@code <namespace>:<Operation>}, where the
      * table gives an operation AWS authorizes under another action's name apart, with the keys its own request carries,
      * none included (Bedrock's Converse, authorized as {@code bedrock:InvokeModel}, carries its guardrail and its tier
-     * in its body, not InvokeModel's headers, and StartAsyncInvoke no tier at all); else its action's.
+     * in its body, not InvokeModel's headers, and StartAsyncInvoke no tier at all); else its action's. A version
+     * action's ({@link IamAuthorizedActions#isVersionedAction}) is its own, which the table reads from the requests of
+     * the operations checked as it when they name a version: {@code s3:PutObjectVersionAcl}'s, PutObjectAcl's request
+     * with its {@code s3:versionid}.
      */
     static String entry(String action, String operation) {
         return operation != null && !operation.equals(action) && TABLE.path("actions").has(operation)
-                ? operation : action;
+                && !IamAuthorizedActions.isVersionedAction(action) ? operation : action;
     }
 
     /**

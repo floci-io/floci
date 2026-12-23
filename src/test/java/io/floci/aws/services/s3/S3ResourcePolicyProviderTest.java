@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
@@ -10,6 +9,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -155,8 +155,9 @@ class S3ResourcePolicyProviderTest {
         S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
         String account = IamGlobalConditionKeys.key(IamGlobalConditionKeys.ValueSource.PRINCIPAL_ACCOUNT);
         Map<String, List<String>> caller = Map.of(account, List.of("222222222222"));
-        Map<String, List<String>> versioned = Map.of(account, List.of("222222222222"),
-                IamConditionContextResolver.VERSION_ID, List.of("v1"));
+        Map<String, List<String>> versioned = new HashMap<>(S3ObjectActions.versionConditions("s3:GetObjectVersion",
+                "v1"));
+        versioned.put(account, List.of("222222222222"));
 
         assertEquals(List.of("222222222222"),
                 provider.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", caller, null));

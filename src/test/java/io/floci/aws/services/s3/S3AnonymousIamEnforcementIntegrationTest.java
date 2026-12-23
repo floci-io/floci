@@ -376,8 +376,9 @@ class S3AnonymousIamEnforcementIntegrationTest {
 
     /**
      * An anonymous write carries the keys its own members set, as the filter reads them for a signed one: the tags a
-     * PutBucketTagging or PutObjectTagging body sets. A deny limited by one refuses the request setting it, and not one
-     * setting another.
+     * PutObjectTagging body sets. A deny limited by one refuses the request setting it, and not one setting another. A
+     * PutBucketTagging body sets no key, the Service Reference giving {@code s3:PutBucketTagging} no tag key, so a
+     * deny limited by {@code aws:RequestTag} refuses neither.
      */
     @Test
     void anAnonymousWriteCarriesTheKeysItsMembersSet() {
@@ -397,8 +398,7 @@ class S3AnonymousIamEnforcementIntegrationTest {
             .statusCode(204);
         given().contentType("application/xml").body(tagging("protected", "true")).when().put("/" + bucket + "?tagging")
         .then()
-            .statusCode(403)
-            .body("Error.Code", equalTo("AccessDenied"));
+            .statusCode(204);
         given().contentType("application/xml").body(tagging("team", "web"))
         .when().put("/" + bucket + "/object.txt?tagging")
         .then()

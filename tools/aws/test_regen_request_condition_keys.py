@@ -589,19 +589,28 @@ def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
     assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
 
 
+def with_get_object(model: dict, location: str = "querystring") -> dict:
+    """`model` with S3's GetObject, which the S3 user guide's example of a key given by the request member of its name
+    names: botocore sends its VersionId in the query string as `versionId`."""
+    model["operations"]["GetObject"] = {"input": {"shape": "GetInput"}}
+    model["shapes"]["GetInput"] = {"members": {
+        "VersionId": {"shape": "String", "location": location, "locationName": "versionId"}}}
+    return model
+
+
 def s3_listing_model() -> dict:
     """S3's ListObjectsV2 and HeadBucket, as botocore gives them: the listing sends MaxKeys and Prefix in the query
     string as `max-keys` and `prefix`, and HeadBucket names the bucket alone."""
-    return {"metadata": {"protocol": "rest-xml"},
-            "operations": {"ListObjectsV2": {"input": {"shape": "ListInput"}},
-                           "HeadBucket": {"input": {"shape": "HeadInput"}}},
-            "shapes": {"ListInput": {"members": {
-                "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
-                "MaxKeys": {"shape": "Integer", "location": "querystring", "locationName": "max-keys"},
-                "Prefix": {"shape": "String", "location": "querystring", "locationName": "prefix"}}},
-                       "HeadInput": {"members": {
-                           "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"}}},
-                       "Integer": {"type": "integer"}, "String": {"type": "string"}}}
+    return with_get_object({"metadata": {"protocol": "rest-xml"},
+                            "operations": {"ListObjectsV2": {"input": {"shape": "ListInput"}},
+                                           "HeadBucket": {"input": {"shape": "HeadInput"}}},
+                            "shapes": {"ListInput": {"members": {
+                                "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                                "MaxKeys": {"shape": "Integer", "location": "querystring", "locationName": "max-keys"},
+                                "Prefix": {"shape": "String", "location": "querystring", "locationName": "prefix"}}},
+                                "HeadInput": {"members": {
+                                    "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"}}},
+                                "Integer": {"type": "integer"}, "String": {"type": "string"}}})
 
 
 def test_an_s3_key_is_read_from_the_query_member_sent_under_its_name_in_the_operations_authorized_as_it(monkeypatch):
@@ -627,14 +636,15 @@ def s3_copy_model() -> dict:
     """PutObject and CopyObject as botocore models them, each header under its own name."""
     def header(name: str) -> dict:
         return {"shape": "String", "location": "header", "locationName": name}
-    return {"metadata": {"protocol": "rest-xml"},
-            "operations": {"PutObject": {"input": {"shape": "PutInput"}},
-                           "CopyObject": {"input": {"shape": "CopyInput"}}},
-            "shapes": {"PutInput": {"members": {"ACL": header("x-amz-acl")}},
-                       "CopyInput": {"members": {"ACL": header("x-amz-acl"),
-                                                 "CopySource": header("x-amz-copy-source"),
-                                                 "MetadataDirective": header("x-amz-metadata-directive")}},
-                       "String": {"type": "string"}}}
+    return with_get_object({"metadata": {"protocol": "rest-xml"},
+                            "operations": {"PutObject": {"input": {"shape": "PutInput"}},
+                                           "CopyObject": {"input": {"shape": "CopyInput"}}},
+                            "shapes": {"PutInput": {"members": {"ACL": header("x-amz-acl")}},
+                                       "CopyInput": {"members": {"ACL": header("x-amz-acl"),
+                                                                 "CopySource": header("x-amz-copy-source"),
+                                                                 "MetadataDirective": header(
+                                                                     "x-amz-metadata-directive")}},
+                                       "String": {"type": "string"}}})
 
 
 def test_an_s3_key_is_read_from_the_header_sent_under_its_name(monkeypatch):
@@ -658,7 +668,8 @@ def test_an_s3_key_is_read_from_the_header_sent_under_its_name(monkeypatch):
 
 
 def test_another_namespace_reads_no_key_from_a_header_by_its_name(monkeypatch):
-    # A namespace HEADER_NAMED_NAMESPACES does not grant reads no member under its header's name.
+    # A namespace no vendored page says every key of is given by the member of its name reads no member under its
+    # header's name.
     import regen_request_condition_keys as r
     monkeypatch.setattr(r, "SERVICES", {})
     assert named_member("svc:PutObject", "svc:x-amz-acl", {"svc": s3_copy_model()}) is None
@@ -675,14 +686,58 @@ def test_the_vendored_table_reads_s3_keys_from_their_headers():
 
 
 def test_another_namespace_reads_a_key_under_its_members_own_name_alone(monkeypatch):
-    # A namespace QUERY_NAMED_NAMESPACES does not grant reads no member under its query string name, and no action
-    # through the operations authorized as it.
+    # A namespace no vendored page says every key of is given by the member of its name reads no member under its
+    # query string name, and no action through the operations authorized as it.
     import regen_request_condition_keys as r
     monkeypatch.setattr(r, "authorized_as", lambda: {"svc": {"ListObjectsV2": "svc:ListBucket"}})
     model = s3_listing_model()
     assert r.request_operations("svc:ListBucket", model) == []
     assert named_member("svc:ListObjectsV2", "svc:max-keys", {"svc": model}) is None
     assert named_member("svc:ListObjectsV2", "svc:prefix", {"svc": model}) == ("svc", "Prefix")
+
+
+def test_the_s3_page_reads_every_key_from_the_header_and_the_query_parameter_of_its_name():
+    # The page's sentence names the header, and its example the versionId query parameter of the request AWS authorizes
+    # as s3:GetObjectVersion, GetObject's, which botocore sends in the query string.
+    import regen_request_condition_keys as r
+    assert r.same_name()["s3"]["example"]["action"] == "s3:GetObjectVersion"
+    assert r.same_name_locations("s3", {"s3": s3_listing_model()}) == {"header", "querystring"}
+    assert r.same_name_locations("svc", {"svc": s3_listing_model()}) == frozenset()
+
+
+def test_a_version_action_is_read_from_the_requests_of_the_operations_checked_as_it_with_a_version(monkeypatch):
+    # s3:GetObjectVersion names no operation: GetObject naming a versionId is checked as it, so its s3:versionid is
+    # GetObject's versionId, as the page's example sets it "in a GET Object request". s3:GetObject's own request is
+    # GetObject's.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {}})
+    monkeypatch.setattr(r, "versioned", lambda: {"s3": {"GetObject": {
+        "parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"}}})
+    models = {"s3": s3_listing_model()}
+    assert r.request_operations("s3:GetObjectVersion", models["s3"]) == ["GetObject"]
+    assert r.versioned_operations("s3:GetObjectVersion", models["s3"]) == ["GetObject"]
+    assert r.versioned_operations("s3:GetObject", models["s3"]) == []
+    assert named_member("s3:GetObjectVersion", "s3:versionid", models) == ("s3", "VersionId")
+    assert named_carried(models["s3"], "GetInput", "VersionId") == ("?versionId", "String")
+
+
+def test_the_vendored_table_reads_each_version_action_s_versionid_from_its_query():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3:GetObjectVersion"]["s3:versionid"] == ["?versionId"]
+    assert document["members"]["s3:PutObjectVersionAcl"]["s3:versionid"] == ["?versionId"]
+    assert document["members"]["s3:PutObjectVersionAcl"]["s3:x-amz-acl"] == ["^x-amz-acl"]
+    assert "s3:versionid" not in document["members"].get("s3:PutObjectAcl", {})
+
+
+def test_an_s3_page_whose_example_botocore_does_not_send_in_one_place_is_refused():
+    import regen_request_condition_keys as r
+    listing = s3_listing_model()
+    del listing["operations"]["GetObject"]
+    with pytest.raises(ValueError, match="not in one place"):
+        r.same_name_locations("s3", {"s3": listing})
+    with pytest.raises(ValueError, match="not in one place"):
+        r.same_name_locations("s3", {"s3": s3_listing_model(), "other": with_get_object(s3_copy_model(), "header")})
 
 
 @pytest.mark.parametrize("protocol", ["rest-json", "rest-xml"])
