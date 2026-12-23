@@ -192,4 +192,30 @@ class WafV2Test {
                 .name("nope").scope(Scope.REGIONAL).id("00000000-0000-0000-0000-000000000000")))
                 .isInstanceOf(WafNonexistentItemException.class);
     }
+
+    @Test
+    @Order(12)
+    void getWebAclReturnsDataProtectionConfig() {
+        String name = TestFixtures.uniqueName("waf-dp");
+        DataProtectionConfig protection = DataProtectionConfig.builder()
+                .dataProtections(DataProtection.builder()
+                        .field(FieldToProtect.builder()
+                                .fieldType(FieldToProtectType.SINGLE_HEADER)
+                                .fieldKeys("authorization")
+                                .build())
+                        .action(DataProtectionAction.HASH)
+                        .build())
+                .build();
+        String id = waf.createWebACL(r -> r
+                .name(name).scope(Scope.REGIONAL)
+                .defaultAction(DefaultAction.builder().allow(AllowAction.builder().build()).build())
+                .visibilityConfig(VisibilityConfig.builder()
+                        .sampledRequestsEnabled(true).cloudWatchMetricsEnabled(true).metricName("dp").build())
+                .dataProtectionConfig(protection)).summary().id();
+
+        GetWebAclResponse resp = waf.getWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id));
+        assertThat(resp.webACL().dataProtectionConfig()).isEqualTo(protection);
+
+        waf.deleteWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id).lockToken(resp.lockToken()));
+    }
 }
