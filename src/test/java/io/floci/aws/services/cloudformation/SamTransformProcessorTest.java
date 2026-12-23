@@ -2093,6 +2093,89 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void expandSamTemplate_snsAndEventBridgeEventsConnectToAutoPublishAlias() throws Exception {
+        // With AutoPublishAlias, SAM connects every event source to the alias rather
+        // than the unqualified function: subscription endpoint, rule target and both
+        // permissions must reference the alias, or events run $LATEST.
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Topic": {"Type": "AWS::SNS::Topic"},
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs24.x",
+                    "InlineCode": "exports.handler = async () => {}",
+                    "AutoPublishAlias": "live",
+                    "Events": {
+                      "FromSns": {"Type": "SNS", "Properties": {"Topic": {"Ref": "Topic"}}},
+                      "Nightly": {"Type": "CloudWatchEvent",
+                                  "Properties": {"Pattern": {"source": ["nightly"]}}}
+                    }
+                  }
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        String aliasId = null;
+        Iterator<Map.Entry<String, JsonNode>> fields = resources.properties().iterator();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            if ("AWS::Lambda::Alias".equals(entry.getValue().path("Type").asString())) {
+                aliasId = entry.getKey();
+            }
+        }
+        assertNotNull(aliasId);
+        assertEquals(aliasId,
+                resources.at("/WorkerFromSns/Properties/Endpoint/Fn::GetAtt/0").asString());
+        assertEquals(aliasId,
+                resources.at("/WorkerFromSnsPermission/Properties/FunctionName/Ref").asString());
+        assertEquals(aliasId,
+                resources.at("/WorkerNightly/Properties/Targets/0/Arn/Fn::GetAtt/0").asString());
+        assertEquals(aliasId,
+                resources.at("/WorkerNightlyPermission/Properties/FunctionName/Ref").asString());
+    }
+
+    @Test
+    void expandSamTemplate_eventBridgeRejectsStateWithEnabledAndBadDeadLetterConfig() {
+        // SAM rejects State together with Enabled, and a DeadLetterConfig with both
+        // Arn and Type or with neither, instead of keeping one or dropping it.
+        String template = """
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Worker": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs24.x",
+                    "InlineCode": "exports.handler = async () => {}",
+                    "Events": {
+                      "Nightly": {"Type": "EventBridgeRule", "Properties": %s}
+                    }
+                  }
+                }
+              }
+            }
+            """;
+        assertThrows(AwsException.class, () -> processor.expandSamTemplate(objectMapper.readTree(
+                template.formatted(
+                        "{\"Pattern\": {\"source\": [\"x\"]}, \"State\": \"ENABLED\", \"Enabled\": true}"))));
+        assertThrows(AwsException.class, () -> processor.expandSamTemplate(objectMapper.readTree(
+                template.formatted(
+                        "{\"Pattern\": {\"source\": [\"x\"]}, \"DeadLetterConfig\": "
+                                + "{\"Arn\": \"arn:aws:sqs:us-east-1:123456789012:q\", \"Type\": \"SQS\"}}"))));
+        assertThrows(AwsException.class, () -> processor.expandSamTemplate(objectMapper.readTree(
+                template.formatted(
+                        "{\"Pattern\": {\"source\": [\"x\"]}, \"DeadLetterConfig\": {}}"))));
+    }
+
+    @Test
     void expandSamTemplate_generatesImplicitApiFromApiEvents() throws Exception {
         // Functions with Api events and no explicit RestApiId must produce a full implicit REST API.
         JsonNode template = objectMapper.readTree("""

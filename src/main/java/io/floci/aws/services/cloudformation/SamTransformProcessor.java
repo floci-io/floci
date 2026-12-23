@@ -1212,7 +1212,7 @@ class SamTransformProcessor {
             Iterator<Map.Entry<String, JsonNode>> eventFields = events.properties().iterator();
             while (eventFields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = eventFields.next();
-                expandFunctionEvent(logicalId, entry.getKey(), entry.getValue(), passthrough, resources);
+                expandFunctionEvent(logicalId, aliasLogicalId, entry.getKey(), entry.getValue(), passthrough, resources);
             }
         }
         return aliasLogicalId;
@@ -2154,7 +2154,7 @@ class SamTransformProcessor {
         return code;
     }
 
-    private void expandFunctionEvent(String functionLogicalId, String eventName,
+    private void expandFunctionEvent(String functionLogicalId, String aliasLogicalId, String eventName,
                                      JsonNode eventDef, ObjectNode passthrough, ObjectNode resources) {
         String eventType = JsonNodes.asText(eventDef.path("Type"), "");
         JsonNode eventProps = eventDef.path("Properties");
@@ -2162,9 +2162,9 @@ class SamTransformProcessor {
         switch (eventType) {
             case "SQS", "Kinesis", "DynamoDB" ->
                     expandEventSourceMapping(functionLogicalId, eventName, eventProps, resources);
-            case "SNS" -> expandSnsEvent(functionLogicalId, eventName, eventProps, passthrough, resources);
+            case "SNS" -> expandSnsEvent(functionLogicalId, aliasLogicalId, eventName, eventProps, passthrough, resources);
             case "EventBridgeRule", "CloudWatchEvent" ->
-                    expandEventBridgeEvent(functionLogicalId, eventName, eventProps, passthrough, resources);
+                    expandEventBridgeEvent(functionLogicalId, aliasLogicalId, eventName, eventProps, passthrough, resources);
             case "Api" ->
                     LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
                             functionLogicalId, eventName);
@@ -2218,8 +2218,11 @@ class SamTransformProcessor {
      * such as {@code Ref} to a topic in the same template). SAM names the subscription
      * {@code <Function><Event>}, with no suffix, and templates reference it by that id.
      */
-    private void expandSnsEvent(String functionLogicalId, String eventName,
+    private void expandSnsEvent(String functionLogicalId, String aliasLogicalId, String eventName,
                                 JsonNode eventProps, ObjectNode passthrough, ObjectNode resources) {
+        // With AutoPublishAlias, SAM connects the event source to the alias rather
+        // than the unqualified function, so events run the published version.
+        String targetLogicalId = aliasLogicalId != null ? aliasLogicalId : functionLogicalId;
         String base = functionLogicalId + sanitize(eventName);
         requireUnused(resources, functionLogicalId, base, "AWS::SNS::Subscription");
         ObjectNode subDef = objectMapper.createObjectNode();
@@ -2231,7 +2234,7 @@ class SamTransformProcessor {
         ObjectNode subProps = objectMapper.createObjectNode();
         copyRenamed(eventProps, "Topic", subProps, "TopicArn");
         subProps.put("Protocol", "lambda");
-        subProps.set("Endpoint", getAtt(functionLogicalId, "Arn"));
+        subProps.set("Endpoint", getAtt(targetLogicalId, "Arn"));
         copyIfPresent(eventProps, "FilterPolicy", subProps);
         copyIfPresent(eventProps, "FilterPolicyScope", subProps);
         copyIfPresent(eventProps, "RedrivePolicy", subProps);
@@ -2239,7 +2242,7 @@ class SamTransformProcessor {
         resources.set(base, subDef);
 
         JsonNode topic = eventProps.path("Topic");
-        addLambdaPermission(base + "Permission", ref(functionLogicalId), "sns",
+        addLambdaPermission(base + "Permission", ref(targetLogicalId), "sns",
                 isPropertyPresent(topic) ? topic : null, passthrough, resources);
     }
 
@@ -2252,8 +2255,9 @@ class SamTransformProcessor {
      * no suffix, and its target {@code <Function><Event>LambdaTarget} unless
      * {@code Target.Id} is set; templates reference the rule by that id.
      */
-    private void expandEventBridgeEvent(String functionLogicalId, String eventName,
+    private void expandEventBridgeEvent(String functionLogicalId, String aliasLogicalId, String eventName,
                                         JsonNode eventProps, ObjectNode passthrough, ObjectNode resources) {
+        String targetLogicalId = aliasLogicalId != null ? aliasLogicalId : functionLogicalId;
         String base = functionLogicalId + sanitize(eventName);
         requireUnused(resources, functionLogicalId, base, "AWS::Events::Rule");
         ObjectNode ruleDef = objectMapper.createObjectNode();
@@ -2263,7 +2267,7 @@ class SamTransformProcessor {
         copyRenamed(eventProps, "Pattern", ruleProps, "EventPattern");
         copyRenamed(eventProps, "RuleName", ruleProps, "Name");
         copyIfPresent(eventProps, "EventBusName", ruleProps);
-        ruleProps.set("State", ruleState(eventProps));
+        ruleProps.set("State", ruleState(functionLogicalId, eventProps));
 
         ObjectNode target = objectMapper.createObjectNode();
         JsonNode targetId = eventProps.path("Target").path("Id");
@@ -2272,7 +2276,7 @@ class SamTransformProcessor {
         } else {
             target.put("Id", base + "LambdaTarget");
         }
-        target.set("Arn", getAtt(functionLogicalId, "Arn"));
+        target.set("Arn", getAtt(targetLogicalId, "Arn"));
         copyIfPresent(eventProps, "Input", target);
         copyIfPresent(eventProps, "InputPath", target);
         copyIfPresent(eventProps, "InputTransformer", target);
@@ -2288,7 +2292,7 @@ class SamTransformProcessor {
         ruleDef.set("Properties", ruleProps);
         resources.set(base, ruleDef);
 
-        addLambdaPermission(base + "Permission", ref(functionLogicalId), "events",
+        addLambdaPermission(base + "Permission", ref(targetLogicalId), "events",
                 getAtt(base, "Arn"), passthrough, resources);
     }
 
@@ -2297,9 +2301,14 @@ class SamTransformProcessor {
      * otherwise it derives from {@code Enabled}, preserving an {@code Fn::If} expression
      * by mapping its branches instead of collapsing it to the boolean default.
      */
-    private JsonNode ruleState(JsonNode eventProps) {
+    private JsonNode ruleState(String functionLogicalId, JsonNode eventProps) {
         JsonNode state = eventProps.path("State");
         if (isPropertyPresent(state)) {
+            if (isPropertyPresent(eventProps.path("Enabled"))) {
+                // SAM rejects the two together rather than picking one.
+                throw invalidResource(functionLogicalId,
+                        "'State' and 'Enabled' cannot both be specified for an EventBridgeRule event.");
+            }
             return state.deepCopy();
         }
         return enabledState(eventProps.path("Enabled"));
@@ -2333,15 +2342,19 @@ class SamTransformProcessor {
             return null;
         }
         JsonNode arn = config.path("Arn");
+        boolean hasType = isPropertyPresent(config.path("Type"));
+        if (isPropertyPresent(arn) && hasType) {
+            throw invalidResource(functionLogicalId,
+                    "'DeadLetterConfig' cannot specify both 'Arn' and 'Type'.");
+        }
         if (isPropertyPresent(arn)) {
             ObjectNode translated = objectMapper.createObjectNode();
             translated.set("Arn", arn.deepCopy());
             return translated;
         }
         if (!"SQS".equals(JsonNodes.asText(config.path("Type"), null))) {
-            LOG.warnv("SAM DeadLetterConfig for rule {0} has neither Arn nor Type SQS: ignored",
-                    ruleLogicalId);
-            return null;
+            throw invalidResource(functionLogicalId,
+                    "'DeadLetterConfig' must specify either 'Arn' or 'Type' SQS.");
         }
 
         String queueLogicalId = JsonNodes.asText(config.path("QueueLogicalId"), null);
