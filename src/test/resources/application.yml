@@ -328,6 +328,8 @@ floci:
       enabled: true
       xks:
         allowed-private-proxy-hosts: []
+      attestation:
+        trusted-root-certificates-path: ""
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

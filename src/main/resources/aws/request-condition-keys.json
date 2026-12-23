@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "botocore": "botocore 1.45.5 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -1338,6 +1338,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:DeleteAlias": [
@@ -1352,6 +1411,65 @@
     "kms:DeriveSharedSecret": [
       "kms:CallerAccount",
       "kms:KeyAgreementAlgorithm",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:DescribeCustomKeyStores": [
@@ -1395,6 +1513,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPair": [
@@ -1403,6 +1580,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPairWithoutPlaintext": [
@@ -1426,7 +1662,66 @@
       "kms:RequestAlias"
     ],
     "kms:GenerateRandom": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds"
     ],
     "kms:GetKeyLastUsage": [
       "kms:CallerAccount"
@@ -4231,6 +4526,183 @@
     ],
     "kms:ReEncryptOnSameKey": [
       "Bool"
+    ],
+    "kms:RecipientAttestation:ImageSha384": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR0": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR1": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR10": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR11": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR12": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR13": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR14": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR15": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR16": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR17": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR18": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR19": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR2": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR20": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR21": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR22": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR23": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR3": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR4": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR5": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR6": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR7": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR8": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR9": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR0": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR1": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR10": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR11": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR12": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR13": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR14": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR15": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR16": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR17": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR18": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR19": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR2": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR20": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR21": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR22": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR23": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR24": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR25": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR26": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR27": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR28": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR29": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR3": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR30": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR31": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR4": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR5": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR6": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR7": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR8": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR8:ServiceName": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR9": [
+      "String"
+    ],
+    "kms:RecipientAttestationDocumentAgeInSeconds": [
+      "Numeric"
     ],
     "kms:ReplicaRegion": [
       "String"
@@ -7912,6 +8384,183 @@
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
+      ],
       "kms:RequestAlias": [
         "KeyId"
       ]
@@ -7919,6 +8568,183 @@
     "kms:DeriveSharedSecret": {
       "kms:KeyAgreementAlgorithm": [
         "KeyAgreementAlgorithm"
+      ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ],
       "kms:RequestAlias": [
         "KeyId"
@@ -7963,6 +8789,183 @@
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
+      ],
       "kms:RequestAlias": [
         "KeyId"
       ]
@@ -7976,6 +8979,183 @@
       ],
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
+      ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ],
       "kms:RequestAlias": [
         "KeyId"
@@ -8012,6 +9192,185 @@
       ],
       "kms:RequestAlias": [
         "KeyId"
+      ]
+    },
+    "kms:GenerateRandom": {
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ]
     },
     "kms:GetKeyPolicy": {
@@ -11086,11 +12445,127 @@
     "kms:Decrypt": {
       "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
       "EncryptionContext.*()": "EncryptionContextValue",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:DescribeKey": {
       "KeyId": "KeyIdType"
@@ -11109,12 +12584,128 @@
     },
     "kms:GenerateDataKey": {
       "EncryptionContext.*()": "EncryptionContextValue",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GenerateDataKeyPair": {
       "EncryptionContext.*()": "EncryptionContextValue",
       "KeyId": "KeyIdType",
-      "KeyPairSpec": "DataKeyPairSpec"
+      "KeyPairSpec": "DataKeyPairSpec",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
       "EncryptionContext.*()": "EncryptionContextValue",
@@ -11128,6 +12719,66 @@
     "kms:GenerateMac": {
       "KeyId": "KeyIdType",
       "MacAlgorithm": "MacAlgorithmSpec"
+    },
+    "kms:GenerateRandom": {
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GetKeyPolicy": {
       "PolicyName": "PolicyNameType"
@@ -13302,11 +14953,127 @@
     "kms:Decrypt": {
       "EncryptionAlgorithm": "string",
       "EncryptionContext.*()": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:DescribeKey": {
       "KeyId": "string"
@@ -13325,12 +15092,128 @@
     },
     "kms:GenerateDataKey": {
       "EncryptionContext.*()": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GenerateDataKeyPair": {
       "EncryptionContext.*()": "string",
       "KeyId": "string",
-      "KeyPairSpec": "string"
+      "KeyPairSpec": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
       "EncryptionContext.*()": "string",
@@ -13344,6 +15227,66 @@
     "kms:GenerateMac": {
       "KeyId": "string",
       "MacAlgorithm": "string"
+    },
+    "kms:GenerateRandom": {
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GetKeyPolicy": {
       "PolicyName": "string"
@@ -14621,6 +16564,7 @@
     "kms:GenerateDataKeyPairWithoutPlaintext": "json",
     "kms:GenerateDataKeyWithoutPlaintext": "json",
     "kms:GenerateMac": "json",
+    "kms:GenerateRandom": "json",
     "kms:GetKeyPolicy": "json",
     "kms:GetParametersForImport": "json",
     "kms:GetPublicKey": "json",

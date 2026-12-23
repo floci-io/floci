@@ -60,11 +60,24 @@ final class KmsRequestShapes {
     record ManagedKeyPolicy(JsonNode statement, Map<String, String> viaServices, String aliasPrefix) {
     }
 
+    /**
+     * The attestation document a request's {@code recipient} holds in its {@code member}, of {@code shape}: the field
+     * holding each platform's registers, an enclave's first, the fields it has to have and may have, the lengths of
+     * what they hold, the algorithm it is signed with, the ages KMS refuses one at, and the root certificate it chains
+     * to; with the names the condition key table gives what KMS computes of it, its {@code age} and the
+     * {@code serviceNames} of its registers.
+     */
+    record Attestation(String recipient, String member, String shape, Range length, String age, String serviceNames,
+            List<String> registers, List<String> required, List<String> optional, Range certificateLength,
+            Range dataLength, List<Integer> registerLengths, int lastRegister, String digest, int signatureAlgorithm,
+            int refusedAgeSeconds, int allowedSkewSeconds, String rootCertificate) {
+    }
+
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
             Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas,
             ManagedKeyPolicy managedKeyPolicy, Map<String, Map<String, List<String>>> enums,
-            Map<String, List<String>> sensitive) {
+            Map<String, List<String>> sensitive, Attestation attestation) {
     }
 
     private static final class Holder {
@@ -139,6 +152,11 @@ final class KmsRequestShapes {
      */
     static List<String> aliasNamesNoKey(String operation) {
         return Holder.KEYS.aliasNamesNoKey().getOrDefault(operation, List.of());
+    }
+
+    /** The attestation document a request's recipient holds. */
+    static Attestation attestation() {
+        return Holder.READINGS.attestation();
     }
 
     /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
@@ -278,7 +296,39 @@ final class KmsRequestShapes {
         return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
                 Map.copyOf(quotas), new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
                         JsonNodes.asText(managed.path("aliasPrefix"))),
-                enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")));
+                enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")),
+                attestation(root.path("attestation")));
+    }
+
+    private static Attestation attestation(JsonNode section) {
+        List<Integer> lengths = new ArrayList<>();
+        section.path("registerLengths").forEach(length -> lengths.add(JsonNodes.asInt(length, 0)));
+        Attestation read = new Attestation(JsonNodes.asText(section.path("recipient"), ""),
+                JsonNodes.asText(section.path("member"), ""), JsonNodes.asText(section.path("shape"), ""),
+                bounds(section.path("length")), JsonNodes.asText(section.path("age"), ""),
+                JsonNodes.asText(section.path("serviceNames"), ""), texts(section.path("registers")),
+                texts(section.path("required")), texts(section.path("optional")),
+                bounds(section.path("certificateLength")), bounds(section.path("dataLength")), List.copyOf(lengths),
+                JsonNodes.asInt(section.path("lastRegister"), 0), JsonNodes.asText(section.path("digest"), ""),
+                JsonNodes.asInt(section.path("signatureAlgorithm"), 0),
+                JsonNodes.asInt(section.path("refusedAgeSeconds"), 0),
+                JsonNodes.asInt(section.path("allowedSkewSeconds"), -1),
+                String.join("\n", texts(section.path("rootCertificate"))));
+        if (read.recipient().isEmpty() || read.member().isEmpty() || read.shape().isEmpty() || read.age().isEmpty()
+                || read.serviceNames().isEmpty() || read.registers().size() != 2 || read.required().isEmpty()
+                || read.registerLengths().isEmpty() || read.lastRegister() <= 0 || read.digest().isEmpty()
+                || read.signatureAlgorithm() == 0 || read.refusedAgeSeconds() <= 0 || read.allowedSkewSeconds() < 0
+                || read.rootCertificate().isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has a malformed attestation document");
+        }
+        return read;
+    }
+
+    private static Range bounds(JsonNode section) {
+        if (!section.path("min").isIntegralNumber() || !section.path("max").isIntegralNumber()) {
+            throw new IllegalStateException(RESOURCE + " has a malformed attestation document length");
+        }
+        return new Range(JsonNodes.asLong(section.path("min"), 0), JsonNodes.asLong(section.path("max"), 0));
     }
 
     /** Each enum member's values by operation. */

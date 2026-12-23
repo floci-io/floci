@@ -55,6 +55,11 @@ ViaService name: the one each ViaService name of the guide's table starts with, 
 qualifier gives ("ec2.AWS_region.amazonaws.com (EBS only)" is EBS's, whose alias is aws/ebs). A statement holding no
 such value, or one of a name the table does not list, is refused.
 
+`attestation` gives the attestation document a request's `Recipient` holds, from the KMS, Nitro Enclaves and EC2 guides
+`tools/aws/fetch_kms_attestation.py` vendors: the structure and member holding it, its fields and the lengths of their
+values, the ages KMS refuses one at, and the root certificate it chains to; with the operations whose input takes it,
+which have to be those the guide names for its condition keys.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_kms_shapes.py            # rewrite the vendored file in place
     python3 tools/aws/regen_kms_shapes.py --check    # exit 1 when the vendored file is stale
@@ -67,6 +72,7 @@ from pathlib import Path
 
 import json
 
+import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_kms_parameter_windows
 import fetch_kms_resource_quotas
@@ -303,10 +309,29 @@ def managed_key_policy(document: dict, vendored: dict) -> None:
                                     "viaServices": dict(sorted(names.items()))}
 
 
+def attestation(model: dict, document: dict, vendored: dict) -> None:
+    """Adds `attestation` to `document`: the vendored attestation document, the member of a request holding it, by its
+    structure and its name there, and the operations whose input takes it, refused where they are not the ones the
+    guide gives each of its condition keys on."""
+    recipient, name = fetch_kms_attestation.MEMBER.split(".")
+    taking = {operation: model["shapes"][spec["shape"]]["members"][name]["shape"]
+              for operation, member, spec in input_members(model) if member == recipient}
+    if not taking or any(sorted(entry["operations"]) != sorted(taking) for entry in vendored["keys"]):
+        raise ValueError(f"the vendored guide gives an attestation key on other operations than the ones taking a "
+                         f"{recipient}: {', '.join(taking)}")
+    if len(set(taking.values())) != 1:
+        raise ValueError(f"the model gives {recipient}.{name} more than one shape")
+    shape = next(iter(taking.values()))
+    document["attestation"] = {"recipient": recipient, "member": name, "operations": sorted(taking), "shape": shape,
+                               "length": {bound: model["shapes"][shape][bound] for bound in ("min", "max")},
+                               "age": fetch_kms_attestation.AGE,
+                               "serviceNames": fetch_kms_attestation.SERVICE_NAMES, **vendored["document"]}
+
+
 def readings(model: dict, document: dict) -> None:
     """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
-    `patterns`, `enums`, `sensitive`, the `parameterWindows` of the vendored API reference, and the `resourceQuotas`
-    and `managedKeyPolicy` of the vendored developer guide."""
+    `patterns`, `enums`, `sensitive`, the `parameterWindows` of the vendored API reference, the `resourceQuotas` and
+    `managedKeyPolicy` of the vendored developer guide, and the `attestation` document of the vendored guides."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
@@ -319,6 +344,7 @@ def readings(model: dict, document: dict) -> None:
     quotas = json.loads(fetch_kms_resource_quotas.OUTPUT.read_text(encoding="utf-8"))
     resource_quotas(model, document, quotas["quotas"])
     managed_key_policy(document, json.loads(fetch_kms_conditions.OUTPUT.read_text(encoding="utf-8")))
+    attestation(model, document, json.loads(fetch_kms_attestation.OUTPUT.read_text(encoding="utf-8")))
 
 
 def main(argv: list[str] | None = None) -> int:

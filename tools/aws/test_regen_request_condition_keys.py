@@ -201,6 +201,17 @@ def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read
         "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
 
 
+def test_the_vendored_table_reads_the_attestation_keys_from_the_document_of_a_recipient():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    read = {action: {key: paths for key, paths in keys.items() if key.startswith("kms:RecipientAttestation")}
+            for action, keys in document["members"].items() if action.startswith("kms:")}
+    assert {action: len(keys) for action, keys in read.items() if keys} == {
+        "kms:Decrypt": 59, "kms:DeriveSharedSecret": 59, "kms:GenerateDataKey": 59, "kms:GenerateDataKeyPair": 59,
+        "kms:GenerateRandom": 59}
+    assert read["kms:Decrypt"]["kms:RecipientAttestation:PCR17"] == ["Recipient.AttestationDocument#pcrs.17"]
+    assert document["memberTypes"]["kms:Decrypt"]["Recipient.AttestationDocument#pcrs.17"] == "blob"
+
+
 def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_encryption_context_pair():
     document = json.loads(OUTPUT.read_text())
     assert document["callerAccountKeys"] == ["kms:CallerAccount"]

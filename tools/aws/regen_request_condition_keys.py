@@ -81,7 +81,9 @@ it. Two readings say which, and where:
     ReEncrypt, which the request resources table checks as `kms:ReEncryptFrom` and `kms:ReEncryptTo`, is read in
     those parts, each from the source or the destination member of its own (`SourceEncryptionAlgorithm`,
     `SourceEncryptionContext.*()`), and each holds `kms:ReEncryptOnSameKey`, whether the two are checked on the same
-    key (`sameResourceKeys`). The guide gives `kms:TrailingDaysWithoutKeyUsage` as the number of whole days since a
+    key (`sameResourceKeys`). The guide's pages on attested platforms give each `kms:RecipientAttestation` key as a
+    register, or what KMS computes, of the attestation document a request's `Recipient` holds, a blob KMS decodes
+    (`Recipient.AttestationDocument#pcrs.0`). The guide gives `kms:TrailingDaysWithoutKeyUsage` as the number of whole days since a
     date the key's record holds, rounded down, by three formulas, each naming the member of that record it counts from
     and the keys it is for: those used since tracking started, and those not, created on or after, or before, the
     date tracking started (`elapsedKeys`, the formulas as the guide gives them). The record is the output of the one
@@ -221,6 +223,7 @@ import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_emr_containers_conditions
 import fetch_eventbridge_conditions
+import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
@@ -379,7 +382,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                  "source": REPO_ROOT / "tools/aws/sources/bedrock-inline-agent-condition-keys.json",
                  "fetcher": fetch_bedrock_inline_agent_conditions}],
     "kms": [{"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-condition-keys.json",
-             "fetcher": fetch_kms_conditions}],
+             "fetcher": fetch_kms_conditions},
+            {"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-attestation.json",
+             "fetcher": fetch_kms_attestation}],
     "ecs": [{"model": "ecs", "source": REPO_ROOT / "tools/aws/sources/ecs-condition-keys.json",
              "fetcher": fetch_ecs_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
@@ -1511,8 +1516,9 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                         carried, shape = carried_member(model, top, within, protocol == "rest-xml")
                     except KeyError as e:
                         raise ValueError(f"{action} takes {key} from {path}, which its request does not have") from e
-                    if document and model["shapes"][shape].get("type") != "string":
-                        raise ValueError(f"{action} takes {key} from a document in {path}, which is not a string")
+                    if document and model["shapes"][shape].get("type") not in ("string", "blob"):
+                        raise ValueError(f"{action} takes {key} from a document in {path}, which is not a string or "
+                                         f"a blob")
                     if model["shapes"][shape].get("type") == "list" and not document:
                         # Each value of a list of them, as an ArrayOfString key holds them: in an XML body each
                         # element botocore names the list's own by.
@@ -1684,6 +1690,12 @@ def validate(document: dict) -> list[str]:
     if members.get("kms:Decrypt", {}).get("kms:EncryptionContextKeys") != ["EncryptionContext.*()"]:
         problems.append("kms:Decrypt does not read kms:EncryptionContextKeys from the key of each pair of its "
                         "EncryptionContext")
+    if members.get("kms:Decrypt", {}).get("kms:RecipientAttestation:ImageSha384") != [
+            "Recipient.AttestationDocument#pcrs.0"] \
+            or members.get("kms:GenerateRandom", {}).get("kms:RecipientAttestation:NitroTPMPCR4") != [
+                "Recipient.AttestationDocument#nitrotpm_pcrs.4"]:
+        problems.append("kms:Decrypt and kms:GenerateRandom do not read their attestation keys from the registers of "
+                        "the attestation document of their Recipient")
     if "kms:CallerAccount" not in document.get("callerAccountKeys", []) \
             or "kms:CallerAccount" not in actions.get("kms:DescribeKey", []):
         problems.append("kms:DescribeKey does not carry kms:CallerAccount, the caller's account")
