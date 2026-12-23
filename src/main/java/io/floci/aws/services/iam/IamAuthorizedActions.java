@@ -180,12 +180,14 @@ public final class IamAuthorizedActions {
     /**
      * What an ACL grant admits its grantee to, as the Amazon S3 user guide's ACL overview maps each ACL permission to
      * access policy permissions: the actions of each permission granted on a bucket ({@code bucket}) and on an object
-     * ({@code object}), and those its grantee may take only to create a new object ({@code newObjectsOnly}), the
+     * ({@code object}), those its grantee may take only to create a new object ({@code newObjectsOnly}), the
      * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
-     * existing objects".
+     * existing objects", and those of the deletions it allows them ({@code ownersOnly}), which the API reference's
+     * DeleteObject page says every deletion of an object needs.
      */
-    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly) {
-        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of());
+    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly,
+                     Set<String> ownersOnly) {
+        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of(), Set.of());
     }
 
     /**
@@ -1068,6 +1070,26 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions an ACL grant admits its grantee to only to create a new object
+     * ({@link #aclAdmitsNewObjectsOnly}), those a grant holds when it is the one the S3 user guide's ACL overview says
+     * allows the bucket and object owners of existing objects their deletions ({@link #aclAdmitsOwnersOnly}).
+     */
+    public static Set<String> aclNewObjectsOnly() {
+        return Holder.TABLE.aclGrants().newObjectsOnly();
+    }
+
+    /**
+     * Whether an ACL grant admits its grantee to {@code action} only on an object already stored that it owns, as the
+     * bucket's owner or the object's: {@code s3:DeleteObject}, which the API reference's DeleteObject page says every
+     * deletion of an object needs ("you must always have the s3:DeleteObject permission"), of the grant the ACL
+     * overview says "For the bucket and object owners of existing objects, also allows deletions and overwrites of
+     * those objects" (WRITE on a bucket).
+     */
+    public static boolean aclAdmitsOwnersOnly(String action) {
+        return Holder.TABLE.aclGrants().ownersOnly().contains(action);
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -1790,12 +1812,13 @@ public final class IamAuthorizedActions {
             object.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("object"))));
         });
         Set<String> newObjectsOnly = Set.copyOf(texts(grants.path("newObjectsOnly")));
-        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || newObjectsOnly.stream().noneMatch(action ->
-                bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, or no action a grant "
-                    + "admits to create new objects only");
+        Set<String> ownersOnly = Set.copyOf(texts(grants.path("ownersOnly")));
+        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || ownersOnly.isEmpty() || newObjectsOnly.stream()
+                .noneMatch(action -> bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, no action a grant "
+                    + "admits to create new objects only, or none it admits only to the owners of an object");
         }
-        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly);
+        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly, ownersOnly);
     }
 
     private static List<String> postObject(JsonNode actions) {

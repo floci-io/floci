@@ -1212,13 +1212,16 @@ def post_object_tagging_header(source: dict | None) -> str | None:
 
 
 def _acl_grants_well_formed(grants) -> bool:
-    """Whether `grants` is each ACL permission's actions on a bucket and on an object, and a non-empty list of actions
-    that create new objects only, every action one of the permissions maps to."""
-    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly"}:
+    """Whether `grants` is each ACL permission's actions on a bucket and on an object, a non-empty list of actions
+    that create new objects only, every action one of the permissions maps to, and a non-empty list of actions the
+    grant creating new objects admits only to the owners of an existing object."""
+    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly", "ownersOnly"}:
         return False
     permissions, new_objects_only = grants["permissions"], grants["newObjectsOnly"]
+    owners_only = grants["ownersOnly"]
     if not isinstance(permissions, dict) or not permissions or not isinstance(new_objects_only, list) \
-            or not new_objects_only:
+            or not new_objects_only or not isinstance(owners_only, list) or not owners_only \
+            or not all(ACTION_RE.match(str(action)) for action in owners_only):
         return False
     mapped = set()
     for permission, columns in permissions.items():
@@ -1237,9 +1240,11 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
     maps to when granted on a bucket and on an object (`permissions`), spelled as the reference lists them, and those
     the grantee may take only to create new objects (`newObjectsOnly`), the actions of the grant the overview says
     "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also
-    allows deletions and overwrites of those objects" (WRITE on a bucket). Empty where the reference gives no document
-    of their namespace; an action the reference does not list fails the generation, and so does a create-only grant
-    mapped to no action."""
+    allows deletions and overwrites of those objects" (WRITE on a bucket), and those the grant admits only to the
+    owners of an existing object (`ownersOnly`): the actions of its deletions, which the DeleteObject page says every
+    deletion of an object needs ("you must always have the s3:DeleteObject permission"), its overwrites being the
+    creating actions again. Empty where the reference gives no document of their namespace; an action the reference
+    does not list fails the generation, and so does a create-only grant mapped to no action or given no deletion."""
     if not source:
         return {}
     documents_by_name = {document.get("Name"): document for document in documents}
@@ -1260,7 +1265,17 @@ def acl_grants(documents: list[dict], source: dict | None) -> dict:
     if not new_objects_only:
         raise ValueError(f"the S3 ACL overview says a {grant['permission']} grant on a {grant['on']} creates new "
                          f"objects only, which its mapping table maps to no action")
-    return {"permissions": permissions, "newObjectsOnly": new_objects_only}
+    owners_only = []
+    for action in (grant.get("deletions") or {}).get("actions") or []:
+        namespace = action.split(":", 1)[0]
+        if namespace not in documents_by_name:
+            return {}
+        listed = _listed_action(documents_by_name[namespace], namespace, action, "the S3 DeleteObject page")
+        owners_only.append(f"{namespace}:{listed['Name']}")
+    if not owners_only:
+        raise ValueError(f"the S3 ACL overview says a {grant['permission']} grant on a {grant['on']} allows its owners "
+                         f"deletions, for which the vendored file names no action")
+    return {"permissions": permissions, "newObjectsOnly": new_objects_only, "ownersOnly": sorted(owners_only)}
 
 
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
@@ -5792,8 +5807,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "stands for")
     grants = document.get("aclGrants")
     if grants is not None and not _acl_grants_well_formed(grants):
-        problems.append("aclGrants is not the actions each ACL permission admits on a bucket and on an object, and "
-                        "those that create new objects only")
+        problems.append("aclGrants is not the actions each ACL permission admits on a bucket and on an object, "
+                        "those that create new objects only, and those admitted only to the owners of an object")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \

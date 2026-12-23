@@ -565,6 +565,19 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
     }
 
+    /**
+     * The ACL overview's WRITE grant on a bucket creates new objects, and allows "the bucket and object owners of
+     * existing objects" their deletions, the action the DeleteObject page says every deletion needs; no version
+     * deletion.
+     */
+    @Test
+    void theFileGivesTheDeletionAWriteGrantAllowsOnlyTheOwnersOfAnObject() {
+        assertEquals(Set.of("s3:PutObject"), IamAuthorizedActions.aclNewObjectsOnly());
+        assertTrue(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObjectVersion"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
+    }
+
     @Test
     void theFileGivesTheFormFieldABrowserPostGivesTheObjectsTagsIn() {
         assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());

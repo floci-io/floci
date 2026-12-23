@@ -2221,8 +2221,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private boolean aclGrantsCaller(String bucketName, String key, String versionId, String action, String resourceArn,
                                     String principalArn) {
         String callerAccount = extractAccountId(principalArn);
-        return callerAccount != null && ResourcePolicyRequirements.grantsAllow(resourceArn)
-                && aclGrantsAccount(bucketName, key, versionId, action, callerAccount);
+        if (callerAccount == null || !ResourcePolicyRequirements.grantsAllow(resourceArn)
+                || !aclGrantsAccount(bucketName, key, versionId, action, callerAccount)) {
+            return false;
+        }
+        ownerOnlyGrantDecided(bucketName, key, action, callerAccount);
+        return true;
     }
 
     /**
@@ -2623,9 +2627,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * AuthenticatedUsers group, of which a signed caller is a member, unless Block Public Access ignores the bucket's
      * public ACLs. A grant admitting an action only to create a new object
      * ({@link IamAuthorizedActions#aclAdmitsNewObjectsOnly}) admits it on a key that holds no object, or one the
-     * account owns, as the overview lets "the bucket and object owners of existing objects" overwrite one. A bucket
-     * whose ownership is enforced reads no ACL, and one whose public policy {@code RestrictPublicBuckets} restricts
-     * grants another account nothing: the setting "blocks all cross-account access" to it.
+     * account owns, as the overview lets "the bucket and object owners of existing objects" overwrite one. The
+     * deletion it lets them make ({@link IamAuthorizedActions#aclAdmitsOwnersOnly}) is admitted to an account the
+     * bucket's ACL grants what that grant creates new objects with, on an object stored under {@code key} that the
+     * account owns as the bucket's owner or the object's. A bucket whose ownership is enforced reads no ACL, and one
+     * whose public policy {@code RestrictPublicBuckets} restricts grants another account nothing: the setting "blocks
+     * all cross-account access" to it.
      */
     public boolean aclGrantsAccount(String bucketName, String key, String versionId, String action,
                                     String accountId) {
@@ -2640,13 +2647,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         boolean publicGroups = !blockPublicAccess.ignorePublicAcls();
         String canonicalUserId = AwsCanonicalUserId.forAccount(accountId);
+        if (IamAuthorizedActions.aclAdmitsOwnersOnly(action)) {
+            return key != null && ownsStoredObject(owned.get(), bucketName, key, accountId, false)
+                    && IamAuthorizedActions.aclNewObjectsOnly().stream().allMatch(created ->
+                            S3AclPublicAccessEvaluator.aclAdmitsAccount(bucket.getAcl(), true, created,
+                                    canonicalUserId, publicGroups));
+        }
         if (S3AclPublicAccessEvaluator.aclAdmitsAccount(bucket.getAcl(), true, action, canonicalUserId, publicGroups)
                 && (key == null || !IamAuthorizedActions.aclAdmitsNewObjectsOnly(action)
-                        || accountId.equals(owned.get().account())
-                        || resolveObject(objectKey(bucketName, key))
-                                .filter(object -> !object.isDeleteMarker())
-                                .map(object -> accountId.equals(object.getOwnerAccountId()))
-                                .orElse(true))) {
+                        || ownsStoredObject(owned.get(), bucketName, key, accountId, true))) {
             return true;
         }
         return key != null && findStoredVersion(bucketName, key, versionId)
@@ -2655,6 +2664,34 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 .map(object -> S3AclPublicAccessEvaluator.aclAdmitsAccount(object.getAcl(), false, action,
                         canonicalUserId, publicGroups))
                 .orElse(false);
+    }
+
+    /**
+     * Keeps, for the delete to check again under the bucket monitor ({@link S3OwnerOnlyDeletions}), a deletion of the
+     * object under {@code key} that an ACL grant admitted the account {@code accountId} on its owning the object
+     * ({@link IamAuthorizedActions#aclAdmitsOwnersOnly}) where nothing else the bucket holds allowed it. Nothing for
+     * another action, or for the bucket owner's account, whose deletions no grant decides.
+     */
+    void ownerOnlyGrantDecided(String bucketName, String key, String action, String accountId) {
+        if (key == null || key.isEmpty() || accountId == null || !IamAuthorizedActions.aclAdmitsOwnersOnly(action)) {
+            return;
+        }
+        resolveBucketEntry(bucketName)
+                .filter(owned -> !accountId.equals(owned.account()))
+                .ifPresent(owned -> S3OwnerOnlyDeletions.admitted(
+                        new S3OwnerOnlyDeletions.Deletion(bucketName, key, action, accountId)));
+    }
+
+    /**
+     * Whether the object stored under {@code key}, not a delete marker, is one the account {@code accountId} owns as
+     * the owner of the bucket {@code owned} or of the object; {@code whenMissing} when the key holds none.
+     */
+    private boolean ownsStoredObject(AccountAwareStorageBackend.OwnedEntry<Bucket> owned, String bucketName,
+                                     String key, String accountId, boolean whenMissing) {
+        return resolveObject(objectKey(bucketName, key))
+                .filter(object -> !object.isDeleteMarker())
+                .map(object -> accountId.equals(owned.account()) || accountId.equals(object.getOwnerAccountId()))
+                .orElse(whenMissing);
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,
@@ -3235,12 +3272,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * <p>As on S3, the precondition is evaluated against the current version of the key even
      * when {@code versionId} addresses an older one: a missing key, or a current delete marker,
      * answers {@code NoSuchKey}, and an ETag that does not match answers {@code 412}.
+     *
+     * <p>A deletion that rests on a bucket ACL's grant admitting it in this request on the caller owning the
+     * object ({@link S3OwnerOnlyDeletions}) is checked again under the bucket monitor, and refused once the
+     * grant no longer admits it, as when another request has written over the object since.
      */
     public S3Object deleteObject(String bucketName, String key, String versionId, boolean bypassGovernance,
                                  String ifMatch) {
         AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName)
                 .orElseThrow(() -> noSuchBucket());
         Bucket bucket = ownedBucket.value();
+        List<S3OwnerOnlyDeletions.Deletion> admitted = versionId == null
+                ? S3OwnerOnlyDeletions.admitted(bucketName, key)
+                : List.of();
 
         // The bucket monitor serializes this against PutObject's annotation cleanup and the
         // annotation subresource writes, which hold the same monitor (storeObjectInternal
@@ -3248,6 +3292,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // so a concurrent overwrite cannot land between the check and the delete.
         Supplier<S3Object> locked = () -> {
             synchronized (bucket) {
+                for (S3OwnerOnlyDeletions.Deletion deletion : admitted) {
+                    if (!aclGrantsAccount(bucketName, key, null, deletion.action(), deletion.accountId())) {
+                        throw accessDeniedException(bucketName, key);
+                    }
+                }
                 checkDeletePrecondition(bucketName, key, ifMatch);
                 return deleteObjectLocked(bucket, bucketName, key, versionId, bypassGovernance, OBJECT_REMOVED_EVENT);
             }

@@ -12,7 +12,10 @@ to granting READ, WRITE, READ_ACP, and WRITE_ACP ACL permissions") as theirs tog
 each permission allows says what a grant of one lets its grantee do that the mapping does not: WRITE on a bucket
 "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also allows
 deletions and overwrites of those objects", so a grantee owning neither may only create; that row is vendored as the
-grant whose actions create new objects only (`newObjectsOnly`).
+grant whose actions create new objects only (`newObjectsOnly`). The mapping table names no action for the deletions it
+allows the owners. The API reference's DeleteObject page names the one every deletion of an object needs: "To delete
+an object from a bucket, you must always have the s3:DeleteObject permission." That sentence and its action are
+vendored with the grant as its `deletions`.
 
 The POST Object page also says whose request headers its form fields are: "Parameters that are passed to PUT through
 HTTP headers are instead passed as form fields to POST", each field its Form Fields section describes by the API
@@ -37,7 +40,8 @@ from fetch_eks_conditions import fetch_url, text
 POST_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html"
 ACL_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
 TAGGING_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
-SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE)
+DELETE_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
+SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE, DELETE_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-post-object-permissions.json"
@@ -62,6 +66,8 @@ API_LINK_RE = re.compile(r'href="[^"]*/API/API_(?P<operation>[A-Za-z0-9]+)\.html
 ALLOWS_HEADINGS = ("Permission", "When granted on a bucket", "When granted on an object")
 NEW_OBJECTS_RE = re.compile(r"Allows grantee to create new objects in the (?P<on>bucket)\. For the bucket and object "
                             r"owners of existing objects, also allows deletions and overwrites of those objects")
+DELETION_RE = re.compile(r"To delete an object from a bucket, you must always have the (?P<action>s3:[A-Za-z]+) "
+                         r"permission\.")
 
 
 def read_access(page: str) -> dict[str, str]:
@@ -189,13 +195,23 @@ def read_new_objects_only(page: str) -> dict[str, str]:
     return found[0]
 
 
+def read_deletions(page: str) -> dict:
+    """The sentence of the DeleteObject page naming the permission every deletion of an object needs, with that
+    action."""
+    found = list(DELETION_RE.finditer(text(page)))
+    if len(found) != 1:
+        raise ValueError(f"{DELETE_PAGE} names the permission deleting an object needs {len(found)} times, not once: "
+                         f"its wording changed")
+    return {"sentence": found[0].group(0), "actions": [found[0].group("action")]}
+
+
 def build(fetch) -> dict:
     post_page = fetch(POST_PAGE)
     post_object = {**read_access(post_page), "fields": read_fields(post_page),
                    "tagging": {**read_tagging(post_page), "header": read_tagging_header(fetch(TAGGING_PAGE))}}
     acl_page = fetch(ACL_PAGE)
     acl_permissions = read_acl_permissions(acl_page)
-    new_objects_only = read_new_objects_only(acl_page)
+    new_objects_only = {**read_new_objects_only(acl_page), "deletions": read_deletions(fetch(DELETE_PAGE))}
     if new_objects_only["permission"] not in acl_permissions:
         raise ValueError(f"{ACL_PAGE} says a {new_objects_only['permission']} grant creates new objects only, which "
                          f"its mapping table does not map to access policy permissions")
@@ -211,7 +227,8 @@ def build(fetch) -> dict:
                     "the operation whose request headers its form fields are, the form field and request "
                     "header of an object's tags, each ACL permission with the access policy permissions it "
                     "maps to on a bucket and on an object, and the grant that lets its grantee create new "
-                    "objects only.",
+                    "objects only, with the action the DeleteObject page says deleting an object needs, for the "
+                    "deletions the grant allows the bucket and object owners of existing objects.",
         },
         "postObject": post_object,
         "aclPermissions": acl_permissions,
@@ -220,7 +237,7 @@ def build(fetch) -> dict:
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """The POST Object page, the ACL overview and the object tagging page, by URL."""
+    """The POST Object page, the ACL overview, the object tagging page and the DeleteObject page, by URL."""
     return {url: fetch(url) for url in SOURCES}
 
 
@@ -231,7 +248,8 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
-                                "the Amazon S3 developer guide and user guide", "iam-authorized-actions-sync",
+                                "the Amazon S3 developer guide, user guide and API reference",
+                                "iam-authorized-actions-sync",
                                 lambda built: f"{len(built['aclPermissions'])} ACL permissions")
 
 
