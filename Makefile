@@ -212,7 +212,7 @@ PREFIX ?= $(HOME)/.local
         cfn-schema-surface-sync cfn-schema-surface-verify cfn-schema-surface-test \
         cfn-create-only-sync cfn-create-only-verify cfn-create-only-test \
         cfn-handler-permissions-sync cfn-handler-permissions-check cfn-handler-permissions-verify \
-        cfn-handler-permissions-test \
+        cfn-handler-permissions-test cfn-property-gaps-sync \
         iam-authorized-actions-verify iam-authorized-actions-test iam-passed-roles-sync iam-passed-roles-check \
         iam-passed-roles-verify iam-passed-roles-test iam-passed-network-connectors-sync \
         iam-passed-network-connectors-check iam-passed-network-connectors-verify \
@@ -1728,6 +1728,9 @@ cfn-schema-surface-verify: ## CI gate (online): the committed CloudFormation sch
 
 cfn-schema-surface-test: ## Run the CloudFormation schema surface generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_schema_surface.py -q
+
+cfn-property-gaps-sync: ## Regenerate the rows of writable-property-gaps.tsv from the schema surface and the provisioners (commit the result)
+	./mvnw test -Dtest=CfnSchemaCoverageTest#syncPropertyGaps -Dcfn.property-gaps.sync=true -Dsurefire.failIfNoSpecifiedTests=false
 
 cfn-create-only-sync: ## Regenerate src/main/resources/cloudformation/create-only-properties.json from AWS's resource schemas (commit the result)
 	$(PYTHON) tools/aws/regen_cfn_create_only.py
