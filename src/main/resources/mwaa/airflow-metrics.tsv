@@ -1,0 +1,83 @@
+# Airflow metric	CloudWatch metric	Unit	Dimensions
+sla_missed	SLAMissed	Count	Function=Scheduler
+sla_callback_notification_failure	FailedSLACallback	Count	Function=Scheduler
+dataset.updates	Updates	Count	Function=Scheduler
+asset.updates	Updates	Count	Function=Scheduler
+dataset.orphaned	Orphaned	Count	Function=Scheduler
+asset.orphaned	Orphaned	Count	Function=Scheduler
+celery.execute_command.failure	FailedCeleryTaskExecution	Count	Function=Celery
+dag_processing.file_path_queue_update_count	FilePathQueueUpdateCount	Count	Function=Scheduler
+scheduler.critical_section_busy	CriticalSectionBusy	Count	Function=Scheduler
+dagbag_size	DagBagSize	Count	Function=DAG Processing
+dag.callback_exceptions	DagCallbackExceptions	Count	DAG=All
+sla_email_notification_failure	FailedSLAEmailAttempts	Count	Function=Scheduler
+ti.finish.{dag_id}.{task_id}.{state}	TaskInstanceFinished	Count	DAG={dag_id}; Task={task_id}; State={state}
+scheduler_heartbeat	SchedulerHeartbeat	Count	Function=Scheduler
+triggerer_heartbeat	TriggerHeartbeat	Count	Function=Triggerer
+dag_processing.manager_stalls	ManagerStalls	Count	Function=DAG Processing
+operator_failures_{operator_name}	OperatorFailures	Count	Operator={operator_name}
+operator_successes_{operator_name}	OperatorSuccesses	Count	Operator={operator_name}
+dag_processing.other_callback_count	OtherCallbackCount	Count	Function=Scheduler
+dag_processing.processes	Processes	Count	Function=DAG Processing
+ti.start.{dag_id}.{task_id}	StartedTaskInstances	Count	DAG=All; Task=All
+dag_processing.sla_callback_count	SlaCallbackCount	Count	Function=Scheduler
+scheduler.tasks.killed_externally	TasksKilledExternally	Count	Function=Scheduler
+celery.task_timeout_error	TaskTimeoutError	Count	Function=Celery
+task_instance_created-{operator_name}	TaskInstanceCreatedUsingOperator	Count	Operator={operator_name}
+task_instance_created_{operator_name}	TaskInstanceCreatedUsingOperator	Count	Operator={operator_name}
+previously_succeeded	TaskInstancePreviouslySucceeded	Count	DAG=All; Task=All
+ti_failures	TaskInstanceFailures	Count	DAG=All; Task=All
+ti_successes	TaskInstanceSuccesses	Count	DAG=All; Task=All
+task_removed_from_dag.{dag_id}	TaskRemovedFromDAG	Count	DAG={dag_id}
+task_restored_to_dag.{dag_id}	TaskRestoredToDAG	Count	DAG={dag_id}
+triggers.succeeded	TriggersSucceeded	Count	Function=Trigger
+triggers.failed	TriggersFailed	Count	Function=Trigger
+triggers.blocked_main_thread	TriggersBlockedMainThread	Count	Function=Trigger
+zombies_killed	ZombiesKilled	Count	DAG=All; Task=All
+task_instances_without_heartbeats_killed	ZombiesKilled	Count	DAG=All; Task=All
+dag_file_refresh_error	DAGFileRefreshError	Count	Function=DAG Processing
+dag_processing.import_errors	ImportErrors	Count	Function=DAG Processing
+dag_processing.total_parse_time	TotalParseTime	Seconds	Function=DAG Processing
+dataset.triggered_dagruns	TriggeredDagRuns	Count	Function=Scheduler
+asset.triggered_dagruns	TriggeredDagRuns	Count	Function=Scheduler
+triggers.running.{hostname}	TriggersRunning	Count	Function=Trigger; HostName={hostname}
+pool.deferred_slots.{pool_name}	PoolDeferredSlots	Count	Pool={pool_name}
+dag_processing.last_run.seconds_ago.{dag_filename}	DAGFileProcessingLastRunSecondsAgo	Seconds	DAG Filename={dag_filename}
+executor.open_slots	OpenSlots	Count	Function=Executor
+scheduler.orphaned_tasks.adopted	OrphanedTasksAdopted	Count	Function=Scheduler
+scheduler.orphaned_tasks.cleared	OrphanedTasksCleared	Count	Function=Scheduler
+pool.starving_tasks.{pool_name}	PoolStarvingTasks	Count	Pool={pool_name}
+pool.open_slots.{pool_name}	PoolOpenSlots	Count	Pool={pool_name}
+pool.queued_slots.{pool_name}	PoolQueuedSlots	Count	Pool={pool_name}
+pool.running_slots.{pool_name}	PoolRunningSlots	Count	Pool={pool_name}
+pool.scheduled_slots.{pool_name}	PoolScheduledSlots	Count	Pool={pool_name}
+dag_processing.processor_timeouts	ProcessorTimeouts	Count	Function=DAG Processing
+executor.queued_tasks	QueuedTasks	Count	Function=Executor
+executor.running_tasks	RunningTasks	Count	Function=Executor
+scheduler.tasks.executable	TasksExecutable	Count	Function=Scheduler
+scheduler.tasks.pending	TasksPending	Count	Function=Scheduler
+scheduler.tasks.running	TasksRunning	Count	Function=Scheduler
+scheduler.tasks.starving	TasksStarving	Count	Function=Scheduler
+scheduler.tasks.without_dagrun	TasksWithoutDagRun	Count	Function=Scheduler
+dag_processing.last_num_of_db_queries.{dag_filename}	DAGFileProcessingLastNumOfDbQueries	Count	DAG Filename={dag_filename}
+cpu.usage.{dag_id}.{task_id}	TaskCpuUsage	Percent	DAG={dag_id}; Task={task_id}
+task.cpu_usage.{dag_id}.{task_id}	TaskCpuUsage	Percent	DAG={dag_id}; Task={task_id}
+mem.usage.{dag_id}.{task_id}	TaskMemoryUsage	Percent	DAG={dag_id}; Task={task_id}
+task.mem_usage.{dag_id}.{task_id}	TaskMemoryUsage	Percent	DAG={dag_id}; Task={task_id}
+collect_db_dags	CollectDBDags	Milliseconds	Function=DAG Processing
+scheduler.critical_section_duration	CriticalSectionDuration	Milliseconds	Function=Scheduler
+scheduler.critical_section_query_duration	CriticalSectionQueryDuration	Milliseconds	Function=Scheduler
+dagrun.dependency-check.{dag_id}	DAGDependencyCheck	Milliseconds	DAG={dag_id}
+dagrun.duration.failed.{dag_id}	DAGDurationFailed	Milliseconds	DAG={dag_id}
+dagrun.duration.success.{dag_id}	DAGDurationSuccess	Milliseconds	DAG={dag_id}
+dag_processing.last_duration.dags-folder.{dag_filename}	DAGFileProcessingLastDuration	Seconds	DAG Filename={dag_filename}
+dag_processing.last_duration.{dag_filename}	DAGFileProcessingLastDuration	Seconds	DAG Filename={dag_filename}
+dagrun.schedule_delay.{dag_id}	DAGScheduleDelay	Milliseconds	DAG={dag_id}
+dagrun.{dag_id}.first_task_scheduling_delay	FirstTaskSchedulingDelay	Milliseconds	DAG={dag_id}
+scheduler.scheduler_loop_duration	SchedulerLoopDuration	Milliseconds	Function=Scheduler
+dag.{dag_id}.{task_id}.duration	TaskInstanceDuration	Milliseconds	DAG={dag_id}; Task={task_id}
+dag.{dag_id}.{task_id}.queued_duration	TaskInstanceQueuedDuration	Milliseconds	DAG={dag_id}; Task={task_id}
+dag.{dag_id}.{task_id}.scheduled_duration	TaskInstanceScheduledDuration	Milliseconds	DAG={dag_id}; Task={task_id}
+{job_name}_heartbeat_failure	JobHeartbeatFailure	Count	Job={job_name}
+{job_name}_start	JobStart	Count	Job={job_name}
+{job_name}_end	JobEnd	Count	Job={job_name}

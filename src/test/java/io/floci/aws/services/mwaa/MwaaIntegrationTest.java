@@ -3,9 +3,11 @@ package io.floci.aws.services.mwaa;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.QueryRequests;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -45,6 +47,11 @@ class MwaaIntegrationTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     private static String createBody(String extraFields) {
         return "{\"ExecutionRoleArn\":\"arn:aws:iam::000000000000:role/mwaa-execution-role\","

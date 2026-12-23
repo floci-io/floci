@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
@@ -13,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -70,6 +72,9 @@ public class MwaaEnvironmentManager {
     static final String SNAPSHOT_PREFIX = "airflow_before_";
     /** A large metadata database takes long to copy or migrate; AWS gives a version change up to two hours. */
     private static final int DATABASE_TIMEOUT_SECONDS = 7200;
+    /** Docker sends a second stats sample a second after the first. */
+    private static final int STATS_SECONDS = 5;
+    private static final int STATS_TIMEOUT_SECONDS = 20;
 
     private static final Logger LOG = Logger.getLogger(MwaaEnvironmentManager.class);
 
@@ -448,6 +453,56 @@ public class MwaaEnvironmentManager {
         }
     }
 
+    /**
+     * What Airflow's metrics were in the minutes that have ended since the last read. Empty from a container an older
+     * Floci started, which has nothing that collects them, and from one that does not answer.
+     */
+    List<MwaaStatsdCollector.Sample> readAirflowMetrics(Environment environment) {
+        ContainerExec.Result result;
+        try {
+            result = execInContainer(environment.getAirflowContainerId(), MwaaStatsdCollector.readCommand());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not read the Airflow metrics of MWAA environment {0}", environment.getName());
+            return List.of();
+        }
+        if (result.exitCode() == MwaaStatsdCollector.NO_COLLECTOR) {
+            LOG.debugv("The Airflow container of MWAA environment {0} collects no metrics", environment.getName());
+            return List.of();
+        }
+        if (result.exitCode() != 0) {
+            LOG.warnv("Could not read the Airflow metrics of MWAA environment {0}: {1}", environment.getName(),
+                    result.stderr());
+            return List.of();
+        }
+        return MwaaStatsdCollector.parse(result.stdout());
+    }
+
+    /** Two samples each, a second apart, of the environment's Airflow and database containers, by container ID. */
+    Map<String, List<Statistics>> sampleContainers(Environment environment) {
+        return DockerStatsSamples.consecutive(lifecycleManager.getStreamingDockerClient(),
+                List.of(environment.getAirflowContainerId(), environment.getDbContainerId()), STATS_SECONDS);
+    }
+
+    /** The metadata database's connections, and the tasks it has running and queued, with the oldest's wait. */
+    record DatabaseActivity(long connections, long running, long queued, double oldestQueuedSeconds) {
+    }
+
+    DatabaseActivity readDatabaseActivity(Environment environment) {
+        String row = requireSuccess(environment.getDbContainerId(), STATS_TIMEOUT_SECONDS, "psql", "-U", "airflow",
+                "-d", "airflow", "-v", "ON_ERROR_STOP=1", "-AtF", " ", "-c", """
+                        SELECT (SELECT count(*) FROM pg_stat_activity
+                                WHERE datname = 'airflow' AND pid <> pg_backend_pid()),
+                               count(*) FILTER (WHERE state = 'running'), count(*) FILTER (WHERE state = 'queued'),
+                               coalesce(extract(epoch FROM now() - min(queued_dttm) FILTER (WHERE state = 'queued')), 0)
+                        FROM task_instance WHERE state IN ('running', 'queued')""").strip();
+        String[] columns = row.split(" ");
+        return new DatabaseActivity(Long.parseLong(columns[0]), Long.parseLong(columns[1]),
+                Long.parseLong(columns[2]), Math.max(0, Double.parseDouble(columns[3])));
+    }
+
     private String requireSuccess(String containerId, int timeoutSeconds, String... command) {
         ContainerExec.Result result;
         try {
@@ -817,6 +872,7 @@ public class MwaaEnvironmentManager {
         env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions(), airflowVersion));
         env.addAll(signInRateLimitEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
         env.addAll(loggingEnv(environment));
+        MwaaStatsdCollector.AIRFLOW_ENV.forEach((variable, value) -> env.add(variable + "=" + value));
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(airflowContainerName)
@@ -1516,6 +1572,10 @@ public class MwaaEnvironmentManager {
                         + "the AWS \"section.key\" format", dotted);
                 continue;
             }
+            if (dotted.startsWith("metrics.")) {
+                // Airflow always sends every metric: the options choose the ones that reach CloudWatch.
+                continue;
+            }
             String key = "AIRFLOW__" + dotted.substring(0, dot).toUpperCase(Locale.ROOT)
                     + "__" + dotted.substring(dot + 1).toUpperCase(Locale.ROOT);
             if (protectedVars.contains(key)) {
@@ -1535,7 +1595,7 @@ public class MwaaEnvironmentManager {
      * LocalExecutor/DB/security wiring generated in {@link #startAirflowContainer}, plus the
      * AWS-SDK-redirection vars from {@link LaunchedContainerAwsEnv} that this environment's own
      * AWS-facing DAG code relies on to reach Floci instead of real AWS. Unlike AWS's full ~30-entry
-     * list, this omits Celery/StatsD-only vars Floci never sets — LocalExecutor has no broker, so
+     * list, this omits the Celery vars Floci never sets: LocalExecutor has no broker, so
      * there is nothing of Floci's there to protect.
      */
     private static final List<String> PROTECTED_ENV_VARS = List.of(
@@ -1560,6 +1620,7 @@ public class MwaaEnvironmentManager {
      */
     static List<String> protectedEnvVars(String airflowVersion) {
         List<String> names = new ArrayList<>(PROTECTED_ENV_VARS);
+        MwaaStatsdCollector.AIRFLOW_ENV.keySet().stream().sorted().forEach(names::add);
         if (isAirflow3(airflowVersion)) {
             names.addAll(List.of("AIRFLOW__API__SECRET_KEY", "AIRFLOW__API_AUTH__JWT_SECRET",
                     "AIRFLOW__CORE__AUTH_MANAGER", "AIRFLOW__CORE__EXECUTION_API_SERVER_URL"));
@@ -1627,6 +1688,7 @@ public class MwaaEnvironmentManager {
         // One stream, so that each line keeps its place after the mark of the step it is from.
         return "exec 2>&1\n"
                 + (servesRole ? serveRoleSessionCommand() : "")
+                + MwaaStatsdCollector.serveCommand()
                 + "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
                 + " || exit 1; fi\n"
                 + snapshot

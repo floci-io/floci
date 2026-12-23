@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -102,6 +103,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     private static final String VARIABLE = "restart_check";
     private static final Duration ENVIRONMENT_TIMEOUT = Duration.ofMinutes(4);
     private static final Duration DAG_TIMEOUT = Duration.ofMinutes(2);
+    private static final Duration METRICS_TIMEOUT = Duration.ofSeconds(150);
     private static final String DAG = "read_variable";
     private static final String ROLE = "mwaa-restart-check";
     /** Fails unless its task reads the variable the test set, and calls AWS as the environment's role. */
@@ -237,6 +239,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             assertEquals(0, environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)));
             assertADagRuns(name, airflowVersion.startsWith("3."));
             assertLogsAreInCloudWatch(name, airflowVersion.startsWith("3."));
+            assertMetricsAreInCloudWatch(name);
             assertInvokeRestApi(name, airflowVersion.startsWith("3."));
             assertTheDefaultConstraintsRefuseAnotherVersion(name);
         } finally {
@@ -289,6 +292,23 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             assertVersionWithTheVariable(name, "2.11.2");
         } finally {
             given().when().delete("/environments/" + name);
+        }
+    }
+
+    /** Airflow's own, with the DAG's finished task, and what Floci measures, once the minute they are of has ended. */
+    private static void assertMetricsAreInCloudWatch(String name) {
+        for (String[] metric : new String[][]{{"AmazonMWAA", "TaskInstanceSuccesses"}, {"AmazonMWAA", "RunningTasks"},
+                {"AmazonMWAA", "SchedulerHeartbeat"}, {"AWS/MWAA", "CPUUtilization"},
+                {"AWS/MWAA", "DatabaseConnections"}, {"AWS/MWAA", "QueuedTasks"}}) {
+            await(metric[0] + " " + metric[1]).atMost(METRICS_TIMEOUT).pollInterval(Duration.ofSeconds(2))
+                    .untilAsserted(() -> given().formParam("Action", "ListMetrics")
+                            .formParam("Namespace", metric[0]).formParam("MetricName", metric[1])
+                            .formParam("Dimensions.member.1.Name", "Environment")
+                            .formParam("Dimensions.member.1.Value", name)
+                            .header("Authorization",
+                                    "AWS4-HMAC-SHA256 Credential=test/20261223/us-east-1/monitoring/aws4_request")
+                            .when().post("/").then().statusCode(200)
+                            .body(containsString("<MetricName>" + metric[1] + "</MetricName>")));
         }
     }
 
