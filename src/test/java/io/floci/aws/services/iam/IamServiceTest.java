@@ -2354,7 +2354,7 @@ class IamServiceTest {
     void aRestoreIsNotHeldToTheReadingAWriteIsHeldTo() {
         // A document an earlier version stored, which the writes refuse now. The rollback of a
         // failed CloudFormation update puts exactly this back, and refusing it there would leave
-        // the role or the policy without what the rollback had removed.
+        // the role or the policy on what the failed update wrote.
         String legacy = "{}";
         iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy, null));

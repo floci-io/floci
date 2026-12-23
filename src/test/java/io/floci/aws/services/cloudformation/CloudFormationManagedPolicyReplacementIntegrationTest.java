@@ -22,10 +22,12 @@ import software.amazon.awssdk.services.iam.model.PolicyGroup;
 import software.amazon.awssdk.services.iam.model.PolicyRole;
 import software.amazon.awssdk.services.iam.model.PolicyScopeType;
 import software.amazon.awssdk.services.iam.model.PolicyUser;
+import software.amazon.awssdk.services.iam.model.PolicyVersion;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -38,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Updates of an {@code AWS::IAM::ManagedPolicy} that keep or replace its policy: a document change
  * keeps the generated name, and a create-only change moves to a new policy and removes the old one.
- * When a later resource fails the update, both leave the policy as it was.
+ * When a later resource fails the update, the document and the attachments are as they were.
  */
 @QuarkusTest
 class CloudFormationManagedPolicyReplacementIntegrationTest {
@@ -204,7 +206,10 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
                     CfnStackWaits.failingResourceAfter("Policy")), "UPDATE_ROLLBACK_COMPLETE");
 
             assertEquals(arn, policyArn(rolledBack));
-            assertEquals(original, state(arn));
+            String document = original.document();
+            assertEquals(new PolicyState("v3",
+                    Map.of("v1", document, "v2", document.replace("s3:GetObject", action), "v3", document),
+                    original.attachedTo()), state(arn));
             assertEquals(List.of(arn), stackPolicyArns());
 
             Stack updated = stack.update(targetsTemplate(properties, action, targets, ""), "UPDATE_COMPLETE");
@@ -238,24 +243,37 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
                         Set.of("Role", "OtherRole"))));
     }
 
-    /** The failed update has to delete the oldest of five versions before it can store its own. */
+    /** The failed update and its rollback each delete the oldest of five versions to publish their own. */
     @Test
-    void failedUpdateOfAPolicyAtTheVersionLimitKeepsEveryDocument() {
+    void failedUpdateOfAPolicyAtTheVersionLimitStaysWithinIt() {
         String arn = policyArn(stack.create(template("", "s3:Get1", "")));
         for (int version = 2; version <= 5; version++) {
             stack.update(template("", "s3:Get" + version, ""), "UPDATE_COMPLETE");
         }
         PolicyState original = state(arn);
-        assertEquals(5, original.documents().size());
+        assertEquals(Set.of("v1", "v2", "v3", "v4", "v5"), original.versions().keySet());
+        String document = original.document();
+        String failed = document.replace("s3:Get5", "s3:PutObject");
 
-        for (int attempt = 0; attempt < 2; attempt++) {
-            stack.update(template("", "s3:PutObject", CfnStackWaits.failingResourceAfter("Policy")),
-                    "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals(original, state(arn));
-        }
+        stack.update(template("", "s3:PutObject", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(new PolicyState("v7", Map.of("v3", original.versions().get("v3"),
+                "v4", original.versions().get("v4"), "v5", document, "v6", failed, "v7", document),
+                original.attachedTo()), state(arn));
+
+        stack.update(template("", "s3:PutObject", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(new PolicyState("v9",
+                Map.of("v5", document, "v6", failed, "v7", document, "v8", failed, "v9", document),
+                original.attachedTo()), state(arn));
     }
 
-    private record PolicyState(String defaultVersionId, String document, Set<String> documents, Set<String> attachedTo) {
+    /** The policy's documents by version ID, and the names of the principals it is attached to. */
+    private record PolicyState(String defaultVersionId, Map<String, String> versions, Set<String> attachedTo) {
+
+        private String document() {
+            return versions.get(defaultVersionId);
+        }
     }
 
     /** The logical ids in the principals' names, which are {@code <stack>-<logical id>} and a generated suffix. */
@@ -266,14 +284,15 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
 
     private PolicyState state(String arn) {
         ListEntitiesForPolicyResponse entities = iam().listEntitiesForPolicy(r -> r.policyArn(arn));
-        Set<String> documents = iam().listPolicyVersions(r -> r.policyArn(arn)).versions().stream()
-                .map(version -> document(arn, version.versionId())).collect(Collectors.toSet());
+        Map<String, String> versions = iam().listPolicyVersions(r -> r.policyArn(arn)).versions().stream()
+                .map(PolicyVersion::versionId)
+                .collect(Collectors.toMap(Function.identity(), versionId -> document(arn, versionId)));
         Set<String> attachedTo = Stream.of(
                         entities.policyRoles().stream().map(PolicyRole::roleName),
                         entities.policyUsers().stream().map(PolicyUser::userName),
                         entities.policyGroups().stream().map(PolicyGroup::groupName))
                 .flatMap(Function.identity()).collect(Collectors.toSet());
-        return new PolicyState(policy(arn).defaultVersionId(), document(arn), documents, attachedTo);
+        return new PolicyState(policy(arn).defaultVersionId(), versions, attachedTo);
     }
 
     private void assertUserAttached(Stack current, String arn) {

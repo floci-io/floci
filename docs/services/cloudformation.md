@@ -34,10 +34,10 @@ deletes the new policy instead. A principal attached to the old policy outside t
 delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
 a change to `Path` or `Description` is refused until the name changes too.
 
-When a later resource fails an update made in place, the rollback makes the previous policy version the
-default again, deletes the version the update created, and restores the attachments the update changed.
-If the update had to delete the oldest version to stay within IAM's limit of five, the rollback stores
-that document again under a new version ID.
+When an update made in place fails, or a later resource fails the stack update, the rollback publishes the
+previous document as a new default version and restores the attachments the update changed. The version the
+failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
+update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
 
 ## IAM role tags
 

@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -45,9 +46,11 @@ import java.util.stream.Stream;
  * <p>On {@code UpdateStack} with an unchanged name the policy this stack provisioned already
  * exists, so {@code PolicyDocument} is applied as a new default version in place (pruning the
  * oldest versions to stay under IAM's five-version cap) and principals no longer listed are detached,
- * matching CloudFormation. A failure mid-update restores the version and attachment state this pass
- * changed rather than leaving the policy half-migrated, and {@link #rollbackUpdate} does the same
- * when a later resource fails the stack update.
+ * matching CloudFormation. A failure mid-update puts back the attachments this pass changed and
+ * publishes the previous document as another new default version, and {@link #rollbackUpdate} does
+ * the same when a later resource fails the stack update. The published schema gives the type's update
+ * handler {@code iam:CreatePolicyVersion} and {@code iam:DeletePolicyVersion} but not
+ * {@code iam:SetDefaultPolicyVersion}, so a rollback cannot go back to the previous version ID.
  *
  * <p>{@code ManagedPolicyName}, {@code Path} and {@code Description} are create-only, so an update
  * that changes one of them creates a new policy. {@link ReplacementCleanup} deletes the old policy
@@ -134,6 +137,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
         try {
             policy = iamService.createPolicy(policyName, path, description, document, Map.of());
+            r.getAttributes().put("DefaultVersionId", policy.getDefaultVersionId());
         } catch (AwsException e) {
             // Stack UPDATE with an unchanged policy name: the policy this stack provisioned on a
             // previous pass already exists. PolicyDocument is a mutable property, so CloudFormation
@@ -154,25 +158,10 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
             priorEntities = iamService.listEntitiesForPolicy(existingArn);
-            String previousDefaultVersionId = policy.getDefaultVersionId();
-            List<String> prunedDocuments = new ArrayList<>();
-            // IAM caps a managed policy at 5 versions; prune the oldest non-default ones the way
-            // CloudFormation does, so repeated stack updates never die on LimitExceeded.
-            List<PolicyVersion> versions = iamService.listPolicyVersions(existingArn).stream()
-                    .filter(v -> !v.isDefaultVersion())
-                    .sorted(Comparator.comparingInt(v -> Integer.parseInt(v.getVersionId().substring(1))))
-                    .toList();
-            for (int i = 0; i <= versions.size() - 4; i++) {
-                PolicyVersion pruned = versions.get(i);
-                // Captured before deletion so a later failure in this same update can recreate the
-                // content: the version id itself is gone for good (AWS never reissues one), but the
-                // document must survive a rollback that reports COMPLETE.
-                prunedDocuments.add(pruned.getDocument());
-                iamService.deletePolicyVersion(existingArn, pruned.getVersionId());
-            }
-            PolicyVersion createdVersion = iamService.createPolicyVersion(existingArn, document, true);
-            inPlaceUpdate = new InPlaceUpdate(previousDefaultVersionId, createdVersion.getVersionId(),
-                    prunedDocuments, targetAttributes(r));
+            String previousDocument =
+                    iamService.getPolicyVersion(existingArn, policy.getDefaultVersionId()).getDocument();
+            publishDefaultVersion(r, existingArn, () -> iamService.createPolicyVersion(existingArn, document, true));
+            inPlaceUpdate = new InPlaceUpdate(previousDocument, targetAttributes(r));
             // Targets this stack attached on the previous pass but no longer listed in the
             // template are detached, matching CloudFormation's update semantics.
             List<PrincipalDetachAction> detachActions = List.of(
@@ -221,7 +210,6 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         // already using it.
         r.getAttributes().put("Arn", policy.getArn());
         r.getAttributes().put("PolicyArn", policy.getArn());
-        r.getAttributes().put("DefaultVersionId", policy.getDefaultVersionId());
         r.getAttributes().put("ManagedPolicyRoleTargets", String.join("\n", roleNames));
         r.getAttributes().put("ManagedPolicyUserTargets", String.join("\n", userNames));
         r.getAttributes().put("ManagedPolicyGroupTargets", String.join("\n", groupNames));
@@ -310,9 +298,9 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes what a provision did to the managed policy: deletes the policy it created, or, given an
-     * {@code inPlaceUpdate}, puts back the version and attachments it changed. Returns false when a
-     * step failed, which is added to {@code failure} as suppressed; an in-place update then keeps a
-     * snapshot of what is left to undo.
+     * {@code inPlaceUpdate}, puts back the attachments it changed and publishes the previous document.
+     * Returns false when a step failed, which is added to {@code failure} as suppressed; an in-place
+     * update then keeps a snapshot of what is left to undo.
      */
     private boolean undo(RuntimeException failure, StackResource r, String policyArn,
                          AttachmentChanges changes, InPlaceUpdate inPlaceUpdate) {
@@ -331,46 +319,49 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                         () -> iamService.deletePolicy(policyArn))) {
             cleanupSucceeded = false;
         }
-        // An adopted update may already have detached targets and replaced the default version.
+        // An adopted update may already have detached targets.
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.detachedGroups,
                 (name, id) -> iamService.attachGroupPolicy(currentGroupName(name, id), policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.detachedUsers,
                 (name, id) -> iamService.attachUserPolicy(currentUserName(name, id), policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.detachedRoles,
                 (name, id) -> iamService.attachRolePolicy(currentRoleName(name, id), policyArn), "reattach");
-        if (inPlaceUpdate != null) {
-            String restoredVersionId = inPlaceUpdate.previousDefaultVersionId();
-            String restoreDescription = "restore default policy version " + restoredVersionId + " on " + policyArn;
-            cleanupSucceeded &= CfnRollback.attemptIamCleanup(failure, restoreDescription,
-                    () -> iamService.setDefaultPolicyVersion(policyArn, restoredVersionId));
-            String strayVersionId = inPlaceUpdate.createdVersionId();
-            String pruneDescription = "delete stray policy version " + strayVersionId + " on " + policyArn;
-            cleanupSucceeded &= CfnRollback.attemptIamCleanup(failure, pruneDescription,
-                    () -> toleratingGone(() -> iamService.deletePolicyVersion(policyArn, strayVersionId)));
-            // Versions pruned to stay under IAM's 5-version cap before publishing this attempt's new
-            // default are gone for good under their original version id, but the document itself
-            // must not be: restoring only the default and deleting the stray version above frees
-            // exactly the slot(s) needed to recreate their content now, so a "successful" rollback
-            // does not quietly destroy policy history that predates this update. A document put back
-            // leaves the list, so a retry does not store it twice.
-            inPlaceUpdate.prunedDocuments().removeIf(document -> CfnRollback.attemptIamCleanup(failure,
-                    "restore pruned policy version content on " + policyArn,
-                    () -> iamService.restorePolicyVersion(policyArn, document, false)));
-            cleanupSucceeded &= inPlaceUpdate.prunedDocuments().isEmpty();
-        }
         if (inPlaceUpdate == null) {
             if (cleanupSucceeded) {
                 r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
             }
-        } else if (cleanupSucceeded) {
+            return cleanupSucceeded;
+        }
+        String previousDocument = inPlaceUpdate.previousDocument();
+        boolean documentRestored = previousDocument == null
+                || CfnRollback.attemptIamCleanup(failure, "publish the previous document of " + policyArn,
+                        () -> publishDefaultVersion(r, policyArn,
+                                () -> iamService.restorePolicyVersion(policyArn, previousDocument, true)));
+        cleanupSucceeded &= documentRestored;
+        if (cleanupSucceeded) {
             TARGET_ATTRIBUTES.forEach(key ->
                     setTargetAttribute(r, key, inPlaceUpdate.previousTargets().get(key)));
-            r.getAttributes().put("DefaultVersionId", inPlaceUpdate.previousDefaultVersionId());
             r.getAttributes().remove(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR);
         } else {
-            keepSnapshot(r, changes, inPlaceUpdate);
+            keepSnapshot(r, changes, documentRestored
+                    ? new InPlaceUpdate(null, inPlaceUpdate.previousTargets()) : inPlaceUpdate);
         }
         return cleanupSucceeded;
+    }
+
+    /**
+     * Publishes a new default version through {@code publish}. IAM caps a managed policy at five versions,
+     * so the oldest non-default ones are deleted first, the way CloudFormation does.
+     */
+    private void publishDefaultVersion(StackResource r, String policyArn, Supplier<PolicyVersion> publish) {
+        List<PolicyVersion> versions = iamService.listPolicyVersions(policyArn).stream()
+                .filter(v -> !v.isDefaultVersion())
+                .sorted(Comparator.comparingInt(v -> Integer.parseInt(v.getVersionId().substring(1))))
+                .toList();
+        for (int i = 0; i <= versions.size() - 4; i++) {
+            iamService.deletePolicyVersion(policyArn, versions.get(i).getVersionId());
+        }
+        r.getAttributes().put("DefaultVersionId", publish.get().getVersionId());
     }
 
     /** Runs one undo step whose entity may be gone already, as on a retry of an undo that failed partway. */
@@ -398,15 +389,13 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     private static void keepSnapshot(StackResource resource, AttachmentChanges changes, InPlaceUpdate update) {
         ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("previousDefaultVersionId", update.previousDefaultVersionId());
-        snapshot.put("createdVersionId", update.createdVersionId());
-        snapshot.set("prunedDocuments", MAPPER.valueToTree(update.prunedDocuments()));
+        snapshot.put("previousDocument", update.previousDocument());
         snapshot.set("previousTargets", MAPPER.valueToTree(update.previousTargets()));
         changes.byKind().forEach((kind, principals) -> snapshot.set(kind, MAPPER.valueToTree(principals)));
         resource.getAttributes().put(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
-    /** Puts back the version and attachments an in-place update changed, or returns false when it kept no snapshot. */
+    /** Puts back the document and attachments an in-place update changed, or returns false when it kept no snapshot. */
     private boolean rollbackInPlaceUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
@@ -417,8 +406,6 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not roll back " + policyArn
                     + ": it is no longer the policy the stack updated");
         }
-        List<String> prunedDocuments = new ArrayList<>();
-        snapshot.path("prunedDocuments").forEach(document -> prunedDocuments.add(JsonNodes.asText(document)));
         Map<String, String> previousTargets = new HashMap<>();
         snapshot.path("previousTargets").properties().forEach(target ->
                 previousTargets.put(target.getKey(), JsonNodes.asText(target.getValue())));
@@ -428,8 +415,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                         principals.put(principal.getKey(), CfnRollback.snapshotText(snapshot.path(kind), principal.getKey()))));
         IllegalStateException failure = new IllegalStateException("Could not roll back " + policyArn);
         if (!undo(failure, resource, policyArn, changes, new InPlaceUpdate(
-                CfnRollback.snapshotText(snapshot, "previousDefaultVersionId"),
-                CfnRollback.snapshotText(snapshot, "createdVersionId"), prunedDocuments, previousTargets))) {
+                CfnRollback.snapshotText(snapshot, "previousDocument"), previousTargets))) {
             throw new IllegalStateException(failure.getMessage() + ": "
                     + failure.getSuppressed()[0].getMessage(), failure);
         }
@@ -524,9 +510,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** What an update that kept its policy replaced on it, apart from the attachments. */
-    private record InPlaceUpdate(String previousDefaultVersionId, String createdVersionId,
-                                 List<String> prunedDocuments, Map<String, String> previousTargets) {
+    /**
+     * What an update that kept its policy replaced on it, apart from the attachments. The document is null
+     * once an undo has published it, so that a retry does not publish it twice.
+     */
+    private record InPlaceUpdate(String previousDocument, Map<String, String> previousTargets) {
     }
 
     private record PrincipalDetachAction(List<String> previousNames, List<String> desiredNames,
@@ -556,13 +544,17 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Carries a new policy the failed update could not remove, with the targets its delete detaches, and
-     * the snapshot of an in-place update it could not undo.
+     * Carries a new policy the failed update could not remove, with the targets its delete detaches, the
+     * snapshot of an in-place update it could not undo, and the default version that update left.
      */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         ReplacementCleanup.mergeDisplaced(previous, attempted);
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR);
+        String defaultVersionId = attempted.getAttributes().get("DefaultVersionId");
+        if (defaultVersionId != null && Objects.equals(previous.getPhysicalId(), attempted.getPhysicalId())) {
+            previous.getAttributes().put("DefaultVersionId", defaultVersionId);
+        }
         ObjectNode targets = replacementTargets(previous);
         replacementTargets(attempted).properties().forEach(entry -> targets.set(entry.getKey(), entry.getValue()));
         keepOwedTargets(previous, targets);
