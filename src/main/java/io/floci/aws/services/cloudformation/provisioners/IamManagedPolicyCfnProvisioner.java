@@ -22,17 +22,16 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -180,15 +179,18 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousRoleTargets, previousRoleTargetIds, priorEntities.roles(),
                             IamRole::getRoleId, IamRole::getRoleName),
-                            roleNames, iamService::detachRolePolicy, changes.detachedRoles),
+                            roleNames, idsByName(priorEntities.roles(), IamRole::getRoleId, IamRole::getRoleName),
+                            iamService::detachRolePolicy, changes.detachedRoles),
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousUserTargets, previousUserTargetIds, priorEntities.users(),
                             IamUser::getUserId, IamUser::getUserName),
-                            userNames, iamService::detachUserPolicy, changes.detachedUsers),
+                            userNames, idsByName(priorEntities.users(), IamUser::getUserId, IamUser::getUserName),
+                            iamService::detachUserPolicy, changes.detachedUsers),
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousGroupTargets, previousGroupTargetIds, priorEntities.groups(),
                             IamGroup::getGroupId, IamGroup::getGroupName),
-                            groupNames, iamService::detachGroupPolicy, changes.detachedGroups));
+                            groupNames, idsByName(priorEntities.groups(), IamGroup::getGroupId, IamGroup::getGroupName),
+                            iamService::detachGroupPolicy, changes.detachedGroups));
             for (PrincipalDetachAction action : detachActions) {
                 for (String previousName : action.previousNames()) {
                     if (action.desiredNames().contains(previousName)) {
@@ -196,7 +198,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                     }
                     try {
                         action.detach().accept(previousName, existingArn);
-                        action.detachedNames().add(previousName);
+                        action.detached().put(previousName, action.idsByName().get(previousName));
                     } catch (AwsException detachFailure) {
                         if (!"NoSuchEntity".equals(detachFailure.getErrorCode())) {
                             restoreOnUpdateFailure(detachFailure, r, existingArn, changes, inPlaceUpdate);
@@ -244,23 +246,26 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 ? Set.of() : priorEntities.groups().stream()
                         .map(IamGroup::getGroupName)
                         .collect(Collectors.toSet());
+        Map<String, String> roleIds = idsByName(declaredRoles, IamRole::getRoleId, IamRole::getRoleName);
+        Map<String, String> userIds = idsByName(declaredUsers, IamUser::getUserId, IamUser::getUserName);
+        Map<String, String> groupIds = idsByName(declaredGroups, IamGroup::getGroupId, IamGroup::getGroupName);
         try {
             for (String roleName : roleNames) {
                 iamService.attachRolePolicy(roleName, policyArn);
                 if (!previouslyAttachedRoles.contains(roleName)) {
-                    changes.attachedRoles.add(roleName);
+                    changes.attachedRoles.put(roleName, roleIds.get(roleName));
                 }
             }
             for (String userName : userNames) {
                 iamService.attachUserPolicy(userName, policyArn);
                 if (!previouslyAttachedUsers.contains(userName)) {
-                    changes.attachedUsers.add(userName);
+                    changes.attachedUsers.put(userName, userIds.get(userName));
                 }
             }
             for (String groupName : groupNames) {
                 iamService.attachGroupPolicy(groupName, policyArn);
                 if (!previouslyAttachedGroups.contains(groupName)) {
-                    changes.attachedGroups.add(groupName);
+                    changes.attachedGroups.put(groupName, groupIds.get(groupName));
                 }
             }
         } catch (RuntimeException failure) {
@@ -313,11 +318,14 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                          AttachmentChanges changes, InPlaceUpdate inPlaceUpdate) {
         boolean cleanupSucceeded = true;
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.attachedGroups,
-                name -> toleratingGone(() -> iamService.detachGroupPolicy(name, policyArn)), "detach");
+                (name, id) -> toleratingGone(() -> iamService.detachGroupPolicy(currentGroupName(name, id), policyArn)),
+                "detach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.attachedUsers,
-                name -> toleratingGone(() -> iamService.detachUserPolicy(name, policyArn)), "detach");
+                (name, id) -> toleratingGone(() -> iamService.detachUserPolicy(currentUserName(name, id), policyArn)),
+                "detach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.attachedRoles,
-                name -> toleratingGone(() -> iamService.detachRolePolicy(name, policyArn)), "detach");
+                (name, id) -> toleratingGone(() -> iamService.detachRolePolicy(currentRoleName(name, id), policyArn)),
+                "detach");
         if (inPlaceUpdate == null
                 && !CfnRollback.attemptIamCleanup(failure, "delete policy " + policyArn,
                         () -> iamService.deletePolicy(policyArn))) {
@@ -325,11 +333,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         }
         // An adopted update may already have detached targets and replaced the default version.
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.detachedGroups,
-                name -> iamService.attachGroupPolicy(name, policyArn), "reattach");
+                (name, id) -> iamService.attachGroupPolicy(currentGroupName(name, id), policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.detachedUsers,
-                name -> iamService.attachUserPolicy(name, policyArn), "reattach");
+                (name, id) -> iamService.attachUserPolicy(currentUserName(name, id), policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.detachedRoles,
-                name -> iamService.attachRolePolicy(name, policyArn), "reattach");
+                (name, id) -> iamService.attachRolePolicy(currentRoleName(name, id), policyArn), "reattach");
         if (inPlaceUpdate != null) {
             String restoredVersionId = inPlaceUpdate.previousDefaultVersionId();
             String restoreDescription = "restore default policy version " + restoredVersionId + " on " + policyArn;
@@ -394,7 +402,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("createdVersionId", update.createdVersionId());
         snapshot.set("prunedDocuments", MAPPER.valueToTree(update.prunedDocuments()));
         snapshot.set("previousTargets", MAPPER.valueToTree(update.previousTargets()));
-        changes.byName().forEach((name, principals) -> snapshot.set(name, MAPPER.valueToTree(principals)));
+        changes.byKind().forEach((kind, principals) -> snapshot.set(kind, MAPPER.valueToTree(principals)));
         resource.getAttributes().put(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -415,8 +423,9 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         snapshot.path("previousTargets").properties().forEach(target ->
                 previousTargets.put(target.getKey(), JsonNodes.asText(target.getValue())));
         AttachmentChanges changes = new AttachmentChanges();
-        changes.byName().forEach((name, principals) ->
-                snapshot.path(name).forEach(principal -> principals.add(JsonNodes.asText(principal))));
+        changes.byKind().forEach((kind, principals) ->
+                snapshot.path(kind).properties().forEach(principal ->
+                        principals.put(principal.getKey(), CfnRollback.snapshotText(snapshot.path(kind), principal.getKey()))));
         IllegalStateException failure = new IllegalStateException("Could not roll back " + policyArn);
         if (!undo(failure, resource, policyArn, changes, new InPlaceUpdate(
                 CfnRollback.snapshotText(snapshot, "previousDefaultVersionId"),
@@ -443,31 +452,72 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         return entities.stream().map(idGetter).collect(Collectors.joining("\n"));
     }
 
+    private static <T> Map<String, String> idsByName(List<T> entities, Function<T, String> idGetter,
+                                                     Function<T, String> nameGetter) {
+        Map<String, String> ids = new HashMap<>();
+        for (T entity : entities) {
+            if (entity != null) {
+                ids.put(nameGetter.apply(entity), idGetter.apply(entity));
+            }
+        }
+        return ids;
+    }
+
+    private String currentRoleName(String name, String id) {
+        return currentName("role", name, id, () -> iamService.listRoles("/"), IamRole::getRoleId, IamRole::getRoleName);
+    }
+
+    private String currentUserName(String name, String id) {
+        return currentName("user", name, id, () -> iamService.listUsers("/"), IamUser::getUserId, IamUser::getUserName);
+    }
+
+    private String currentGroupName(String name, String id) {
+        return currentName("group", name, id, () -> iamService.listGroups("/"), IamGroup::getGroupId, IamGroup::getGroupName);
+    }
+
+    /**
+     * The name the principal with {@code id} has now. It can have been renamed since the update, and another
+     * principal can have taken its old name, which must not get the policy or lose it.
+     */
+    private static <T> String currentName(String type, String name, String id, Supplier<List<T>> listPrincipals,
+                                          Function<T, String> idGetter, Function<T, String> nameGetter) {
+        if (id == null) {
+            return name;
+        }
+        return listPrincipals.get().stream()
+                .filter(principal -> id.equals(idGetter.apply(principal)))
+                .map(nameGetter)
+                .findFirst()
+                .orElseThrow(() -> new AwsException("NoSuchEntity",
+                        "The " + type + " with name " + name + " cannot be found.", 404));
+    }
+
     private static boolean attemptPrincipalCleanup(RuntimeException failure, String policyArn, String type,
-                                                   Collection<String> names, Consumer<String> action,
+                                                   Map<String, String> idsByName, BiConsumer<String, String> action,
                                                    String operation) {
         boolean succeeded = true;
-        List<String> reversed = new ArrayList<>(names);
+        List<String> reversed = new ArrayList<>(idsByName.keySet());
         Collections.reverse(reversed);
         for (String name : reversed) {
             String preposition = "reattach".equals(operation) ? " to " : " from ";
             String description = operation + " policy " + policyArn + preposition + type + " " + name;
-            if (!CfnRollback.attemptIamCleanup(failure, description, () -> action.accept(name))) {
+            if (!CfnRollback.attemptIamCleanup(failure, description, () -> action.accept(name, idsByName.get(name)))) {
                 succeeded = false;
             }
         }
         return succeeded;
     }
 
+    /** The principals a provision attached and detached: the ID of each by the name it had. */
     private static final class AttachmentChanges {
-        private final Set<String> attachedRoles = new LinkedHashSet<>();
-        private final Set<String> attachedUsers = new LinkedHashSet<>();
-        private final Set<String> attachedGroups = new LinkedHashSet<>();
-        private final List<String> detachedRoles = new ArrayList<>();
-        private final List<String> detachedUsers = new ArrayList<>();
-        private final List<String> detachedGroups = new ArrayList<>();
+        private final Map<String, String> attachedRoles = new LinkedHashMap<>();
+        private final Map<String, String> attachedUsers = new LinkedHashMap<>();
+        private final Map<String, String> attachedGroups = new LinkedHashMap<>();
+        private final Map<String, String> detachedRoles = new LinkedHashMap<>();
+        private final Map<String, String> detachedUsers = new LinkedHashMap<>();
+        private final Map<String, String> detachedGroups = new LinkedHashMap<>();
 
-        private Map<String, Collection<String>> byName() {
+        private Map<String, Map<String, String>> byKind() {
             return Map.of("attachedRoles", attachedRoles, "attachedUsers", attachedUsers,
                     "attachedGroups", attachedGroups, "detachedRoles", detachedRoles,
                     "detachedUsers", detachedUsers, "detachedGroups", detachedGroups);
@@ -480,7 +530,8 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private record PrincipalDetachAction(List<String> previousNames, List<String> desiredNames,
-                                         BiConsumer<String, String> detach, List<String> detachedNames) {
+                                         Map<String, String> idsByName, BiConsumer<String, String> detach,
+                                         Map<String, String> detached) {
     }
 
     @Override

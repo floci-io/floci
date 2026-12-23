@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -10,11 +12,15 @@ import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.PolicyVersion;
+import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -52,6 +58,9 @@ class IamManagedPolicyCfnProvisionerTest {
     private final IamService iam = mock(IamService.class);
     private final IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(iam);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @TempDir
+    Path storageDirectory;
 
     @Test
     void createPublishesTheArnAndAttachesRoles() throws Exception {
@@ -326,6 +335,71 @@ class IamManagedPolicyCfnProvisionerTest {
 
         verify(iam, never()).setDefaultPolicyVersion(any(), any());
         verify(iam, never()).detachRolePolicy("new-role", ARN);
+    }
+
+    @Test
+    void rollbackDetachesAnAddedUserRenamedAfterTheUpdate() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.updateUser("new-user", "renamed-user", null);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(List.of(), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(ARN), service.getUser("old-user").getAttachedPolicyArns());
+    }
+
+    @Test
+    void rollbackReattachesARemovedUserUnderItsNewName() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.updateUser("old-user", "renamed-user", null);
+        service.createUser("old-user", "/");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(List.of(ARN), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+    }
+
+    /** Attaching the policy to whoever took the name would grant it to a user the stack never listed. */
+    @Test
+    void rollbackDoesNotAttachToAUserRecreatedUnderTheSameName() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.deleteUser("old-user");
+        service.createUser("old-user", "/");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("Could not roll back " + ARN + ": The user with name old-user cannot be found.",
+                failure.getMessage());
+        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+        assertEquals(List.of(), service.getUser("new-user").getAttachedPolicyArns());
+    }
+
+    private IamService inMemoryIam() {
+        EmulatorConfig config = StorageFactories.config(storageDirectory, "000000000000");
+        return new IamService(StorageFactories.open(config, "memory"), config,
+                new RegionResolver("us-east-1", "000000000000"), Clock.systemUTC());
+    }
+
+    private StackResource movedToAnotherUser(IamService service, IamManagedPolicyCfnProvisioner provisioner)
+            throws Exception {
+        service.createUser("old-user", "/");
+        service.createUser("new-user", "/");
+        String properties = """
+                {"ManagedPolicyName": "app-policy", "Users": ["%s"],
+                 "PolicyDocument": {"Version": "2012-10-17",
+                   "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}
+                """;
+        StackResource r = resource();
+        provisioner.provision(r, props(properties.formatted("old-user")), ctx(null));
+        provisioner.provision(r, props(properties.formatted("new-user")), ctx(ARN));
+        return r;
     }
 
     /** A policy with five versions, moved from old-role to new-role with a new document. */

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
+import software.amazon.awssdk.services.iam.model.Group;
 import software.amazon.awssdk.services.iam.model.ListEntitiesForPolicyResponse;
 import software.amazon.awssdk.services.iam.model.Policy;
 import software.amazon.awssdk.services.iam.model.PolicyGroup;
@@ -193,8 +194,8 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
     void failedUpdateRestoresAPolicyChangedInPlace(String properties, String action, String targets,
                                                       Set<String> expectedLogicalIds) {
         List<String> groups = List.of(stack.name() + "-Group", stack.name() + "-OtherGroup");
-        groups.forEach(group -> iam().createGroup(r -> r.groupName(group)));
         try {
+            groups.forEach(group -> iam().createGroup(r -> r.groupName(group)));
             String arn = policyArn(stack.create(targetsTemplate(properties, "s3:GetObject", TARGETS, "")));
             PolicyState original = state(arn);
             assertEquals(Set.of("Role", "User", "Group"), logicalIds(original));
@@ -212,7 +213,8 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
             assertTrue(changed.document().contains(action), changed.document());
             assertEquals(expectedLogicalIds, logicalIds(changed));
         } finally {
-            groups.forEach(this::deleteGroup);
+            iam().listGroups().groups().stream().map(Group::groupName).filter(groups::contains)
+                    .forEach(this::deleteGroup);
         }
     }
 
