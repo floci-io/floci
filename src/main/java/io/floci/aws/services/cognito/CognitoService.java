@@ -230,6 +230,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final boolean enforceTokenValidityLimits;
     private final Object[] userLocks = newUserLockStripes();
     private final Object[] poolLocks = newUserLockStripes();
+    private final Object[] federatedSignInLocks = newUserLockStripes();
+    private final Object[] federatedAliasLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
 
@@ -3308,13 +3310,73 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .findFirst();
     }
 
-    public CognitoUser provisionFederatedUser(String userPoolId, IdentityProvider provider, String subject,
-                                               String issuer, Map<String, String> mappedAttributes) {
+    /**
+     * Signs in the user a provider's identity belongs to. A first sign-in, one no user holds the identity for yet,
+     * runs the pool's pre sign-up trigger with {@code PreSignUp_ExternalProvider} before it creates the user, as
+     * "Immediately before Amazon Cognito completes creation of a new local or federated user, it activates the pre
+     * sign-up Lambda function" describes. The trigger runs outside the user and identity locks, so the function can
+     * link the identity to an existing profile with {@code AdminLinkProviderForUser}: the sign-in then lands on that
+     * profile, and no user is created. A trigger that fails refuses the sign-in with {@link PreSignUpRejected} and
+     * creates nothing. Later sign-ins don't run it.
+     */
+    public CognitoUser provisionFederatedUser(String userPoolId, String clientId, IdentityProvider provider,
+                                               String subject, String issuer, Map<String, String> mappedAttributes) {
         UserPool pool = describeUserPool(userPoolId);
+        synchronized (federatedSignInLock(userPoolId, provider.getProviderName(), subject)) {
+            return signInFederatedUser(pool, clientId, provider, subject, issuer, mappedAttributes);
+        }
+    }
+
+    /**
+     * Held across one identity's sign-in, its pre sign-up trigger included, so overlapping first sign-ins run the
+     * trigger once: the next one finds the user the first created or linked. The function's own requests take the
+     * user and identity-link locks, never this one.
+     */
+    private Object federatedSignInLock(String poolId, String providerName, String subject) {
+        String key = poolId + "::" + providerName + "::" + subject;
+        return federatedSignInLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
+    }
+
+    private CognitoUser signInFederatedUser(UserPool pool, String clientId, IdentityProvider provider,
+                                            String subject, String issuer, Map<String, String> mappedAttributes) {
+        CognitoUser signedIn = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, null);
+        if (signedIn != null) {
+            return signedIn;
+        }
+        FederatedSignUp signUp = federatedSignUp(pool, clientId, provider, subject, mappedAttributes);
+        // First sign-ins in one pool take turns from moving an alias to creating its new holder, so two of them
+        // cannot both find an alias free.
+        synchronized (federatedAliasLocks[Math.floorMod(pool.getId().hashCode(), USER_LOCK_STRIPES)]) {
+            // A profile the function linked the identity to keeps its own contacts.
+            List<MovedAlias> moved = findFederatedUser(pool.getId(), provider.getProviderName(), subject).isEmpty()
+                    ? moveVerifiedAliases(pool, signUp)
+                    : List.of();
+            CognitoUser user = null;
+            try {
+                user = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, signUp);
+                return user;
+            } finally {
+                // Only the user this sign-in created keeps the aliases moved for it.
+                if (user != signUp.user()) {
+                    restoreAliases(pool, moved);
+                }
+            }
+        }
+    }
+
+    /**
+     * Signs the identity in to the user holding it or, given the pre sign-up function's answer, to the user that
+     * answer creates. Null when no user holds the identity and there is no answer yet.
+     */
+    private CognitoUser reconcileFederatedUser(UserPool pool, IdentityProvider provider, String subject, String issuer,
+                                               Map<String, String> mappedAttributes, FederatedSignUp signUp) {
+        String userPoolId = pool.getId();
         while (true) {
-            String targetUsername = findFederatedUser(userPoolId, provider.getProviderName(), subject)
-                    .map(CognitoUser::getUsername)
-                    .orElseGet(() -> generatedFederatedUsername(pool, provider, subject));
+            Optional<CognitoUser> found = findFederatedUser(userPoolId, provider.getProviderName(), subject);
+            if (found.isEmpty() && signUp == null) {
+                return null;
+            }
+            String targetUsername = found.isPresent() ? found.get().getUsername() : signUp.user().getUsername();
             Object lock = userLock(userPoolId, targetUsername);
             synchronized (lock) {
                 synchronized (identityLinkLock) {
@@ -3323,6 +3385,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         // Another thread linked this identity to a different destination user concurrently.
                         // Release locks and retry with the new destination user's lock stripe.
                         continue;
+                    }
+                    if (existing.isEmpty() && signUp == null) {
+                        // The user found before the locks is gone, so this is a first sign-in after all.
+                        return null;
                     }
                     CognitoUser user;
                     if (existing.isPresent()) {
@@ -3334,10 +3400,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         if (userStore.get(userKey(userPoolId, targetUsername)).isPresent()) {
                             throw new AwsException("UsernameExistsException", "User already exists", 400);
                         }
-                        user = new CognitoUser();
-                        user.setUsername(targetUsername);
-                        user.setUserPoolId(userPoolId);
-                        user.getAttributes().put("sub", UUID.randomUUID().toString());
+                        user = signUp.user();
                         user.setFederatedAutoProvisioned(true);
                     }
                     // Determine whether this is a linked local profile or a federated profile
@@ -3346,6 +3409,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
                     user.getAttributes().putAll(mappedAttributes);
+                    if (existing.isEmpty()) {
+                        verifyNewContact(pool, user, "email", signUp.response().autoVerifyEmail());
+                        verifyNewContact(pool, user, "phone_number", signUp.response().autoVerifyPhone());
+                    }
                     user.setFederatedProviderName(provider.getProviderName());
                     user.setFederatedSubject(subject);
                     updateFederatedIdentity(user, provider, subject, issuer);
@@ -3364,6 +3431,134 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     return user;
                 }
             }
+        }
+    }
+
+    /**
+     * The user a first sign-in would create, and what the pre sign-up function answered for it. A federated user is
+     * {@code EXTERNAL_PROVIDER} whatever {@code autoConfirmUser} says.
+     */
+    private record FederatedSignUp(CognitoUser user, CognitoAuthFlowHandler.PreSignUpResponse response) {
+    }
+
+    /** An alias taken from a user for a first sign-in, to give back if that sign-in creates no user. */
+    private record MovedAlias(String username, String sub, String attribute, String value) {
+    }
+
+    /**
+     * "If the email attribute is selected as an alias, an alias is created for the user's email address when
+     * autoVerifyEmail is set. If an alias with that email address already exists, the alias is moved to the new user
+     * and the previous user's email address is marked as unverified." The phone number moves the same way. Each
+     * previous holder gives it up under its own lock before the new user is created already holding it, so no two
+     * users hold one alias at any point.
+     */
+    private List<MovedAlias> moveVerifiedAliases(UserPool pool, FederatedSignUp signUp) {
+        List<MovedAlias> moved = new ArrayList<>();
+        moveVerifiedAlias(pool, signUp.user(), "email", signUp.response().autoVerifyEmail(), moved);
+        moveVerifiedAlias(pool, signUp.user(), "phone_number", signUp.response().autoVerifyPhone(), moved);
+        return moved;
+    }
+
+    private void moveVerifiedAlias(UserPool pool, CognitoUser created, String attribute, boolean verify,
+                                   List<MovedAlias> moved) {
+        if (!verify) {
+            return;
+        }
+        String value = created.getAttributes().get(attribute);
+        for (CognitoUser holder : aliasHolders(pool, created.getUsername(), attribute, value)) {
+            synchronized (userLock(pool.getId(), holder.getUsername())) {
+                userStore.get(userKey(pool.getId(), holder.getUsername()))
+                        .filter(current -> holdsAlias(pool, current, attribute, value))
+                        .ifPresent(current -> {
+                            setContactVerified(pool, current, attribute, "false");
+                            moved.add(new MovedAlias(current.getUsername(), current.getAttributes().get("sub"),
+                                    attribute, value));
+                        });
+            }
+        }
+    }
+
+    /**
+     * Gives the aliases back when the sign-in created no user: to a holder that is still the same user, still has
+     * the address or number unverified, and that nobody else has verified since.
+     */
+    private void restoreAliases(UserPool pool, List<MovedAlias> moved) {
+        for (MovedAlias alias : moved) {
+            synchronized (userLock(pool.getId(), alias.username())) {
+                userStore.get(userKey(pool.getId(), alias.username()))
+                        .filter(current -> Objects.equals(alias.sub(), current.getAttributes().get("sub")))
+                        .filter(current -> matchesSignInAttribute(pool, alias.attribute(), alias.value(),
+                                Objects.requireNonNullElse(current.getAttributes().get(alias.attribute()), "")))
+                        .filter(current -> !isActiveAliasAttribute(current, alias.attribute()))
+                        .filter(current -> aliasHolders(pool, alias.username(), alias.attribute(), alias.value())
+                                .isEmpty())
+                        .ifPresent(current -> setContactVerified(pool, current, alias.attribute(), "true"));
+            }
+        }
+    }
+
+    private void setContactVerified(UserPool pool, CognitoUser user, String attribute, String verified) {
+        user.getAttributes().put(attribute + "_verified", verified);
+        user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+        userStore.put(userKey(pool.getId(), user.getUsername()), user);
+    }
+
+    /**
+     * {@code autoVerifyEmail} and {@code autoVerifyPhone} verify the new user's contact, unless someone verified it
+     * as their alias after it moved, in which case it stays theirs.
+     */
+    private void verifyNewContact(UserPool pool, CognitoUser user, String attribute, boolean verify) {
+        if (verify && aliasHolders(pool, user.getUsername(), attribute, user.getAttributes().get(attribute))
+                .isEmpty()) {
+            user.getAttributes().put(attribute + "_verified", "true");
+        }
+    }
+
+    /** The users other than {@code username} holding {@code value} of an alias attribute verified: none when no alias. */
+    private List<CognitoUser> aliasHolders(UserPool pool, String username, String attribute, String value) {
+        if (value == null || !pool.getAliasAttributes().contains(attribute)) {
+            return List.of();
+        }
+        String prefix = pool.getId() + "::";
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(candidate -> !candidate.getUsername().equals(username))
+                .filter(candidate -> holdsAlias(pool, candidate, attribute, value))
+                .toList();
+    }
+
+    private boolean holdsAlias(UserPool pool, CognitoUser user, String attribute, String value) {
+        String stored = user.getAttributes().get(attribute);
+        return stored != null && matchesSignInAttribute(pool, attribute, value, stored)
+                && isActiveAliasAttribute(user, attribute);
+    }
+
+    /**
+     * Runs the pre sign-up trigger for the user a first sign-in would create, named and given its {@code sub} here
+     * so the function sees the user that is then created, with the attributes mapped from the provider.
+     */
+    private FederatedSignUp federatedSignUp(UserPool pool, String clientId, IdentityProvider provider,
+                                            String subject, Map<String, String> mappedAttributes) {
+        CognitoUser user = new CognitoUser();
+        user.setUsername(generatedFederatedUsername(pool, provider, subject));
+        user.setUserPoolId(pool.getId());
+        user.getAttributes().put("sub", UUID.randomUUID().toString());
+        user.getAttributes().putAll(mappedAttributes);
+        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
+        try {
+            return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
+                    "PreSignUp_ExternalProvider"));
+        } catch (AwsException e) {
+            throw new PreSignUpRejected(e);
+        }
+    }
+
+    /**
+     * A pre sign-up function refused a first federated sign-in. Managed login sends it back to the app's callback
+     * URL, as it does the other federation errors.
+     */
+    static final class PreSignUpRejected extends AwsException {
+        PreSignUpRejected(AwsException cause) {
+            super(cause.getErrorCode(), cause.getMessage(), cause.getHttpStatus());
         }
     }
 
