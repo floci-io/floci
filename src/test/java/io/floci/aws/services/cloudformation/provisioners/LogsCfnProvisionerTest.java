@@ -199,16 +199,6 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
-    void aBlankKmsKeyIdIsRejected() {
-        AwsException e = assertThrows(AwsException.class, () -> provision("""
-                {"LogGroupName": "g", "KmsKeyId": ""}
-                """, null, Map.of()));
-
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(logs, never()).createLogGroup(anyString(), any(), any(), anyBoolean(), any(), any(), anyString());
-    }
-
-    @Test
     void aBlankLogGroupClassIsRejected() {
         AwsException e = assertThrows(AwsException.class, () -> provision("""
                 {"LogGroupName": "g", "LogGroupClass": ""}

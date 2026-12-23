@@ -97,9 +97,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         String kmsKeyId = ctx.resolveOptionalWritten(props, "KmsKeyId");
-        if (kmsKeyId != null && kmsKeyId.isBlank()) {
-            throw new AwsException("ValidationError", "Property KmsKeyId of AWS::Logs::LogGroup must not be blank.", 400);
-        }
         boolean dropKmsKey = kmsKeyId == null && ctx.changes(r.getResourceType(), props).dropped().contains("KmsKeyId");
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
