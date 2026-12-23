@@ -402,6 +402,9 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # the Amazon S3 and AWS Context user guides' on the operation and request member it is checked for, as
 # tools/aws/fetch_vended_log_delivery_permissions.py copies them.
 VENDED_LOG_DELIVERY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/vended-log-delivery-permissions.json"
+# The Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes as its caller, as
+# tools/aws/fetch_secretsmanager_kms_permissions.py copies them.
+SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
 # The AWS KMS developer guide's AWS KMS permissions a Parameter Store caller needs for a SecureString value, with its
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
@@ -513,9 +516,11 @@ CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 # A member of a request a companion reads: a label of its URI, as botocore names it (`/resource_arn`, `/resource-arn`),
 # or a path into its body, each step a member, every element of a list or map (`*`), or the elements of a list whose
 # field holds a path at or under the one given (`patchOperations[path=/policy]`, a REST API update's patch operations
-# changing its `policy`).
+# changing its `policy`), or, past a `#`, a path into the JSON document the string member before it holds
+# (`policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn`).
 _MEMBER_STEP = r"[A-Za-z][A-Za-z0-9]*(?:\[[A-Za-z][A-Za-z0-9]*=/[A-Za-z][A-Za-z0-9]*])?"
-COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*)$")
+_MEMBER_PATH = rf"{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*"
+COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_PATH}(?:#{_MEMBER_PATH})?)$")
 URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
 # A member of a request's URI query, spelled as the request condition key table spells it (`?accessSystemProfileLogs`).
 QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
@@ -1534,6 +1539,12 @@ def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERM
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMISSIONS) -> dict:
+    """The vendored Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes. The file
+    is required: without it a request naming a secret would not be checked for the key it is encrypted with."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
     SecureString value. The file is required: without it a read that decrypts would need nothing beside its
@@ -2547,6 +2558,146 @@ def vended_log_companions(documents: list[dict], source: dict | None, models: di
             _companion_entry(found, namespace, operation, {"action": action, "member": member, "on": [member],
                                                            "types": types, "callerPolicyWhenChained": False})
     return found
+
+
+# The sentence botocore documents a structure naming a secret with ("You must have secretsmanager:GetSecretValue
+# permission on the secret and kms:Decrypt permission on its key."), and the one it documents a key of a JSON document
+# with, whose value is another structure's under names of another case ("OtlpDestination The OTLP endpoint to deliver
+# log events to, instead of DestinationArn. It takes the same fields as OtlpDestinationConfiguration, with names that
+# start with an uppercase letter").
+SECRET_AND_KEY_RE = re.compile(r"\bYou must have (?P<read>[a-z0-9-]+:[A-Za-z0-9]+) permission on the (?P<named>[a-z]+) "
+                               r"and (?P<decrypt>[a-z0-9-]+:[A-Za-z0-9]+) permission on its (?P<key>[a-z]+)\.")
+SAME_FIELDS_RE = re.compile(r"\b(?P<key>[A-Z][A-Za-z0-9]*) The [^.]+\. It takes the same fields as "
+                            r"(?P<structure>[A-Z][A-Za-z0-9]*), with names that start with an uppercase letter\b")
+
+
+def _structures(model: dict, shape: str, path: tuple[str, ...] = (),
+                within: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+    """Each structure at or under `shape`, by the path to it, `*` stepping into a list's elements or a map's values; a
+    structure holding itself is followed once."""
+    given = model["shapes"].get(shape) or {}
+    if shape in within:
+        return []
+    within = (*within, shape)
+    if given.get("type") in ("list", "map"):
+        element = given["member" if given["type"] == "list" else "value"]["shape"]
+        return _structures(model, element, (*path, "*"), within)
+    if given.get("type") != "structure":
+        return []
+    return [(path, shape), *(found for name, member in sorted((given.get("members") or {}).items())
+                             if not member.get("location")
+                             for found in _structures(model, member["shape"],
+                                                      (*path, member.get("locationName", name)), within))]
+
+
+def _secret_paths(model: dict, shape: str, naming: str, types: list[str]) -> list[tuple[tuple[str, ...], list[str]]]:
+    """The paths under `shape` of the members holding an ARN of one of `types` (`_arn_paths`) in each structure
+    `naming`, or under it, with those types."""
+    return [((*path, *inner, *arn.split(".")), of_types)
+            for path, structure in _structures(model, shape) if structure == naming
+            for inner, holder in _structures(model, naming)
+            for arn, of_types in _arn_paths(model, model["shapes"][holder].get("members") or {}, types)]
+
+
+def secret_and_key_companions(documents: list[dict], source: dict | None, models: dict[str, dict] | None = None
+                              ) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request naming a secret in a structure needs on it and on the key it is encrypted with, from
+    botocore's documentation of the structure: CloudWatch Logs' `HttpAuthentication`, "You must have
+    secretsmanager:GetSecretValue permission on the secret and kms:Decrypt permission on its key". Each operation whose
+    request holds the structure needs the read on what each member of it, or of a structure under it, names by the ARN
+    of a type the Service Reference gives the read (`_arn_paths`: `secretArn`, of `Secret`), where it names one:
+    PutSubscriptionFilter's `otlpDestination.authentication.apiKey.secretArn`. So does one whose string member botocore
+    documents as a JSON document with a key taking "the same fields as" a structure holding it, "with names that start
+    with an uppercase letter": PutAccountPolicy's
+    `policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn`.
+
+    The other action is needed of the request to AWS KMS the read makes (`forwarded`), as the Secrets Manager user guide
+    describes it (`source`, `SECRETSMANAGER_KMS_PERMISSIONS`): "it acts on behalf of the user who is accessing or
+    updating the secret value", through the endpoint its `ViaService` value names, with the ARN of the secret under the
+    key its encryption context gives. It is made on what the secret's record holds in the member of botocore's
+    `Describe` operation of the type named for the action's own namespace and type (`KmsKeyId`: `held`). The version the
+    guide's context also names is not carried, as the request names none. Every operation of every client the reference
+    lists it for is read, in botocore's model of the client (`models` by client, botocore's own unless given).
+
+    A structure so documented that names no such ARN, an action the reference does not list or gives no type, or more
+    than one for the key, a key the guide does not say the read decrypts with, or a secret's record naming its key in no
+    one member, fails the generation. A reference giving no document of the actions' namespaces gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    listed: dict[str, list[tuple[str, str]]] = {}
+    for document in documents:
+        for operation in document.get("Operations") or []:
+            for client in _sdk_clients(document["Name"], operation):
+                listed.setdefault(client, []).append((document["Name"], operation["Name"]))
+    found: dict[str, dict[str, list[dict]]] = {}
+    for client, operations in sorted(listed.items()):
+        if client not in models if models is not None \
+                else not (data / client).is_dir() or latest_version(data / client) is None:
+            continue
+        model = _client_model(client, models)
+        for naming, shape in sorted(model["shapes"].items()):
+            sentence = SECRET_AND_KEY_RE.search(_documentation_text(shape.get("documentation") or ""))
+            if sentence is None or any(sentence[each].split(":", 1)[0] not in by_name for each in ("read", "decrypt")):
+                continue
+            types, forwarded_use = _secret_and_key(by_name, source, sentence, models)
+            if not _secret_paths(model, naming, naming, types):
+                raise ValueError(f"botocore says {client}'s {naming} needs {sentence['read']} on the "
+                                 f"{sentence['named']}, whose ARN no member of it names")
+            for namespace, operation in sorted(operations):
+                request = (model["operations"].get(operation) or {}).get("input", {}).get("shape")
+                if request is None:
+                    continue
+                paths = {".".join(path): of_types for path, of_types in _secret_paths(model, request, naming, types)}
+                for name, member in sorted((model["shapes"][request].get("members") or {}).items()):
+                    for same in SAME_FIELDS_RE.finditer(_documentation_text(member.get("documentation") or "")):
+                        for path, of_types in _secret_paths(model, same["structure"], naming, types):
+                            document_path = ".".join([same["key"], *(step[0].upper() + step[1:] for step in path)])
+                            paths[f"{member.get('locationName', name)}#{document_path}"] = of_types
+                for path, of_types in sorted(paths.items()):
+                    _companion_entry(found, namespace, operation,
+                                     {"action": sentence["read"], "member": path, "on": [path], "types": of_types,
+                                      "forwarded": forwarded_use, "callerPolicyWhenChained": False})
+    return found
+
+
+def _secret_and_key(by_name: dict[str, dict], source: dict, sentence: re.Match,
+                    models: dict[str, dict] | None) -> tuple[list[str], dict]:
+    """The types of the action botocore's `sentence` (`SECRET_AND_KEY_RE`) names for the secret, and the request to the
+    key's service that action makes (`secret_and_key_companions`)."""
+    read, decrypt = sentence["read"], sentence["decrypt"]
+    (read_action, types), (decrypt_action, keys) = _action_and_types(by_name, read), _action_and_types(by_name, decrypt)
+    context = source["context"]
+    namespace, reading = read.split(":", 1)
+    kms, decrypting = decrypt.split(":", 1)
+    if read_action is None or decrypt_action is None or [kind.lower() for kind in types] != [sentence["named"]] \
+            or keys != [sentence["key"]] or context["arn"] != sentence["named"]:
+        raise ValueError(f"botocore says a request needs {read} on the {sentence['named']} and {decrypt} on its "
+                         f"{sentence['key']}, which the Service Reference gives the types {types} and {keys}, and "
+                         f"whose context the Secrets Manager user guide gives the ARN of the {context['arn']}")
+    if reading not in source["decrypt"]["operations"] or decrypting != source["decrypt"]["kmsOperation"] \
+            or decrypting not in context["kmsOperations"]:
+        raise ValueError(f"the Secrets Manager user guide does not say {reading} calls {decrypt} with a context")
+    clients = {client for operation in by_name[namespace].get("Operations") or [] if operation.get("Name") == reading
+               for client in _sdk_clients(namespace, operation)}
+    if len(clients) != 1:
+        raise ValueError(f"the Service Reference lists {read} for the clients {sorted(clients)}, not one")
+    model = _client_model(clients.pop(), models)
+    use = _forwarded_use(decrypt, decrypt_action, keys[0], model["metadata"]["endpointPrefix"])
+    if (use.get("viaService"), use["endpoint"]) != (source["viaService"]["key"], source["viaService"]["endpoint"]):
+        raise ValueError(f"the Secrets Manager user guide gives {source['viaService']['key']} the endpoint "
+                         f"{source['viaService']['endpoint']}, not {use['endpoint']} under {use.get('viaService')}")
+    described = _shape_members(model, (model["operations"].get(f"Describe{types[0]}") or {}).get("output"))
+    held = [name for name in sorted(described) if _name_words(name) == [kms, keys[0], "id"]]
+    if len(held) != 1:
+        raise ValueError(f"botocore's Describe{types[0]} names the {keys[0]} of {kms} in the members {held}, not one")
+    member = "".join(word.capitalize() for word in context["named"].split())
+    requests = _shape_members(_client_model(kms, models), _client_model(kms, models)["operations"][decrypting]["input"])
+    if member not in requests:
+        raise ValueError(f"the Secrets Manager user guide says it sends an {context['named']} with {decrypt}, whose "
+                         f"request in botocore has no member {member}")
+    return types, {**use, "held": held[0], "context": {"member": member, "key": context["key"], "arn": "resource"}}
 
 
 def bedrock_prompt_companions(documents: list[dict], source: dict | None,
@@ -4808,7 +4959,7 @@ def companions(documents: list[dict], page: dict | None,
                renamed: dict[str, dict[str, str]] | None = None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
-               vended: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               vended: dict | None = None, secret_keys: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -4838,7 +4989,8 @@ def companions(documents: list[dict], page: dict | None,
     having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the action an SES send request
     carrying a configuration override needs (`overrides`, `SES_OVERRIDE_PERMISSIONS`, `ses_override_companions`), and
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
-    `ses_deed_companions`).
+    `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
+    AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -4862,6 +5014,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *refused_companions(documents, refusals, models).items(),
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *vended_log_companions(documents, vended, models).items(),
+                                  *secret_and_key_companions(documents, secret_keys, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items()]:
         for operation, needed in operations.items():
@@ -5258,7 +5411,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
-        deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions())
+        deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
+        secret_keys=load_secretsmanager_kms_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -5678,13 +5832,27 @@ def _forwarded_context_holds(context) -> bool:
     the request provides go beside it."""
     if not isinstance(context, dict) or not {"member", "key", "arn"} <= set(context) \
             or re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is None \
-            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*", str(context["key"])) is None:
+            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Za-z0-9_]*", str(context["key"])) is None:
         return False
     if context["arn"] == "resource":
         return set(context) == {"member", "key", "arn"}
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _companion_forwarded_holds(action: str, use) -> bool:
+    """Whether the request a companion's `action` makes to another service as its caller is another namespace's action
+    on a type, its `ViaService` key, the endpoint it comes through, the member of the record of what the companion is
+    checked on naming what it acts on (`held`), and the context it sends."""
+    return isinstance(use, dict) and {"action", "type", "endpoint", "held"} <= set(use) \
+        and set(use) <= {"action", "type", "viaService", "endpoint", "held", "context"} \
+        and bool(ACTION_RE.match(str(use["action"]))) \
+        and str(use["action"]).split(":", 1)[0] != action.split(":", 1)[0] \
+        and bool(HEADER_NAME_RE.match(str(use["type"]))) and bool(HEADER_NAME_RE.match(str(use["endpoint"]))) \
+        and bool(NAME_RE.match(str(use["held"]))) \
+        and use.get("viaService", "") in ("", str(use["action"]).split(":", 1)[0] + ":ViaService") \
+        and ("context" not in use or _forwarded_context_holds(use["context"]))
 
 
 def _forwarded_request_holds(request) -> bool:
@@ -6393,9 +6561,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
             and _companion_keys_hold(companion["keys"])
-    if fields == {"member", "on", "types"}:
+    # And the action may have its own service make a request of another as the caller (`forwarded`), on what the record
+    # of the resource holds: reading the secret of a subscription filter's OTLP endpoint needs kms:Decrypt on its key.
+    if fields - {"forwarded"} == {"member", "on", "types"}:
         on, types = companion["on"], companion["types"]
-        return bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
+        return ("forwarded" not in fields
+                or _companion_forwarded_holds(str(companion.get("action")), companion["forwarded"])) \
+            and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and isinstance(on, list) and bool(on) and on == sorted(set(on)) \
             and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
@@ -6720,6 +6892,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             if args.source_dir is None:
                 import fetch_rds_data_secret_permissions
+                import fetch_secretsmanager_kms_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
                 for vendored_source, fetcher, path, authority in (
@@ -6728,7 +6901,9 @@ def main(argv: list[str] | None = None) -> int:
                         (load_rds_data_secret_permissions(), fetch_rds_data_secret_permissions,
                          RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide"),
                         (load_vended_log_delivery_permissions(), fetch_vended_log_delivery_permissions,
-                         VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides")):
+                         VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
+                        (load_secretsmanager_kms_permissions(), fetch_secretsmanager_kms_permissions,
+                         SECRETSMANAGER_KMS_PERMISSIONS, "Secrets Manager user guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)

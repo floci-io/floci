@@ -830,6 +830,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     companionOn, targetContexts, region, accountId, akid)) {
                 return;
             }
+            if (sets && companion.forwarded() != null && abortIfHeldForwardedDenied(ctx, caller, principal,
+                    callerArns.orElse(null), companion.forwarded(), action, credentialScope, companionOn, region,
+                    accountId, akid)) {
+                return;
+            }
         }
 
         // PutAccountPolicy also needs the action for the type of policy it creates, and
@@ -1235,6 +1240,51 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             if (abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
                     List.of(forwarded.resource()), List.of(context), region, accountId, akid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request whose companion has its own service ask another, as the caller, to act on what each of
+     * {@code resources} holds ({@link Companion#forwarded}) also needs that action there, as
+     * {@link #abortIfForwardedDenied} checks what the request's own service asks for: the key a secret is encrypted
+     * with, on {@code kms:Decrypt}, through Secrets Manager's endpoint in the secret's Region and with the secret's ARN
+     * in the encryption context. Nothing is checked for a resource its service does not hold, one that records nothing
+     * there (a secret under the AWS managed key), or a value naming nothing the action's service holds: what the
+     * operation answers then is its handler's. Returns true when the request was aborted.
+     */
+    private boolean abortIfHeldForwardedDenied(ContainerRequestContext ctx, CallerContext caller,
+                                               RequestPrincipal principal, CallerArns callerArns,
+                                               IamAuthorizedActions.HeldForwarded forwarded, String action,
+                                               String credentialScope, List<String> resources, String region,
+                                               String accountId, String akid) {
+        IamAuthorizedActions.Forwarded use = forwarded.use();
+        StoredResourceArns service = forwardedService(use);
+        if (service == null) {
+            return false;
+        }
+        for (String resource : resources) {
+            StoredResourceArns stored = arnBuilder.storedResourceArns(AwsArnUtils.parse(resource).service());
+            if (stored == null) {
+                continue;
+            }
+            String arn = stored.resolveStoredArn(resource).orElse(resource);
+            AwsArnUtils.Arn holder = AwsArnUtils.parse(arn);
+            Optional<String> target = stored.recorded(arn, forwarded.held()).flatMap(named ->
+                    service.findInAccount(use.type(), List.of(named), holder.accountId(), holder.region()));
+            if (target.isEmpty()) {
+                continue;
+            }
+            Map<String, List<String>> context = new HashMap<>(conditionContextResolver.forwardedConditions(use,
+                    target.get(), holder.region(), requestPartition(), holder.accountId(),
+                    use.context() == null ? null : use.context().request(arn)));
+            if (callerArns != null) {
+                callerArns.putPrincipalKeys(context);
+            }
+            if (abortIfDenied(ctx, caller, principal, use.action(), action, credentialScope, List.of(target.get()),
+                    List.of(context), region, accountId, akid)) {
                 return true;
             }
         }

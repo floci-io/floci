@@ -1775,6 +1775,51 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * A subscription filter's OTLP endpoint is authenticated with a secret its caller must be able to read: "You must
+     * have secretsmanager:GetSecretValue permission on the secret and kms:Decrypt permission on its key".
+     */
+    @Test
+    void anOtlpDestinationNeedsReadingItsSecretAndDecryptingWithItsKey() {
+        Map<String, List<String>> paths = Map.of(
+                "PutSubscriptionFilter", List.of("otlpDestination.authentication.apiKey.secretArn",
+                        "otlpDestination.authentication.bearerToken.secretArn",
+                        "otlpDestination.authentication.httpBasic.secretArn"),
+                "PutAccountPolicy", List.of("policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn",
+                        "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
+                        "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"));
+        paths.forEach((operation, named) -> {
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation);
+            assertEquals(named, companions.stream().flatMap(companion -> companion.on().stream()).toList());
+            for (IamAuthorizedActions.Companion companion : companions) {
+                assertEquals("secretsmanager:GetSecretValue", companion.action());
+                assertTrue(companion.readsPath());
+                assertEquals("KmsKeyId", companion.forwarded().held());
+                assertEquals("kms:Decrypt", companion.forwarded().use().action());
+                assertEquals("secretsmanager", companion.forwarded().use().endpoint());
+                assertEquals("SecretARN", companion.forwarded().use().context().key());
+            }
+        });
+    }
+
+    @Test
+    void aCompanionsForwardedRequestIsAnotherServicesOnWhatARecordHolds() {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"logs\": {\"PutSubscriptionFilter\": [{\"action\": "
+                + "\"secretsmanager:GetSecretValue\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"types\": [\"Secret\"], "
+                + "\"forwarded\": %s}]}}}";
+        for (String forwarded : List.of(
+                // No member of the record, an action of the same service, no type, or no endpoint.
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"endpoint\": \"secretsmanager\"}",
+                "{\"action\": \"secretsmanager:DescribeSecret\", \"type\": \"Secret\", \"endpoint\": "
+                        + "\"secretsmanager\", \"held\": \"KmsKeyId\"}",
+                "{\"action\": \"kms:Decrypt\", \"endpoint\": \"secretsmanager\", \"held\": \"KmsKeyId\"}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"held\": \"KmsKeyId\"}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(base.formatted(forwarded))), forwarded);
+        }
+    }
+
     @Test
     void aPackageManagersRequestNeedsActionsOfItsOwnNamespaceOnAResourceType() throws IOException {
         String actions = """

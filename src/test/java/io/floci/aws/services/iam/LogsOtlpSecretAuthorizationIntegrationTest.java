@@ -1,0 +1,172 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LogsAuthorizationFixtures;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+
+/**
+ * A subscription filter delivering to an OTLP endpoint names the secret it authenticates with, which its caller must be
+ * able to read: "You must have secretsmanager:GetSecretValue permission on the secret and kms:Decrypt permission on its
+ * key", as the CloudWatch Logs API reference's {@code HttpAuthentication} says. So must the caller of a
+ * PutAccountPolicy whose subscription filter policy names one.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class LogsOtlpSecretAuthorizationIntegrationTest {
+
+    /** An account of this class's own: a Region holds one subscription filter policy, and Logs deletes none. */
+    private static final String ACCOUNT = "444455556666";
+    private static final String REGION = "us-east-1";
+    private static final String LOGS = statement("logs:*", "*", "");
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @TestHTTPResource
+    URI endpoint;
+
+    private String key;
+    private String secret;
+
+    @BeforeAll
+    static void configureContentTypes() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @BeforeEach
+    void createSecretUnderACustomerManagedKey() {
+        key = EnforcementFixtures.createKmsKeyNamed(endpoint.getPort(), EnforcementFixtures.auth(ACCOUNT, "kms"),
+                "alias/" + EnforcementFixtures.uniqueName("otlp"));
+        secret = secret(Map.of("KmsKeyId", key));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"apiKey", "bearerToken", "httpBasic"})
+    void aSubscriptionFilterNeedsReadingItsSecretAndDecryptingWithItsKey(String method) {
+        String group = group();
+
+        refused(putFilter(user(LOGS), group, method, secret), "secretsmanager:GetSecretValue", secret);
+        refused(putFilter(user(LOGS + "," + read(secret)), group, method, secret), "kms:Decrypt", key);
+        putFilter(user(LOGS + "," + read(secret) + "," + statement("kms:Decrypt", key, "")), group, method, secret)
+                .statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ApiKey", "BearerToken", "HttpBasic"})
+    void anAccountPolicyNeedsReadingTheSecretItsDocumentNames(String method) {
+        refused(putPolicy(user(LOGS), method), "secretsmanager:GetSecretValue", secret);
+        refused(putPolicy(user(LOGS + "," + read(secret)), method), "kms:Decrypt", key);
+        putPolicy(user(LOGS + "," + read(secret) + "," + statement("kms:Decrypt", key, "")), method).statusCode(200);
+    }
+
+    /** Secrets Manager asks AWS KMS for the key, through its own endpoint and with the secret's ARN as context. */
+    @Test
+    void theKeysDecryptCarriesWhatSecretsManagerSendsAwsKms() {
+        String group = group();
+        String reading = LOGS + "," + read(secret) + ",";
+
+        putFilter(user(reading + statement("kms:Decrypt", key, condition("secretsmanager." + REGION, secret))), group,
+                "apiKey", secret).statusCode(200);
+        refused(putFilter(user(reading + statement("kms:Decrypt", key, condition("s3." + REGION, secret))), group,
+                "apiKey", secret), "kms:Decrypt", key);
+        refused(putFilter(user(reading + statement("kms:Decrypt", key,
+                condition("secretsmanager." + REGION, secret + "-other"))), group, "apiKey", secret), "kms:Decrypt",
+                key);
+    }
+
+    /** A secret under the AWS managed key records no key, and a filter naming no secret needs neither action. */
+    @Test
+    void onlyASecretUnderAKeyOfTheAccountNeedsDecryptingWithIt() {
+        String group = group();
+        String managed = secret(Map.of());
+
+        putFilter(user(LOGS + "," + read(managed)), group, "apiKey", managed).statusCode(200);
+        call(user(LOGS), "PutSubscriptionFilter", Map.of("logGroupName", group, "filterName", "plain",
+                "filterPattern", "", "destinationArn", "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:none"))
+                .statusCode(200);
+    }
+
+    private static void refused(ValidatableResponse response, String action, String resource) {
+        response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString(action)).body("message", containsString(resource));
+    }
+
+    private ValidatableResponse putFilter(String caller, String group, String method, String secretArn) {
+        return call(caller, "PutSubscriptionFilter", Map.of("logGroupName", group, "filterName", "otlp",
+                "filterPattern", "", "otlpDestination", Map.of("endpoint", "https://otlp.example.com",
+                        "authentication", Map.of(method, Map.of("secretArn", secretArn)))));
+    }
+
+    private ValidatableResponse putPolicy(String caller, String method) {
+        String document = """
+                {"OtlpDestination": {"Endpoint": "https://otlp.example.com",
+                 "Authentication": {"%s": {"SecretArn": "%s"}}}, "FilterPattern": ""}""".formatted(method, secret);
+        return call(caller, "PutAccountPolicy", Map.of("policyName", "otlp", "policyType",
+                "SUBSCRIPTION_FILTER_POLICY", "policyDocument", document));
+    }
+
+    private ValidatableResponse call(String caller, String action, Map<String, ?> body) {
+        return LogsAuthorizationFixtures.call(endpoint.getPort(), caller, REGION, action, body).then();
+    }
+
+    private String group() {
+        String name = EnforcementFixtures.uniqueName("otlp");
+        call(ACCOUNT, "CreateLogGroup", Map.of("logGroupName", name)).statusCode(200);
+        cleanup.register(() -> call(ACCOUNT, "DeleteLogGroup", Map.of("logGroupName", name)));
+        return name;
+    }
+
+    /** The ARN of a secret the account's root creates with {@code members}, removed as the test ends. */
+    private String secret(Map<String, String> members) {
+        Map<String, String> body = new LinkedHashMap<>(members);
+        body.put("Name", EnforcementFixtures.uniqueName("otlp"));
+        body.put("SecretString", "token");
+        String arn = secrets("CreateSecret", body).statusCode(200).extract().path("ARN");
+        cleanup.register(() -> secrets("DeleteSecret", Map.of("SecretId", arn, "ForceDeleteWithoutRecovery", true)));
+        return arn;
+    }
+
+    private ValidatableResponse secrets(String action, Map<String, ?> body) {
+        return given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1")
+                .header("Authorization", EnforcementFixtures.auth(ACCOUNT, "secretsmanager"))
+                .header("X-Amz-Target", "secretsmanager." + action).body(body).when().post("/").then();
+    }
+
+    private String user(String statements) {
+        return LogsAuthorizationFixtures.user(cleanup, endpoint.getPort(), ACCOUNT, "otlp-", "otlp", statements);
+    }
+
+    private static String read(String secretArn) {
+        return statement("secretsmanager:GetSecretValue", secretArn, "");
+    }
+
+    private static String condition(String service, String secretArn) {
+        return ",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"" + service + ".amazonaws.com\","
+                + "\"kms:EncryptionContext:SecretARN\":\"" + secretArn + "\"}}";
+    }
+
+    private static String statement(String action, String resource, String condition) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"" + condition
+                + "}";
+    }
+}
