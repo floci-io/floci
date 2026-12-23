@@ -4749,8 +4749,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean volumeBlockDevices();
 
-        /** Image used for the helper container that manages volume loop devices and storage. */
-        @WithDefault("alpine:3.21")
+        /**
+         * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
+         * {@code floci/ec2-volume-helper:local}, from alpine with zstd; an image without zstd keeps EBS snapshots
+         * without data.
+         */
+        @WithDefault("floci/ec2-volume-helper:local")
         String volumeHelperImage();
 
         /** When true, instances go straight to RUNNING without launching Docker containers. */

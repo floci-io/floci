@@ -5,6 +5,7 @@ import org.awaitility.core.TerminalFailureException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Set;
@@ -119,6 +120,20 @@ public final class ThreadStates {
                     return stack.length > 0 && stack[0].getClassName().equals(declaringClass.getName())
                             && stack[0].getMethodName().equals(method);
                 });
+    }
+
+    /**
+     * Waits for a worker to wait (parked, as on a future) with {@code declaringClass.method} on its stack. Keep what it
+     * waits on held until this returns.
+     */
+    public static void awaitWaitingIn(Thread worker, Class<?> declaringClass, String method, Duration timeout) {
+        String location = declaringClass.getName() + "." + method;
+        await(worker.getName() + " waiting in " + location)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast("worker finished before waiting in " + location, () -> !worker.isAlive())
+                .until(() -> EnumSet.of(Thread.State.WAITING, Thread.State.TIMED_WAITING).contains(worker.getState())
+                        && Arrays.stream(worker.getStackTrace()).anyMatch(frame -> frame.getClassName()
+                        .equals(declaringClass.getName()) && frame.getMethodName().equals(method)));
     }
 
     /** Waits for a worker to block on a monitor held by the owner. The owner must keep the monitor held. */
