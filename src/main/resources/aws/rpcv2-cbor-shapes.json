@@ -97,8 +97,10 @@
     "Network Firewall": "network-firewall",
     "NetworkFirewall_20201112": "network-firewall",
     "Organizations": "organizations",
+    "PI": "pi",
     "Payment Cryptography": "payment-cryptography",
     "PaymentCryptographyControlPlane": "payment-cryptography",
+    "PerformanceInsightsv20180227": "pi",
     "Pricing": "pricing",
     "Redshift Data": "redshift-data",
     "Redshift Serverless": "redshift-serverless",
@@ -4347,6 +4349,35 @@
         "StartKeyUsageOutput": {"type": "structure", "members": {"Key": {"shape": "Key"}}},
         "StopKeyUsageOutput": {"type": "structure", "members": {"Key": {"shape": "Key"}}},
         "Timestamp": {"type": "timestamp"}
+      }
+    },
+    "pi": {
+      "timestampFormat": "unixTimestamp",
+      "operations": {
+        "CreatePerformanceAnalysisReport": {"input": "CreatePerformanceAnalysisReportRequest", "output": null, "hasOutput": true},
+        "DescribeDimensionKeys": {"input": "DescribeDimensionKeysRequest", "output": "DescribeDimensionKeysResponse", "hasOutput": true},
+        "GetPerformanceAnalysisReport": {"input": null, "output": "GetPerformanceAnalysisReportResponse", "hasOutput": true},
+        "GetResourceMetrics": {"input": "GetResourceMetricsRequest", "output": "GetResourceMetricsResponse", "hasOutput": true},
+        "ListPerformanceAnalysisReports": {"input": null, "output": "ListPerformanceAnalysisReportsResponse", "hasOutput": true}
+      },
+      "shapes": {
+        "AnalysisReport": {"type": "structure", "members": {"CreateTime": {"shape": "ISOTimestamp"}, "StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}, "Insights": {"shape": "InsightList"}}},
+        "AnalysisReportSummary": {"type": "structure", "members": {"CreateTime": {"shape": "ISOTimestamp"}, "StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}}},
+        "AnalysisReportSummaryList": {"type": "list", "member": "AnalysisReportSummary"},
+        "CreatePerformanceAnalysisReportRequest": {"type": "structure", "members": {"StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}}},
+        "DataPoint": {"type": "structure", "members": {"Timestamp": {"shape": "ISOTimestamp"}}},
+        "DataPointsList": {"type": "list", "member": "DataPoint"},
+        "DescribeDimensionKeysRequest": {"type": "structure", "members": {"StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}}},
+        "DescribeDimensionKeysResponse": {"type": "structure", "members": {"AlignedStartTime": {"shape": "ISOTimestamp"}, "AlignedEndTime": {"shape": "ISOTimestamp"}}},
+        "GetPerformanceAnalysisReportResponse": {"type": "structure", "members": {"AnalysisReport": {"shape": "AnalysisReport"}}},
+        "GetResourceMetricsRequest": {"type": "structure", "members": {"StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}}},
+        "GetResourceMetricsResponse": {"type": "structure", "members": {"AlignedStartTime": {"shape": "ISOTimestamp"}, "AlignedEndTime": {"shape": "ISOTimestamp"}, "MetricList": {"shape": "MetricKeyDataPointsList"}}},
+        "ISOTimestamp": {"type": "timestamp"},
+        "Insight": {"type": "structure", "members": {"StartTime": {"shape": "ISOTimestamp"}, "EndTime": {"shape": "ISOTimestamp"}, "SupportingInsights": {"shape": "InsightList"}}},
+        "InsightList": {"type": "list", "member": "Insight"},
+        "ListPerformanceAnalysisReportsResponse": {"type": "structure", "members": {"AnalysisReports": {"shape": "AnalysisReportSummaryList"}}},
+        "MetricKeyDataPoints": {"type": "structure", "members": {"DataPoints": {"shape": "DataPointsList"}}},
+        "MetricKeyDataPointsList": {"type": "list", "member": "MetricKeyDataPoints"}
       }
     },
     "pricing": {

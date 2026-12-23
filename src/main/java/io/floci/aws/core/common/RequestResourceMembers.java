@@ -752,7 +752,8 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
-                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources) {
+                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
+                 Map<String, Map<String, List<String>>> responseActions, Map<String, List<String>> computedConditionKeys) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1187,6 +1188,21 @@ final class RequestResourceMembers {
                         document.path("inheritedKeys").path(namespace), formats.getOrDefault(namespace, Map.of())));
             }
         });
+        Map<String, Map<String, List<String>>> responseActions = new LinkedHashMap<>();
+        Map<String, List<String>> computedConditionKeys = new LinkedHashMap<>();
+        document.path("responseActions").properties().forEach(operation -> {
+            Map<String, List<String>> actions = new LinkedHashMap<>();
+            operation.getValue().properties().forEach(action -> {
+                List<String> keys = action.getValue().valueStream().map(JsonNodes::asText).toList();
+                actions.put(action.getKey(), keys);
+                List<String> previous = computedConditionKeys.putIfAbsent(action.getKey(), keys);
+                if (previous != null && !previous.equals(keys)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has inconsistent condition keys for "
+                            + action.getKey());
+                }
+            });
+            responseActions.put(operation.getKey(), Map.copyOf(actions));
+        });
         return new Table(Map.copyOf(entries), Map.copyOf(actsOn), Map.copyOf(creates), Map.copyOf(makes),
                 Map.copyOf(targets), Map.copyOf(ec2Query), Map.copyOf(queryLists), Map.copyOf(located),
                 Map.copyOf(formats),
@@ -1199,7 +1215,8 @@ final class RequestResourceMembers {
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
-                keyResources(document.path("keyResources"), entries, formats));
+                keyResources(document.path("keyResources"), entries, formats),
+                Map.copyOf(responseActions), Map.copyOf(computedConditionKeys));
     }
 
     /**
