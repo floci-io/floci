@@ -84,6 +84,17 @@ final class DynamoDbItemSize {
         return OptionalInt.of(size);
     }
 
+    /** The size UpdateItem measures AttributeUpdates at: the name and value of every PUT and ADD. */
+    static int attributeUpdatesSize(JsonNode attributeUpdates) {
+        int size = 0;
+        for (Map.Entry<String, JsonNode> update : attributeUpdates.properties()) {
+            if (!"DELETE".equals(JsonNodes.asText(update.getValue().path("Action"), "PUT"))) {
+                size += utf8Length(update.getKey()) + attributeValueSize(update.getValue().get("Value"));
+            }
+        }
+        return size;
+    }
+
     private static boolean readable(String clause, String action) {
         if (leavesParenthesisOpen(action)) {
             return false;
