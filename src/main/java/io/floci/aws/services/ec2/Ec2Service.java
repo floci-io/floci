@@ -281,8 +281,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final int VOLUME_IOPS_PER_MIBPS = 4;
     /** The size of a volume that gets neither a size nor a snapshot's. */
     private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
-    /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
-    private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
     private static final String AMAZON_OWNER_ID = "137112412989";
     private static final String AWS_MARKETPLACE_OWNER_ID = "679593333241";
@@ -12967,9 +12965,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             String volumeType = ebs.getVolumeType() != null ? ebs.getVolumeType()
                     : root ? DEFAULT_ROOT_VOLUME_TYPE : null;
-            boolean takesIops = volumeType != null && PROVISIONED_IOPS_VOLUME_TYPES.contains(volumeType);
+            // A launch keeps Iops and Throughput only for the types CreateVolume takes them for.
+            boolean takesIops = volumeType != null && VOLUME_IOPS_RANGES.containsKey(volumeType);
             int iops = takesIops && ebs.getIops() != null ? ebs.getIops() : 0;
-            Integer throughput = "gp3".equals(volumeType) ? ebs.getThroughput() : null;
+            boolean takesThroughput = volumeType != null && THROUGHPUT_VOLUME_TYPES.contains(volumeType);
+            Integer throughput = takesThroughput ? ebs.getThroughput() : null;
             planned.add(new LaunchVolume(mapping.getDeviceName(), snapshotId, size, volumeType, iops, throughput,
                     Boolean.TRUE.equals(ebs.getEncrypted()) || source != null && source.isEncrypted(),
                     ebs.getKmsKeyId(), !Boolean.FALSE.equals(ebs.getDeleteOnTermination())));
