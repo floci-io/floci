@@ -290,6 +290,14 @@ class PiReadIntegrationTest {
         pi(ROOT, resource, "ListTagsForResource",
                 Map.of("ResourceARN", arn.replace(ACCOUNT, "111111111111"))).statusCode(400)
                 .body("__type", equalTo("InvalidArgumentException"));
+        String metricArn = "arn:aws:pi:" + REGION + ":" + ACCOUNT + ":metrics/rds/" + resource;
+        pi(ROOT, resource, "ListTagsForResource", Map.of("ResourceARN", metricArn)).statusCode(200)
+                .body("Tags", hasSize(0));
+        for (String invalidArn : List.of(arn.replace("perf-reports/", "perf-reports:"), arn + "/extra",
+                metricArn.replace("metrics/", "metrics:"))) {
+            pi(ROOT, resource, "ListTagsForResource", Map.of("ResourceARN", invalidArn)).statusCode(400)
+                    .body("__type", equalTo("InvalidArgumentException"));
+        }
     }
 
     @Test

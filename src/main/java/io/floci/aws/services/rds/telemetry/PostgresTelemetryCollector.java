@@ -116,24 +116,24 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
             active.add(target.runtimeId());
             RdsContainerHandle backend = containers.postgresTelemetryBackend(target.runtimeId());
             if (backend != null && inFlight.add(target.runtimeId())) {
-                PlanCursor cursor = planCursors.get(target.runtimeId());
-                Instant after = cursor != null && cursor.backend() == backend && cursor.target().equals(target)
-                        ? cursor.timestamp() : now;
-                Thread.ofVirtual().name("rds-postgres-sample").start(() -> collect(target, backend, after, startedIn));
+                Thread.ofVirtual().name("rds-postgres-sample").start(() -> collect(target, backend, now, startedIn));
             }
         }
         planCursors.keySet().retainAll(active);
     }
 
-    private void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after, long startedIn) {
+    void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant now, long startedIn) {
         try {
-            PostgresLoadSample sample = sample(target, backend, after);
+            PlanCursor cursor = planCursors.get(target.runtimeId());
+            Instant after = cursor != null && cursor.backend() == backend && cursor.target().equals(target)
+                    ? cursor.timestamp() : now;
+            CapturedSample captured = sample(target, backend, after);
             rds.publishPostgresTelemetrySample(target, current -> {
                 synchronized (commitLock) {
                     if (startedIn == generation && backend == containers.postgresTelemetryBackend(target.runtimeId())) {
                         history.record(current.account(), current.region(), current.resourceId(),
-                                current.settings().retentionDays(), sample);
-                        planCursors.put(target.runtimeId(), new PlanCursor(current, backend, sample.sampledAt()));
+                                current.settings().retentionDays(), captured.sample());
+                        planCursors.put(target.runtimeId(), new PlanCursor(current, backend, captured.plansThrough()));
                     }
                 }
             });
@@ -156,7 +156,7 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         return trace;
     }
 
-    private PostgresLoadSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after)
+    private CapturedSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after)
             throws SQLException {
         String database = target.database() == null || target.database().isBlank() ? "postgres" : target.database();
         DatabaseEngine engine = DatabaseEngine.POSTGRES;
@@ -164,12 +164,14 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         try (Connection connection = connect(url, target.username(), target.password())) {
             PostgresLoadSample sample = PostgresActivity.sample(connection);
             try {
-                return new PostgresLoadSample(sample.sampledAt(), sample.activeSessions(), sample.sessions(),
-                        plans(connection, backend, url, after, sample.sampledAt()));
+                Instant through = sample.sampledAt();
+                List<Plan> plans = plans(connection, backend, url, after, through);
+                return new CapturedSample(new PostgresLoadSample(through, sample.activeSessions(), sample.sessions(),
+                        plans), through);
             } catch (SQLException failure) {
                 LOG.debugv("PostgreSQL plan capture unavailable for {0} (SQL state {1})", target.resourceId(),
                         failure.getSQLState());
-                return sample;
+                return new CapturedSample(sample, after);
             }
         }
     }
@@ -235,4 +237,6 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     }
 
     private record PlanCursor(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant timestamp) {}
+
+    private record CapturedSample(PostgresLoadSample sample, Instant plansThrough) {}
 }

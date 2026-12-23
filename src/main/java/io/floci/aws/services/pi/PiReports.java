@@ -349,16 +349,19 @@ public class PiReports implements StoredResourceArns {
                 return Optional.empty();
             }
             Arn arn = AwsArnUtils.parse(value);
-            String[] path = arn.resource().split("/", -1);
-            if (!"pi".equals(arn.service()) || !arn.hasPublishedPartition() || path.length < 3
-                    || !"rds".equalsIgnoreCase(path[1]) || !path[2].matches("[A-Za-z0-9-]{1,256}")) {
+            String type = arn.resourceType();
+            String[] path = arn.resourceAfterType().split("/", -1);
+            if (!"pi".equals(arn.service()) || !arn.hasPublishedPartition() || !arn.resource().startsWith(type + "/")
+                    || path.length < 2 || !"rds".equalsIgnoreCase(path[0])
+                    || !path[1].matches("[A-Za-z0-9-]{1,256}")) {
                 return Optional.empty();
             }
-            if (path.length == 3 && "metrics".equals(path[0])) {
-                return Optional.of(new TagTarget(arn, path[2], null));
+            String id = arn.resourceId();
+            if (path.length == 2 && "metrics".equals(type)) {
+                return Optional.of(new TagTarget(arn, id, null));
             }
-            if (path.length == 4 && "perf-reports".equals(path[0]) && path[3].matches("report-[0-9a-f]{17}")) {
-                return Optional.of(new TagTarget(arn, path[2], path[3]));
+            if (path.length == 3 && "perf-reports".equals(type) && id.matches("report-[0-9a-f]{17}")) {
+                return Optional.of(new TagTarget(arn, path[1], id));
             }
             return Optional.empty();
         }
