@@ -4398,8 +4398,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, clientMetadata);
     }
 
+    Map<String, Object> answerManagedLoginMfa(UserPoolClient client, String username, String challenge,
+                                              String session, String code) {
+        return authFlowHandler.answerManagedLoginMfa(describeUserPool(client.getUserPoolId()), client, username,
+                challenge, session, code);
+    }
+
     /** Managed login's username and password check; see {@link CognitoAuthFlowHandler#authenticateManagedLogin}. */
-    CognitoUser authenticateManagedLogin(UserPoolClient client, String username, String password) {
+    Map<String, Object> authenticateManagedLogin(UserPoolClient client, String username, String password) {
         return authFlowHandler.authenticateManagedLogin(describeUserPool(client.getUserPoolId()), client,
                 username, password);
     }
