@@ -60,14 +60,17 @@ public class BackupController {
 
     private final BackupService service;
     private final BackupAuditService audit;
+    private final BackupRestoreTestingService restoreTesting;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public BackupController(BackupService service, BackupAuditService audit, RegionResolver regionResolver,
+    public BackupController(BackupService service, BackupAuditService audit,
+                            BackupRestoreTestingService restoreTesting, RegionResolver regionResolver,
                             ObjectMapper objectMapper) {
         this.service = service;
         this.audit = audit;
+        this.restoreTesting = restoreTesting;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -820,6 +823,8 @@ public class BackupController {
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
         if (BackupAuditService.isAuditArn(resourceArn)) {
             audit.untagResource(resourceArn, tagKeys);
+        } else if (BackupRestoreTestingService.isPlanArn(resourceArn)) {
+            restoreTesting.untagResource(resourceArn, tagKeys);
         } else {
             service.untagResource(resourceArn, tagKeys);
         }

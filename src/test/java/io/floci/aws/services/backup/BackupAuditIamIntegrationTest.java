@@ -101,6 +101,40 @@ class BackupAuditIamIntegrationTest {
         }
     }
 
+    /** Get, Update and Delete name a restore testing plan by its name alone, so IAM looks up the ARN it is stored under. */
+    @Test
+    void aRestoreTestingPlanIsJudgedByItsStoredArnAndTags() throws Exception {
+        try (BackupClient admin = client("test", "test")) {
+            String allowed = name("rt_data");
+            String other = name("rt_web");
+            String arn = restoreTestingPlan(admin, allowed, "data");
+            restoreTestingPlan(admin, other, "web");
+            try (SignedIamUsers.User byArn = user("Allow", "backup:GetRestoreTestingPlan", arn);
+                 BackupClient arnCaller = client(byArn.accessKeyId(), byArn.secretAccessKey());
+                 SignedIamUsers.User byTag = SignedIamUsers.createUser(endpoint, "backup-audit-", "access",
+                         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                 + "\"Action\":\"backup:GetRestoreTestingPlan\",\"Resource\":\"*\","
+                                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}]}");
+                 BackupClient tagCaller = client(byTag.accessKeyId(), byTag.secretAccessKey())) {
+                for (BackupClient caller : new BackupClient[] {arnCaller, tagCaller}) {
+                    assertEquals(arn, caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed))
+                            .restoreTestingPlan().restoreTestingPlanArn());
+                    denied(() -> caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(other)));
+                }
+            } finally {
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other));
+            }
+        }
+    }
+
+    private static String restoreTestingPlan(BackupClient admin, String name, String team) {
+        return admin.createRestoreTestingPlan(r -> r.tags(Map.of("team", team)).restoreTestingPlan(
+                p -> p.restoreTestingPlanName(name).scheduleExpression("cron(0 5 ? * * *)")
+                        .recoveryPointSelection(s -> s.algorithm("LATEST_WITHIN_WINDOW").includeVaults("*")
+                                .recoveryPointTypesWithStrings("SNAPSHOT")))).restoreTestingPlanArn();
+    }
+
     private static String name(String label) {
         return label + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
