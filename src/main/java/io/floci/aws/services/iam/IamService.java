@@ -2294,6 +2294,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return resolvePolicy(policyArn).map(IamPolicy::getArn).orElse(policyArn);
     }
 
+    /**
+     * The immutable ID of the customer managed policy {@code policyArn} names now, which tells it
+     * from one deleted and recreated under the same ARN. Empty for an ARN that names none and for an
+     * AWS managed policy, which nobody can recreate and whose ID Floci makes anew at every start.
+     */
+    public Optional<String> customerPolicyId(String policyArn) {
+        return AwsManagedPolicies.isManagedPolicyArn(policyArn)
+                ? Optional.empty() : resolvePolicy(policyArn).map(IamPolicy::getPolicyId);
+    }
+
     public IamPolicy getPolicy(String policyArn) {
         IamPolicy policy = requirePolicy(policyArn);
         if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {

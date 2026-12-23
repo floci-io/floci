@@ -199,11 +199,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // changed boundary, and remove one only if the role has one and the template dropped it.
             // ID-verified like the trust-policy write, here and in the rollback restore.
             if (!createdRole && !Objects.equals(permissionsBoundary, boundaryToRestore)) {
-                if (permissionsBoundary != null) {
-                    iamService.putRolePermissionsBoundary(resolvedRoleName, permissionsBoundary, roleIdToRestore);
-                } else {
-                    iamService.deleteRolePermissionsBoundary(resolvedRoleName, roleIdToRestore);
-                }
+                applyPermissionsBoundary(resolvedRoleName, permissionsBoundary, roleIdToRestore);
                 boundaryChangedByThisAttempt = true;
             }
 
@@ -318,13 +314,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             }
             if (boundaryChangedByThisAttempt) {
                 if (!CfnRollback.attemptIamCleanup(failure,
-                        "restore prior permissions boundary on role " + resolvedRoleName, () -> {
-                            if (boundaryToRestore == null) {
-                                iamService.deleteRolePermissionsBoundary(resolvedRoleName, roleIdToRestore);
-                            } else {
-                                iamService.putRolePermissionsBoundary(resolvedRoleName, boundaryToRestore, roleIdToRestore);
-                            }
-                        })) {
+                        "restore prior permissions boundary on role " + resolvedRoleName,
+                        () -> applyPermissionsBoundary(resolvedRoleName, boundaryToRestore, roleIdToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -360,6 +351,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 if (cleanupSucceeded) {
                     r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 }
+            } else {
+                // A policy the undo above could not remove is still the stack's, so rollbackUpdate
+                // tries it again.
+                previousInlineNames.addAll(inlineWrittenByThisAttempt);
+                previousManagedArns.addAll(attachedByThisAttempt);
+                CfnTrackedSets.write(r, INLINE_NAMES_ATTR, previousInlineNames);
+                CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, previousManagedArns);
             }
             throw failure;
         }
@@ -380,6 +378,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("id", role.getRoleId());
         snapshot.put("duration", role.getMaxSessionDuration());
         snapshot.set("otherConfiguration", otherConfiguration(role));
+        ObjectNode policyIds = snapshot.putObject("policyIds");
+        Set<String> policyArns = new TreeSet<>(role.getAttachedPolicyArns());
+        if (role.getPermissionsBoundaryArn() != null) {
+            policyArns.add(role.getPermissionsBoundaryArn());
+        }
+        policyArns.forEach(arn -> iamService.customerPolicyId(arn).ifPresent(id -> policyIds.put(arn, id)));
         CfnRollback.putTagSnapshot(snapshot, managedTagKeys, currentTags);
         snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
         resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
@@ -438,22 +442,114 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         try {
             snapshot = MAPPER.readTree(raw);
         } catch (JacksonException e) {
-            throw new IllegalStateException("Invalid IAM role duration rollback snapshot", e);
+            throw new IllegalStateException("Invalid IAM role rollback snapshot", e);
         }
-        IamRole role = iamService.updateRole(JsonNodes.asText(snapshot.path("name")), null,
-                JsonNodes.asInt(snapshot.path("duration"), 0), JsonNodes.asText(snapshot.path("id")));
+        String roleName = JsonNodes.asText(snapshot.path("name"));
+        String roleId = JsonNodes.asText(snapshot.path("id"));
+        IamRole role = iamService.updateRole(roleName, null,
+                JsonNodes.asInt(snapshot.path("duration"), 0), roleId);
         // Tags are put back from the snapshot the update took, like the duration: the touched keys
         // that the role had get their prior value again, and one the update added is removed.
-        reconcileTags(JsonNodes.asText(snapshot.path("name")), CfnRollback.snapshotTagKeys(snapshot),
-                CfnRollback.snapshotTags(snapshot));
-        // Duration rollback must not report success for trust or policy changes it did not undo.
-        if (!snapshot.path("otherConfiguration").equals(otherConfiguration(role))) {
+        reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        restoreOtherConfiguration(resource, snapshot, role);
+        // The rollback must not report success for a trust or policy change it did not undo.
+        if (!snapshot.path("otherConfiguration").equals(otherConfiguration(iamService.getRole(roleName)))) {
             return false;
         }
         resource.getAttributes().clear();
         snapshot.path("attributes").properties().forEach(attribute ->
                 resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
         return true;
+    }
+
+    /**
+     * Puts back the inline and managed policies, boundary and trust policy the role had before the
+     * update. Only policies the stack declares now or declared before are touched, and each is
+     * compared with the live role, so a retry continues where an earlier rollback stopped.
+     */
+    private void restoreOtherConfiguration(StackResource resource, JsonNode snapshot, IamRole role) {
+        String roleName = role.getRoleName();
+        JsonNode prior = snapshot.path("otherConfiguration");
+
+        String trust = CfnRollback.snapshotText(prior, "trust");
+        if (!Objects.equals(trust, role.getAssumeRolePolicyDocument())) {
+            iamService.restoreAssumeRolePolicy(roleName, trust, role.getRoleId());
+        }
+
+        // Every changed document goes before a prior one returns, so the overlap cannot exceed the
+        // role's inline policy quota.
+        Map<String, String> liveInline = Map.copyOf(role.getInlinePolicies());
+        List<String> changedInline = trackedByEitherDeployment(resource, snapshot, INLINE_NAMES_ATTR).stream()
+                .filter(name -> !Objects.equals(CfnRollback.snapshotText(prior.path("inline"), name),
+                        liveInline.get(name)))
+                .toList();
+        for (String policyName : changedInline) {
+            if (liveInline.containsKey(policyName)) {
+                iamService.deleteRolePolicy(roleName, policyName);
+            }
+        }
+        for (String policyName : changedInline) {
+            String document = CfnRollback.snapshotText(prior.path("inline"), policyName);
+            if (document != null) {
+                iamService.restoreRolePolicy(roleName, policyName, document);
+            }
+        }
+
+        Set<String> priorArns = new HashSet<>();
+        prior.path("managed").forEach(arn -> priorArns.add(JsonNodes.asText(arn)));
+        Set<String> liveArns = Set.copyOf(role.getAttachedPolicyArns());
+        Set<String> trackedArns = trackedByEitherDeployment(resource, snapshot, MANAGED_ARNS_ATTR);
+        for (String policyArn : trackedArns) {
+            if (liveArns.contains(policyArn) && !priorArns.contains(policyArn)) {
+                iamService.detachRolePolicy(roleName, policyArn);
+            }
+        }
+        for (String policyArn : trackedArns) {
+            if (!liveArns.contains(policyArn) && priorArns.contains(policyArn)) {
+                requireSamePolicy(snapshot, policyArn, roleName);
+                iamService.attachRolePolicy(roleName, policyArn);
+            }
+        }
+
+        String boundary = CfnRollback.snapshotText(prior, "boundary");
+        if (!Objects.equals(boundary, role.getPermissionsBoundaryArn())) {
+            requireSamePolicy(snapshot, boundary, roleName);
+            applyPermissionsBoundary(roleName, boundary, role.getRoleId());
+        }
+    }
+
+    /**
+     * Refuses to put back a policy that was deleted and recreated under its ARN since the snapshot:
+     * the new one can grant what the role never had. A snapshot stored without IDs is not checked.
+     */
+    private void requireSamePolicy(JsonNode snapshot, String policyArn, String roleName) {
+        String priorId = policyArn == null ? null : CfnRollback.snapshotText(snapshot.path("policyIds"), policyArn);
+        if (priorId == null) {
+            return;
+        }
+        iamService.customerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
+            throw new AwsException("EntityAlreadyExists", "Policy " + policyArn
+                    + " was replaced by a different policy of the same ARN; refusing to restore it on role "
+                    + roleName + ".", 409);
+        });
+    }
+
+    /** What the resource records under {@code attribute} now, and what it recorded before the update. */
+    private static Set<String> trackedByEitherDeployment(StackResource resource, JsonNode snapshot, String attribute) {
+        StackResource before = new StackResource();
+        String recorded = CfnRollback.snapshotText(snapshot.path("attributes"), attribute);
+        before.setAttributes(recorded == null ? Map.of() : Map.of(attribute, recorded));
+        Set<String> tracked = CfnTrackedSets.read(before, attribute);
+        tracked.addAll(CfnTrackedSets.read(resource, attribute));
+        return tracked;
+    }
+
+    private void applyPermissionsBoundary(String roleName, String boundaryArn, String roleId) {
+        if (boundaryArn == null) {
+            iamService.deleteRolePermissionsBoundary(roleName, roleId);
+        } else {
+            iamService.putRolePermissionsBoundary(roleName, boundaryArn, roleId);
+        }
     }
 
     @Override
