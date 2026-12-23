@@ -162,8 +162,11 @@ public class CloudFormationService implements ResourceProvider {
     private final ConcurrentHashMap<String, DeferredDelete> deferredDeletes = new ConcurrentHashMap<>();
     private final WaitConditionSignals waitConditionSignals;
 
-    /** A DeleteStack accepted while an execution runs: what it retains, and the token its statuses carry. */
-    private record DeferredDelete(List<String> retain, String clientRequestToken) {}
+    /**
+     * A DeleteStack accepted while an execution runs: what it retains, and the token its statuses carry.
+     * {@code onFailure} marks the delete {@code OnFailure=DELETE} makes, which termination protection still stops.
+     */
+    private record DeferredDelete(List<String> retain, String clientRequestToken, boolean onFailure) {}
     private final OperationExecutor executor = newOperationExecutor();
     /** One thread per running create, never the operation pool: an operation waits for its own creates. */
     private final ExecutorService createWorkers = Executors.newVirtualThreadPerTaskExecutor();
@@ -311,7 +314,10 @@ public class CloudFormationService implements ResourceProvider {
      */
     public Stack updateTerminationProtection(String stackName, boolean enabled, String region) {
         Stack stack = getStackOrThrow(stackName, region);
-        stack.setEnableTerminationProtection(enabled);
+        stacks.compute(stackKey(ownerAccount(stack), stack.getStackName(), region), (key, existing) -> {
+            stack.setEnableTerminationProtection(enabled);
+            return existing;
+        });
         persistStack(stack);
         return stack;
     }
@@ -949,7 +955,8 @@ public class CloudFormationService implements ResourceProvider {
      * {@link ComparedTemplate} as the stack's, with the values each is given, the stack's own tags
      * or none are sent, and the stack has no nested stack. CloudFormation then answers "No updates
      * are to be performed." A new Description, Metadata, Rules or an unused parameter, mapping or
-     * condition is therefore not an update, while a change to an active output is, as on AWS.
+     * condition is therefore not an update, while a change to an active output is, as on AWS. Neither is
+     * unchanged a stack whose create failed, or one still missing a resource, which an update creates.
      */
     private boolean submitsWhatTheStackHas(Stack stack, String templateBody, Map<String, String> parameters,
                                            Map<String, String> tags, String region) {
@@ -962,6 +969,9 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         requireDefinedDependencies(template.path("Resources"));
+        if ("CREATE_FAILED".equals(stack.getStatus())) {
+            return false;
+        }
 
         // An update that omits tags keeps the deployed tags. An empty set removes them.
         if (tags != null && !tags.equals(stack.tagsSnapshot())) {
@@ -981,13 +991,23 @@ public class CloudFormationService implements ResourceProvider {
             }
             Map<String, String> submitted = resolveSsmParameters(template,
                     resolveDefaultParameters(template, given), region);
-            return comparedDeployedTemplate(stack, deployedTemplate, region)
-                    .equals(comparedTemplate(template, submitted, stack, region, currentDynamicReferences(stack, region)));
+            ObjectNode deployed = comparedDeployedTemplate(stack, deployedTemplate, region);
+            Set<String> activeIds = new HashSet<>(deployed.path("Resources").propertyNames());
+            return deployedResourceIds(stack).containsAll(activeIds)
+                    && deployed.equals(comparedTemplate(template, submitted, stack, region,
+                            currentDynamicReferences(stack, region)));
         } catch (AwsException e) {
             // Execution reports an SSM parameter or dynamic reference it cannot resolve.
             LOG.debugv("Treating an update as a change; its template did not process: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /** The resources the stack has, without the ones an update creates because their create failed. */
+    private static Set<String> deployedResourceIds(Stack stack) {
+        Map<String, StackResource> resources = stack.resourcesSnapshot();
+        resources.values().removeIf(CloudFormationService::retriesCreate);
+        return resources.keySet();
     }
 
     private JsonNode expandedUpdateTemplate(Stack stack, String templateBody, Map<String, String> parameters,
@@ -1304,7 +1324,8 @@ public class CloudFormationService implements ResourceProvider {
             // applies that as an Add or Remove (see hasRemovedOrConditionFalseResources /
             // deleteRemovedOrConditionFalseResources), so the preview must evaluate Conditions too
             // rather than only scanning each resource's own Ref/Sub usage. A resource is "active" in
-            // the deployed stack precisely when it's present in stack.getResources() - the same
+            // the deployed stack precisely when deployedResourceIds(stack) lists it: present, and not a
+            // failed create, which the update creates again.
             Map<String, Boolean> oldConditions = oldTemplate != null
                     ? resolveConditions(oldTemplate, oldResolvedParams, stack, region, regionResolver.getAccountId())
                     : Map.of();
@@ -1321,7 +1342,7 @@ public class CloudFormationService implements ResourceProvider {
                     changedConditions.add(name);
                 }
             });
-            Set<String> deployedIds = stack.resourcesSnapshot().keySet();
+            Set<String> deployedIds = deployedResourceIds(stack);
 
             // A resource is modified when what CloudFormation compares of it differs (see
             // ComparedTemplate): a DependsOn, or a literal rewritten as a function, is no change,
@@ -2165,6 +2186,19 @@ public class CloudFormationService implements ResourceProvider {
         persistStack(stack);
     }
 
+    /** Records what a failed create of the stack does; null leaves the default, a rollback. */
+    public void recordOnFailure(String stackNameOrId, String region, String onFailure) {
+        if (onFailure == null) {
+            return;
+        }
+        Stack stack = resolveStackForDescribe(stackNameOrId, region);
+        if (stack == null) {
+            return;
+        }
+        stack.setOnFailure(onFailure);
+        persistStack(stack);
+    }
+
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
                                                String clientRequestToken, String callerPrincipalArn) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false,
@@ -2334,7 +2368,8 @@ public class CloudFormationService implements ResourceProvider {
                     return existing;
                 }
                 try {
-                    if (existing != null && stackId.equals(existing.getStackId())) {
+                    if (existing != null && stackId.equals(existing.getStackId())
+                            && !(delete.onFailure() && existing.isEnableTerminationProtection())) {
                         existing.setClientRequestToken(delete.clientRequestToken());
                         startDelete(existing, delete.retain());
                         deferred.add(delete.retain());
@@ -2478,7 +2513,7 @@ public class CloudFormationService implements ResourceProvider {
             if (running != null) {
                 // The execution deletes the stack once it ends: a create stops before its next
                 // resource, an update finishes, and the delete then removes all that was built.
-                deferredDeletes.putIfAbsent(existing.getStackId(), new DeferredDelete(retain, clientRequestToken));
+                deferredDeletes.putIfAbsent(existing.getStackId(), new DeferredDelete(retain, clientRequestToken, false));
                 // A wait condition would hold the execution until its Timeout, up to 12 hours: it
                 // fails as cancelled instead, and the execution ends.
                 waitConditionSignals.cancel(existing.getStackId());
@@ -3214,6 +3249,44 @@ public class CloudFormationService implements ResourceProvider {
                         && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
+    /**
+     * Whether an update creates the resource again: its create failed and was kept. A nested stack that failed is
+     * updated in place instead, and creates its own failed resources again.
+     */
+    private static boolean retriesCreate(StackResource resource) {
+        return "CREATE_FAILED".equals(resource.getStatus())
+                && (!STACK_TYPE.equals(resource.getResourceType()) || resource.getPhysicalId() == null);
+    }
+
+    /**
+     * Takes the resources whose create failed out of the stack, so the update creates them as new ones, after
+     * deleting what a failed create left behind. An entity the stack did not create is left alone.
+     *
+     * @return why one could not be deleted, or null
+     */
+    private String dropFailedCreates(Stack stack, String region) {
+        List<StackResource> failedCreates = new ArrayList<>(stack.resourcesSnapshot().values());
+        failedCreates.removeIf(resource -> !retriesCreate(resource));
+        Collections.reverse(failedCreates);
+        for (StackResource resource : failedCreates) {
+            if (resource.getPhysicalId() != null && isDeletableOnStackDelete(resource)) {
+                try {
+                    deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+                } catch (Exception e) {
+                    if (!isAlreadyDeleted(e)) {
+                        LOG.warnv("Could not delete {0} ({1}), left by a failed create in stack {2}: {3}",
+                                resource.getResourceType(), resource.getPhysicalId(), stack.getStackName(),
+                                e.getMessage());
+                        return "Could not delete " + resource.getLogicalId() + ", left by a failed create: "
+                                + e.getMessage();
+                    }
+                }
+            }
+            stack.getResources().remove(resource.getLogicalId());
+        }
+        return null;
+    }
+
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
                                  Map<String, String> params, Map<String, String> tags,
                                  boolean isCreate, String region, String accountId, String stackPolicy,
@@ -3221,6 +3294,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
         boolean stackTagsChanged = !operationTags.equals(previousTags);
+        String undeletedFailedCreate = isCreate ? null : dropFailedCreates(stack, region);
         // Taken before the replacement below, so the snapshot carries the prior tags for a rollback.
         StackUpdateSnapshot previousState = snapshotForUpdate(stack);
         if (tags != null) {
@@ -3230,6 +3304,11 @@ public class CloudFormationService implements ResourceProvider {
         boolean updateCommitted = false;
         Set<String> attemptedResourceIds = new LinkedHashSet<>();
         try {
+            if (undeletedFailedCreate != null) {
+                rollbackFailedExecution(stack, region, isCreate, undeletedFailedCreate, previousState,
+                        attemptedResourceIds, null);
+                return;
+            }
             Map<String, JsonNode[]> comparedProperties = new HashMap<>();
             Set<String> replacedResourceIds = new HashSet<>();
             Set<String> changedResourceIds = isCreate
@@ -3608,8 +3687,8 @@ public class CloudFormationService implements ResourceProvider {
                 }
             }
 
-            // A resource failed to provision: stop, and (on create) roll back what we built so a
-            // corrected re-deploy starts from a clean slate (acceptance criterion #9).
+            // A resource failed to provision: stop, and (on create, unless OnFailure says otherwise) roll
+            // back what we built so a corrected re-deploy starts from a clean slate (acceptance criterion #9).
             if (!failedResources.isEmpty()) {
                 rollbackFailedExecution(
                         stack, region, isCreate, failedResources, previousState,
@@ -3764,6 +3843,7 @@ public class CloudFormationService implements ResourceProvider {
                         STACK_TYPE, "CREATE_FAILED", e.getMessage());
                 stack.setStatus("CREATE_FAILED");
                 stack.replaceTags(operationTags);
+                settleFailedCreate(stack);
                 persistStack(stack);
             } else {
                 stack.replaceTags(previousTags);
@@ -3839,8 +3919,10 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Handles a resource that failed to provision.
      *
-     * <p>On a <b>create</b>, rolls back by deleting resources created by the failed execution. On
-     * an <b>update</b>, restores the prior resource, template, output, and export state.
+     * <p>On a <b>create</b>, follows the stack's {@code OnFailure}: by default it rolls back by deleting
+     * resources created by the failed execution, and with {@code DO_NOTHING} or {@code DELETE} it leaves the
+     * stack {@code CREATE_FAILED} (see {@link #settleFailedCreate}). On an <b>update</b>, restores the prior
+     * resource, template, output, and export state.
      */
     void rollbackFailedExecution(
             Stack stack,
@@ -3866,7 +3948,8 @@ public class CloudFormationService implements ResourceProvider {
                     failed.getLogicalId(), failed.getStatusReason());
         }
         rollbackFailedExecution(stack, region, isCreate,
-                rollbackReason(isCreate && stack.getParentId() == null, failedResources), previousState,
+                rollbackReason(isCreate && stack.getParentId() == null && rollsBackCreate(stack), failedResources),
+                previousState,
                 attemptedResourceIds, deployment);
     }
 
@@ -3887,6 +3970,12 @@ public class CloudFormationService implements ResourceProvider {
                     STACK_TYPE, "CREATE_FAILED", reason);
             stack.setLastUpdatedTime(now());
             stack.setStatus("CREATE_FAILED");
+        } else if (isCreate && !rollsBackCreate(stack)) {
+            addEvent(stack, stack.getStackName(), stack.getStackId(),
+                    STACK_TYPE, "CREATE_FAILED", reason);
+            stack.setLastUpdatedTime(now());
+            stack.setStatus("CREATE_FAILED");
+            settleFailedCreate(stack);
         } else if (isCreate) {
             addEvent(stack, stack.getStackName(), stack.getStackId(),
                     STACK_TYPE, "ROLLBACK_IN_PROGRESS", reason);
@@ -3917,6 +4006,41 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
         persistStack(stack);
+    }
+
+    private static boolean rollsBackCreate(Stack stack) {
+        return stack.getOnFailure() == null || "ROLLBACK".equals(stack.getOnFailure());
+    }
+
+    /**
+     * Finishes a create left {@code CREATE_FAILED} by its {@code OnFailure}. Nothing rolls it back, so what the
+     * create overwrote is not put back. {@code DO_NOTHING} keeps the resources. {@code DELETE} deletes the stack
+     * once the execution ends, unless termination protection keeps it.
+     */
+    private void settleFailedCreate(Stack stack) {
+        if (rollsBackCreate(stack)) {
+            return;
+        }
+        commitFailedCreate(stack);
+        if ("DELETE".equals(stack.getOnFailure()) && !stack.isEnableTerminationProtection()) {
+            deferredDeletes.putIfAbsent(stack.getStackId(),
+                    new DeferredDelete(List.of(), stack.getClientRequestToken(), true));
+        }
+    }
+
+    /**
+     * A nested stack that failed to create rolls nothing back itself. It takes the {@code OnFailure} of the parent
+     * that does not roll back either, so its delete is not taken for the rollback of its create.
+     */
+    private void commitFailedCreate(Stack stack) {
+        stack.getResources().values().forEach(CfnRollback::commitCreate);
+        stacks.values().stream()
+                .filter(child -> stack.getStackId().equals(child.getParentId()))
+                .forEach(child -> {
+                    child.setOnFailure(stack.getOnFailure());
+                    commitFailedCreate(child);
+                    persistStack(child);
+                });
     }
 
     /**
@@ -4124,8 +4248,10 @@ public class CloudFormationService implements ResourceProvider {
                                 + "] cannot be deleted while TerminationProtection is enabled", 400);
             }
             // A child in CREATE_FAILED is deleted as the rollback of its create, so what
-            // RetainExceptOnCreate marks goes with it, as it does when a root rolls back.
-            boolean createRollback = "CREATE_FAILED".equals(child.getStatus());
+            // RetainExceptOnCreate marks goes with it, as it does when a root rolls back, unless
+            // the parent's OnFailure left the create as it was.
+            boolean createRollback = "CREATE_FAILED".equals(child.getStatus())
+                    && rollsBackCreate(child);
             child.setRetainResources(List.of());
             child.setStatus("DELETE_IN_PROGRESS");
             addEvent(child, child.getStackName(), child.getStackId(),
@@ -6157,6 +6283,9 @@ public class CloudFormationService implements ResourceProvider {
         if (!childCreate) {
             resource.getAttributes().put(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR,
                     savedChildDeployment(childStack, region, accountId).toString());
+            if ("true".equals(previousResource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+                resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+            }
         }
 
         // The child runs on this execution's thread, so a cancellation of the parent ends its waits too.

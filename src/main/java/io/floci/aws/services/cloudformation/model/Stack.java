@@ -81,6 +81,7 @@ public class Stack {
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
     private String stackPolicyBody;
+    private String onFailure;
     private volatile String delegatedRoleBoundaryArn;
     private volatile String callerPrincipalArn;
     /**
@@ -242,6 +243,10 @@ public class Stack {
             return new LinkedHashMap<>(map);
         }
     }
+    /** What a failed create does, as {@code CreateStack}'s {@code OnFailure} names it; null means roll back. */
+    public String getOnFailure() { return onFailure; }
+    public void setOnFailure(String onFailure) { this.onFailure = onFailure; }
+
     public boolean isEnableTerminationProtection() { return enableTerminationProtection; }
     public void setEnableTerminationProtection(boolean enableTerminationProtection) { this.enableTerminationProtection = enableTerminationProtection; }
     public String getStackPolicyBody() { return stackPolicyBody; }

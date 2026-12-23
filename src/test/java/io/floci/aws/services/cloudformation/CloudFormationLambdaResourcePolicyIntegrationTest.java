@@ -5,6 +5,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudControlWaits;
+import io.floci.aws.testing.NestedTemplates;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
@@ -598,6 +599,55 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         } finally {
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
             CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+        }
+    }
+
+    /**
+     * A create kept by {@code DisableRollback} keeps the new policy, also one a failed nested stack wrote, so
+     * deleting the stack deletes it (measured on AWS for a root stack: B13+DV).
+     */
+    @Test
+    void deletingAKeptFailedCreateDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
+        assertFailedCreateLeavesNoPolicyOnceDeleted("DisableRollback", "true");
+    }
+
+    /** {@code OnFailure=DELETE} deletes the failed create rather than rolling it back (not measured on AWS). */
+    @Test
+    void aFailedCreateDeletedByOnFailureDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
+        assertFailedCreateLeavesNoPolicyOnceDeleted("OnFailure", "DELETE");
+    }
+
+    private static void assertFailedCreateLeavesNoPolicyOnceDeleted(String parameter, String value) throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String baseStack = "cfn-lambda-rp-keptbase-" + suffix;
+        String parentStack = "cfn-lambda-rp-kept-" + suffix;
+        String bucket = "cfn-lambda-rp-kept-" + suffix;
+        String fnName = "rp-kept-fn-" + suffix;
+        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+        String child = "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", " + broken(suffix, "TakeOver") + "}}";
+        String parent = "{\"Resources\": {\"Child\": {\"Type\": \"AWS::CloudFormation::Stack\", \"Properties\": "
+                + "{\"TemplateURL\": \"" + NestedTemplates.host(bucket, child) + "\"}}}}";
+
+        deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        try {
+            addPreExistingGrant(fnName);
+            CfnRequests.cfn("CreateStack", parentStack)
+                    .header("Authorization", CFN_AUTH)
+                    .formParam("TemplateBody", parent)
+                    .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+                    .formParam(parameter, value)
+                    .when().post("/").then().statusCode(200);
+            if ("DELETE".equals(value)) {
+                CfnStackWaits.awaitStackDeleted(parentStack, CFN_AUTH);
+            } else {
+                CfnStackWaits.awaitStatus(parentStack, "CREATE_FAILED", CFN_AUTH);
+                CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
+            }
+            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+        } finally {
+            CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
+            CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+            NestedTemplates.delete(bucket);
         }
     }
 
