@@ -119,20 +119,25 @@ class IdentityStoreIntegrationTest {
     void createdUserIsEnabledAndUpdateUserCanDisableIt() {
         String store = "d-3333333333";
         String user = json("AWSIdentityStore.CreateUser",
-                "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"status@example.com\"}")
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"status-" + UUID.randomUUID() + "@example.com\"}")
                 .statusCode(200).extract().path("UserId");
-        String describe = "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}";
-        json("AWSIdentityStore.DescribeUser", describe)
-                .statusCode(200).body("UserStatus", equalTo("ENABLED"));
-        json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
-                .statusCode(200).body("Users.find { it.UserId == '" + user + "' }.UserStatus", equalTo("ENABLED"));
+        try {
+            String describe = "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}";
+            json("AWSIdentityStore.DescribeUser", describe)
+                    .statusCode(200).body("UserStatus", equalTo("ENABLED"));
+            json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
+                    .statusCode(200).body("Users.find { it.UserId == '" + user + "' }.UserStatus", equalTo("ENABLED"));
 
-        json("AWSIdentityStore.UpdateUser",
-                "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user
-                        + "\",\"Operations\":[{\"AttributePath\":\"userStatus\",\"AttributeValue\":\"DISABLED\"}]}")
-                .statusCode(200);
-        json("AWSIdentityStore.DescribeUser", describe)
-                .statusCode(200).body("UserStatus", equalTo("DISABLED"));
+            json("AWSIdentityStore.UpdateUser",
+                    "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user
+                            + "\",\"Operations\":[{\"AttributePath\":\"userStatus\",\"AttributeValue\":\"DISABLED\"}]}")
+                    .statusCode(200);
+            json("AWSIdentityStore.DescribeUser", describe)
+                    .statusCode(200).body("UserStatus", equalTo("DISABLED"));
+        } finally {
+            json("AWSIdentityStore.DeleteUser",
+                    "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}");
+        }
     }
 
     @Test
