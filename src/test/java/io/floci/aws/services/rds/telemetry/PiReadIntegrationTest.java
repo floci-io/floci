@@ -36,6 +36,7 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.RestAssured.registerParser;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -429,10 +430,13 @@ class PiReadIntegrationTest {
                 .statusCode(200).extract().jsonPath().getList(
                         "MetricDimensions[0].Groups.find { it.Group == 'db.sql' }.Dimensions.Identifier");
         assertEquals(List.of("db.sql.id", "db.sql.db_id"), sqlDimensions);
-        pi(ROOT, resource, "ListAvailableResourceDimensions",
-                Map.of("Metrics", List.of("db.load"), "AuthorizedActions", List.of("GetDimensionKeyDetails")))
-                .statusCode(200).body("MetricDimensions[0].Groups.Group", equalTo(List.of("db.sql")))
-                .body("MetricDimensions[0].Groups[0].Dimensions.Identifier", equalTo(List.of("db.sql.statement")));
+        Map<String, Object> detailDiscovery = Map.of("Metrics", List.of("db.load"),
+                "AuthorizedActions", List.of("GetDimensionKeyDetails"));
+        pi(ROOT, resource, "ListAvailableResourceDimensions", detailDiscovery).statusCode(200)
+                .body("MetricDimensions[0].Groups.Dimensions.Identifier.flatten()", containsInAnyOrder(
+                        "db.sql.statement", "db.lock_snapshot.lock_trees", "db.execution_plan.raw_plan"));
+        pi(reader, resource, "ListAvailableResourceDimensions", detailDiscovery)
+                .statusCode(200).body("MetricDimensions[0].Groups", equalTo(List.of()));
         pi(reader, resource, "GetResourceMetrics", Map.of("StartTime", from.getEpochSecond(),
                 "EndTime", Instant.now().getEpochSecond(), "MetricQueries", List.of(Map.of("Metric", "db.load.avg",
                         "GroupBy", Map.of("Group", "db.sql")))))

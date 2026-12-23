@@ -48,6 +48,7 @@ public class PiService implements Resettable {
     private static final List<String> METRICS = List.of("db.load", "db.sampledload");
     private static final List<Integer> PERIODS = List.of(1, 60, 300, 3600, 86400);
     private static final Group ALL_SESSIONS = new Group(List.of(), 1);
+    private static final String GET_DIMENSION_KEY_DETAILS = "pi:GetDimensionKeyDetails";
 
     private final RdsService rds;
     private final PostgresLoadHistory history;
@@ -326,11 +327,11 @@ public class PiService implements Resettable {
         PiDimensions.GROUPS.forEach((group, names) -> {
             List<String> candidates = new ArrayList<>(names);
             String detail = PiDimensions.DETAILS.get(group);
-            if (actions.contains("GetDimensionKeyDetails") && detail != null && !candidates.contains(detail)) {
+            if (actions.contains(GET_DIMENSION_KEY_DETAILS) && detail != null && !candidates.contains(detail)) {
                 candidates.add(detail);
             }
             List<Map<String, String>> dimensions = candidates.stream().filter(name -> actions.stream().allMatch(action ->
-                            ("GetDimensionKeyDetails".equals(action) ? name.equals(detail) : names.contains(name))
+                            (GET_DIMENSION_KEY_DETAILS.equals(action) ? name.equals(detail) : names.contains(name))
                                     && allowed.test(new DimensionPermission(action, name))))
                     .map(name -> Map.of("Identifier", name)).toList();
             if (!dimensions.isEmpty()) {
