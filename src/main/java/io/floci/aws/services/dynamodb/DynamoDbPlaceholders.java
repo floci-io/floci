@@ -15,9 +15,23 @@ final class DynamoDbPlaceholders {
 
     private DynamoDbPlaceholders() {}
 
-    static void requireValid(JsonNode names, JsonNode values) {
+    static void requireValidNames(JsonNode names) {
         requireValidKeys(names, "ExpressionAttributeNames", NAME_KEY);
+    }
+
+    static void requireValidValueKeys(JsonNode values) {
         requireValidKeys(values, "ExpressionAttributeValues", VALUE_KEY);
+    }
+
+    static void requireNoNullName(JsonNode names) {
+        if (names == null) {
+            return;
+        }
+        for (Map.Entry<String, JsonNode> entry : names.properties()) {
+            if (entry.getValue().isNull()) {
+                throw emptyName("ExpressionAttributeNames", entry.getKey());
+            }
+        }
     }
 
     private static void requireValidKeys(JsonNode map, String member, Pattern pattern) {
@@ -36,9 +50,13 @@ final class DynamoDbPlaceholders {
                 throw invalid(member + " contains invalid key: Syntax error; key: \"" + key + "\"");
             }
             if (entry.getValue().isString() && JsonNodes.asText(entry.getValue()).isEmpty()) {
-                throw invalid(member + " contains invalid value: Empty attribute name for key " + key);
+                throw emptyName(member, key);
             }
         }
+    }
+
+    private static AwsException emptyName(String member, String key) {
+        return invalid(member + " contains invalid value: Empty attribute name for key " + key);
     }
 
     private static AwsException invalid(String message) {
