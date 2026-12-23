@@ -6334,6 +6334,7 @@ def main(argv: list[str] | None = None) -> int:
         post = post_object(documents, post_object_permissions)
         try:
             post_fields = post_object_fields(documents, post_object_permissions)
+            post_tagging_field = post_object_tagging_field(post_object_permissions)
         except ValueError as e:
             # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
             print(f"error: {e}", file=sys.stderr)
@@ -6363,8 +6364,7 @@ def main(argv: list[str] | None = None) -> int:
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
-                    **({"postObjectTaggingField": post_object_tagging_field(post_object_permissions)}
-                       if post_object_tagging_field(post_object_permissions) else {}),
+                    **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
