@@ -10,6 +10,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.WafV2Requests.ipSetAndBlockingWebAclResources;
+import static io.floci.aws.testing.WafV2Requests.listIpSets;
 import static io.floci.aws.testing.WafV2Requests.waf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -167,39 +169,7 @@ class CloudFormationWafV2IpSetIntegrationTest {
         String template = """
                 {
                   "Resources": {
-                    "IpSet": {
-                      "Type": "AWS::WAFv2::IPSet",
-                      "Properties": {
-                        "Name": "%1$s",
-                        "Scope": "REGIONAL",
-                        "IPAddressVersion": "IPV4",
-                        "Addresses": ["192.0.2.1/32"]
-                      }
-                    },
-                    "Acl": {
-                      "Type": "AWS::WAFv2::WebACL",
-                      "Properties": {
-                        "Name": "%1$s",
-                        "Scope": "REGIONAL",
-                        "DefaultAction": {"Allow": {}},
-                        "VisibilityConfig": {
-                          "SampledRequestsEnabled": false,
-                          "CloudWatchMetricsEnabled": false,
-                          "MetricName": "%1$s"
-                        },
-                        "Rules": [{
-                          "Name": "blocked",
-                          "Priority": 0,
-                          "Action": {"Block": {}},
-                          "Statement": {"IPSetReferenceStatement": {"Arn": {"Fn::GetAtt": ["IpSet", "Arn"]}}},
-                          "VisibilityConfig": {
-                            "SampledRequestsEnabled": false,
-                            "CloudWatchMetricsEnabled": false,
-                            "MetricName": "blocked"
-                          }
-                        }]
-                      }
-                    }
+                    %1$s
                   },
                   "Outputs": {
                     "IpSetArn": {"Value": {"Fn::GetAtt": ["IpSet", "Arn"]}},
@@ -207,7 +177,7 @@ class CloudFormationWafV2IpSetIntegrationTest {
                     "AclArn": {"Value": {"Fn::GetAtt": ["Acl", "Arn"]}}
                   }
                 }
-                """.formatted(name);
+                """.formatted(ipSetAndBlockingWebAclResources(name, name));
 
         cfn("CreateStack", stackName, template);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
@@ -288,9 +258,5 @@ class CloudFormationWafV2IpSetIntegrationTest {
     private ValidatableResponse ipSet(String name, String id) {
         return waf("GetIPSet", "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\",\"Id\":\"" + id + "\"}")
             .statusCode(200);
-    }
-
-    private ValidatableResponse listIpSets() {
-        return waf("ListIPSets", "{\"Scope\":\"REGIONAL\"}").statusCode(200);
     }
 }

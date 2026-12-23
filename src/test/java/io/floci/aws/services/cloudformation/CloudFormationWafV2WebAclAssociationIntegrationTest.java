@@ -10,6 +10,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.WafV2Requests.ipSetAndBlockingWebAclResources;
+import static io.floci.aws.testing.WafV2Requests.listIpSets;
 import static io.floci.aws.testing.WafV2Requests.waf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -94,7 +96,7 @@ class CloudFormationWafV2WebAclAssociationIntegrationTest {
 
         webAcls().body("WebACLs.ARN", not(hasItem(output(created, "AclArn"))))
             .body("WebACLs.ARN", not(hasItem(output(updated, "AclArn"))));
-        ipSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
+        listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
     }
 
     @Test
@@ -115,14 +117,14 @@ class CloudFormationWafV2WebAclAssociationIntegrationTest {
 
         webAcls().body("WebACLs.ARN", not(hasItem(output(created, "AclArn"))))
             .body("WebACLs.ARN", hasItem(output(updated, "AclArn")));
-        ipSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))))
+        listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))))
             .body("IPSets.ARN", hasItem(output(updated, "IpSetArn")));
         webAclForResource(output(updated, "PoolArn")).body("WebACL.ARN", equalTo(output(updated, "AclArn")));
 
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
         webAcls().body("WebACLs.ARN", not(hasItem(output(updated, "AclArn"))));
-        ipSets().body("IPSets.ARN", not(hasItem(output(updated, "IpSetArn"))));
+        listIpSets().body("IPSets.ARN", not(hasItem(output(updated, "IpSetArn"))));
     }
 
     private static String renameTemplate(String suffix, String aclName, String ipSetName) {
@@ -133,39 +135,7 @@ class CloudFormationWafV2WebAclAssociationIntegrationTest {
                       "Type": "AWS::Cognito::UserPool",
                       "Properties": {"UserPoolName": "cfn-rename-pool-%1$s"}
                     },
-                    "IpSet": {
-                      "Type": "AWS::WAFv2::IPSet",
-                      "Properties": {
-                        "Name": "%3$s",
-                        "Scope": "REGIONAL",
-                        "IPAddressVersion": "IPV4",
-                        "Addresses": ["192.0.2.1/32"]
-                      }
-                    },
-                    "Acl": {
-                      "Type": "AWS::WAFv2::WebACL",
-                      "Properties": {
-                        "Name": "%2$s",
-                        "Scope": "REGIONAL",
-                        "DefaultAction": {"Allow": {}},
-                        "VisibilityConfig": {
-                          "SampledRequestsEnabled": false,
-                          "CloudWatchMetricsEnabled": false,
-                          "MetricName": "%2$s"
-                        },
-                        "Rules": [{
-                          "Name": "blocked",
-                          "Priority": 0,
-                          "Action": {"Block": {}},
-                          "Statement": {"IPSetReferenceStatement": {"Arn": {"Fn::GetAtt": ["IpSet", "Arn"]}}},
-                          "VisibilityConfig": {
-                            "SampledRequestsEnabled": false,
-                            "CloudWatchMetricsEnabled": false,
-                            "MetricName": "blocked"
-                          }
-                        }]
-                      }
-                    },
+                    %2$s,
                     "Assoc": {
                       "Type": "AWS::WAFv2::WebACLAssociation",
                       "Properties": {
@@ -180,15 +150,11 @@ class CloudFormationWafV2WebAclAssociationIntegrationTest {
                     "IpSetArn": {"Value": {"Fn::GetAtt": ["IpSet", "Arn"]}}
                   }
                 }
-                """.formatted(suffix, aclName, ipSetName);
+                """.formatted(suffix, ipSetAndBlockingWebAclResources(ipSetName, aclName));
     }
 
     private ValidatableResponse webAcls() {
         return waf("ListWebACLs", "{\"Scope\":\"REGIONAL\"}").statusCode(200);
-    }
-
-    private ValidatableResponse ipSets() {
-        return waf("ListIPSets", "{\"Scope\":\"REGIONAL\"}").statusCode(200);
     }
 
     private static String template(String suffix, String associatedAcl) {
