@@ -243,7 +243,7 @@ class RoleResourceAccessAuthorizerTest {
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, mock(Instance.class),
                 new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext);
         IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("kms:Decrypt", "key", null, null,
-                false, null, null, null);
+                false, null, null, null, null);
         when(conditionContext.forwardedConditions(any(), anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(Map.of());
         ObjectNode decrypt = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", "alias/app");

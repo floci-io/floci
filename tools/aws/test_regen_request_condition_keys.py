@@ -505,6 +505,58 @@ def test_the_vendored_table_gives_ses_api_version_2_on_a_request_of_the_v2_api_a
     assert {key for read in values.values() for key in read} == {"ses:ApiVersion"}
 
 
+def test_a_key_a_page_gives_only_on_a_call_a_service_makes_holds_its_value_on_that_call_alone(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [], "forwarded": [
+        {"key": "kms:GrantIsForAWSResource", "conditionType": "Boolean", "operations": ["CreateGrant", "ListGrants"],
+         "value": "true"},
+        {"key": "kms:ViaService", "conditionType": "String", "operations": []}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["forwarded"] == {"kms:GrantIsForAWSResource": {"value": "true",
+                                                                  "operations": frozenset({"CreateGrant",
+                                                                                           "ListGrants"})}}
+    assert service["forwardedOnly"] == frozenset({"kms:ViaService"})
+    # No member carries it, and no request of the principal's own gives it a value.
+    assert "kms:GrantIsForAWSResource" not in service["request"]
+    assert "kms:GrantIsForAWSResource" not in service["defaults"]
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    assert r.page_reads("kms", "kms:GrantIsForAWSResource", "ListGrants")
+    assert not r.page_reads("kms", "kms:GrantIsForAWSResource", "RetireGrant")
+    reference = {"Actions": [{"Name": "CreateGrant", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]},
+                             {"Name": "ListGrants", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]},
+                             {"Name": "RetireGrant", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]}]}
+    actions = r.action_keys("kms", reference)
+    assert actions == {"kms:CreateGrant": ["kms:GrantIsForAWSResource"],
+                       "kms:ListGrants": ["kms:GrantIsForAWSResource"]}
+    authorized = tmp_path / "authorized.json"
+    authorized.write_text(json.dumps({"forwarded": {"aps": {"CreateWorkspace": [
+        {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps"}]}}}))
+    monkeypatch.setattr(r, "AUTHORIZED_ACTIONS", authorized)
+    monkeypatch.setattr(r, "SERVICES", {"kms": service})
+    assert r.forwarded_values(actions) == {"kms:CreateGrant": {"kms:GrantIsForAWSResource": "true"},
+                                           "kms:ListGrants": {"kms:GrantIsForAWSResource": "true"}}
+    # An operation whose action the reference lists the key on none of is refused, not read without it.
+    with pytest.raises(ValueError, match=r"for \['ListGrants'\], whose actions the Service Reference lists"):
+        r.forwarded_values({"kms:CreateGrant": ["kms:GrantIsForAWSResource"]})
+    # A key with no value is the endpoint a forwarded request comes from, or it is refused.
+    authorized.write_text(json.dumps({"forwarded": {"aps": {"CreateWorkspace": [
+        {"action": "kms:CreateGrant", "type": "key", "endpoint": "aps"}]}}}))
+    with pytest.raises(ValueError, match=r"\['kms:ViaService'\] only on a call a service makes"):
+        r.forwarded_values(actions)
+
+
+def test_the_vendored_table_gives_kms_grant_is_for_aws_resource_true_on_a_call_a_service_makes_alone():
+    document = json.loads(OUTPUT.read_text())
+    for operation in ("CreateGrant", "ListGrants", "RevokeGrant"):
+        action = f"kms:{operation}"
+        assert document["forwardedValues"][action] == {"kms:GrantIsForAWSResource": "true"}
+        assert "kms:GrantIsForAWSResource" in document["actions"][action]
+        assert "kms:GrantIsForAWSResource" not in document["members"].get(action, {})
+        assert "kms:GrantIsForAWSResource" not in document["memberDefaults"].get(action, {})
+
+
 def inventory_model(protocol: str) -> dict:
     """A request whose whole body is a configuration (`payload`) listing optional fields, each its own element."""
     return {"metadata": {"protocol": protocol},

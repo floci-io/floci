@@ -70,7 +70,12 @@ it. Two readings say which, and where:
     parameter of the keys not named as it (`KeyPairSpec` for `kms:DataKeyPairSpec`), and gives three readings of its
     own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
     `kms:GrantConstraintType` the names of the encryption context constraints a grant has (`memberNames`), and
-    `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`). The
+    `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`). A key
+    the guide says "only applies for Forward access sessions" holds the value its example statement allows the
+    services integrated with AWS KMS with on a call a service makes for a principal, and none on the principal's own
+    (`forwardedValues`): `kms:GrantIsForAWSResource` is true on the CreateGrant, ListGrants and RevokeGrant a service
+    makes. Such a key the guide gives no value is the one the forwarded requests of the authorized actions table give
+    the service's endpoint as (`viaService`), `kms:ViaService`. The
     guide's page on creating multi-Region primary keys gives `kms:MultiRegionKeyType` on CreateKey the value its
     sample answers for the key created, PRIMARY, where the request's MultiRegion is True (`memberValues`).
     ReEncrypt, which the request resources table checks as `kms:ReEncryptFrom` and `kms:ReEncryptTo`, is read in
@@ -494,6 +499,7 @@ def vendored_service(namespace: str) -> dict:
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
+    forwarded, forwarded_only = {}, set()
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for key in {entry["key"] for entry in document["keys"]}:
@@ -505,11 +511,18 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
                            "headers": headers, "apiValues": api_values})
+        for entry in document.get("forwarded", []):
+            # A key the page says holds a value only on a call a service makes for a principal.
+            if "value" in entry:
+                forwarded[entry["key"]] = {"value": entry["value"], "operations": frozenset(entry["operations"])}
+            else:
+                forwarded_only.add(entry["key"])
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
-            "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values}
+            "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values,
+            "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only)}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
@@ -609,7 +622,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
-              "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}}
+              "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "forwarded": {},
+              "forwardedOnly": frozenset()}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -630,6 +644,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     if key in service.get("apiValues", {}):
         # A key a request takes by the API it is of is the page's on every operation, read from no member.
         return True
+    if key in service.get("forwarded", {}):
+        return operation in service["forwarded"][key]["operations"]
     if key not in service["request"] and key not in service["stored"]:
         return False
     named = service.get("operations", {}).get(key)
@@ -719,9 +735,10 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     resources are the same one where the action lists
     it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
     resource's record where the action lists it and the page names its operation, as is one a page gives a value on
-    each of some operations (`operationValues`), and one a page gives a value on each request of one SDK client's API
+    each of some operations (`operationValues`), one a page gives a value on each request of one SDK client's API
     (`apiValues`) where the action lists it and the reference authorizes some operation of that client as the action
-    (`client_actions`)."""
+    (`client_actions`), and one a page gives on a call a service makes for a principal on some operations
+    (`forwarded`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -750,6 +767,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key, valued in service["operationValues"].items() if key in own and action["Name"] in valued}
         keys |= {key for key in service["apiValues"]
                  if key in own and action["Name"] in client_actions(namespace, reference, service["models"][key])}
+        keys |= {key for key, given in service["forwarded"].items()
+                 if key in own and action["Name"] in given["operations"]}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
@@ -2427,17 +2446,44 @@ def _apis_of_protocols(protocols: dict[str, str | None], read_apis: dict[str, di
             member_apis.setdefault(action, {}).setdefault(path, sorted(read[path]))
 
 
+def forwarded_values(actions: dict[str, list[str]]) -> dict[str, dict[str, str]]:
+    """The value each key a vendored page says "only applies for Forward access sessions" holds on each action the
+    page names it on, by action: the one a call a service makes for a principal carries, where the principal's own
+    carries none. A page naming an operation whose action the Service Reference lists the key on none of is refused, as
+    is a key the page gives no value that the forwarded requests of the authorized actions table do not give the
+    service's endpoint as (`viaService`)."""
+    found: dict[str, dict[str, str]] = {}
+    via = {use["viaService"] for operations in json.loads(AUTHORIZED_ACTIONS.read_text(encoding="utf-8"))
+           .get("forwarded", {}).values() for uses in operations.values() for use in uses if "viaService" in use}
+    for namespace, service in sorted(SERVICES.items()):
+        for key, given in sorted(service["forwarded"].items()):
+            unread = sorted(operation for operation in given["operations"]
+                            if key not in actions.get(f"{namespace}:{operation}", ()))
+            if unread:
+                raise ValueError(f"a vendored page gives {key} a value on a call a service makes for {unread}, whose "
+                                 f"actions the Service Reference lists the key on none of")
+            for operation in sorted(given["operations"]):
+                found.setdefault(f"{namespace}:{operation}", {})[key] = given["value"]
+        unvalued = sorted(service["forwardedOnly"] - via)
+        if unvalued:
+            raise ValueError(f"a vendored page gives {unvalued} only on a call a service makes for a principal, with "
+                             f"no value, and the authorized actions table gives no forwarded request the service's "
+                             f"endpoint as them")
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`,
-    `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and botocore's provenance.
-    `memberApis` gives the APIs a member is read for where another API serves the operation too (`available_keys`),
-    each its protocol and API version.
+    `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`, `qualifiers`,
+    `sameResourceKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and
+    botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
+    too (`available_keys`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
     `apiValues` the value it takes on a request of one API, its protocol and API version, whatever its members hold,
+    `forwardedValues` the value it takes on a call a service makes for a principal alone (`forwarded_values`),
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
@@ -2577,6 +2623,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 # The value the request gives no value for: one whose request carries no member of the key, which the
                 # page names, takes none.
                 defaults.setdefault(action, {})[key] = given["value"]
+    forwarded = forwarded_values(actions)
     for namespace, service in sorted(SERVICES.items()):
         for key, valued in sorted(service["operationValues"].items()):
             unread = sorted(operation for operation in valued
@@ -2605,6 +2652,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
             "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
+            "forwardedValues": forwarded,
             "memberNames": {key: names for namespace in sorted(SERVICES)
                             for key, names in sorted(SERVICES[namespace]["names"].items())
                             if any(key in keys for keys in actions.values())},

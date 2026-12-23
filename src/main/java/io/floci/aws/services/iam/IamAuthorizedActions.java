@@ -10,6 +10,7 @@ import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -298,15 +299,46 @@ public final class IamAuthorizedActions {
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
-     * leaves it out for, and is made only for one {@code when} gives, where the file gives those.
+     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. Where the file gives
+     * it, {@code request} holds the members the request sends beside the resource it names, the service's endpoint in
+     * the Region written {@code ${ViaService}}: the grant AMP creates on a workspace's customer managed key, its
+     * operations and the principal it is for.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+
+        /** Where {@link #request} writes the endpoint of the service sending it. */
+        private static final String VIA_SERVICE = "${ViaService}";
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
             return (unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null)))
                     && (when == null || when.holds(request));
+        }
+
+        /**
+         * The members {@link #request} gives, the endpoint {@code via} of the service sending it in each place the file
+         * writes {@code ${ViaService}}; null where the file gives none.
+         */
+        public JsonNode requestSentFrom(String via) {
+            return request == null ? null : filled(request, via);
+        }
+
+        private static JsonNode filled(JsonNode node, String via) {
+            if (node.isString()) {
+                return VIA_SERVICE.equals(node.asString()) ? JsonNodeFactory.instance.stringNode(via) : node;
+            }
+            if (node.isArray()) {
+                ArrayNode copy = JsonNodeFactory.instance.arrayNode();
+                node.forEach(value -> copy.add(filled(value, via)));
+                return copy;
+            }
+            if (node.isObject()) {
+                ObjectNode copy = JsonNodeFactory.instance.objectNode();
+                node.properties().forEach(member -> copy.set(member.getKey(), filled(member.getValue(), via)));
+                return copy;
+            }
+            return node;
         }
     }
 
@@ -2044,16 +2076,19 @@ public final class IamAuthorizedActions {
                 String viaService = JsonNodes.asText(use.path("viaService"), null);
                 String endpoint = JsonNodes.asText(use.path("endpoint"), null);
                 int colon = action.indexOf(':');
+                JsonNode request = use.path("request");
                 if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
                         || type == null || endpoint == null
-                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
+                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
+                        || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a forwarded request " + use + " that is not another service's"
-                            + " action on a type, sent from an endpoint");
+                            + " action on a type, sent from an endpoint with the members it sends");
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
                         JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedWhen(use.path("when")), forwardedContext(use.path("context"))));
+                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")),
+                        request.isObject() ? request.deepCopy() : null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));

@@ -476,6 +476,47 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A key the KMS developer guide says "only applies for Forward access sessions" holds the value its example allows
+     * the services integrated with AWS KMS with on the request a service makes for its caller, and none on the caller's
+     * own: {@code kms:GrantIsForAWSResource} is true on the CreateGrant AMP makes for a workspace's key, beside the
+     * members the request carries and the endpoint it comes through, and absent from a principal's own CreateGrant and
+     * from a forwarded action the guide does not give it on.
+     */
+    @Test
+    void aKeyThatAppliesOnlyToAServicesCallHoldsItsValueOnTheRequestAServiceMakesAlone() {
+        String raw = "{\"KeyId\":\"k\",\"GranteePrincipal\":\"aps.us-east-1.amazonaws.com\","
+                + "\"Operations\":[\"Decrypt\"]}";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(raw));
+        Map<String, List<String>> own = resolver.resolve("kms", "kms:CreateGrant", request);
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), own.get("kms:GranteePrincipal"));
+        assertFalse(own.containsKey("kms:GrantIsForAWSResource"), String.valueOf(own));
+        String key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        IamConditionContextResolver forwarding = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        IamAuthorizedActions.Forwarded grant = new IamAuthorizedActions.Forwarded("kms:CreateGrant", "key",
+                "kms:ViaService", "aps", false, null, null, null, null);
+        Map<String, List<String>> forwarded = forwarding.forwardedConditions(grant, key, "us-east-1", "aws",
+                "111122223333", json(raw));
+        assertEquals(List.of("true"), forwarded.get("kms:GrantIsForAWSResource"));
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), forwarded.get("kms:ViaService"));
+        assertEquals(List.of("aps.us-east-1.amazonaws.com"), forwarded.get("kms:GranteePrincipal"));
+        IamAuthorizedActions.Forwarded describe = new IamAuthorizedActions.Forwarded("kms:DescribeKey", "key",
+                "kms:ViaService", "aps", false, null, null, null, null);
+        assertFalse(forwarding.forwardedConditions(describe, key, "us-east-1", "aws", "111122223333", null)
+                .containsKey("kms:GrantIsForAWSResource"));
+    }
+
+    /**
      * A key the table gives its own value for a value of its member takes that value, and nothing for another: a
      * CreateKey whose MultiRegion is true holds {@code kms:MultiRegionKeyType} as {@code PRIMARY}, as the KMS developer
      * guide's page on creating multi-Region primary keys answers, beside {@code kms:MultiRegion} as {@code true}, and
@@ -1491,7 +1532,7 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(callers), reading.jsonRequestConditions("secretsmanager:GetSecretValue", byName,
                 "us-east-1", "222222222222").get("secretsmanager:SecretId"));
         IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("secretsmanager:GetSecretValue",
-                "Secret", null, null, false, null, null, null);
+                "Secret", null, null, false, null, null, null, null);
         assertEquals(List.of(callers), reading.forwardedConditions(use,
                 "arn:aws:secretsmanager:us-east-1:333333333333:secret:target-MnOpQr", "us-east-1", "aws",
                 "222222222222", byName).get("secretsmanager:SecretId"));
