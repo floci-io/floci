@@ -162,6 +162,10 @@ public class TransferHandler {
 
         User user = service.createUser(serverId, region, userName, role, homeDirectory,
                 homeDirectoryType, mappings, tags);
+        String sshPublicKeyBody = textOrNull(req, "SshPublicKeyBody");
+        if (sshPublicKeyBody != null && !sshPublicKeyBody.isBlank()) {
+            service.importSshPublicKey(serverId, user.getUserName(), sshPublicKeyBody);
+        }
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
