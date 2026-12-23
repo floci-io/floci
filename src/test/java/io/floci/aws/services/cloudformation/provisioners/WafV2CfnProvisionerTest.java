@@ -148,22 +148,49 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
-    void replacementTracksNewAclEvenWhenOldAclDeleteFails() {
-        WebAcl existing = acl("portal", "acl-old", "REGIONAL", "lock-1");
-        WebAcl created = acl("portal-renamed", "acl-new", "REGIONAL", "lock-2");
-        created.setArn("arn:new");
-        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing));
-        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal-renamed"), eq("us-east-1")))
-                .thenReturn(created);
-        doThrow(new RuntimeException("WAFAssociatedItemException"))
-                .when(wafV2).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
-        StackResource resource = resource();
-        resource.setPhysicalId("portal|acl-old|REGIONAL");
-
-        provisioner.provision(resource, requiredProps("portal-renamed"), context());
+    void renamedWebAclRecordsThePriorAclAndCommittedCleanupDeletesIt() {
+        CfnResourceDispatcher dispatcher = dispatcher();
+        StackResource resource = renameThroughDispatcher(dispatcher);
 
         assertEquals("portal-renamed|acl-new|REGIONAL", resource.getPhysicalId());
         assertEquals("arn:new", resource.getAttributes().get("Arn"));
+        assertTrue(dispatcher.hasReplacementUpdate(resource));
+        assertEquals("portal|acl-old|REGIONAL", dispatcher.updateCleanupPhysicalId(resource));
+        verify(wafV2, never()).deleteWebAcl(any(), anyString(), anyString(), anyString());
+
+        assertTrue(dispatcher.completeUpdate(resource).complete());
+
+        verify(wafV2).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
+    }
+
+    @Test
+    void rollbackOfAWebAclReplacementRestoresThePriorAclAndDeletesTheReplacement() {
+        CfnResourceDispatcher dispatcher = dispatcher();
+        StackResource resource = renameThroughDispatcher(dispatcher);
+
+        assertTrue(dispatcher.rollbackUpdate(resource));
+
+        assertEquals("portal|acl-old|REGIONAL", resource.getPhysicalId());
+        assertEquals("arn:old", resource.getAttributes().get("Arn"));
+        verify(wafV2).deleteWebAcl("REGIONAL", "acl-new", "portal-renamed", "lock-2");
+        verify(wafV2, never()).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
+    }
+
+    private CfnResourceDispatcher dispatcher() {
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null);
+    }
+
+    private StackResource renameThroughDispatcher(CfnResourceDispatcher dispatcher) {
+        WebAcl existing = acl("portal", "acl-old", "REGIONAL", "lock-1");
+        WebAcl created = acl("portal-renamed", "acl-new", "REGIONAL", "lock-2");
+        created.setArn("arn:new");
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing, created));
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal-renamed"), eq("us-east-1")))
+                .thenReturn(created);
+        return dispatcher.provision("Acl", "AWS::WAFv2::WebACL", requiredProps("portal-renamed"),
+                ProvisionContexts.passthroughEngine(), "us-east-1", "111122223333", "stack",
+                "portal|acl-old|REGIONAL", Map.of("Arn", "arn:old"));
     }
 
     @Test
