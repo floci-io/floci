@@ -744,6 +744,10 @@ class DynamoDbTableStateWindowTest {
         return "{\"TargetTableName\": \"" + target + "\", \"BackupArn\": \"" + backupArn + "\"}";
     }
 
+    private static String deleteBackupRequest(String backupArn) {
+        return "{\"BackupArn\": \"" + backupArn + "\"}";
+    }
+
     private void assertRefused(String action, String request, String code, String message) {
         AwsException e = refused(action, request);
         assertEquals(code, e.getErrorCode());
@@ -769,7 +773,7 @@ class DynamoDbTableStateWindowTest {
         assertThat(active.path("TableStatus").asText(), is("ACTIVE"));
         assertThat(active.has("RestoreSummary"), is(false));
         assertThat(call("Scan", named("Restored")).path("Count").asInt(), is(1));
-        call("DeleteBackup", "{\"BackupArn\": \"" + backupArn + "\"}");
+        call("DeleteBackup", deleteBackupRequest(backupArn));
     }
 
     @Test
@@ -784,7 +788,7 @@ class DynamoDbTableStateWindowTest {
                 "Table already exists: Source");
         assertRefused("RestoreTableFromBackup", restoreRequest("Other", backupArn), "BackupInUseException",
                 "Backup is being used to restore another table: " + backupArn);
-        assertRefused("DeleteBackup", "{\"BackupArn\": \"" + backupArn + "\"}", "BackupInUseException",
+        assertRefused("DeleteBackup", deleteBackupRequest(backupArn), "BackupInUseException",
                 "Backup is being used to restore table: " + backupArn);
         assertRefused("DeleteTable", named("Restored"), "ResourceInUseException",
                 "Attempt to change a resource which is still in use: Table: Restored is being used.");
@@ -807,8 +811,7 @@ class DynamoDbTableStateWindowTest {
                 for (int i = 0; i < 4; i++) {
                     String restore = restoreRequest("Restored" + i, backupArn);
                     answers.add(pool.submit(() -> succeeds(startGate, "RestoreTableFromBackup", restore)));
-                    answers.add(pool.submit(() -> succeeds(startGate, "DeleteBackup",
-                            "{\"BackupArn\": \"" + backupArn + "\"}")));
+                    answers.add(pool.submit(() -> succeeds(startGate, "DeleteBackup", deleteBackupRequest(backupArn))));
                 }
                 startGate.countDown();
             }
@@ -1162,9 +1165,7 @@ class DynamoDbTableStateWindowTest {
     }
 
     private void assertRefused(String action, ObjectNode request, String code, String message) {
-        AwsException refused = refused(action, request.toString());
-        assertThat(refused.getErrorCode(), is(code));
-        assertThat(refused.getMessage(), is(message));
+        assertRefused(action, request.toString(), code, message);
     }
 
     @Test
