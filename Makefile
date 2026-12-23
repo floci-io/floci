@@ -163,8 +163,9 @@
 # src/main/resources/aws/iam-principal-types.json, the principal types a policy's Principal or NotPrincipal
 # may name, is generated from the IAM User Guide's policy grammar, which tools/aws/fetch_iam_principal_types.py
 # vendors, by tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
-# src/main/resources/aws/iam-access-denied-forms.json, the form each API words an access denied message in, is
-# generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py vendors, and
+# src/main/resources/aws/iam-access-denied-forms.json, the form each API, or each action of it, words an access denied
+# message in, is generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py
+# vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
 # src/main/resources/aws/cloudcontrol-handler-requests.json, the request each Cloud Control API resource handler makes,
 # is generated from the calls AWS's emulator publishes, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
@@ -1341,7 +1342,9 @@ IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 IAM_ACCESS_DENIED_FORMS_PATHS := src/main/resources/aws/iam-access-denied-forms.json \
 	tools/aws/sources/access-denied-forms.json tools/aws/fetch_access_denied_forms.py \
 	tools/aws/test_fetch_access_denied_forms.py tools/aws/regen_iam_access_denied_forms.py \
-	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py

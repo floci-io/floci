@@ -676,9 +676,13 @@ request, are given a value on no guide page and are not read. `ListConfiguration
 `POST /v2/email/list-configuration-sets` and `POST /v2/email/list-identities` in the model; an SDK built before
 that move still sends the `GET` routes the model carried, and they are checked as the same actions. A refused v1
 request is answered `User '<caller ARN>' is not authorized to perform '<action>' on resource '<resource>'`, with no
-reason, and a v2 request refused on `*` `User '<caller ARN>' is not authorized to perform '<action>'`, as AWS's
-evaluation suite records SES answering; a v2 request refused on another resource, which the suite records none of,
-is answered in the IAM user guide's format ([IAM](iam.md#evaluation-rules)).
+reason, as AWS's evaluation suite records SES answering, and so is a v2 `SendEmail` refused on its sender identity,
+as a published measurement on AWS records. The suite records v2 refusals worded more than one way, so each other v2
+action is answered as the suite records it: a refused tracking override
+`User '<caller ARN>' is not authorized to perform 'ses:ApplyTrackingConfigurationOverrides'`, and
+`CreateConfigurationSet`, `CreateContactList`, `CreateEmailIdentity`, `DeleteContact` and
+`PutSuppressedDestination` in the IAM user guide's format, as is every v2 action the suite records no refusal of
+([IAM](iam.md#evaluation-rules)).
 
 SES publishes to an SNS topic as `ses.amazonaws.com`, so the topic's policy decides whether it may,
 whatever the sender's own SNS permissions: an event destination's events with the configuration set's

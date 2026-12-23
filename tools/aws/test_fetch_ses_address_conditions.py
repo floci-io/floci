@@ -298,6 +298,17 @@ def test_a_measurement_refusing_no_v2_send_is_refused():
         build(pages(**{f.MEASURED: json.dumps(capture)}))
 
 
+def test_each_refusal_the_measurement_records_is_given_with_its_api_and_page():
+    vendored = {"measured": {"client": "sesv2", "page": "https://example/capture.json", "calls": [
+        {"label": "a", "type": "SendEmail", "refusal": "User 'x' is not authorized to perform 'ses:SendEmail'"},
+        {"label": "b", "type": "SendEmail", "refusal": "User 'y' is not authorized to perform 'ses:SendEmail'"}]}}
+    assert f.refusals(vendored) == [
+        {"api": "sesv2", "page": "https://example/capture.json",
+         "message": "User 'x' is not authorized to perform 'ses:SendEmail'"},
+        {"api": "sesv2", "page": "https://example/capture.json",
+         "message": "User 'y' is not authorized to perform 'ses:SendEmail'"}]
+
+
 def test_read_all_reads_the_reference_page_of_each_api_read_and_of_each_type_its_request_links():
     read = pages()
     assert set(f.read_all(read.__getitem__)) == set(read)
