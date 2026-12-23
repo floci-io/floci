@@ -287,7 +287,7 @@ class CloudFormationParallelCreateServiceTest {
             try {
                 assertTrue(latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS), "never released");
                 return;
-            } catch (InterruptedException e) {
+            } catch (InterruptedException ignored) {
                 // A create that finishes although shutdown interrupted it.
             }
         }

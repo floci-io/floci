@@ -3421,7 +3421,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                         try {
                             return CompletableFuture.supplyAsync(this::create, createWorkers);
-                        } catch (RejectedExecutionException e) {
+                        } catch (RejectedExecutionException ignored) {
                             // Shutting down. As a failed create it still lets the running ones finish and roll back.
                             return CompletableFuture.completedFuture(failed("Resource creation cancelled"));
                         }
