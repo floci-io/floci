@@ -5782,6 +5782,122 @@ def test_guides_naming_the_check_otherwise_fail_the_generation(source, member):
 
 
 # --------------------------------------------------------------------------- #
+# companions: the secret a structure of the request names, and the key it is encrypted with
+# --------------------------------------------------------------------------- #
+
+LOGS_FILTERS = {"Name": "logs", "Operations": [
+    {"Name": name, "AuthorizedActions": [{"Service": "logs", "Name": name}], "SDK": [{"Name": "logs"}]}
+    for name in ("PutAccountPolicy", "PutLogEvents", "PutSubscriptionFilter")]}
+KMS_ACTIONS = {"Name": "kms", "Actions": [
+    {"Name": "Decrypt", "ActionConditionKeys": ["kms:ViaService"], "Resources": [{"Name": "key"}]}]}
+SECRET_AND_KEY = ("<p>Each method references a secret.</p> <p>You must have <code>secretsmanager:GetSecretValue</code> "
+                  "permission on the secret and <code>kms:Decrypt</code> permission on its key. The secret's policy "
+                  "must allow the service.</p>")
+SAME_FIELDS = ("<p> <b>OtlpDestination</b> The OTLP endpoint to deliver log events to, instead of "
+               "<code>DestinationArn</code>. It takes the same fields as <a href=\"x\">OtlpDestinationConfiguration"
+               "</a>, with names that start with an uppercase letter:</p> <p>The secret must "
+               "allow the service to read it, as described in <a href=\"y\">HttpAuthentication</a>.</p>")
+
+
+def secret_and_key_models(documentation: str = SECRET_AND_KEY, secret: str = "secretArn",
+                          described: dict | None = None, same_fields: str = SAME_FIELDS) -> dict:
+    """botocore's CloudWatch Logs requests delivering to an OTLP endpoint with a secret, and what Secrets Manager's and
+    AWS KMS's models say of the secret's key."""
+    def structure(documentation: str = "", **members: str) -> dict:
+        return {"type": "structure", "documentation": documentation,
+                "members": {name: {"shape": shape} for name, shape in members.items()}}
+
+    policy = structure(policyName="String", policyDocument="String")
+    policy["members"]["policyDocument"]["documentation"] = same_fields
+    return {"logs": {
+        "operations": {name: {"input": {"shape": name + "Request"}} for name in (
+            "PutAccountPolicy", "PutLogEvents", "PutSubscriptionFilter")},
+        "shapes": {"String": {"type": "string"}, "PutAccountPolicyRequest": policy,
+                   "PutLogEventsRequest": structure(logGroupName="String"),
+                   "PutSubscriptionFilterRequest": structure(filterName="String",
+                                                             otlpDestination="OtlpDestinationConfiguration"),
+                   "OtlpDestinationConfiguration": structure(endpoint="String", authentication="HttpAuthentication"),
+                   "HttpAuthentication": structure(documentation, apiKey="ApiKey", bearerToken="BearerToken"),
+                   "ApiKey": structure(headerName="String", **{secret: "String"}),
+                   "BearerToken": structure(**{secret: "String"})}},
+        "secretsmanager": {
+            "metadata": {"endpointPrefix": "secretsmanager"},
+            "operations": {"DescribeSecret": {"output": {"shape": "DescribeSecretResponse"}}},
+            "shapes": {"String": {"type": "string"}, "DescribeSecretResponse": {
+                "type": "structure", "members": described or {"ARN": {"shape": "String"},
+                                                              "KmsKeyId": {"shape": "String"}}}}},
+        "kms": {"operations": {"Decrypt": {"input": {"shape": "DecryptRequest"}}},
+                "shapes": {"DecryptRequest": structure(CiphertextBlob="Blob", EncryptionContext="Context")}}}
+
+
+def secret_and_key_source(**changed) -> dict:
+    source = {"viaService": {"key": "kms:ViaService", "endpoint": "secretsmanager"},
+              "decrypt": {"kmsOperation": "Decrypt", "operations": ["GetSecretValue", "BatchGetSecretValue"]},
+              "context": {"named": "encryption context", "kmsOperations": ["GenerateDataKey", "Decrypt"],
+                          "key": "SecretARN", "arn": "secret"}}
+    for section, values in changed.items():
+        source[section] = {**source[section], **values}
+    return source
+
+
+SECRET_AND_KEY_DOCUMENTS = [LOGS_FILTERS, SECRETS_OPERATIONS, KMS_ACTIONS]
+
+
+def test_a_request_naming_a_secret_needs_its_read_and_the_decrypt_that_read_asks_kms_for():
+    found = r.secret_and_key_companions(SECRET_AND_KEY_DOCUMENTS, secret_and_key_source(), secret_and_key_models())
+    forwarded = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "secretsmanager",
+                 "held": "KmsKeyId", "context": {"member": "EncryptionContext", "key": "SecretARN", "arn": "resource"}}
+
+    def needed(path: str) -> dict:
+        return {"action": "secretsmanager:GetSecretValue", "member": path, "on": [path], "types": ["Secret"],
+                "forwarded": forwarded, "callerPolicyWhenChained": False}
+
+    # The structure's own path, and the one a JSON document of the same fields writes with uppercase names; an
+    # operation whose request holds neither needs nothing.
+    assert found == {"logs": {
+        "PutAccountPolicy": [needed("policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn"),
+                             needed("policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn")],
+        "PutSubscriptionFilter": [needed("otlpDestination.authentication.apiKey.secretArn"),
+                                  needed("otlpDestination.authentication.bearerToken.secretArn")]}}
+    assert all(r._companion_source_holds("logs", companion) for needs in found["logs"].values() for companion in needs)
+    assert r.secret_and_key_companions(SECRET_AND_KEY_DOCUMENTS, None) == {}
+    # A reference of some namespaces only, as a verification reads, gives none.
+    assert r.secret_and_key_companions([LOGS_FILTERS], secret_and_key_source(), secret_and_key_models()) == {}
+
+
+@pytest.mark.parametrize("source, model", [
+    # A structure naming no secret by its ARN, or a key the secret's record names in no member.
+    ({}, {"secret": "secretName"}),
+    ({}, {"described": {"ARN": {"shape": "String"}}}),
+    # An action the reference does not list, or not for the resource the sentence names.
+    ({}, {"documentation": SECRET_AND_KEY.replace("GetSecretValue", "ReadSecret")}),
+    ({}, {"documentation": SECRET_AND_KEY.replace("on the secret and", "on the parameter and")}),
+    # Either sentence reworded, which would otherwise drop what it gives.
+    ({}, {"documentation": SECRET_AND_KEY.replace("You must have", "You need")}),
+    ({}, {"same_fields": SAME_FIELDS.replace("It takes the same fields as", "Its fields are those of")}),
+    # A guide saying another read decrypts, another endpoint, another resource's ARN or a context KMS does not take.
+    ({"decrypt": {"operations": ["BatchGetSecretValue"]}}, {}),
+    ({"viaService": {"endpoint": "secrets"}}, {}),
+    ({"context": {"arn": "parameter"}}, {}),
+    ({"context": {"named": "context"}}, {}),
+    ({"context": {"kmsOperations": ["GenerateDataKey"]}}, {}),
+])
+def test_a_secret_and_key_described_otherwise_fails_the_generation(source, model):
+    with pytest.raises(ValueError):
+        r.secret_and_key_companions(SECRET_AND_KEY_DOCUMENTS, secret_and_key_source(**source),
+                                    secret_and_key_models(**model))
+
+
+@pytest.mark.parametrize("changed", [
+    {"action": "secretsmanager:DescribeSecret"}, {"held": ""}, {"viaService": "kms:CallerAccount"}, {"source": True},
+    {"context": {"member": "EncryptionContext", "key": "SecretARN", "arn": "object"}}])
+def test_a_companions_forwarded_request_names_another_service_and_what_the_record_holds(changed):
+    companion = r.secret_and_key_companions(SECRET_AND_KEY_DOCUMENTS, secret_and_key_source(),
+                                            secret_and_key_models())["logs"]["PutSubscriptionFilter"][0]
+    assert not r._companion_source_holds("logs", {**companion, "forwarded": {**companion["forwarded"], **changed}})
+
+
+# --------------------------------------------------------------------------- #
 # companions: the action an SES send carrying a configuration override needs
 # --------------------------------------------------------------------------- #
 

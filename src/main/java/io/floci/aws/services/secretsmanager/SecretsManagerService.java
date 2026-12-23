@@ -297,6 +297,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         secret.setCurrentVersionId(versionId);
         secret.setOwningService(owningService);
 
+        recordEncryptionKeys(secret);
         store.put(storageKey, secret);
         LOG.infov("Created secret: {0} in region {1}", name, region);
         return secret;
@@ -465,6 +466,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 // AWS: "If you set this to an empty string, Secrets Manager uses the AWS managed key
                 // aws/secretsmanager" - which DescribeSecret reports by omitting KmsKeyId entirely.
                 stored.setKmsKeyId(kmsKeyId.isEmpty() ? null : kmsKeyId);
+                // AWS re-encrypts the versions with a staging label under the new key, and leaves the others.
+                if (stored.getVersions() != null) {
+                    stored.getVersions().values().stream()
+                            .filter(version -> version.getVersionStages() != null
+                                    && !version.getVersionStages().isEmpty())
+                            .forEach(version -> version.setEncryptionKeyArn(null));
+                }
             }
         });
         LOG.infov("Updated secret metadata: {0}", secret.getName());
@@ -573,20 +581,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * The tags of the secret stored under the full ARN {@code arn}, in the account and Region it names; empty when
-     * there is none. The secret is stored by the ARN's name without the hyphen and random characters Secrets Manager
-     * adds, so this reads that one entry and matches it on the whole ARN, never scanning the store; it reads no value
-     * and leaves the secret's last-accessed date as it is.
+     * there is none ({@link #storedByArn}). It reads no value and leaves the secret's last-accessed date as it is.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed = parseOrNull(arn);
-        String name = secretNameOrNull(parsed);
-        int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
-        if (named < 1 || name.charAt(named) != '-') {
-            return Map.of();
-        }
-        Secret secret = stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
-                .filter(candidate -> arn.equals(candidate.getArn())).orElse(null);
+        Secret secret = storedByArn(arn).orElse(null);
         if (secret == null || secret.getTags() == null) {
             return Map.of();
         }
@@ -603,6 +602,56 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
+        return storedByArn(arn).map(Secret::getResourcePolicy);
+    }
+
+    /**
+     * The key the current value of the secret stored under the full ARN {@code arn} is encrypted with, for its
+     * {@code KmsKeyId}, read as {@link #storedTags} reads its tags: the ARN of the key it was written under, whatever
+     * an alias naming it points at since, or the {@code KmsKeyId} as given for a value recording none. Empty for another
+     * member, when there is no such secret, or for one under the AWS managed key, which DescribeSecret names no key of.
+     */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        if (!"KmsKeyId".equals(member)) {
+            return Optional.empty();
+        }
+        return storedByArn(arn).filter(secret -> !isAwsManagedKey(secret.getKmsKeyId())).map(secret -> {
+            SecretVersion current = findVersionByStage(secret, AWSCURRENT);
+            return current == null || current.getEncryptionKeyArn() == null ? secret.getKmsKeyId()
+                    : current.getEncryptionKeyArn();
+        });
+    }
+
+    /**
+     * Records on each version that has none the key the secret's {@code KmsKeyId} names now, as the key that encrypts
+     * it: an alias pointed at another key later does not change what a value written before is encrypted with.
+     */
+    private void recordEncryptionKeys(Secret secret) {
+        AwsArnUtils.Arn arn = parseOrNull(secret.getArn());
+        if (kmsService == null || arn == null || secret.getVersions() == null
+                || isAwsManagedKey(secret.getKmsKeyId())
+                || secret.getVersions().values().stream().allMatch(each -> each.getEncryptionKeyArn() != null)) {
+            return;
+        }
+        kmsService.findKeyArnOfAccount(secret.getKmsKeyId(), arn.accountId(), arn.region())
+                .ifPresent(key -> secret.getVersions().values().stream()
+                        .filter(version -> version.getEncryptionKeyArn() == null)
+                        .forEach(version -> version.setEncryptionKeyArn(key)));
+    }
+
+    /** Whether a secret's {@code kmsKeyId} names the AWS managed key, as none does. */
+    private static boolean isAwsManagedKey(String kmsKeyId) {
+        return kmsKeyId == null || kmsKeyId.isBlank() || AWS_MANAGED_KEY.equals(kmsKeyId)
+                || ("alias/" + AWS_MANAGED_KEY).equals(kmsKeyId);
+    }
+
+    /**
+     * The secret stored under the full ARN {@code arn}, in the account and Region it names. It is stored by the ARN's
+     * name without the hyphen and random characters Secrets Manager adds, so this reads that one entry and matches it
+     * on the whole ARN, never scanning the store.
+     */
+    private Optional<Secret> storedByArn(String arn) {
         AwsArnUtils.Arn parsed = parseOrNull(arn);
         String name = secretNameOrNull(parsed);
         int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
@@ -610,8 +659,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return Optional.empty();
         }
         return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
-                .filter(candidate -> arn.equals(candidate.getArn()))
-                .map(Secret::getResourcePolicy);
+                .filter(candidate -> arn.equals(candidate.getArn()));
     }
 
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */
@@ -1298,7 +1346,28 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             primary.getVersions().forEach((id, version) -> versions.put(id, copyVersion(version)));
         }
         replica.setVersions(versions);
+        keepEncryptionKeys(replica);
         return replica;
+    }
+
+    /**
+     * Gives each version of a replica being rebuilt the key the stored replica records for it, where that has the same
+     * {@code KmsKeyId}, and none otherwise, never its primary's, which is a key of another Region: rewriting a replica
+     * for a change to its primary does not encrypt its values again.
+     */
+    private void keepEncryptionKeys(Secret replica) {
+        replica.getVersions().values().forEach(version -> version.setEncryptionKeyArn(null));
+        Secret stored = storedByArn(replica.getArn()).orElse(null);
+        if (stored == null || stored.getVersions() == null
+                || !Objects.equals(stored.getKmsKeyId(), replica.getKmsKeyId())) {
+            return;
+        }
+        replica.getVersions().forEach((id, version) -> {
+            SecretVersion before = stored.getVersions().get(id);
+            if (before != null) {
+                version.setEncryptionKeyArn(before.getEncryptionKeyArn());
+            }
+        });
     }
 
     private static SecretVersion copyVersion(SecretVersion source) {
@@ -1307,6 +1376,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         copy.setSecretString(source.getSecretString());
         copy.setSecretBinary(source.getSecretBinary());
         copy.setCreatedDate(source.getCreatedDate());
+        copy.setEncryptionKeyArn(source.getEncryptionKeyArn());
         copy.setVersionStages(source.getVersionStages() != null
                 ? new ArrayList<>(source.getVersionStages()) : null);
         return copy;
@@ -1435,6 +1505,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * namespace - a phantom copy, and the real secret left unrotated.
      */
     private void putSecret(String region, Secret secret) {
+        recordEncryptionKeys(secret);
         String key = regionKey(region, secret.getName());
         AwsArnUtils.Arn arn = parseOrNull(secret.getArn());
         if (arn != null && store instanceof AccountAwareStorageBackend<Secret> aware) {
@@ -2269,8 +2340,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * looking it up would fail on an emulator where nobody has created it.
      */
     private void validateKmsKey(String kmsKeyId, String region) {
-        if (kmsService == null || kmsKeyId == null || kmsKeyId.isBlank()
-                || AWS_MANAGED_KEY.equals(kmsKeyId) || ("alias/" + AWS_MANAGED_KEY).equals(kmsKeyId)) {
+        if (kmsService == null || isAwsManagedKey(kmsKeyId)) {
             return;
         }
 

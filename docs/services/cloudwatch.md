@@ -198,6 +198,16 @@ name, while `Random` assigns a randomized UUID partition key. Cross-account Logs
 (`PutDestination`), IAM role permission checks, and the `CONTROL_MESSAGE` ping on filter creation
 are deferred.
 
+Floci does not deliver to an OTLP endpoint (`otlpDestination`, or `OtlpDestination` in a subscription filter policy),
+but with IAM enforcement on it checks the caller for the secret such a request names, as AWS does: "You must have
+`secretsmanager:GetSecretValue` permission on the secret and `kms:Decrypt` permission on its key". Both
+`PutSubscriptionFilter` and `PutAccountPolicy` need the read on the secret and, for a secret under a customer managed
+key, the decrypt on that key, made through Secrets Manager: `kms:ViaService` is `secretsmanager.<region>.amazonaws.com`
+and `kms:EncryptionContext:SecretARN` the secret's ARN. A key that is disabled, deleted or pending deletion is refused.
+The key is the one the secret's current value was written under, whatever an alias naming it points at since. The
+secret's version, which Secrets Manager also sends, is not in the context, and whether
+CloudWatch Logs itself may read the secret is not checked.
+
 ### Metric filters {#metric-filters}
 
 A metric filter turns newly ingested log events into CloudWatch metric samples. Each matching

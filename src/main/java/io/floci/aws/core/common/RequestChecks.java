@@ -160,7 +160,9 @@ public final class RequestChecks {
      * them too: a CreateEmailIdentity replicating a parent identity's signing key needs
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. A member sent in a header, a query parameter or a
      * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
-     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), which only the filter reads.
+     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), or what a companion's own
+     * service asks another for on what one holds ({@link IamAuthorizedActions.Companion#forwarded}), which only the
+     * filter reads.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,

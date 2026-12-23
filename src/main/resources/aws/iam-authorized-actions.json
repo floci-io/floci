@@ -3274,6 +3274,77 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "PutAccountPolicy": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
       "PutDeliverySource": [
         {
           "action": "bedrock:AllowVendedLogDeliveryForResource",
@@ -3388,6 +3459,77 @@
             "mailmanager-ingress-point",
             "mailmanager-rule-set"
           ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutSubscriptionFilter": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.apiKey.secretArn",
+          "on": [
+            "otlpDestination.authentication.apiKey.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.bearerToken.secretArn",
+          "on": [
+            "otlpDestination.authentication.bearerToken.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.httpBasic.secretArn",
+          "on": [
+            "otlpDestination.authentication.httpBasic.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
           "callerPolicyWhenChained": false
         }
       ]

@@ -382,6 +382,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * A request the service of a companion's action makes to another as the caller ({@code use}), on what the record of
+     * the resource the action is checked on holds in {@code held}, named as botocore names it: a secret's
+     * {@code KmsKeyId}.
+     */
+    public record HeldForwarded(Forwarded use, String held) {
+    }
+
+    /**
      * What leaves a forwarded request out: the operation's own request giving {@code member} the value {@code value}.
      * Step Functions asks KMS for nothing where {@code includedData} is {@code METADATA_ONLY}: "some API actions have
      * an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS permissions".
@@ -787,12 +795,27 @@ public final class IamAuthorizedActions {
      * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
      * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to.
+     *
+     * <p>With {@code forwarded}, the action has its own service make a request of another as the caller, on what the
+     * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its
+     * OTLP endpoint needs {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on its key, which
+     * Secrets Manager asks AWS KMS for.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, String keyResource, Map<String, String> regions) {
+                            String held, String keyResource, Map<String, String> regions, HeldForwarded forwarded) {
+
+        /** A companion whose action has its service ask nothing of another, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions, null);
+        }
 
         /** A companion checked in the Region the request is sent to, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -2144,28 +2167,50 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Forwarded> uses = new ArrayList<>();
             for (JsonNode use : operation.getValue()) {
-                String action = JsonNodes.asText(use.path("action"), "");
-                String type = JsonNodes.asText(use.path("type"), null);
-                String viaService = JsonNodes.asText(use.path("viaService"), null);
-                String endpoint = JsonNodes.asText(use.path("endpoint"), null);
-                int colon = action.indexOf(':');
-                JsonNode request = use.path("request");
-                if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
-                        || type == null || endpoint == null
-                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
-                        || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a forwarded request " + use + " that is not another service's"
-                            + " action on a type, sent from an endpoint with the members it sends");
-                }
-                uses.add(new Forwarded(action, type, viaService, endpoint,
-                        JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")),
-                        request.isObject() ? request.deepCopy() : null));
+                uses.add(forwardedUse(namespace.getKey(), operation.getKey(), use));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
         return Map.copyOf(found);
+    }
+
+    /** The request {@code use} gives, which the service of {@code namespace} makes to another for the operation. */
+    private static Forwarded forwardedUse(String namespace, String operation, JsonNode use) {
+        String action = JsonNodes.asText(use.path("action"), "");
+        String type = JsonNodes.asText(use.path("type"), null);
+        String viaService = JsonNodes.asText(use.path("viaService"), null);
+        String endpoint = JsonNodes.asText(use.path("endpoint"), null);
+        int colon = action.indexOf(':');
+        JsonNode request = use.path("request");
+        if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
+                || type == null || endpoint == null
+                || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
+                || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
+                    + " a forwarded request " + use + " that is not another service's action on a type, sent from an "
+                    + "endpoint with the members it sends");
+        }
+        return new Forwarded(action, type, viaService, endpoint, JsonNodes.asBoolean(use.path("source"), false),
+                forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
+                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null);
+    }
+
+    /**
+     * The request a companion's {@code action} has its own service make to another ({@link Companion#forwarded}), null
+     * where the file gives none; refused where it names no member of a record, or the companion checks its action on
+     * nothing the request names ({@code on}), whose record would hold what the request acts on.
+     */
+    private static HeldForwarded heldForwarded(String action, JsonNode use, List<String> on) {
+        if (use.isMissingNode()) {
+            return null;
+        }
+        String held = JsonNodes.asText(use.path("held"), "");
+        if (held.isEmpty() || on.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + action + " make a request " + use
+                    + " on what no record of a resource the request names holds");
+        }
+        int colon = action.indexOf(':');
+        return new HeldForwarded(forwardedUse(action.substring(0, colon), action.substring(colon + 1), use), held);
     }
 
     /**
@@ -2939,14 +2984,14 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming a header, values or a default of no member");
                 }
-                needed.add(new Companion(companionAction(namespace.getKey(), operation.getKey(),
-                        companion.path("action"), on, texts(companion.path("types"))),
-                        member, attribute, claim, key, carried,
+                String action = companionAction(namespace.getKey(), operation.getKey(), companion.path("action"), on,
+                        texts(companion.path("types")));
+                needed.add(new Companion(action, member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null, null));
+                        null, null, Map.of(), heldForwarded(action, companion.path("forwarded"), on)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
