@@ -347,6 +347,16 @@ public final class CfnRollback {
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
 
     /**
+     * Holds what an update that kept an IAM managed policy changed on it: the default version it
+     * replaced and the one it created, the documents of the versions it deleted to stay within IAM's
+     * limit of five, the principals it attached and detached, and the targets the stack recorded
+     * before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
+
+    /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after
      * that is a delete, not the rollback of the create.

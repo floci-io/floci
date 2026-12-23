@@ -34,6 +34,11 @@ deletes the new policy instead. A principal attached to the old policy outside t
 delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
 a change to `Path` or `Description` is refused until the name changes too.
 
+When a later resource fails an update made in place, the rollback makes the previous policy version the
+default again, deletes the version the update created, and restores the attachments the update changed.
+If the update had to delete the oldest version to stay within IAM's limit of five, the rollback stores
+that document again under a new version ID.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
