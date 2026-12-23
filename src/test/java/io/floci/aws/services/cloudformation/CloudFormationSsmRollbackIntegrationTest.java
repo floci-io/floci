@@ -178,6 +178,17 @@ class CloudFormationSsmRollbackIntegrationTest {
     }
 
     @Test
+    void aCreateWithAValueOverTheTierLimitRollsTheStackBackAndStoresNothing() throws Exception {
+        String stack = unique("ssm-create-oversized");
+        String name = "/" + stack;
+
+        deploy("CreateStack", stack, template(false, new Param("Parameter", name, "a".repeat(4097))));
+
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        ssm("GetParameter", Map.of("Name", name)).then().statusCode(400);
+    }
+
+    @Test
     void aCreateOntoAParameterHeldOutsideTheStackFailsWithoutOverwritingIt() throws Exception {
         String stack = unique("ssm-create-collision");
         String name = "/" + stack;
