@@ -18,6 +18,7 @@ import java.util.stream.IntStream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
+import static io.floci.aws.testing.DynamoDbRequests.ddbStreams;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -514,13 +515,7 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     private static ValidatableResponse listStreams(String tableName) {
-        return given()
-            .header("X-Amz-Target", "DynamoDBStreams_20120810.ListStreams")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("{\"TableName\": " + tableName + "}")
-        .when()
-            .post("/")
-        .then();
+        return ddbStreams("ListStreams", "{\"TableName\": " + tableName + "}");
     }
 
     private static void refusedStatement(String statement, String message) {
