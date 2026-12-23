@@ -249,6 +249,7 @@ cross-resource references.
 | Service | Resource types |
 |---|---|
 | S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
+| S3 Tables | `TableBucket`, `Namespace` |
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
 | SNS | `Topic`, `Subscription`, `TopicPolicy` |

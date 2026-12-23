@@ -1046,6 +1046,13 @@
   "AWS::S3::BucketPolicy": [
     "Bucket"
   ],
+  "AWS::S3Tables::Namespace": [
+    "TableBucketARN",
+    "Namespace"
+  ],
+  "AWS::S3Tables::TableBucket": [
+    "TableBucketName"
+  ],
   "AWS::S3Vectors::Index": [
     "DataType",
     "Dimension",
