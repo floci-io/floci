@@ -1200,7 +1200,11 @@ class IamPassRoleEnforcementIntegrationTest {
      */
     @Test
     void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
-        String role = role("cloudcontrol");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudcontrol-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
         User user = user("passrole-cloudcontrol");
         String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
         String actions = allow("cloudformation:ListResources", "*");
