@@ -481,7 +481,13 @@ without increasing the rejected datapoint count.
 Stored batches expire 14 days after ingestion and are removed on a later ingestion in the same account
 and region. Cleanup runs at most once per minute for each account and region.
 With IAM enforcement enabled, requests require AWS credentials and the `cloudwatch:PutMetricData`
-permission. Bearer-token authentication for this endpoint is not implemented.
+permission on the account's dataset in the request's Region,
+`arn:aws:cloudwatch:<region>:<account>:dataset/default`: the CloudWatch user guide logs a request sent
+to this endpoint as a `PutMetricData` event on that dataset ("CloudWatch data events in CloudTrail"),
+and says the default dataset is the only supported one. A policy granting `dataset/*`, as a scraper's
+service-linked role has, allows it. The classic `PutMetricData` of the Query API, which the guide logs
+on a metric rather than a dataset, is still checked on `*`. Bearer-token authentication for this
+endpoint is not implemented.
 
 CloudWatch Query operations accept form-encoded POST requests and root GET requests with
 URL query parameters. GET uses the existing handlers, signature validation and IAM policy checks. A `monitoring`
@@ -657,7 +663,9 @@ operations.
 | `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
 
 Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
-of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+of the account and Region in their credential scope. Each action is checked on that account's dataset in
+that Region, `arn:aws:cloudwatch:<region>:<account>:dataset/default`, which the CloudWatch user guide logs
+PromQL requests on. With IAM enforcement on, an unsigned request
 returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
 (`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
 form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As

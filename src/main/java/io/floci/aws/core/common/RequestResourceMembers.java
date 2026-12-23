@@ -113,6 +113,8 @@ final class RequestResourceMembers {
     private static final Pattern NESTED_ID = Pattern.compile("[/:][A-Za-z][A-Za-z0-9-]*[/:]\\$\\{\\w+}");
     /** An API a row is read for: a protocol botocore gives a client and its API version ({@code query/2010-12-01}). */
     static final Pattern API = Pattern.compile("[a-z0-9-]+/\\d{4}-\\d{2}-\\d{2}");
+    /** The path of a route a row is read for, as a vendored guide gives its endpoint ({@code /v1/metrics}). */
+    private static final Pattern ROUTE = Pattern.compile("(/[a-z0-9_]+)+");
     /** The keys a resource found by members does not take: it is read no other way. */
     private static final List<String> FOUND_ONLY = List.of("arnOf", "fixed");
     /** The keys of a resource read from a member holding its ARN. */
@@ -356,7 +358,10 @@ final class RequestResourceMembers {
      * gives, {@code when} the request leaves out the members that would name another. Each resource names the
      * {@code apis} it is read for, each a protocol botocore gives a client of the operation with its API version
      * ({@code query/2010-12-01}): one some of the operation's clients read applies to the requests of their APIs alone
-     * (SES v1's {@code SourceArn}, which no v2 request has); none for every request. A resource in a {@code catalog}
+     * (SES v1's {@code SourceArn}, which no v2 request has); none for every request. One read for a {@code route}
+     * applies to a request routed at that path alone, as the guide giving its type the operation acts on says the
+     * endpoint of that path is (CloudWatch's dataset, for PutMetricData sent to the OTLP endpoint's
+     * {@code /v1/metrics} and not for the classic one). A resource in a {@code catalog}
      * of nested catalogs is in the one its member names ({@link Catalog}). A resource {@code used} is each of its
      * type the operation's service uses for the request, as it applies it, which the service gives: a type the
      * Service Authorization Reference requires in a scenario of the action, which the request's shape decides
@@ -368,7 +373,19 @@ final class RequestResourceMembers {
                     boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
-                    boolean accountOnly, Catalog catalog, boolean used, String described) {
+                    boolean accountOnly, Catalog catalog, boolean used, String described, String route) {
+        Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
+                 Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
+                 Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
+                 boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
+                 Map<String, String> defaults, boolean partialArn, Member statement, String verb,
+                 Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
+                 boolean accountOnly, Catalog catalog, boolean used, String described) {
+            this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
+                    whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
+                    apis, accountOnly, catalog, used, described, null);
+        }
+
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -431,42 +448,49 @@ final class RequestResourceMembers {
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
-                    names, path, renames, signer, apis, accountOnly, catalog, used, described);
+                    names, path, renames, signer, apis, accountOnly, catalog, used, described, route);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described);
+                    signer, apis, only, catalog, used, described, route);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly, catalog, used, described);
+                    signer, List.copyOf(read), accountOnly, catalog, used, described, route);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described);
+                    signer, apis, accountOnly, in, used, described, route);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described);
+                    signer, apis, accountOnly, catalog, usedByService, described, route);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member);
+                    signer, apis, accountOnly, catalog, used, member, route);
+        }
+
+        /** This resource, read only for a request routed at that path. */
+        Resource withRoute(String routed) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, routed);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -1735,8 +1759,19 @@ final class RequestResourceMembers {
         return Set.copyOf(list.valueStream().map(JsonNodes::asText).toList());
     }
 
-    /** A row of the resources an operation reads, with the APIs it names it is read for ({@code apis}), if any. */
+    /**
+     * A row of the resources an operation reads, with the APIs it names it is read for ({@code apis}), if any, and the
+     * path of the route a request it is read for is routed at ({@code route}), if any.
+     */
     private static Resource readRow(String operation, JsonNode row, Map<String, ArnFormat> formats) {
+        if (row.has("route")) {
+            String route = JsonNodes.asText(row.path("route"), "");
+            if (!ROUTE.matcher(route).matches()) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads a resource of " + operation + " for the route "
+                        + row.path("route") + ", which is no path");
+            }
+            return readRow(operation, ((ObjectNode) row.deepCopy()).without("route"), formats).withRoute(route);
+        }
         if (!row.has("apis")) {
             return resource(operation, row, formats);
         }

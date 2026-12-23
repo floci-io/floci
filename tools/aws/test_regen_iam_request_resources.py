@@ -8100,3 +8100,101 @@ def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_che
                          "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
                          "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
                          "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]
+
+
+DATASET_FORMATS = {"cloudwatch": {"dataset": "arn:${Partition}:cloudwatch:${Region}:${Account}:dataset/${DatasetId}",
+                                  "alarm": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}"}}
+DATASET_ACTED = {"cloudwatch:PutMetricData": ["dataset"], "cloudwatch:GetMetricData": ["dataset"],
+                 "cloudwatch:ListMetrics": ["dataset"]}
+# The operations botocore models.
+DATASET_MODELED = {"cloudwatch:PutMetricData", "cloudwatch:GetMetricData"}
+# The PromQL operations, by the action the authorized-actions file checks each as.
+DATASET_CHECKED = {"cloudwatch:QueryMetrics": "cloudwatch:GetMetricData",
+                   "cloudwatch:GetSeries": "cloudwatch:ListMetrics"}
+# The file fetch_cloudwatch_dataset_events.py vendors, as far as the reader reads it.
+DATASET_SOURCE = {
+    "events": [{"event": "GetMetricData", "resourceType": "AWS::CloudWatch::Metric"},
+               {"event": "PutMetricData", "resourceType": "AWS::CloudWatch::Metric"},
+               {"event": "PutMetricData", "sent": "metrics", "through": "OTLP endpoint",
+                "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "QueryMetrics", "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "GetSeries", "resourceType": "AWS::CloudWatch::Dataset"},
+               {"event": "PutOtelProfiles", "sent": "profile data", "through": "OTLP endpoint",
+                "resourceType": "AWS::CloudWatch::Dataset"}],
+    "example": {"resources": [{"type": "AWS::CloudWatch::Dataset",
+                               "ARN": "arn:aws:cloudwatch:us-east-1:111122223333:dataset/default"}]},
+    "dataset": {"id": "default", "arnFormat": "arn:{partition}:cloudwatch:{region}:{account-id}:dataset/default"},
+    "endpoint": {"path": "/v1/metrics", "sent": "metrics", "action": "cloudwatch:PutMetricData"},
+}
+DEFAULT_DATASET = {"type": "dataset", "fill": {}, "fixed": {"DatasetId": "default"}}
+
+
+def dataset_operations(source: dict = DATASET_SOURCE, formats: dict = DATASET_FORMATS) -> dict:
+    return r.dataset_operations(formats, DATASET_ACTED, DATASET_MODELED, DATASET_CHECKED, source)
+
+
+def test_an_event_the_guide_logs_on_a_dataset_is_checked_on_the_one_dataset_and_one_sent_to_the_otlp_endpoint_there():
+    assert dataset_operations() == {
+        # Read only for a request of the OTLP endpoint's path: the classic PutMetricData, logged on a Metric, is not.
+        "cloudwatch:PutMetricData": {"action": "cloudwatch:PutMetricData", "types": ["dataset"],
+                                     "resources": [{**DEFAULT_DATASET, "route": "/v1/metrics"}]},
+        "cloudwatch:QueryMetrics": {"action": "cloudwatch:GetMetricData", "types": ["dataset"],
+                                    "resources": [DEFAULT_DATASET]},
+        "cloudwatch:GetSeries": {"action": "cloudwatch:ListMetrics", "types": ["dataset"],
+                                 "resources": [DEFAULT_DATASET]}}
+    # Read after the rows botocore gives the operation, where it models it.
+    classic = {"action": "cloudwatch:PutMetricData", "types": ["dataset"], "resources": [{"type": "dataset",
+                                                                                          "fill": {"DatasetId": "Id"}}]}
+    assert r.with_routed(classic, dataset_operations()["cloudwatch:PutMetricData"])["resources"] == [
+        {"type": "dataset", "fill": {"DatasetId": "Id"}}, {**DEFAULT_DATASET, "route": "/v1/metrics"}]
+    # The classic GetMetricData, logged on a Metric, and the profile ingestion, which no table serves, are left.
+    assert r.dataset_event_operations(DATASET_SOURCE) == {"cloudwatch:PutMetricData", "cloudwatch:QueryMetrics",
+                                                          "cloudwatch:GetSeries", "cloudwatch:PutOtelProfiles"}
+
+
+def test_a_dataset_the_guide_does_not_give_one_way_fails_the_generation():
+    with pytest.raises(ValueError, match="not one variable of its own"):
+        dataset_operations(formats={"cloudwatch": {"dataset": "arn:${Partition}:cloudwatch:${Region}:${Account}:"
+                                                              "dataset/${Owner}/${DatasetId}"}})
+    with pytest.raises(ValueError, match="do not agree"):
+        dataset_operations({**DATASET_SOURCE, "example": {"resources": [
+            {"type": "AWS::CloudWatch::Dataset", "ARN": "arn:aws:cloudwatch:us-east-1:111122223333:dataset/main"}]}})
+    with pytest.raises(ValueError, match="do not agree"):
+        dataset_operations({**DATASET_SOURCE, "dataset": {
+            "id": "main", "arnFormat": "arn:{partition}:cloudwatch:{region}:{account-id}:dataset/main"}})
+    with pytest.raises(ValueError, match="which is not the endpoint it gives sending metrics"):
+        dataset_operations({**DATASET_SOURCE, "events": [{"event": "QueryMetrics", "sent": "queries",
+                                                          "through": "OTLP endpoint",
+                                                          "resourceType": "AWS::CloudWatch::Dataset"}]})
+
+
+def test_verify_reads_the_operations_the_guide_logs_on_a_dataset_as_the_reference_gives_their_actions_now():
+    listed = {"cloudwatch:PutMetricData": {"action": "cloudwatch:PutMetricData", "types": ["dataset"],
+                                           "clients": ["cloudwatch"]}}
+    upstream = r.with_dataset_operations(listed, dataset_operations())
+    # QueryMetrics and GetSeries, which the reference lists under no name of their own, as the actions they are checked
+    # as; PutMetricData, which it lists, as it lists it.
+    assert upstream == {**listed,
+                        "cloudwatch:QueryMetrics": {"action": "cloudwatch:GetMetricData", "types": ["dataset"],
+                                                    "clients": []},
+                        "cloudwatch:GetSeries": {"action": "cloudwatch:ListMetrics", "types": ["dataset"],
+                                                 "clients": []}}
+    vendored = {"namespaces": {"cloudwatch": ["cloudwatch"]}, "arnFormats": {},
+                "operations": {operation: {"action": entry["action"], "types": entry["types"]}
+                               for operation, entry in upstream.items()}}
+    assert r.verify_against(vendored, upstream, {}) == ([], [])
+    # An action the reference no longer gives a Dataset leaves its operation out, which the verify reports.
+    dropped = r.dataset_operations(DATASET_FORMATS, {**DATASET_ACTED, "cloudwatch:ListMetrics": []}, DATASET_MODELED,
+                                   DATASET_CHECKED, DATASET_SOURCE)
+    assert r.verify_against(vendored, r.with_dataset_operations(listed, dropped), {})[0] == [
+        "AWS no longer lists cloudwatch:GetSeries"]
+
+
+def test_a_row_read_for_a_route_is_a_path_beside_a_fixed_resource():
+    types, formats = {"dataset"}, DATASET_FORMATS["cloudwatch"]
+    assert r._resource_problems("cloudwatch:PutMetricData", {**DEFAULT_DATASET, "route": "/v1/metrics"}, types,
+                                formats) == []
+    for bad in ({**DEFAULT_DATASET, "route": "v1/metrics"}, {**DEFAULT_DATASET, "route": ["/v1/metrics"]},
+                {"type": "dataset", "fill": {"DatasetId": "Name"}, "route": "/v1/metrics"},
+                {"type": "dataset", "fill": {}, "route": "/v1/metrics"}):
+        assert r._resource_problems("cloudwatch:PutMetricData", bad, types, formats), bad
