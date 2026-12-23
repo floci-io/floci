@@ -7,10 +7,13 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -165,6 +168,45 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
+     * A raw send naming no identity ARN is checked on the identities its raw message's X-headers name, the first
+     * instance of each, as botocore says SES reads them: v1's {@code SendRawEmail} on {@code X-SES-SOURCE-ARN} for
+     * {@code SourceArn}, the member winning when both are given, and v2's {@code SendEmail} on {@code X-SES-SOURCE-ARN}
+     * and {@code X-SES-FROM-ARN} for {@code FromEmailAddressIdentityArn}, which overrides them. A member given a JSON
+     * null or a blank value is left out, as the send reads it, so the headers it sends from are checked then, whatever
+     * identity the request's other members name.
+     */
+    @Test
+    void aRawSendIsCheckedOnTheIdentitiesItsXHeadersName() {
+        String granted = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendRawEmail","ses:SendEmail"],
+                  "Resource":"%s"}]}""".formatted(identityArn(granted)));
+
+        rawSendV1(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted)), null).then().statusCode(200);
+        rawSendV1(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(other)), null).then().statusCode(403);
+        rawSendV1(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted) + "\r\nX-SES-SOURCE-ARN: "
+                + identityArn(other)), null).then().statusCode(200);
+        rawSendV1(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted)), identityArn(other))
+                .then().statusCode(403);
+
+        rawSendV2(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted) + "\r\nX-SES-FROM-ARN: "
+                + identityArn(granted)), null).then().statusCode(200);
+        assertAccessDenied(rawSendV2(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted)
+                + "\r\nX-SES-FROM-ARN: " + identityArn(other)), null));
+        rawSendV2(accessKeyId, raw(granted, "X-SES-FROM-ARN: " + identityArn(other)), identityArn(granted))
+                .then().statusCode(200);
+
+        String otherHeaders = raw(granted, "X-SES-SOURCE-ARN: " + identityArn(other) + "\r\nX-SES-FROM-ARN: "
+                + identityArn(other));
+        assertAccessDenied(rawSendV2With(accessKeyId, otherHeaders, ",\"FromEmailAddressIdentityArn\":null,"
+                + "\"FeedbackForwardingEmailAddressIdentityArn\":\"" + identityArn(granted) + "\""));
+        assertAccessDenied(rawSendV2With(accessKeyId, otherHeaders, ",\"FromEmailAddressIdentityArn\":\" \""));
+        rawSendV2With(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted) + "\r\nX-SES-FROM-ARN: "
+                + identityArn(granted)), ",\"FromEmailAddressIdentityArn\":null").then().statusCode(200);
+    }
+
+    /**
      * A v2 templated send is checked on the template its {@code Content.Template} names, by name or by ARN: a grant on
      * one template reaches a send with that template and no other.
      */
@@ -225,6 +267,41 @@ class SesV2IamEnforcementIntegrationTest {
                 {"FromEmailAddress":"%s","DefaultContent":{"Template":{%s,"TemplateData":"{}"}},
                   "BulkEmailEntries":[{"Destination":{"ToAddresses":["to@example.com"]}}]}""".formatted(from, selector))
         .when().post("/v2/email/outbound-bulk-emails");
+    }
+
+    private static String identityArn(String identity) {
+        return "arn:aws:ses:us-east-1:" + ACCOUNT + ":identity/" + identity;
+    }
+
+    /** A base64-encoded raw message from {@code from}, its header block led by {@code headers}. */
+    private static String raw(String from, String headers) {
+        return Base64.getEncoder().encodeToString((headers + "\r\nFrom: " + from
+                + "\r\nTo: to@example.com\r\nSubject: s\r\n\r\nbody").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Response rawSendV1(String accessKeyId, String data, String sourceArn) {
+        RequestSpecification request = given()
+            .formParam("Action", "SendRawEmail").formParam("Version", "2010-12-01")
+            .formParam("RawMessage.Data", data)
+            .header("Authorization", auth(accessKeyId, "ses"));
+        if (sourceArn != null) {
+            request.formParam("SourceArn", sourceArn);
+        }
+        return request.when().post("/");
+    }
+
+    private static Response rawSendV2(String accessKeyId, String data, String fromIdentityArn) {
+        return rawSendV2With(accessKeyId, data, fromIdentityArn == null ? ""
+                : ",\"FromEmailAddressIdentityArn\":\"" + fromIdentityArn + "\"");
+    }
+
+    /** A v2 raw send of {@code data} with {@code members}, JSON members following its content. */
+    private static Response rawSendV2With(String accessKeyId, String data, String members) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("{\"Content\":{\"Raw\":{\"Data\":\"" + data + "\"}}" + members + "}")
+        .when().post("/v2/email/outbound-emails");
     }
 
     private static Response templatedSend(String accessKeyId, String from, String selector) {

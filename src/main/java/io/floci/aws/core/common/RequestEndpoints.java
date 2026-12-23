@@ -74,15 +74,6 @@ public class RequestEndpoints {
                 .orElse(endpoint));
     }
 
-    /**
-     * The Region of the VPC the client of {@code connection} is in, the only one where a gateway endpoint routes its
-     * requests ("A gateway endpoint is available only in the Region where you created it."); empty for a client in no
-     * VPC, or in a VPC no one source alone claims.
-     */
-    public Optional<String> clientRegion(RequestConnection connection) {
-        return connection == null ? Optional.empty() : clientVpcs.of(connection.sourceIp()).map(ClientVpc::region);
-    }
-
     private Optional<OrganizationContext> organizationOf(String accountId) {
         return organizations.isResolvable() ? organizations.get().organizationContextOf(accountId) : Optional.empty();
     }

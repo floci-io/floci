@@ -649,14 +649,29 @@ class SchedulerServiceTest {
     }
 
     @Test
-    void createScheduleAcceptsAnyInputForUniversalTarget() {
-        Schedule s = service.createSchedule(
-                newRequest("universal", null, "rate(1 hour)",
-                        new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:aws:scheduler:::aws-sdk:lambda:invoke",
-                                "arn:aws:iam::000000000000:role/my-role", "not json", null)),
-                REGION);
-        assertEquals("not json", s.getTarget().getInput());
+    void universalInputIsCheckedBeforeTheExpressionTheGroupAndTheSchedule() {
+        Target target = new Target("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                "arn:aws:iam::000000000000:role/my-role", "not json", null);
+        ScheduleRequest request = newRequest("universal", "no-such-group", "nope",
+                new FlexibleTimeWindow("FLEXIBLE", null), target);
+        String message = "Invalid RequestJson provided. Reason The request json provided is invalid.";
+
+        assertEquals(message, assertThrows(AwsException.class,
+                () -> service.createSchedule(request, REGION)).getMessage());
+        assertEquals(message, assertThrows(AwsException.class,
+                () -> service.updateSchedule(request, REGION)).getMessage());
+    }
+
+    @Test
+    void anEmptyInputIsTooShortForEveryTarget() {
+        for (String arn : List.of("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                "arn:aws:sqs:us-east-1:000000000000:q", "arn:aws:lambda:us-east-1:000000000000:function:f")) {
+            ScheduleRequest request = newRequest("empty", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                    new Target(arn, "arn:aws:iam::000000000000:role/my-role", "", null));
+            assertEquals("1 validation error detected: Value '' at 'target.input' failed to satisfy constraint: "
+                    + "Member must have length greater than or equal to 1", assertThrows(AwsException.class,
+                    () -> service.createSchedule(request, REGION)).getMessage());
+        }
     }
 
     @Test

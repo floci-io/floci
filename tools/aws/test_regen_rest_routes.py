@@ -930,6 +930,112 @@ def test_a_routed_endpoint_no_one_model_serves_or_whose_routes_are_not_its_own_i
         r.build_routed(source, models, Path("/elsewhere/routes.json"))
 
 
+AMP_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html"
+AMP_GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
+SILENCE_PAGE = AMP_GUIDE + "AMP-APIReference-DeleteSilence.html"
+QUERY = {"name": "QueryMetrics", "page": AMP_GUIDE + "AMP-APIReference-QueryMetrics.html", "action": "aps:QueryMetrics",
+         "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
+                    {"method": "POST", "path": "/workspaces/{workspaceId}/api/v1/query_range"}]}
+SILENCE = {"name": "DeleteAlertManagerSilence", "page": SILENCE_PAGE, "routes": [
+    {"method": "DELETE", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]}
+SILENCE_LINK = {"aps:DeleteAlertManagerSilence": AMP_GUIDE + "AMP-APIReference-DeleteAlertManagerSilence.html"}
+
+
+def prometheus_source(apis: list[dict] | None = None, unlinked: dict | None = None,
+                      signing_name: str | None = "aps") -> dict:
+    """A file the AMP Prometheus-compatible APIs' fetcher vendors: the endpoint, each API with the action the reference
+    links to its page, and what no link joins."""
+    endpoint = {"endpointPrefix": "aps-workspaces", "path": ""}
+    if signing_name is not None:
+        endpoint["signingName"] = signing_name
+    return {"_source": {"page": AMP_ACTIONS_TABLE}, "endpoint": endpoint,
+            "authorized": {"apis": [QUERY] if apis is None else apis},
+            "unlinked": {"apis": [], "actions": {}} if unlinked is None else unlinked}
+
+
+def amp_models() -> dict[str, dict]:
+    """Botocore's amp model, the control plane, served on the aps endpoint and signed for aps."""
+    return {"amp": signed(model("rest-json", "2020-08-01", DescribeWorkspace=("GET", "/workspaces/{workspaceId}")),
+                          "aps")}
+
+
+def test_a_routed_api_is_one_operation_of_its_routes_under_the_model_signing_for_the_name_its_endpoint_is_signed_for():
+    routed = r.build_routed(prometheus_source(), amp_models(), Path("/elsewhere/aps-prometheus-routes.json"))
+
+    # No model serves aps-workspaces; amp signs for aps. All of an API's routes are on the same resource, so each
+    # locates its labels by their names.
+    assert routed == {
+        "credentialScope": "aps",
+        "documented": {"page": AMP_ACTIONS_TABLE, "routes": "/elsewhere/aps-prometheus-routes.json"},
+        "operations": {"QueryMetrics": {
+            "method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/query",
+            "located": {"workspaceId": "{workspaceId}"},
+            "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/query_range",
+                              "located": {"workspaceId": "{workspaceId}"}}]}},
+    }
+
+
+@pytest.mark.parametrize(("source", "models", "message"), [
+    # The page gives no signing name, or two models sign for the one it gives.
+    (prometheus_source(signing_name=None), amp_models(), r"'aps-workspaces', which botocore models \[\] serve"),
+    (prometheus_source(), {**amp_models(), "other": signed(model("rest-json", "2020-01-01"), "other", "aps")},
+     r"'aps-workspaces' signed for 'aps', which botocore models \['amp', 'other'\] serve"),
+    (prometheus_source(apis=[{**QUERY, "action": "amp:QueryMetrics"}]), amp_models(), "of its own action in aps"),
+])
+def test_a_routed_endpoint_no_one_model_signs_for_or_whose_apis_are_not_its_own_is_refused(source, models, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(source, models, Path("/elsewhere/routes.json"))
+
+
+MEASURED_SILENCE = ("aps:DeleteAlertManagerSilence",
+                    f"the guide documents DeleteAlertManagerSilence on {SILENCE_PAGE}, and the reference's link for it "
+                    f"lands on no page ({AMP_ACTIONS_TABLE})")
+
+
+def test_an_api_left_unlinked_is_authorized_as_the_action_measured_for_its_page(monkeypatch):
+    monkeypatch.setattr(r, "MEASURED_ROUTED", {("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE,
+                                               ("other-endpoint", AMP_GUIDE + "x.html"): MEASURED_SILENCE})
+    source = prometheus_source(unlinked={"apis": [SILENCE], "actions": SILENCE_LINK})
+
+    measured = r.measured_routed("aps-prometheus", source)
+
+    assert measured["authorized"]["apis"] == [QUERY, {**SILENCE, "action": "aps:DeleteAlertManagerSilence"}]
+    assert source["authorized"]["apis"] == [QUERY]
+    routed = r.build_routed(measured, amp_models(), Path("/elsewhere/aps-prometheus-routes.json"))
+    assert routed["operations"]["DeleteAlertManagerSilence"] == {
+        "method": "DELETE", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}",
+        "located": {"silenceID": "{silenceID}", "workspaceId": "{workspaceId}"}}
+    # An endpoint leaving nothing unlinked, with no entry, is read as its file gives it.
+    assert r.measured_routed("bedrock-runtime-openai", responses_source()) == responses_source()
+
+
+@pytest.mark.parametrize(("measured", "unlinked", "message"), [
+    ({("aps-prometheus", SILENCE_PAGE): ("aps:DeleteAlertManagerSilence", "the guide says so")},
+     {"apis": [SILENCE], "actions": SILENCE_LINK}, "no link to its evidence"),
+    # The reference's link has landed on the API's page, or the action is no longer linked to a page the guide lacks.
+    ({("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE}, {"apis": [], "actions": SILENCE_LINK},
+     "does not leave unlinked: take it out"),
+    ({("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE}, {"apis": [SILENCE], "actions": {}},
+     "gives no link landing on no API's page: take it out"),
+    # An API left unlinked that nothing authorizes.
+    ({}, {"apis": [SILENCE], "actions": SILENCE_LINK}, "which no action authorizes"),
+])
+def test_a_measured_routed_entry_the_vendored_file_does_not_bear_out_or_an_api_left_unchecked_is_refused(
+        monkeypatch, measured, unlinked, message):
+    monkeypatch.setattr(r, "MEASURED_ROUTED", measured)
+    with pytest.raises(SystemExit, match=message):
+        r.measured_routed("aps-prometheus", prometheus_source(unlinked=unlinked))
+
+
+def test_every_measured_routed_entry_authorizes_an_api_its_endpoints_vendored_file_leaves_unlinked():
+    sources = r.routed_sources()
+
+    for (name, page), (action, evidence) in r.MEASURED_ROUTED.items():
+        authorized = [api for api in sources[name]["authorized"]["apis"] if api["page"] == page]
+        assert [api["action"] for api in authorized] == [action]
+        assert page in evidence
+
+
 def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check_finds_it_stale(tmp_path,
                                                                                                monkeypatch):
     vendored = tmp_path / "bedrock-responses-routes.json"

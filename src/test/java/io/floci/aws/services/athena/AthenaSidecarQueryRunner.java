@@ -65,17 +65,26 @@ class AthenaSidecarQueryRunner {
     }
 
     QueryExecution execute(String sql, QueryExecutionContext context, List<String> parameters) {
-        String id = RequestScopes.callAs(ACCOUNT, REGION, () -> athena.startQueryExecution(sql, "primary", context,
+        return execute(REGION, sql, context, parameters);
+    }
+
+    /** As {@link #execute(String, QueryExecutionContext, List)}, for a caller in {@code region}. */
+    QueryExecution execute(String region, String sql, QueryExecutionContext context, List<String> parameters) {
+        String id = RequestScopes.callAs(ACCOUNT, region, () -> athena.startQueryExecution(sql, "primary", context,
                 new ResultConfiguration("s3://" + bucket + "/results/"), parameters));
         return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
-                .until(() -> RequestScopes.callAs(ACCOUNT, REGION, () -> athena.getQueryExecution(REGION, id)),
+                .until(() -> RequestScopes.callAs(ACCOUNT, region, () -> athena.getQueryExecution(region, id)),
                         found -> found.getStatus().getState() != QueryExecutionState.RUNNING
                                 && found.getStatus().getState() != QueryExecutionState.QUEUED);
     }
 
     /** The first page of {@code execution}'s results, as {@code GetQueryResults} returns it. */
     ResultSet results(QueryExecution execution) {
-        return RequestScopes.callAs(ACCOUNT, REGION,
-                () -> athena.getQueryResults(REGION, execution.getQueryExecutionId()));
+        return results(REGION, execution);
+    }
+
+    ResultSet results(String region, QueryExecution execution) {
+        return RequestScopes.callAs(ACCOUNT, region,
+                () -> athena.getQueryResults(region, execution.getQueryExecutionId()));
     }
 }

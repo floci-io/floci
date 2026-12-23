@@ -288,8 +288,9 @@ grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_IMAGE" ] && pull "$SQLSERVER_IMAGE"
-# The S3 Select checks run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
-if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest; then
+# The S3 Select checks and Athena's CREATE TABLE AS check run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
+if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest \
+        AthenaCreateTableAsDockerNightlyIntegrationTest; then
     DUCK_IMAGE="$(sed -n '/^    duck:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null \
         | grep -oE 'default-image: *"[^"]+"' | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$DUCK_IMAGE" ] && pull "$DUCK_IMAGE"
@@ -298,8 +299,8 @@ fi
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest|DmsMySqlToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest|DmsPostgresToRedshiftDockerNightlyIntegrationTest|DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.

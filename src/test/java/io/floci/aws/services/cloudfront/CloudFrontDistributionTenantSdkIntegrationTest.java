@@ -899,6 +899,17 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
         }
     }
 
+    @Test
+    void anInvalidationReadsItsDistributionAfterTheRequiredMembersAndBeforeTheQuantity() {
+        String url = endpoint + "2020-05-31/distribution/EMISSING000000/invalidation";
+        String mismatch = "<Paths><Quantity>2</Quantity><Items><Path>/*</Path></Items></Paths>";
+
+        refusedBatch(url, batchXml(mismatch), "MalformedXML", missingMember("invalidationBatch.callerReference"));
+        postBatch(url, batchXml(mismatch + "<CallerReference>r</CallerReference>")).then().statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("NoSuchDistribution"))
+                .body("ErrorResponse.Error.Message", equalTo("The specified distribution does not exist."));
+    }
+
     private static Response postBatch(String url, String body) {
         return given().contentType("application/xml").body(body).when().post(url);
     }

@@ -70,7 +70,7 @@ public class CognitoManagedLoginService {
 
     /**
      * Emails the user a sign-in code through the USER_AUTH EMAIL_OTP challenge. A username that no code
-     * can sign in, because it is unknown, cannot sign in, or has no verified email, is sent nothing but
+     * can sign in, because it is unknown, cannot sign in, or has no email address, is sent nothing but
      * gets a session all the same.
      *
      * @return the USER_AUTH session that {@link #signInWithEmailCode} answers

@@ -91,7 +91,8 @@ class DynamoDbCompositeSortKeyQueryIntegrationTest {
                             ],
                             "Projection": {"ProjectionType": "ALL"}
                         }
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """.formatted(TABLE, INDEX))
         .when()

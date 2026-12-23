@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import copy
 import json
+import shlex
+import subprocess
+import sys
 
 import pytest
 
@@ -196,7 +199,7 @@ ANCHOR_SERVICES = [
                                      "GetQueueAttributes"]),
                             "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
               QUEUE_READS, "queue"),
-    with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
+    with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish", "GetTopicAttributes"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
@@ -582,6 +585,22 @@ def test_a_malformed_record_makes_generation_write_nothing(tmp_path):
     output = tmp_path / "iam-authorized-actions.json"
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", no_routes(tmp_path)]) == 2
     assert not output.exists()
+
+
+def test_make_reports_invalid_source_without_claiming_an_outage_or_drift(tmp_path):
+    sources = saved_sources(tmp_path, [MALFORMED])
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@" --source-dir {shlex.quote(str(sources))}\n')
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["make", "--no-print-directory", "iam-authorized-actions-verify", f"PYTHON={python}"],
+        cwd=r.REPO_ROOT, text=True, capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "sqs:ChangeMessageVisibilityBatch: 'AuthorizedActions' is not a list" in result.stderr
+    output = result.stdout + result.stderr
+    assert "could not reach" not in output
+    assert "iam-authorized-actions-sync" not in output
 
 
 def test_verify_reports_a_malformed_record_as_an_unreadable_reference(tmp_path):
@@ -2608,6 +2627,110 @@ def test_a_governance_bypass_that_is_not_one_action_and_one_header_or_that_the_a
         r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, unread, governance_model())
 
 
+def owner_account_page(operation: str, named: str | None = None, refusal: str | None = "405 Method Not Allowed",
+                       root: str | None = "GetBucketPolicy</code>, <code>PutBucketPolicy</code>, and <code>"
+                                          "DeleteBucketPolicy") -> str:
+    """A botocore S3 page on an operation only the bucket owner's account may call, as botocore writes it."""
+    page = (f"<p>If you are using an identity other than the root user of the Amazon Web Services account that owns "
+            f"the bucket, the calling identity must both have the <code>{named or operation}</code> permissions on the "
+            f"specified bucket and belong to the bucket owner's account in order to use this operation.</p>")
+    if refusal:
+        page += (f"<p>If you have the correct permissions, but you're not using an identity that belongs to the bucket "
+                 f"owner's account, Amazon S3 returns a <code>{refusal}</code> error.</p>")
+    if root:
+        page += (f"<important><p>To ensure that bucket owners don't inadvertently lock themselves out of their own "
+                 f"buckets, the root principal in a bucket owner's Amazon Web Services account can perform the "
+                 f"<code>{root}</code> API actions, even if their bucket policy explicitly denies the root principal's "
+                 f"access.</p></important>")
+    return page
+
+
+def owner_account_model(**pages: str) -> dict:
+    return {"operations": {name: {"name": name, "documentation": page} for name, page in pages.items()}}
+
+
+OWNER_ACCOUNT_REFERENCE = service("s3", {
+    name: [f"s3:{name}"] for name in ("GetBucketPolicy", "PutBucketPolicy", "DeleteBucketPolicy", "GetBucketTagging")})
+
+
+def test_the_operations_only_the_bucket_owners_account_may_call_come_from_botocores_pages():
+    model = owner_account_model(**{name: owner_account_page(name) for name in
+                                   ("GetBucketPolicy", "PutBucketPolicy", "DeleteBucketPolicy")},
+                                GetBucketTagging="<p>Returns the tag set.</p>")
+    rule = {"outside": {"status": 405, "code": "MethodNotAllowed"}, "rootPastPolicy": True}
+    assert r.owner_account([OWNER_ACCOUNT_REFERENCE], model) == {"s3": {
+        name: {"action": f"s3:{name}", **rule}
+        for name in ("DeleteBucketPolicy", "GetBucketPolicy", "PutBucketPolicy")}}
+    assert r.owner_account([SECRETS], model) == {}
+    document = anchored()
+    document["ownerAccount"] = r.owner_account([OWNER_ACCOUNT_REFERENCE], model)
+    assert r.validate(document, []) == []
+    document["ownerAccount"] = {"s3": {"GetBucketPolicy": {"action": "s3:GetBucketPolicy",
+                                                           "outside": {"status": 405}, "rootPastPolicy": True}}}
+    assert any("ownerAccount s3" in problem for problem in r.validate(document, []))
+
+
+def test_an_owners_account_page_the_root_sentence_alone_names_leaves_the_root_to_its_bucket_policy():
+    model = owner_account_model(GetBucketPolicy=owner_account_page("GetBucketPolicy", root=None))
+    assert r.owner_account([OWNER_ACCOUNT_REFERENCE], model) == {"s3": {"GetBucketPolicy": {
+        "action": "s3:GetBucketPolicy", "outside": {"status": 405, "code": "MethodNotAllowed"},
+        "rootPastPolicy": False}}}
+
+
+def test_an_owners_account_page_naming_another_action_giving_no_refusal_or_an_unnamed_root_operation_is_refused():
+    with pytest.raises(ValueError, match="not the action the Service Reference lists"):
+        r.owner_account([OWNER_ACCOUNT_REFERENCE],
+                        owner_account_model(GetBucketPolicy=owner_account_page("GetBucketPolicy", "GetBucketTagging")))
+    with pytest.raises(ValueError, match="not one refusal"):
+        r.owner_account([OWNER_ACCOUNT_REFERENCE],
+                        owner_account_model(GetBucketPolicy=owner_account_page("GetBucketPolicy", refusal=None)))
+    with pytest.raises(ValueError, match="which no owner's-account sentence names"):
+        r.owner_account([OWNER_ACCOUNT_REFERENCE],
+                        owner_account_model(GetBucketPolicy=owner_account_page("GetBucketPolicy")))
+
+def test_the_operations_refusing_every_anonymous_request_come_from_botocores_pages():
+    reference = service("s3", {name: [f"s3:{name}"] for name in ("SelectObjectContent", "CreateBucket", "GetObject")})
+    model = owner_account_model(
+        SelectObjectContent="<p>You must have the <code>s3:GetObject</code> permission for this operation. Amazon S3 "
+                            "Select does not support anonymous access.</p>",
+        CreateBucket="<p>Not every string is an acceptable bucket name.</p><p>Anonymous requests are never allowed to "
+                     "create buckets.</p>",
+        GetObject="<p>These parameters cannot be used with an unsigned (anonymous) request.</p>")
+    assert r.anonymous_refused([reference], model) == {"s3": ["CreateBucket", "SelectObjectContent"]}
+    assert r.anonymous_refused([SECRETS], model) == {}
+    document = anchored()
+    document["anonymousRefused"] = r.anonymous_refused([reference], model)
+    assert r.validate(document, []) == []
+    document["anonymousRefused"] = {"s3": "SelectObjectContent"}
+    assert any("anonymousRefused s3" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="which the Service Reference does not list"):
+        r.anonymous_refused([service("s3", {"GetObject": ["s3:GetObject"]})], model)
+
+KMS_ALIAS_MODEL = {"operations": {"CreateAlias": {"input": {"shape": "CreateAliasRequest"}}},
+                   "shapes": {"CreateAliasRequest": {"members": {"AliasName": {"documentation": (
+                       "<p>Specifies the alias name. This value must begin with <code>alias/</code> followed by a "
+                       "name, such as <code>alias/ExampleAlias</code>.</p>")}}}}}
+DEFAULT_KEY_CONTEXT = {"defaultKey": {"alias": "aws/s3", "account": "uploading", "sentence": "If an AWS KMS key ..."}}
+
+
+def test_the_key_a_write_naming_none_is_encrypted_under_is_the_guides_aws_managed_key_as_an_alias():
+    assert r.default_kms_key(DEFAULT_KEY_CONTEXT, KMS_ALIAS_MODEL) == {"s3": "alias/aws/s3"}
+    with pytest.raises(ValueError, match="gives no AWS managed key a write naming none"):
+        r.default_kms_key({"values": []}, KMS_ALIAS_MODEL)
+    document = anchored()
+    document["defaultKmsKey"] = r.default_kms_key(DEFAULT_KEY_CONTEXT, KMS_ALIAS_MODEL)
+    assert r.validate(document, []) == []
+    document["defaultKmsKey"] = {"s3": "aws/s3"}
+    assert any("defaultKmsKey s3" in problem for problem in r.validate(document, []))
+
+
+def test_a_default_key_in_another_account_or_an_alias_rule_gone_is_refused():
+    with pytest.raises(ValueError, match="not the uploading one"):
+        r.default_kms_key({"defaultKey": {**DEFAULT_KEY_CONTEXT["defaultKey"], "account": "bucket owner's"}},
+                          KMS_ALIAS_MODEL)
+    with pytest.raises(ValueError, match="what an alias name begins with"):
+        r.default_kms_key(DEFAULT_KEY_CONTEXT, {"operations": {}, "shapes": {}})
+
 VERSIONED = {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"},
                     "GetObjectAttributes": {"parameter": "versionId", "without": "s3:GetObject",
                                             "with": "s3:GetObjectVersion"}}}
@@ -2678,6 +2801,95 @@ def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
                                      LOG_DELIVERY_PARTITIONS)
 
 
+def cognito_statement(principal: str) -> dict:
+    return {"principals": [principal], "actions": ["SES:SendEmail", "SES:SendRawEmail"],
+            "resources": ["arn:aws:ses:us-east-1:111122223333:identity/support@example.com"],
+            "sourceArns": ["arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"],
+            "sourceAccounts": ["111122223333"]}
+
+
+COGNITO_SENDERS_SOURCE = {
+    "_source": {"page": "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html"},
+    "when": {"member": "EmailSendingAccount", "value": "COGNITO_DEFAULT", "sentence": "Complete this step only if ..."},
+    "global": {"pool": "User pool Region", "ses": "Amazon SES Region", "sentence": "If your User pool Region ...",
+               "statement": cognito_statement("email.cognito-idp")},
+    "regional": {"option": "Alternate Region", "example": "me-central-1", "sentence": "If your Region is marked ...",
+                 "exampleSentence": "Replace the example Region identifier ...",
+                 "statement": cognito_statement("cognito-idp.me-central-1")},
+    "other": {"value": "DEVELOPER", "sentence": "With the Amazon SES email configuration of DEVELOPER ...",
+              "example": {"pool": "Middle East (UAE)", "ses": "Europe (Frankfurt)",
+                          "principal": "cognito-idp.me-central-1", "sentence": "For example, ..."}},
+    "regions": [
+        {"region": "US East (N. Virginia)", "option": "Backwards compatible",
+         "ses": ["US East (N. Virginia)", "Europe (Ireland)"], "marked": []},
+        {"region": "South America (São Paulo)", "option": "In-Region only", "ses": ["South America (São Paulo)"],
+         "marked": []},
+        {"region": "Middle East (UAE)", "option": "Alternate Region", "ses": ["Europe (Frankfurt)", "Europe (Ireland)"],
+         "marked": ["Europe (Ireland)"]},
+        {"region": "Europe (Zurich)", "option": "Alternate Region", "ses": ["Europe (Ireland)", "Europe (Frankfurt)"],
+         "marked": []},
+    ],
+    "footnote": {"sentence": "Used in user pools with the default email configuration.",
+                 "configuration": "EmailConfiguration", "member": "SourceArn",
+                 "format": "arn:${Partition}:ses:*:${Account}:identity/${IdentityName}", "formatSentence": "..."}}
+COGNITO_SENDERS_PARTITIONS = {"partitions": [{"regions": [
+    {"id": "us-east-1", "description": "US East (N. Virginia)"}, {"id": "eu-west-1", "description": "Europe (Ireland)"},
+    {"id": "sa-east-1", "description": "South America (Sao Paulo)"},
+    {"id": "me-central-1", "description": "Middle East (UAE)"},
+    {"id": "eu-central-1", "description": "Europe (Frankfurt)"},
+    {"id": "eu-central-2", "description": "Europe (Zurich)"}]}]}
+COGNITO_SENDERS_DOCUMENTS = [{"Name": "ses", "Actions": [{"Name": "SendEmail"}, {"Name": "SendRawEmail"}]}]
+
+
+def test_each_user_pool_region_gets_the_cognito_principal_its_row_of_the_regions_table_reads():
+    senders = r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS)
+    actions = ["ses:SendEmail", "ses:SendRawEmail"]
+    assert senders["member"] == "EmailSendingAccount"
+    assert senders["value"] == "COGNITO_DEFAULT"
+    assert (senders["configuration"], senders["sourceArn"]) == ("EmailConfiguration", "SourceArn")
+    # A Region among its own SES Regions gets the global principal; one marked Alternate Region its Regional one,
+    # the example Region of the statement replaced with its own.
+    assert senders["regions"] == {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions,
+                         "ses": ["eu-west-1", "eu-central-1"]},
+        # A row marking one of its SES Regions with the footnote takes a SourceArn in the footnote's format.
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions,
+                         "ses": ["eu-central-1", "eu-west-1"], "anyRegion": "*"},
+        "sa-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["sa-east-1"]},
+        "us-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["us-east-1", "eu-west-1"]}}
+    # Sending with its own SES configuration, each Region marked as the example's is uses the identity at the place
+    # the example's is in its row: the first.
+    assert senders["other"] == {"value": "DEVELOPER", "regions": {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions, "ses": ["eu-west-1"]},
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions, "ses": ["eu-central-1"]}}}
+    document = anchored()
+    document["cognitoSesSenders"] = senders
+    assert r.validate(document, []) == []
+    document["cognitoSesSenders"] = {**senders, "regions": {"Middle East (UAE)": senders["regions"]["me-central-1"]}}
+    assert any("cognitoSesSenders" in problem for problem in r.validate(document, []))
+    assert r.cognito_ses_senders([], COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS) == {}
+
+
+def test_cognito_senders_the_tables_cannot_read_are_refused():
+    with pytest.raises(ValueError, match="which partitions.json does not"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, {"partitions": [{"regions": []}]})
+    with pytest.raises(ValueError, match="no service principal"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "regions": [
+            {"region": "US East (N. Virginia)", "option": "In-Region only", "ses": ["Europe (Ireland)"]},
+            *COGNITO_SENDERS_SOURCE["regions"][2:]]}, COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="not the Regional principal of its Region"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "other": {
+            **COGNITO_SENDERS_SOURCE["other"], "example": {
+                **COGNITO_SENDERS_SOURCE["other"]["example"], "principal": "email.cognito-idp"}}},
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        r.cognito_ses_senders([{"Name": "ses", "Actions": [{"Name": "SendEmail"}]}], COGNITO_SENDERS_SOURCE,
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which is no ARN"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "footnote": {
+            **COGNITO_SENDERS_SOURCE["footnote"], "format": "ses:*"}}, COGNITO_SENDERS_PARTITIONS)
+
+
 MISSING_OBJECT_PERMISSIONS = {"missingObjectPermissions": [
     {"operation": "GetObject", "sentence": "If the object that you request doesn't exist, ...",
      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, ...", "action": "s3:ListBucket",
@@ -2687,7 +2899,7 @@ MISSING_OBJECT_DOCUMENTS = [{"Name": "s3", "Operations": [{"Name": "GetObject"}]
 
 
 def test_the_action_telling_a_missing_object_apart_is_kept_by_operation():
-    found = r.missing_object(MISSING_OBJECT_DOCUMENTS, MISSING_OBJECT_PERMISSIONS)
+    found = r.missing_object(MISSING_OBJECT_DOCUMENTS, MISSING_OBJECT_PERMISSIONS, {})
     assert found == {"s3": {"GetObject": "s3:ListBucket"}}
     assert r.missing_object([], MISSING_OBJECT_PERMISSIONS) == {}
     document = anchored()
@@ -2700,9 +2912,9 @@ def test_the_action_telling_a_missing_object_apart_is_kept_by_operation():
 def test_a_missing_object_action_the_reference_does_not_give_the_resource_or_operation_is_refused():
     with pytest.raises(ValueError, match="resource types \\['object'\\]"):
         r.missing_object([{**MISSING_OBJECT_DOCUMENTS[0], "Actions": [
-            {"Name": "ListBucket", "Resources": [{"Name": "object"}]}]}], MISSING_OBJECT_PERMISSIONS)
+            {"Name": "ListBucket", "Resources": [{"Name": "object"}]}]}], MISSING_OBJECT_PERMISSIONS, {})
     with pytest.raises(ValueError, match="the Service Reference does not list it"):
-        r.missing_object([{**MISSING_OBJECT_DOCUMENTS[0], "Operations": []}], MISSING_OBJECT_PERMISSIONS)
+        r.missing_object([{**MISSING_OBJECT_DOCUMENTS[0], "Operations": []}], MISSING_OBJECT_PERMISSIONS, {})
     twice = {"missingObjectPermissions": [MISSING_OBJECT_PERMISSIONS["missingObjectPermissions"][0],
                                           {**MISSING_OBJECT_PERMISSIONS["missingObjectPermissions"][0],
                                            "action": "s3:ListBucketVersions"}]}
@@ -2710,7 +2922,78 @@ def test_a_missing_object_action_the_reference_does_not_give_the_resource_or_ope
         {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]},
         {"Name": "ListBucketVersions", "Resources": [{"Name": "bucket"}]}]}]
     with pytest.raises(ValueError, match="two actions"):
-        r.missing_object(documents, twice)
+        r.missing_object(documents, twice, {})
+
+
+def test_what_aws_answered_a_read_of_a_missing_object_the_api_reference_says_nothing_of_is_kept_with_its_evidence():
+    documents = [{**MISSING_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "GetObject"},
+                                                                {"Name": "SelectObjectContent"}]}]
+    assert r.missing_object(documents, MISSING_OBJECT_PERMISSIONS) == {
+        "s3": {"GetObject": "s3:ListBucket", "SelectObjectContent": "s3:ListBucket"}}
+    evidence = "measured on AWS and published in https://github.com/floci-io/floci/pull/1"
+    with pytest.raises(ValueError, match="no link"):
+        r.missing_object(documents, MISSING_OBJECT_PERMISSIONS,
+                         {("s3", "SelectObjectContent"): ("s3:ListBucket", "bucket", "measured on AWS")})
+    with pytest.raises(ValueError, match="which the S3 API reference gives: take it out"):
+        r.missing_object(documents, MISSING_OBJECT_PERMISSIONS,
+                         {("s3", "GetObject"): ("s3:ListBucket", "bucket", evidence)})
+    with pytest.raises(ValueError, match="resource types \\['bucket'\\]"):
+        r.missing_object(documents, MISSING_OBJECT_PERMISSIONS,
+                         {("s3", "SelectObjectContent"): ("s3:ListBucket", "object", evidence)})
+    with pytest.raises(ValueError, match="the Service Reference does not list$"):
+        r.missing_object(MISSING_OBJECT_DOCUMENTS, MISSING_OBJECT_PERMISSIONS,
+                         {("s3", "SelectObjectContent"): ("s3:ListBucket", "bucket", evidence)})
+    assert r.missing_object([], MISSING_OBJECT_PERMISSIONS) == {}
+
+COPY_SOURCE_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "GetObject"}, {"Name": "GetObjectVersion"},
+                                                    {"Name": "PutObject"}],
+                          "Operations": [{"Name": "CopyObject"}, {"Name": "GetObject"}]}]
+COPY_SOURCE_PAGE = {
+    "CopyObject": {"either": {"actions": ["s3:GetObject", "s3:GetObjectVersion"], "sentences": {
+        "s3:GetObject": "Required if you want to copy an object from the source bucket without specifying versionId in "
+                        "the request.",
+        "s3:GetObjectVersion": "Required if you want to copy a specific version of an object from the source bucket by "
+                               "specifying versionId in the request."}}, "required": ["s3:PutObject"]},
+    "GetObject": {"either": {"actions": ["s3:GetObject", "s3:GetObjectVersion"], "sentences": {
+        "s3:GetObject": "Required if you want to get an object without specifying versionId in the request.",
+        "s3:GetObjectVersion": "Required if you want to get a specific version of an object by specifying versionId in "
+                               "the request."}}},
+}
+
+
+def test_a_copy_reads_its_source_as_the_user_guides_either_row_naming_the_source_bucket_gives_it():
+    found = r.copy_source(COPY_SOURCE_DOCUMENTS, COPY_SOURCE_PAGE)
+    assert found == {"s3": {"CopyObject": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}
+    assert r.copy_source([], COPY_SOURCE_PAGE) == {}
+    assert r.copy_source(COPY_SOURCE_DOCUMENTS, None) == {}
+    document = anchored()
+    document["copySource"] = found
+    assert r.validate(document, []) == []
+    document["copySource"] = {"s3": {"CopyObject": {"without": "s3:GetObject"}}}
+    assert any("copySource" in problem for problem in r.validate(document, []))
+    document["copySource"] = {"s3": {"CopyObject": {"without": "GetObject", "with": "s3:GetObjectVersion"}}}
+    assert any("copySource" in problem for problem in r.validate(document, []))
+
+
+def test_a_source_read_the_row_names_in_one_sentence_alone_or_the_reference_does_not_list_is_refused():
+    one = copy.deepcopy(COPY_SOURCE_PAGE)
+    one["CopyObject"]["either"]["sentences"]["s3:GetObjectVersion"] = (
+        "Required if you want to copy a specific version of an object by specifying versionId in the request.")
+    with pytest.raises(ValueError, match="no choice of the source's version"):
+        r.copy_source(COPY_SOURCE_DOCUMENTS, one)
+    with pytest.raises(ValueError, match="does not list \\['s3:GetObjectVersion'\\]"):
+        r.copy_source([{**COPY_SOURCE_DOCUMENTS[0], "Actions": [{"Name": "GetObject"}]}], COPY_SOURCE_PAGE)
+    with pytest.raises(ValueError, match="does not list the operation"):
+        r.copy_source([{**COPY_SOURCE_DOCUMENTS[0], "Operations": [{"Name": "GetObject"}]}], COPY_SOURCE_PAGE)
+
+
+def test_the_vendored_user_guide_gives_both_copies_their_source_reads():
+    page = r.load_s3_required()
+    documents = [{"Name": "s3", "Actions": [{"Name": "GetObject"}, {"Name": "GetObjectVersion"}],
+                  "Operations": [{"Name": name} for name in page]}]
+    assert r.copy_source(documents, page) == {"s3": {
+        "CopyObject": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"},
+        "UploadPartCopy": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}
 
 WITHOUT_PERMISSIONS_DOCUMENTS = [{"Name": "sts", "Operations": [
     {"Name": "GetCallerIdentity", "SDK": [{"Name": "sts"}],
@@ -2853,8 +3136,46 @@ def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     assert r.post_object_fields(documents, source) == "s3:PutObject"
 
 
+ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "bucket",
+                                                               "sentence": "Allows grantee to create new objects"}}
+ACL_GRANTS_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"},
+                                                   {"Name": "GetObject"}], "Operations": []}]
+
+
+def test_an_acl_grant_admits_the_actions_its_permission_maps_to_and_writes_new_objects_only():
+    found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)
+    assert found == {"permissions": {"READ": {"bucket": ["s3:ListBucket"], "object": ["s3:GetObject"]},
+                                     "WRITE": {"bucket": ["s3:PutObject"], "object": []}},
+                     "newObjectsOnly": ["s3:PutObject"]}
+    document = anchored()
+    document["aclGrants"] = found
+    assert r.validate(document, []) == []
+    document["aclGrants"] = {**found, "newObjectsOnly": ["s3:DeleteObject"]}
+    assert any("aclGrants" in problem for problem in r.validate(document, []))
+    assert r.acl_grants([{"Name": "sqs", "Actions": [], "Operations": []}], ACL_GRANTS_SOURCE) == {}
+
+
+def test_an_acl_grant_naming_an_unlisted_action_or_a_create_only_grant_mapped_to_nothing_is_refused():
+    with pytest.raises(ValueError, match="does not list"):
+        r.acl_grants([{"Name": "s3", "Actions": [{"Name": "PutObject"}], "Operations": []}], ACL_GRANTS_SOURCE)
+    source = {**ACL_GRANTS_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "object", "sentence": "x"}}
+    with pytest.raises(ValueError, match="maps to no action"):
+        r.acl_grants(ACL_GRANTS_DOCUMENTS, source)
+
+
+def test_the_vendored_acl_grants_admit_a_public_bucket_listing_and_a_new_object():
+    grants = r.load_s3_post_object_permissions()
+    names = sorted({action.split(":")[1] for columns in grants["aclPermissions"].values()
+                    for actions in columns.values() for action in actions})
+    documents = [{"Name": "s3", "Actions": [{"Name": name} for name in names], "Operations": []}]
+    found = r.acl_grants(documents, grants)
+    assert "s3:ListBucketVersions" in found["permissions"]["READ"]["bucket"]
+    assert found["newObjectsOnly"] == ["s3:PutObject"]
+
+
 GRANT_DOCUMENTS = [
-    {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
+    {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}, {"Name": "GetTopicAttributes"}],
+     "Operations": []},
     {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "DescribeKey"}, {"Name": "GenerateDataKey"},
                                 {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}], "Operations": []}]
 GRANTS = {"grants": [
@@ -2882,10 +3203,11 @@ def test_a_granted_action_the_reference_does_not_list_is_refused():
         r.service_grants(GRANT_DOCUMENTS, grants)
 
 
-def test_the_vendored_grants_let_ses_and_iam_publish_to_a_topic():
+def test_the_vendored_grants_let_ses_iam_and_aps_publish_to_a_topic():
     found = r.service_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())
     assert found["iam"] == {"sns": ["sns:Publish"]}
     assert found["ses"]["sns"] == ["sns:Publish"]
+    assert found["aps"]["sns"] == ["sns:GetTopicAttributes", "sns:Publish"]
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"

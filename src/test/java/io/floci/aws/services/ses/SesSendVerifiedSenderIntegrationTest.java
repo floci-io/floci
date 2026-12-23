@@ -537,6 +537,24 @@ class SesSendVerifiedSenderIntegrationTest {
                         "X-SES-SOURCE-ARN: " + DELEGATE_IDENTITY_ARN, "X-SES-FROM-ARN: " + DELEGATE_IDENTITY_ARN))));
     }
 
+    @Test
+    void v2SendEmail_raw_returnPathArnHeaderNamesNoIdentity() {
+        // v2 names X-SES-SOURCE-ARN and X-SES-FROM-ARN alone for raw content, so the return path
+        // stays the sender's own and has to be verified in its account.
+        String from = "rp-arn-header-v2@delegate.floci.test";
+        SesV1Requests.query(DELEGATE_AUTH_V1, "VerifyEmailIdentity").formParam("EmailAddress", from)
+            .when().post("/").then().statusCode(200);
+        verifyOwnerAddress();
+
+        assertMessageRejectedV2(v2(DELEGATE_AUTH_V2).body("""
+                {
+                    "Destination": {"ToAddresses": ["to@example.com"]},
+                    "Content": {"Raw": {"Data": "%s"}}
+                }
+                """.formatted(rawMessage(from, "X-SES-RETURN-PATH-ARN: " + OWNER_IDENTITY_ARN,
+                        "Return-Path: <" + OWNER_ADDRESS + ">"))), OWNER_ADDRESS);
+    }
+
     private static RequestSpecification sendBulkTemplatedEmail(String authorization, String source) {
         return SesV1Requests.query(authorization, "SendBulkTemplatedEmail")
                 .formParam("Source", source)

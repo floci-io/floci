@@ -286,6 +286,33 @@ class AssumeRoleTrustConditionsIntegrationTest {
     }
 
     /**
+     * A user of the trusted account is held to the same trust condition: its {@code sts:TagSession} is checked on the
+     * trust policy with the transitive tag keys the request names, as the Service Reference gives that action the key
+     * an AssumeRole carries, so the tags pass with the keys the trust policy allows and not without.
+     */
+    @Test
+    void aTrustConditionOnTheTransitiveTagKeysHoldsForAUserOfTheTrustedAccount() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"],
+                  "Condition":{"ForAllValues:StringEquals":{"sts:TransitiveTagKeys":["Project","Team"]},
+                    "Null":{"sts:TransitiveTagKeys":"false"}}}]}""".formatted(OTHER_ACCOUNT));
+        String user = "trust-transitive-user-" + UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = createCallerUser(user);
+        given().formParam("Action", "PutUserPolicy").formParam("UserName", user).formParam("PolicyName", "tags")
+                .formParam("PolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"sts:TagSession","Resource":"*"}]}""")
+                .header("Authorization", auth(OTHER_ACCOUNT, "iam")).when().post("/").then().statusCode(200);
+        String tags = tag(1, "Project", "blue") + tag(2, "Team", "a");
+
+        assumeRoleWithTags(accessKeyId, role, tags + "&TransitiveTagKeys.member.1=Project").then().statusCode(200);
+        assumeRoleWithTags(accessKeyId, role, tags + "&TransitiveTagKeys.member.1=Project"
+                + "&TransitiveTagKeys.member.2=Team").then().statusCode(200);
+        assertTrustDenied(assumeRoleWithTags(accessKeyId, role, tags), role);
+    }
+
+    /**
      * The caller's own policies read {@code sts:TransitiveTagKeys} too, as the Service Reference lists it on
      * {@code sts:AssumeRole}: a Deny on a request naming any is refused, one naming none is not.
      */

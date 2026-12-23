@@ -236,6 +236,9 @@ public class IdentityStoreJsonHandler {
                 out.set(entry.getKey(), entry.getValue().deepCopy());
             }
         });
+        if (!out.hasNonNull(IdentityStoreService.USER_STATUS)) {
+            out.put(IdentityStoreService.USER_STATUS, IdentityStoreService.USER_ENABLED);
+        }
         putTimestamp(out, "CreatedAt", user.createdAt());
         putTimestamp(out, "UpdatedAt", user.updatedAt());
         return out;

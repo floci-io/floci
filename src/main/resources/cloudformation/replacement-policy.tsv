@@ -152,7 +152,7 @@ AWS::EventsV2::Subscriber	provisioner
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine
 AWS::IAM::InstanceProfile	provisioner
-AWS::IAM::ManagedPolicy	unchecked:not read yet
+AWS::IAM::ManagedPolicy	engine
 AWS::IAM::Policy	unchecked:not read yet
 AWS::IAM::Role	unchecked:not read yet
 AWS::IAM::ServiceLinkedRole	engine
@@ -184,6 +184,7 @@ AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::MWAA::Environment	engine
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::Organizations::Account	unchecked:not read yet
 AWS::Organizations::Organization	unchecked:not read yet

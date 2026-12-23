@@ -2724,6 +2724,36 @@ class LambdaServiceTest {
     }
 
     @Test
+    void concurrentCreateCannotOverwriteCodeUnderAnEquivalentName() throws Exception {
+        ZipExtractor extractor = spy(new ZipExtractor());
+        LambdaService backed = s3BackedService(singleAccountS3(), new WarmPool(), extractor);
+        CountDownLatch extracting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            extracting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(extractor).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+
+        String name = "contended-" + UUID.randomUUID();
+        Map<String, Object> request = baseRequest(name);
+        request.put("Code", Map.of("ZipFile", zipWithBody("winner")));
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<LambdaFunction> create = workers.submit(() -> backed.createFunction(REGION, request));
+            try {
+                assertTrue(extracting.await(5, TimeUnit.SECONDS));
+                String arn = "arn:aws:lambda:us-east-1:000000000000:function:" + name;
+                AwsException conflict = assertThrows(AwsException.class,
+                        () -> backed.createFunction(REGION, baseRequest(arn)));
+                assertEquals("ResourceConflictException", conflict.getErrorCode());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(create.get(5, TimeUnit.SECONDS).getRevisionId(), backed.getFunction(REGION, name).getRevisionId());
+        }
+    }
+
+    @Test
     void reactiveSyncHoldsThePublicationLockThroughExtraction() throws Exception {
         S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);

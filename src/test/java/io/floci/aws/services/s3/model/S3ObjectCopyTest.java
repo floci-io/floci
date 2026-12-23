@@ -55,6 +55,7 @@ class S3ObjectCopyTest {
         source.setLegalHoldStatus("ON");
         source.setAcl("private");
         source.setOwnerAccountId("111111111111");
+        source.setUploadingAccountId("222222222222");
         source.setDataGeneration("7");
         source.setEventSequencer("00000000000000ABCD");
 
@@ -99,6 +100,7 @@ class S3ObjectCopyTest {
         assertEquals(source.getLegalHoldStatus(), copy.getLegalHoldStatus());
         assertEquals(source.getAcl(), copy.getAcl());
         assertEquals(source.getOwnerAccountId(), copy.getOwnerAccountId());
+        assertEquals(source.getUploadingAccountId(), copy.getUploadingAccountId());
         assertEquals(source.getDataGeneration(), copy.getDataGeneration());
         assertEquals(source.getEventSequencer(), copy.getEventSequencer());
     }

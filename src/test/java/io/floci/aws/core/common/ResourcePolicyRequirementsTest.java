@@ -27,13 +27,23 @@ class ResourcePolicyRequirementsTest {
         assertFalse(ResourcePolicyRequirements.requires(null));
     }
 
+    /** The S3 user guide's ACL overview: "Each bucket and object has an ACL attached to it as a subresource." */
+    @Test
+    void theVendoredFileLetsTheAclOfAnS3BucketOrObjectAllow() {
+        assertTrue(ResourcePolicyRequirements.grantsAllow("arn:aws:s3:::bucket"));
+        assertTrue(ResourcePolicyRequirements.grantsAllow("arn:aws:s3:::bucket/key"));
+        assertTrue(ResourcePolicyRequirements.grantsAllow("arn:aws-cn:s3:::bucket/a/b"));
+        assertFalse(ResourcePolicyRequirements.grantsAllow("arn:aws:s3:us-east-1:123456789012:accesspoint/ap"));
+        assertTrue(ResourcePolicyRequirements.grantsAllowIn("s3:GetObject"));
+    }
+
     @Test
     void theVendoredFileLetsAKmsKeysGrantsAllowAndItsPolicyNotGiveRetireGrant() {
         assertTrue(ResourcePolicyRequirements.grantsAllow(KEY));
         assertFalse(ResourcePolicyRequirements.grantsAllow("arn:aws:kms:us-east-1:123456789012:alias/app"));
         assertFalse(ResourcePolicyRequirements.grantsAllow("*"));
         assertTrue(ResourcePolicyRequirements.grantsAllowIn("kms:RetireGrant"));
-        assertFalse(ResourcePolicyRequirements.grantsAllowIn("s3:GetObject"));
+        assertFalse(ResourcePolicyRequirements.grantsAllowIn("sqs:SendMessage"));
 
         assertFalse(ResourcePolicyRequirements.effectiveIn("kms:RetireGrant", KEY));
         assertFalse(ResourcePolicyRequirements.effectiveIn("KMS:retiregrant", KEY));

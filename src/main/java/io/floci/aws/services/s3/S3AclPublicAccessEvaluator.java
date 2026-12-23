@@ -3,6 +3,8 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import org.jboss.logging.Logger;
 
+import java.util.function.Predicate;
+
 final class S3AclPublicAccessEvaluator {
 
     static final String ALL_USERS_GROUP_URI = S3AclPolicy.ALL_USERS_GROUP_URI;
@@ -12,15 +14,43 @@ final class S3AclPublicAccessEvaluator {
     private S3AclPublicAccessEvaluator() {
     }
 
-    static boolean aclAllowsPublicRead(String acl) {
+    /**
+     * Whether this ACL, of a bucket ({@code onBucket}) or of an object, grants the AllUsers group a permission the S3
+     * user guide's ACL overview maps to {@code action}: READ on a bucket admits listing it, READ_ACP on an object
+     * reading its ACL.
+     */
+    static boolean aclAdmitsPublic(String acl, boolean onBucket, String action) {
+        return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::isAllUsersGroup);
+    }
+
+    /** As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. */
+    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId) {
+        if (canonicalUserId == null || canonicalUserId.isBlank()) {
+            return false;
+        }
+        return aclAdmits(acl, onBucket, action, grantee -> grantee.isCanonicalUser(canonicalUserId));
+    }
+
+    /**
+     * As {@link #aclAdmitsCanonicalUser}, or, where {@code publicGroups}, for a grant to the AllUsers or
+     * AuthenticatedUsers group, of which a signed caller is a member.
+     */
+    static boolean aclAdmitsAccount(String acl, boolean onBucket, String action, String canonicalUserId,
+                                    boolean publicGroups) {
+        return aclAdmits(acl, onBucket, action,
+                grantee -> grantee.isCanonicalUser(canonicalUserId) || publicGroups && grantee.isPublicGroup());
+    }
+
+    private static boolean aclAdmits(String acl, boolean onBucket, String action,
+                                     Predicate<S3AclPolicy.Grantee> grantee) {
         if (acl == null || acl.isBlank()) {
             return false;
         }
         try {
-            S3AclPolicy policy = S3AclPolicy.parse(acl);
-            return policy.grants().stream().anyMatch(S3AclPolicy.Grant::allowsPublicRead);
+            return S3AclPolicy.parse(acl).grants().stream()
+                    .anyMatch(grant -> grantee.test(grant.grantee()) && grant.admits(onBucket, action));
         } catch (S3AclPolicy.AclParseException e) {
-            LOG.debugv(e, "Failed to parse S3 ACL for public read evaluation");
+            LOG.debugv(e, "Failed to parse S3 ACL for {0}", action);
             return false;
         }
     }
@@ -39,19 +69,6 @@ final class S3AclPublicAccessEvaluator {
             return policy.grants().stream().anyMatch(S3AclPolicy.Grant::grantsToPublicGroup);
         } catch (S3AclPolicy.AclParseException e) {
             LOG.debugv(e, "Failed to parse S3 ACL for public status evaluation");
-            return false;
-        }
-    }
-
-    static boolean aclAllowsPublicWrite(String acl) {
-        if (acl == null || acl.isBlank()) {
-            return false;
-        }
-        try {
-            S3AclPolicy policy = S3AclPolicy.parse(acl);
-            return policy.grants().stream().anyMatch(S3AclPolicy.Grant::allowsPublicWrite);
-        } catch (S3AclPolicy.AclParseException e) {
-            LOG.debugv(e, "Failed to parse S3 ACL for public write evaluation");
             return false;
         }
     }

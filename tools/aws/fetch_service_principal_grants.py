@@ -73,6 +73,7 @@ PAGES = (
     "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
     "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+    "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
 )
 GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/",)
 TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"

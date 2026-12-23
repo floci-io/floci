@@ -1,9 +1,14 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.CallerIdentityArn;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
@@ -43,11 +48,18 @@ public class MwaaController {
 
     private final MwaaService mwaaService;
     private final ObjectMapper objectMapper;
+    private final IamService iamService;
+    private final RegionResolver regionResolver;
+    private final RequestContext requestContext;
 
     @Inject
-    public MwaaController(MwaaService mwaaService, ObjectMapper objectMapper) {
+    public MwaaController(MwaaService mwaaService, ObjectMapper objectMapper, IamService iamService,
+                          RegionResolver regionResolver, RequestContext requestContext) {
         this.mwaaService = mwaaService;
         this.objectMapper = objectMapper;
+        this.iamService = iamService;
+        this.regionResolver = regionResolver;
+        this.requestContext = requestContext;
     }
 
     @PUT
@@ -112,7 +124,17 @@ public class MwaaController {
     @POST
     @Path("/webtoken/{name}")
     public Response createWebLoginToken(@PathParam("name") String name) {
-        return Response.ok(mwaaService.createWebLoginToken(name)).build();
+        return Response.ok(mwaaService.createWebLoginToken(name, callerName())).build();
+    }
+
+    /**
+     * The caller's name as CreateWebLoginToken gives it, such as {@code assumed-role/Admin/your-name}: what follows
+     * the account in the ARN that GetCallerIdentity reports.
+     */
+    private String callerName() {
+        String arn = CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
+                regionResolver.getAccountId());
+        return AwsArnUtils.parse(arn).resource();
     }
 
     @POST

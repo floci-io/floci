@@ -171,24 +171,27 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
     }
 
     @Test
-    void anAnonymousCreationAPublicBucketAclAdmitsMayApplyItsSettings() {
-        // The bucket ACL's WRITE grant admits the creation with its ACL and tags, as before they were
-        // checked; a public bucket policy that names a setting's action still decides it.
+    void anAnonymousCreationAPublicBucketAclAdmitsAppliesOnlyTheSettingsAPublicPolicyGrants() {
+        // The S3 user guide's ACL overview maps the bucket ACL's WRITE grant to s3:PutObject alone: it admits the
+        // creation, but not the s3:PutObjectAcl or s3:PutObjectTagging its ACL or its tags need besides, which a
+        // public bucket policy naming the setting's action grants.
         String bucket = bucket(false);
         owner().body("<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>")
                 .when().put(bucket + "?ownershipControls").then().statusCode(200);
         owner().when().delete(bucket + "?publicAccessBlock").then().statusCode(204);
         owner().header("x-amz-acl", "public-read-write").when().put(bucket + "?acl").then().statusCode(200);
 
+        given().body("plain").when().put(bucket + "/plain").then().statusCode(200);
         given().header("x-amz-acl", "bucket-owner-full-control").body("acl").when().put(bucket + "/acl")
-                .then().statusCode(200);
+                .then().statusCode(403);
+        given().header("x-amz-tagging", "env=a").body("tagged").when().put(bucket + "/tagged")
+                .then().statusCode(403);
+
+        policy(bucket, deny("s3:PutObjectTagging").replace("\"Deny\"", "\"Allow\""));
         given().header("x-amz-tagging", "env=a").body("tagged").when().put(bucket + "/tagged")
                 .then().statusCode(200);
-
-        policy(bucket, deny("s3:PutObjectTagging"));
-        given().header("x-amz-tagging", "env=a").body("tagged").when().put(bucket + "/denied")
+        given().header("x-amz-acl", "bucket-owner-full-control").body("acl").when().put(bucket + "/acl")
                 .then().statusCode(403);
-        given().body("plain").when().put(bucket + "/plain").then().statusCode(200);
     }
 
     /**

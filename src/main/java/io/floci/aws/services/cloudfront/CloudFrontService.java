@@ -2492,9 +2492,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Invalidations ─────────────────────────────────────────────────────────
 
-    public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
+    public synchronized Invalidation createInvalidation(String distributionId, Supplier<Invalidation> readBatch) {
         getDistribution(distributionId);
-        return appendInvalidation(invalidationStore, distributionId, inv);
+        return appendInvalidation(invalidationStore, distributionId, readBatch.get());
     }
 
     /**

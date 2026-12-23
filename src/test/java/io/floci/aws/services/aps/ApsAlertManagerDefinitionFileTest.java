@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
@@ -17,9 +18,11 @@ class ApsAlertManagerDefinitionFileTest {
 
     private static final String FLOCI = "http://floci.test:4566";
     private static final String WORKSPACE_ACCOUNT = "111111111111";
+    private static final ServicePrincipalKeys.Key WORKSPACE_KEY = new ServicePrincipalKeys().issue("aps",
+            "arn:aws:aps:us-east-1:" + WORKSPACE_ACCOUNT + ":workspace/ws-1", WORKSPACE_ACCOUNT);
 
     @Test
-    void anSnsReceiverPublishesToFlociAsTheWorkspacesAccount() {
+    void anSnsReceiverPublishesToFlociWithTheKeyStandingForAmpActingForTheWorkspace() {
         String definition = forCortex("""
                 template_files:
                   default_template: |
@@ -40,16 +43,16 @@ class ApsAlertManagerDefinitionFileTest {
         assertEquals(FLOCI, sns.get("api_url"));
         Map<String, Object> sigv4 = map(sns.get("sigv4"));
         assertEquals("us-east-1", sigv4.get("region"));
-        // Signed as the workspace's account, never as the account the topic ARN names: another account's topic is
-        // published to as that account lets the workspace's.
-        assertEquals(WORKSPACE_ACCOUNT, String.valueOf(sigv4.get("access_key")));
-        assertEquals("test", sigv4.get("secret_key"));
+        // Signed with the workspace's service key, whatever account the topic ARN names: AMP publishes as its service
+        // principal, which the topic's policy allows for the workspace.
+        assertEquals(WORKSPACE_KEY.accessKeyId(), sigv4.get("access_key"));
+        assertEquals(WORKSPACE_KEY.secretAccessKey(), sigv4.get("secret_key"));
         assertFalse(sigv4.containsKey("role_arn"), sigv4::toString);
         assertTrue(definition.contains("{{ define \"sns.default.message\" }}{{ .Status }}{{ end }}"), definition);
     }
 
     @Test
-    void aReceiverWithATargetArnPublishesAsTheWorkspacesAccountToo() {
+    void aReceiverWithATargetArnSignsWithTheWorkspacesKeyToo() {
         Map<String, Object> sns = snsConfig(forCortex(receivers("""
                     - name: default
                       sns_configs:
@@ -58,7 +61,7 @@ class ApsAlertManagerDefinitionFileTest {
                             region: us-east-1
                 """)));
 
-        assertEquals(WORKSPACE_ACCOUNT, String.valueOf(map(sns.get("sigv4")).get("access_key")));
+        assertEquals(WORKSPACE_KEY.accessKeyId(), map(sns.get("sigv4")).get("access_key"));
     }
 
     @Test
@@ -82,8 +85,39 @@ class ApsAlertManagerDefinitionFileTest {
         for (Object receiver : receivers) {
             Map<String, Object> sns = map(list(map(receiver).get("sns_configs")).get(0));
             assertEquals(FLOCI, sns.get("api_url"));
-            assertEquals(WORKSPACE_ACCOUNT, String.valueOf(map(sns.get("sigv4")).get("access_key")));
+            assertEquals(WORKSPACE_KEY.accessKeyId(), map(sns.get("sigv4")).get("access_key"));
         }
+    }
+
+    @Test
+    void theKeyIsWrittenOnlyIntoTheReceiversSigningSettingsThoughTheDefinitionAliasesThemElsewhere() {
+        String definition = forCortex("""
+                alertmanager_config: |
+                  receivers:
+                    - name: default
+                      sns_configs:
+                        - &topic
+                          topic_arn: arn:aws:sns:us-east-1:111111111111:alerts
+                          sigv4: &signing
+                            region: us-east-1
+                  route:
+                    receiver: default
+                    match: *signing
+                    routes:
+                      - receiver: default
+                        match: *topic
+                """);
+
+        Map<String, Object> alertmanager = alertmanagerConfig(definition);
+        Map<String, Object> route = map(alertmanager.get("route"));
+        assertEquals(Map.of("region", "us-east-1"), route.get("match"));
+        Map<String, Object> aliasedTopic = map(map(list(route.get("routes")).get(0)).get("match"));
+        assertEquals(Map.of("region", "us-east-1"), aliasedTopic.get("sigv4"));
+        assertFalse(aliasedTopic.containsKey("api_url"), aliasedTopic::toString);
+        Map<String, Object> sigv4 = map(snsConfig(definition).get("sigv4"));
+        assertEquals(WORKSPACE_KEY.secretAccessKey(), sigv4.get("secret_key"));
+        String secret = WORKSPACE_KEY.secretAccessKey();
+        assertEquals(secret.length(), definition.length() - definition.replace(secret, "").length(), definition);
     }
 
     @Test
@@ -135,7 +169,7 @@ class ApsAlertManagerDefinitionFileTest {
 
     private static String forCortex(String definition) {
         return ApsAlertManagerDefinitionFile.forCortex(definition.getBytes(StandardCharsets.UTF_8), FLOCI,
-                WORKSPACE_ACCOUNT);
+                WORKSPACE_KEY);
     }
 
     private static Map<String, Object> snsConfig(String definition) {

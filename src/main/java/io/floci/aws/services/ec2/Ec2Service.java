@@ -20056,6 +20056,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "volume-type" -> matchesValue(values, vol.getVolumeType());
                 case "availability-zone" -> matchesValue(values, vol.getAvailabilityZone());
                 case "encrypted" -> matchesValue(values, String.valueOf(vol.isEncrypted()));
+                // Like attachment.* below, these fell through to the default arm and matched every volume.
+                // A volume made from no snapshot matches "" and *, as on AWS, which shows it an empty SnapshotId.
+                case "snapshot-id" -> matchesValue(values, vol.getSnapshotId());
+                case "size" -> matchesValue(values, String.valueOf(vol.getSize()));
+                // A volume that never set it reports false, as DescribeVolumes shows it on AWS.
+                case "multi-attach-enabled" -> matchesValue(values,
+                        String.valueOf(Boolean.TRUE.equals(vol.getMultiAttachEnabled())));
                 // attachment.* was previously unhandled and fell through to the default arm,
                 // so DescribeVolumes --filters attachment.instance-id/attachment.device
                 // matched every volume in the region instead of the attached one; Volumes[0]

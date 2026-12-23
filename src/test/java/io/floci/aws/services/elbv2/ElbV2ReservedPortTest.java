@@ -246,6 +246,36 @@ class ElbV2ReservedPortTest {
     }
 
     @Test
+    void changingDedicatedTlsToHttpsKeepsTheExistingProxySocketOpen() {
+        ProxiedPort fixture = new ProxiedPort();
+        try {
+            fixture.publish();
+            Listener node = new Listener();
+            node.setListenerArn(fixture.listener.getListenerArn().replace("/app/", "/net/"));
+            node.setLoadBalancerArn(fixture.listener.getLoadBalancerArn().replace("/app/", "/net/"));
+            node.setPort(443);
+            node.setProtocol("TLS");
+            node.setDefaultCertificate(fixture.listener.getDefaultCertificate());
+            ElbV2DataPlane plane = fixture.dataPlane;
+            when(plane.elbV2Service.hasNetworkNodes("us-west-2", node.getLoadBalancerArn())).thenReturn(true);
+            CertificateMaterial material = plane.certificateResolver.publishedMaterial(
+                    fixture.listener.getListenerArn(), "us-west-2", node.getDefaultCertificate());
+            when(plane.certificateResolver.publishedMaterial(node.getListenerArn(), "us-west-2",
+                    node.getDefaultCertificate())).thenReturn(material);
+            publishRuntime(plane, node, "us-west-2", null, List.of(fixedRule("node")));
+
+            node.setProtocol("HTTPS");
+            publishRuntime(plane, node, "us-west-2", 443, List.of(fixedRule("node")));
+
+            verify(fixture.local, never()).close();
+            assertEquals(new ServerNameTarget(50443, fixture.listener.getListenerArn()),
+                    fixture.route().resolve(443, "lb-1.elb.example.test", false));
+        } finally {
+            fixture.dataPlane.shutdown();
+        }
+    }
+
+    @Test
     void anHttpsListenerOnTheProxyPortIsServedLocallyAndRoutedByServerName() {
         ProxiedPort fixture = new ProxiedPort();
         try {

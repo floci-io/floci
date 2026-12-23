@@ -61,6 +61,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -139,6 +141,7 @@ public class AthenaService {
     private final GlueViewDdlBuilder ddlBuilder;
     private final RegionResolver regionResolver;
     private final AthenaHiveDdlExecutor hiveDdlExecutor;
+    private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
 
@@ -173,6 +176,8 @@ public class AthenaService {
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
+        this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
+                hiveDdlExecutor);
     }
 
     public String startQueryExecution(String submitted,
@@ -235,7 +240,8 @@ public class AthenaService {
         boolean producesRows = producesResultRows(query);
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
-        String configuredLocation = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        ConfiguredLocation configured = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        String configuredLocation = configured.location();
         String reportedLocation = outputObject(configuredLocation,
                 id + resultFileExtension(producesRows, ddl));
         // Statements that do not return rows must not be wrapped in a result COPY.
@@ -308,6 +314,29 @@ public class AthenaService {
             return id;
         }
 
+        // Read here, in the caller's request, since the caller's permissions on the table's location are checked in it.
+        AthenaCreateTableAs createTableAs;
+        AthenaCreateTableAsExecutor.Target createTarget;
+        try {
+            createTableAs = hiveDdl == null && AthenaHiveDdl.isCreateTableAs(query)
+                    ? AthenaCreateTableAs.parse(TrinoSqlCompatibility.bindParameters(query, parameters),
+                            resolvedContext.getCatalog())
+                    : null;
+            createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
+                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
+            if (createTableAs != null) {
+                requireResultWrite(configuredLocation, reportedLocation);
+                if (createTableAs.properties().location() != null) {
+                    // What the location holds decides whether the statement runs, so the caller needs to list it.
+                    requireS3Permission("s3:ListBucket",
+                            TableLocation.of(createTableAs.properties().location()).bucket());
+                }
+            }
+        } catch (AwsException e) {
+            markFailed(id, execution, e);
+            return id;
+        }
+
         // Submit async: the caller gets the ID immediately while execution runs in the background. The
         // query outlives this request and must not share its CDI context, so it runs in a context of its
         // own, as ReplayDispatcher runs a replay, as the account and in the Region it was started in: they
@@ -336,6 +365,9 @@ public class AthenaService {
                         throw new AwsException("InvalidRequestException",
                                 "Only one sql statement is allowed. Got: " + statement, 400);
                     }
+                    if (createTableAs != null && createTableAsExecutor.keepsExisting(createTableAs, database)) {
+                        return null;
+                    }
                     List<Table> projectionTables = tablesForProjectionCheck(database);
                     PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
                     PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
@@ -350,8 +382,15 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
-                        String duckQuery = TrinoSqlCompatibility.translate(
-                                icebergWrite != null ? icebergWrite.query() : statement);
+                        if (createTableAs != null) {
+                            ensureOutputBucket(reportedLocation);
+                            createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
+                            return null;
+                        }
+                        String duckQuery = outputLocation != null
+                                ? withColumnNames(statement, setupDdl, accountId)
+                                : TrinoSqlCompatibility.translate(
+                                        icebergWrite != null ? icebergWrite.query() : statement);
                         if (outputLocation != null) {
                             ensureOutputBucket(outputLocation);
                         }
@@ -984,9 +1023,28 @@ public class AthenaService {
         if (configuredLocation == null) {
             return;
         }
-        String refusal = iamEnforcementFilter.serviceRequestRefusal("s3:PutObject",
-                regionResolver.buildGlobalArn("s3", "", extractBucket(location) + "/" + extractKey(location)))
-                .orElse(null);
+        requireS3Permission("s3:PutObject", extractBucket(location) + "/" + extractKey(location));
+    }
+
+    /**
+     * Fails a {@code CREATE TABLE AS} when the caller of this request may not write a file of the table, asked while
+     * the query runs; null when it needs no permission, as for a location Floci chose.
+     */
+    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation) {
+        if (!iamEnforcementFilter.enforces()
+                || create.properties().location() == null && configuredLocation == null) {
+            return null;
+        }
+        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
+        return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+                .ifPresent(refusal -> {
+                    throw insufficientPermissions(refusal);
+                });
+    }
+
+    private void requireS3Permission(String action, String resource) {
+        String refusal = iamEnforcementFilter.serviceRequestRefusal(action,
+                regionResolver.buildGlobalArn("s3", "", resource)).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1055,13 +1113,17 @@ public class AthenaService {
      * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
      * a read between the two would pair one configuration's location with the other's flag.
      */
-    private synchronized String configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
+    private synchronized ConfiguredLocation configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
         String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
-        boolean enforced = configuration != null
+        boolean enforced = configuration != null && workGroupLocation != null
                 && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
-        return queryLocation == null || enforced && workGroupLocation != null ? workGroupLocation : queryLocation;
+        return new ConfiguredLocation(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced);
+    }
+
+    /** The location configured for a query's result, null for none, and whether its work group enforces it. */
+    private record ConfiguredLocation(String location, boolean enforced) {
     }
 
     /**
@@ -1549,6 +1611,19 @@ public class AthenaService {
                 s3Service.createBucket(bucket, config.defaultRegion());
             } catch (Exception ignored) {}
         }
+    }
+
+    /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
+    private String withColumnNames(String query, String setupDdl, String accountId) {
+        AthenaColumnNames.Named named = AthenaColumnNames.name(query);
+        String duckQuery = TrinoSqlCompatibility.translate(named.sql());
+        if (named.placeholder() == null) {
+            return duckQuery;
+        }
+        List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
+                .map(column -> String.valueOf(column.get("column_name")))
+                .toList();
+        return AthenaColumnNames.renamed(duckQuery, columns, named.placeholder());
     }
 
     /**

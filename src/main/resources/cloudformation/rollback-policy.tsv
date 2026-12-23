@@ -184,6 +184,7 @@ AWS::Lambda::WebFunctionRevision	none:no property is updated in place
 AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::MWAA::Environment	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::Organizations::Account	none:the update keeps a property the template drops
 AWS::Organizations::Organization	none:the update keeps a property the template drops

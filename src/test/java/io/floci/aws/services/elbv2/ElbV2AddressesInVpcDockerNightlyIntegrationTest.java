@@ -7,6 +7,8 @@ import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -16,6 +18,9 @@ import io.floci.aws.testing.VpcWorkloads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import io.vertx.core.Vertx;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.parsetools.RecordParser;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,11 +28,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.InvalidConfigurationRequestException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ProtocolEnum;
@@ -45,8 +54,10 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -89,6 +100,9 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
     private static final String PEERED_CIDR_B = "10.182.0.0/16";
 
     @Inject
+    Vertx vertx;
+
+    @Inject
     DockerClient dockerClient;
 
     @Inject
@@ -118,6 +132,71 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
     @BeforeEach
     void requireDocker() {
         assumeTrue(DockerAvailability.answers(dockerClient), "Docker must be available for the addresses-in-VPC check");
+    }
+
+    @Test
+    void networkListenerDecryptsTrafficOnlyAtItsVpcAddress() throws Exception {
+        List<String> containers = new ArrayList<>();
+        String host = "node-" + suffix() + ".example.test";
+        CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator()
+                .generateSelfSignedCertificate(host, List.of(host), KeyAlgorithm.RSA_2048);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+             AcmClient acm = AwsTestClients.create(AcmClient.builder(), ACCOUNT, Region.US_EAST_1);
+             ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                     ACCOUNT, Region.US_EAST_1)) {
+            Subnet subnet = defaultSubnets(ec2).getFirst();
+            vpcIds.add(subnet.vpcId());
+            NetServer target = vertx.createNetServer().connectHandler(socket ->
+                    socket.handler(RecordParser.newFixed(4, bytes -> socket.end(bytes)))).listen(0, "127.0.0.1")
+                    .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            List<Executable> cleanup = new ArrayList<>();
+            try {
+                String arn = acm.importCertificate(r -> r.certificate(SdkBytes.fromUtf8String(pair.certificatePem()))
+                        .privateKey(SdkBytes.fromUtf8String(pair.privateKeyPem()))).certificateArn();
+                cleanup.addFirst(() -> acm.deleteCertificate(r -> r.certificateArn(arn)));
+                String tg = elb.createTargetGroup(r -> r.name("echo-" + suffix()).protocol(ProtocolEnum.TCP)
+                        .port(target.actualPort()).vpcId(subnet.vpcId()).targetType(TargetTypeEnum.IP))
+                        .targetGroups().getFirst().targetGroupArn();
+                cleanup.addFirst(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(tg)));
+                LoadBalancer lb = elb.createLoadBalancer(r -> r.name("tls-" + suffix()).type(LoadBalancerTypeEnum.NETWORK)
+                        .scheme("internal").subnets(subnet.subnetId())).loadBalancers().getFirst();
+                String lbArn = lb.loadBalancerArn();
+                cleanup.addFirst(() -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(lbArn)));
+                elb.registerTargets(r -> r.targetGroupArn(tg).targets(t -> t.id("127.0.0.1")));
+                String listener = elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
+                        .port(443).certificates(c -> c.certificateArn(arn))
+                        .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg)))
+                        .listeners().getFirst().listenerArn();
+
+                InvalidConfigurationRequestException failure = assertThrows(InvalidConfigurationRequestException.class,
+                        () -> elb.createListener(r -> r.loadBalancerArn(lbArn).protocol(ProtocolEnum.TLS)
+                                .port(8443).defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(tg))));
+                assertEquals(400, failure.statusCode());
+                assertEquals("You must provide exactly one certificate.", failure.awsErrorDetails().errorMessage());
+
+                String network = vpcNetworkManager.networkNameFor(ACCOUNT, REGION, subnet.vpcId()).orElseThrow();
+                String client = start(containers, network, "tail", "-f", "/dev/null");
+                String address = addresses(lb.dnsName()).getFirst();
+                for (int port : List.of(443, 8443)) {
+                    if (port == 8443) {
+                        elb.modifyListener(r -> r.listenerArn(listener).port(port));
+                    }
+                    String destination = "OPENSSL:" + address + ":" + port
+                            + ",verify=1,cafile=/tmp/ca.pem,commonname=" + host + ",connect-timeout=3";
+                    ContainerExec.Result result = ContainerExec.run(dockerClient, client, new String[]{"sh", "-c",
+                            "printf %s \"$1\" >/tmp/ca.pem && printf ping | socat -T 5 -,ignoreeof \"$2\"", "probe",
+                            pair.certificatePem(), destination}, 15);
+                    assertEquals(0, result.exitCode(), result.summary());
+                    assertEquals("ping", result.stdout());
+                }
+            } finally {
+                cleanup.addFirst(() -> target.close().toCompletionStage().toCompletableFuture()
+                        .get(10, TimeUnit.SECONDS));
+                containers.forEach(id -> cleanup.addFirst(() ->
+                        dockerClient.removeContainerCmd(id).withForce(true).exec()));
+                assertAll(cleanup);
+            }
+        }
     }
 
     @Test

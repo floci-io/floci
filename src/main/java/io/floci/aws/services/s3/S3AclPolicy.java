@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.jboss.logging.Logger;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -112,12 +113,13 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
     }
 
     record Grant(Grantee grantee, Permission permission) {
-        boolean allowsPublicRead() {
-            return grantee.isAllUsersGroup() && permission.allowsRead();
-        }
-
-        boolean allowsPublicWrite() {
-            return grantee.isAllUsersGroup() && permission.allowsWrite();
+        /**
+         * Whether this grant's permission, granted on a bucket ({@code onBucket}) or on an object, admits
+         * {@code action}, as the S3 user guide's ACL overview maps the permission to access policy permissions
+         * ({@link IamAuthorizedActions#aclGrantAdmits}).
+         */
+        boolean admits(boolean onBucket, String action) {
+            return IamAuthorizedActions.aclGrantAdmits(permission.name(), onBucket, action);
         }
 
         /**
@@ -127,10 +129,6 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
          */
         boolean grantsToPublicGroup() {
             return grantee.isPublicGroup();
-        }
-
-        boolean allowsCanonicalUserRead(String canonicalUserId) {
-            return grantee.isCanonicalUser(canonicalUserId) && permission.allowsRead();
         }
     }
 
@@ -165,14 +163,6 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
             } catch (IllegalArgumentException e) {
                 return UNKNOWN;
             }
-        }
-
-        boolean allowsRead() {
-            return this == READ || this == FULL_CONTROL;
-        }
-
-        boolean allowsWrite() {
-            return this == WRITE || this == FULL_CONTROL;
         }
     }
 

@@ -177,11 +177,11 @@ def test_refuses_a_block_naming_a_service_principal_that_is_no_json():
         {"page": RECEIVING, "service": "ses", "actions": ["sns:Publish"], "resources": []}]
 
 
-def test_the_vendored_file_lets_ses_iam_and_s3_publish_to_a_topic():
+def test_the_vendored_file_lets_ses_iam_s3_and_aps_publish_to_a_topic():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
-    assert published == {"iam", "ses", "s3"}
+    assert published == {"iam", "ses", "s3", "aps"}
 
 
 def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
