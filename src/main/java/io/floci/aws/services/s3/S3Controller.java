@@ -129,6 +129,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -2186,9 +2188,23 @@ public class S3Controller {
                 s3Service.authorizeObjectCreationSetting(bucket, key, action, authorization, conditions);
             }
         }
-        for (RequestTagChecks.TaggingCheck check : tags.map(RequestTagChecks::tagging).orElse(List.of())) {
-            for (Map<String, List<String>> context : check.contexts()) {
-                // The tagging action is offered its tag keys alone, as the enforcement filter offers them.
+        authorizeTaggingChecks(bucket, key, tags.map(RequestTagChecks::tagging).orElse(List.of()), authorization,
+                (action, context) -> context, (action, context) -> { });
+    }
+
+    /**
+     * Authorizes each tagging action a creation needs for each set of tags: {@code identity} first, where the caller's
+     * identity policies are checked here, then the bucket's policy. The tagging action is offered its tag keys alone, as
+     * the enforcement filter offers them, plus what {@code offered} adds to each context.
+     */
+    private void authorizeTaggingChecks(String bucket, String key, List<RequestTagChecks.TaggingCheck> checks,
+                                        S3Service.RequestAuthorization authorization,
+                                        BiFunction<String, Map<String, List<String>>, Map<String, List<String>>> offered,
+                                        BiConsumer<String, Map<String, List<String>>> identity) {
+        for (RequestTagChecks.TaggingCheck check : checks) {
+            for (Map<String, List<String>> tagContext : check.contexts()) {
+                Map<String, List<String>> context = offered.apply(check.action(), tagContext);
+                identity.accept(check.action(), context);
                 s3Service.authorizeObjectCreationSetting(bucket, key, check.action(),
                         authorization.withoutRequestKeys(), context);
             }
@@ -3244,32 +3260,39 @@ public class S3Controller {
 
     /**
      * Authorizes the tags a POST upload sets as a PutObject's x-amz-tagging header is ({@link #authorizeObjectCreation}):
-     * the tagging action the tag-on-create table gives them, by the form credential's policies and the bucket's, with
-     * the keys of how the form is signed ({@code signing}) as the upload's own check has them.
+     * the upload's own action offered the keys of the tags, and the tagging action the tag-on-create table gives them,
+     * by the form credential's policies and the bucket's. {@code conditions} are the upload's own, and {@code signing}
+     * how the form is signed, whose keys the tagging action takes as the upload's own check has them.
      */
     private void authorizePostTags(String bucket, String key, Map<String, String> tags, String credential,
-                                   String region, String sessionToken, RequestSigning signing) {
+                                   String region, String sessionToken, RequestSigning signing,
+                                   Map<String, List<String>> conditions) {
         boolean signed = credential != null && !credential.isEmpty();
-        S3Service.RequestAuthorization authorization = signed
+        String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
+        S3Service.RequestAuthorization authorization = fromHere(signed
                 ? new S3Service.RequestAuthorization(true, credential.split("/", 2)[0], sessionToken)
-                : S3Service.RequestAuthorization.unsigned();
+                : S3Service.RequestAuthorization.unsigned());
         String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
-        List<RequestTagChecks.TaggingCheck> checks = RequestTagChecks
-                .ofTagSet(IamAuthorizedActions.postObjectFields(), tags)
-                .map(RequestTagChecks::tagging).orElse(List.of());
-        for (RequestTagChecks.TaggingCheck check : checks) {
-            for (Map<String, List<String>> tagContext : check.contexts()) {
-                Map<String, List<String>> context = signing == null ? tagContext
-                        : IamConditionContextResolver.withSigningKeys(tagContext, signing, List.of(check.action()));
+        Optional<RequestTagChecks> checks = RequestTagChecks.ofTagSet(IamAuthorizedActions.postObjectFields(), tags);
+        List<Map<String, List<String>>> own = checks.map(RequestTagChecks::own).orElse(List.of());
+        if (!own.isEmpty()) {
+            for (Map<String, List<String>> offered : withRequestTags(conditions, own)) {
                 if (signed) {
-                    iamEnforcementFilter.authorizePostObjectTagging(
-                            AccountResolver.SIGV4_SCHEME + " Credential=" + credential, check.action(), resource,
-                            region, context);
+                    iamEnforcementFilter.authorizePostObject(formCredential, resource, region, offered);
                 }
-                s3Service.authorizeObjectCreationSetting(bucket, key, check.action(),
-                        fromHere(authorization.withoutRequestKeys()), context);
+                s3Service.authorizeObjectWrite(bucket, key, null,
+                        IamAuthorizedActions.postObjectFields(), authorization, offered);
             }
         }
+        authorizeTaggingChecks(bucket, key, checks.map(RequestTagChecks::tagging).orElse(List.of()), authorization,
+                (action, context) -> signing == null ? context
+                        : IamConditionContextResolver.withSigningKeys(context, signing, List.of(action)),
+                (action, context) -> {
+                    if (signed) {
+                        iamEnforcementFilter.authorizePostObjectTagging(formCredential, action, resource, region,
+                                context);
+                    }
+                });
     }
 
     private Response handleGetObjectTagging(String bucket, String key, String versionId) {
@@ -4756,7 +4779,7 @@ public class S3Controller {
                 ? null : parseTaggingXml(taggingXml);
         if (formTags != null && !formTags.isEmpty()) {
             authorizePostTags(bucket, key, formTags, credential, formRegion, lcFields.get("x-amz-security-token"),
-                    formSigning);
+                    formSigning, requestConditions);
         }
 
         // The object is written by the form's account, as a PutObject is by its caller's.
