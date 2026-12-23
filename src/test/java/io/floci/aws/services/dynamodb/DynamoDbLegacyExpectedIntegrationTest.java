@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -159,6 +161,49 @@ class DynamoDbLegacyExpectedIntegrationTest {
                 {"TableName":"absent-%s","Key":{"pk":{"S":"a"}},"Expected":{"version":{}}}
                 """.formatted(UUID.randomUUID())).statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NOT_CONTAINS, absent,  false",
+            "NOT_CONTAINS, version, true",
+            "CONTAINS,     absent,  false",
+            "NE,           absent,  true",
+    })
+    void anOperatorOnAMissingAttributeHoldsOnlyForNe(String operator, String attribute, boolean holds) {
+        String condition = """
+                {"%s":{"ComparisonOperator":"%s","AttributeValueList":[{"S":"x"}]}}
+                """.formatted(attribute, operator);
+        int status = holds ? 200 : 400;
+        String fault = holds ? null : "ConditionalCheckFailedException";
+        seed("a");
+
+        ddb("Scan", "{\"TableName\":\"%s\",\"ScanFilter\":%s}".formatted(table, condition)).statusCode(200)
+                .body("Count", equalTo(holds ? 1 : 0));
+        ddb("Query", """
+                {"TableName":"%s","QueryFilter":%s,
+                 "KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"a"}]}}}
+                """.formatted(table, condition)).statusCode(200).body("Count", equalTo(holds ? 1 : 0));
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"pk":{"S":"a"},"version":{"N":"0"}},"Expected":%s}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
+        ddb("UpdateItem", """
+                {"TableName":"%s","Key":{"pk":{"S":"a"}},"Expected":%s,
+                 "AttributeUpdates":{"b":{"Action":"PUT","Value":{"S":"b"}}}}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
+        ddb("DeleteItem", """
+                {"TableName":"%s","Key":{"pk":{"S":"a"}},"Expected":%s}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
+    }
+
+    @Test
+    void notContainsRefusesAWriteToAKeyWithNoItem() {
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"pk":{"S":"none"}},
+                 "Expected":{"a":{"ComparisonOperator":"NOT_CONTAINS","AttributeValueList":[{"S":"x"}]}}}
+                """.formatted(table)).statusCode(400)
+                .body("__type", equalTo("ConditionalCheckFailedException"));
+        ddb("Scan", "{\"TableName\":\"" + table + "\"}").body("Count", equalTo(0));
     }
 
     private void seed(String pk) {
