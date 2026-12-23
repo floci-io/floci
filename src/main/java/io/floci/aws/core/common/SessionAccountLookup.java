@@ -26,4 +26,12 @@ public interface SessionAccountLookup {
     default Optional<String> purgedAccountOf(String accessKeyId) {
         return Optional.empty();
     }
+
+    /**
+     * Returns the account a request that carries the access key ID is from: the one {@link #resolveAccountId} names,
+     * or else the one {@link #purgedAccountOf} does.
+     */
+    default Optional<String> requestAccountOf(String accessKeyId) {
+        return resolveAccountId(accessKeyId).or(() -> purgedAccountOf(accessKeyId));
+    }
 }

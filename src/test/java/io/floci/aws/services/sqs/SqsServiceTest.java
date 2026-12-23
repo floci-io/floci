@@ -3271,9 +3271,8 @@ class SqsServiceTest {
         }
         assertTrue(purge.join(Duration.ofSeconds(5)));
 
-        // A task still at work would deliver the last message 50 milliseconds later.
-        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5)).until(() ->
-                service.peekMessages(replayUrl, region).isEmpty());
+        // The purge cancels the task before it waits, so no move is left to deliver once it returns.
+        assertEquals(List.of(), service.peekMessages(replayUrl, region));
     }
 
     @Test

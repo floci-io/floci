@@ -4910,8 +4910,7 @@ public class S3Controller {
             return;
         }
         String akid = accountResolver.extractPresignedAccessKeyId(credential);
-        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.resolveAccountId(akid)
-                .or(() -> iamService.purgedAccountOf(akid)).orElse(null);
+        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.requestAccountOf(akid).orElse(null);
         if (closedAccountLookup.get().isClosed(accountId)) {
             throw IamEnforcementFilter.unrecognizedClientException("s3");
         }

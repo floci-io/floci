@@ -101,6 +101,8 @@ services.marketplace.MarketplaceDiscoveryService	storage only
 services.marketplace.MarketplaceEntitlementService	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
+services.msk.MskBrokerAddresses	to do: broker relays
+services.msk.MskService	to do: broker containers and their volumes
 services.observabilityadmin.ObservabilityAdminService	storage only
 services.organizations.OrganizationsPostClosureScheduler	no account state: a sweep over stored records
 services.paymentcryptography.PaymentCryptographyService	storage only
@@ -162,6 +164,7 @@ services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only
 services.sns.SnsMessageSigner	no account state: the key Floci signs every account's notifications with
 services.ssm.SsmCommandService	to do: messages queued for the SSM agent
+services.ssm.SsmStateManagerService	storage only
 services.ssm.session.SsmSessionService	storage only
 services.ssmmessages.SsmMessageGateway	to do: open agent and session channels
 services.ssoadmin.SsoAdminService	to do: the index of who owns an identity store
