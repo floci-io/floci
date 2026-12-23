@@ -621,20 +621,7 @@ class CloudFormationLogsIntegrationTest {
     }
 
     private static String kmsTemplate(String logGroupName, String kmsKeyId) {
-        return """
-                {
-                  "Resources": {
-                    "LogGroup": {
-                      "Type": "AWS::Logs::LogGroup",
-                      "Properties": {
-                        "LogGroupName": "%s",
-                        "RetentionInDays": 7,
-                        "KmsKeyId": "%s"
-                      }
-                    }
-                  }
-                }
-                """.formatted(logGroupName, kmsKeyId);
+        return logGroupTemplate(logGroupName, 7, ", \"KmsKeyId\": \"" + kmsKeyId + "\"");
     }
 
     private static void stackAction(String action, String stackName, String template) {
@@ -693,6 +680,10 @@ class CloudFormationLogsIntegrationTest {
     }
 
     private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+        return logGroupTemplate(logGroupName, retentionInDays, "");
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays, String extraProperties) {
         return """
                 {
                   "Resources": {
@@ -700,7 +691,7 @@ class CloudFormationLogsIntegrationTest {
                       "Type": "AWS::Logs::LogGroup",
                       "Properties": {
                         "LogGroupName": "%s",
-                        "RetentionInDays": %d
+                        "RetentionInDays": %d%s
                       }
                     }
                   },
@@ -708,6 +699,6 @@ class CloudFormationLogsIntegrationTest {
                     "GroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
                   }
                 }
-                """.formatted(logGroupName, retentionInDays);
+                """.formatted(logGroupName, retentionInDays, extraProperties);
     }
 }
