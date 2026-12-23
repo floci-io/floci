@@ -85,6 +85,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -6706,6 +6707,34 @@ public class S3Service implements Resettable, ResourceProvider {
         return name == null ? null
                 : new NamedKmsKey(name, null, findBucketRegion(bucketName).orElse(null), bucketName, key,
                 usesBucketKey(bucket.get(), encryption, bucketKey), keptEncryptionContext(encryption, context));
+    }
+
+    /**
+     * The body of the request S3 sends KMS for {@code key}: the encryption context the generated table gives
+     * ({@link IamAuthorizedActions.ForwardedContext}), one pair holding the ARN of the object {@code key} encrypts or
+     * of its bucket, as the object uses an S3 Bucket Key or not, after the pairs its write provided where the table
+     * says S3 sends them; null where the table gives none. A provided pair whose key is S3's own in another case is
+     * left out: a condition key is read without regard to case, and S3's pair is the one it appends.
+     */
+    public ObjectNode forwardedKmsRequest(IamAuthorizedActions.ForwardedContext context, NamedKmsKey key) {
+        if (context == null) {
+            return null;
+        }
+        String partition = bucketPartition(key.bucket());
+        String arn = "object".equals(context.arn(key.bucketKey()))
+                ? S3ResourceArns.object(partition, key.bucket(), key.key())
+                : S3ResourceArns.bucket(partition, key.bucket());
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        ObjectNode pairs = request.putObject(context.member());
+        if (context.provided() && key.context() != null) {
+            for (Map.Entry<String, String> pair : key.context().entrySet()) {
+                if (!pair.getKey().equalsIgnoreCase(context.key())) {
+                    pairs.put(pair.getKey(), pair.getValue());
+                }
+            }
+        }
+        pairs.put(context.key(), arn);
+        return request;
     }
 
     /**
