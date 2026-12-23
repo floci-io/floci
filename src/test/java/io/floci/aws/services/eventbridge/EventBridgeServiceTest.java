@@ -2859,41 +2859,23 @@ class EventBridgeServiceTest {
         assertNull(entry.get("EventId"));
     }
 
-    @Test
-    void putEventsRejectsMalformedDetailWithTrailingGarbage() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{} garbage")),
-                REGION);
-        assertMalformedDetail(result);
-    }
+    @ParameterizedTest
+    @ValueSource(strings = {"   \n\t", " {}", "{\"a\":2}", " garbage", "x", "}", "{", ",", " \"unterminated", "\u0001"})
+    void putEventsDeliversTheFirstObjectOfADetailAndIgnoresTheRest(String rest) {
+        service.putRule("my-rule", null, "{\"detail\":{\"a\":[1]}}", null, RuleState.ENABLED,
+                null, null, null, REGION);
+        Target target = new Target();
+        target.setId("t1");
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:my-queue");
+        service.putTargets("my-rule", null, List.of(target), REGION);
 
-    @Test
-    void putEventsRejectsTwoConcatenatedValidJsonObjects() {
         EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{\"a\":1}{\"b\":2}")),
-                REGION);
-        assertMalformedDetail(result);
-    }
+                List.of(Map.of("Source", "s", "DetailType", "d", "Detail", "{\"a\":1}" + rest)), REGION);
 
-    @Test
-    void putEventsRejectsTwoConcatenatedEmptyObjects() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{} {}")),
-                REGION);
-        assertMalformedDetail(result);
-    }
-
-    @Test
-    void putEventsAcceptsSingleObjectWithTrailingWhitespace() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{\"a\":1}   \n\t")),
-                REGION);
         assertEquals(0, result.failedCount());
-        assertNotNull(result.entries().getFirst().get("EventId"));
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
+        assertEquals("{\"a\":1}", OBJECT_MAPPER.readTree(json.getValue()).path("detail").toString());
     }
 
     @Test
@@ -2901,6 +2883,10 @@ class EventBridgeServiceTest {
         assertMalformedDetail(service.putEvents(
                 List.of(Map.of("Source", "s", "DetailType", "d",
                         "Detail", "[1,2,3]")),
+                REGION));
+        assertMalformedDetail(service.putEvents(
+                List.of(Map.of("Source", "s", "DetailType", "d",
+                        "Detail", "[1] {}")),
                 REGION));
         assertMalformedDetail(service.putEvents(
                 List.of(Map.of("Source", "s", "DetailType", "d",
@@ -2936,7 +2922,7 @@ class EventBridgeServiceTest {
 
         Map<String, String> malformedDetail = result.entries().get(1);
         assertEquals("MalformedDetail", malformedDetail.get("ErrorCode"));
-        assertEquals("The JSON provided is not valid.", malformedDetail.get("ErrorMessage"));
+        assertEquals("Detail is malformed.", malformedDetail.get("ErrorMessage"));
         assertNull(malformedDetail.get("EventId"));
 
         Map<String, String> missingDetailType = result.entries().get(2);
