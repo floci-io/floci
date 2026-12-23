@@ -891,6 +891,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
+    monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1048,6 +1049,46 @@ def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_t
     write_models(tmp_path / "two", {"svc": api})
     with pytest.raises(ValueError, match="2 members of its request hold, not one"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path / "two", "botocore test")
+
+
+def test_a_resource_a_source_names_by_a_keys_value_stands_unless_an_arn_member_names_the_address_instead(isolated,
+                                                                                                        tmp_path):
+    # The AWS emulator checks a send on the identity of its From address, read from Source or the raw message's From
+    # line; botocore's SourceArn covers "the email address specified in the Source parameter" and FromArn "a particular
+    # "From" address in the header of the raw email", the line read only where the request names no Source, while
+    # ReturnPathArn covers the ReturnPath, no From address.
+    formats = {"thing": FORMATS["thing"]}
+    api = model({"SendThing": {"Source": "String", "SourceArn": "String", "ReturnPathArn": "String"},
+                 "SendRaw": {"Source": "String", "FromArn": "String"}}, protocol="query")
+    covers = "<p>It is the ARN of the identity that is associated with the sending authorization policy that {0}</p>"
+    members = api["shapes"]
+    members["SendThingIn"]["members"]["SourceArn"]["documentation"] = covers.format(
+        "permits you to send for the email address specified in the <code>Source</code> parameter.")
+    members["SendThingIn"]["members"]["ReturnPathArn"]["documentation"] = covers.format(
+        "permits you to use the email address specified in the <code>ReturnPath</code> parameter.")
+    members["SendRawIn"]["members"]["FromArn"]["documentation"] = covers.format(
+        "permits you to specify a particular \"From\" address in the header of the raw email.")
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {
+            "SendThing": {"paths": ["Source"]},
+            "SendRaw": {"paths": ["Source"], "headers": {"in": "RawMessage.Data", "names": ["From"],
+                                                         "instances": "first"}}}}]}))
+    source = SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
+    document = r.build([reference("svc", {"SendThing": ["thing"], "SendRaw": ["thing"]}, formats)], "test",
+                       tmp_path, "botocore test")
+    spec = {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress", "apis": ["query/2020-01-01"]}
+    assert document["keyResources"] == {
+        "svc:SendRaw": [{**spec, "unless": [{"member": "FromArn", "covers": "^From"}]}],
+        "svc:SendThing": [{**spec, "unless": [{"member": "SourceArn", "covers": "Source"}]}]}
+    assert r.derive(document, tmp_path) == []
+    document["keyResources"] = {}
+    assert any("keyResources differ" in problem for problem in r.derive(document, tmp_path))
+    for unless in ({"member": "ThingArn", "covers": "Source"}, "SourceArn", {"member": "SourceArn"}):
+        document["keyResources"] = {"svc:SendThing": [{**spec, "unless": [unless]}]}
+        assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), unless
 
 
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,

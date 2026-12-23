@@ -63,6 +63,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -126,6 +127,89 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "SubnetIds.member.*"));
         assertEquals(List.of("s"), IamConditionContextResolver.formValues(form, "RoleSessionName"));
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
+    }
+
+    /** A path through a list of structures is read in each of its members, in order, each list as above. */
+    @Test
+    void aFormPathThroughAListOfStructuresIsReadInEachMember() {
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("Destinations.member.2.Destination.ToAddresses.member.1", "c@example.com");
+        form.put("Destinations.member.1.Destination.ToAddresses.member.2", "b@example.com");
+        form.put("Destinations.member.1.Destination.ToAddresses.member.1", "a@example.com");
+        form.put("Destinations.member.1.Destination.CcAddresses.member.1", "cc@example.com");
+        form.put("Destinations.member.3.ReplacementTags.member.1.Name", "n");
+        assertEquals(List.of("a@example.com", "b@example.com", "c@example.com"), IamConditionContextResolver
+                .formValues(form, "Destinations.member.*.Destination.ToAddresses.member.*"));
+        assertEquals(List.of("cc@example.com"), IamConditionContextResolver
+                .formValues(form, "Destinations.member.*.Destination.CcAddresses.member.*"));
+        assertEquals(List.of(), IamConditionContextResolver
+                .formValues(form, "Destinations.member.*.Destination.BccAddresses.member.*"));
+    }
+
+    /**
+     * A v1 send's Query form gives ses:FromAddress and ses:FromDisplayName its Source's address and display name,
+     * ses:Recipients every address of its Destination and ses:FeedbackAddress its ReturnPath's, as the AWS emulator
+     * reads them; a TenantName member, v2's, gives none. A v2 send's JSON body gives its TenantName, and no v1 member
+     * it carries gives anything.
+     */
+    @Test
+    void aSendIsReadForTheAddressesItsOwnApiCarries() {
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("Action", "SendEmail");
+        form.put("Source", "\"Me\" <me@example.com>");
+        form.put("Destination.ToAddresses.member.1", "To <to@example.com>");
+        form.put("Destination.BccAddresses.member.1", "bcc@example.com");
+        form.put("ReturnPath", "bounce@example.com");
+        form.put("TenantName", "t1");
+        assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"), "ses:FromDisplayName", List.of("Me"),
+                        "ses:Recipients", List.of("to@example.com", "bcc@example.com"),
+                        "ses:FeedbackAddress", List.of("bounce@example.com")),
+                resolver.requestConditions("ses:SendEmail", new SentRequest(null, form), "us-east-1",
+                        "000000000000"));
+        assertEquals(Map.of("ses:TenantName", List.of("t1")), resolver.requestConditions("ses:SendEmail",
+                SentRequest.json(json("""
+                        {"FromEmailAddress":"me@example.com","Source":"me@example.com","ReturnPath":"b@example.com",
+                         "Destination":{"ToAddresses":["to@example.com"]},"TenantName":"t1"}""")),
+                "us-east-1", "000000000000"));
+    }
+
+    /** A bulk send's recipients are every destination's, each list read in order. */
+    @Test
+    void aBulkSendsRecipientsAreEveryDestinationsAddresses() {
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("Source", "me@example.com");
+        form.put("Destinations.member.1.Destination.ToAddresses.member.1", "a@example.com");
+        form.put("Destinations.member.2.Destination.CcAddresses.member.1", "B <b@example.com>");
+        assertEquals(List.of("a@example.com", "b@example.com"), resolver.requestConditions(
+                "ses:SendBulkTemplatedEmail", new SentRequest(null, form), "us-east-1", "000000000000")
+                .get("ses:Recipients"));
+    }
+
+    /**
+     * A raw send naming no Source is read for its message's first From line, one naming no Destinations for every
+     * address of its To, Cc and Bcc lines, and every one for its Return-Path; a Source or Destinations it names is read
+     * alone, its message's lines aside, a display name included.
+     */
+    @Test
+    void aRawSendIsReadForItsMessagesLinesWhereItsMembersGiveNone() {
+        String message = "From: \"Header\" <header@example.com>\r\nFrom: other@example.com\r\n"
+                + "To: a@example.com, B <b@example.com>\r\nCc: c@example.com\r\nTo: d@example.com\r\n"
+                + "Return-Path: <bounce@example.com>\r\nSubject: s\r\n\r\nbody";
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("RawMessage.Data", Base64.getEncoder().encodeToString(message.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(Map.of("ses:FromAddress", List.of("header@example.com"),
+                        "ses:FromDisplayName", List.of("Header"),
+                        "ses:Recipients", List.of("a@example.com", "b@example.com", "d@example.com", "c@example.com"),
+                        "ses:FeedbackAddress", List.of("bounce@example.com")),
+                resolver.requestConditions("ses:SendRawEmail", new SentRequest(null, form), "us-east-1",
+                        "000000000000"));
+        form.put("Source", "me@example.com");
+        form.put("Destinations.member.1", "x@example.com");
+        assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"),
+                        "ses:Recipients", List.of("x@example.com"),
+                        "ses:FeedbackAddress", List.of("bounce@example.com")),
+                resolver.requestConditions("ses:SendRawEmail", new SentRequest(null, form), "us-east-1",
+                        "000000000000"));
     }
 
     /**

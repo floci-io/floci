@@ -1,0 +1,55 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/ses/latest/dg/configuration-overrides.html",
+    "fetcher": "tools/aws/fetch_ses_override_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "The sentences of the Amazon SES developer guide's page on configuration overrides saying where a send request carries them, what each of their members is, what a request containing one requires beside its own action and the condition keys that action is checked with, each copied as it stands with the names it gives; and each row of its categories table, with the settings it names."
+  },
+  "parameter": {
+    "sentence": "You specify them in the ConfigurationOverrides parameter of the SendEmail and SendBulkEmail operations.",
+    "parameter": "ConfigurationOverrides",
+    "operations": [
+      "SendEmail",
+      "SendBulkEmail"
+    ]
+  },
+  "members": {
+    "sentence": "Each member of the ConfigurationOverrides parameter is a category of settings that you can override.",
+    "parameter": "ConfigurationOverrides"
+  },
+  "categories": [
+    {
+      "category": "Tracking",
+      "words": "Open and click tracking for the messages in the request, through the OpenTrackingEnabled and ClickTrackingEnabled settings.",
+      "settings": [
+        "OpenTrackingEnabled",
+        "ClickTrackingEnabled"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "sentence": "A request that contains a Tracking override requires both of the following:",
+      "category": "Tracking",
+      "items": [
+        "Permission to send the email, such as ses:SendEmail or ses:SendBulkEmail on the identity and configuration set that the request uses.",
+        "Permission for the ses:ApplyTrackingConfigurationOverrides action. This action has no SES resource of its own, so you must grant it on \"Resource\": \"*\"."
+      ],
+      "own": [
+        "ses:SendEmail",
+        "ses:SendBulkEmail"
+      ],
+      "action": "ses:ApplyTrackingConfigurationOverrides"
+    }
+  ],
+  "conditionKeys": [
+    {
+      "sentence": "To allow some tracking overrides but not others, use the following condition keys with the ses:ApplyTrackingConfigurationOverrides action. Each key carries the value that the request supplied.",
+      "action": "ses:ApplyTrackingConfigurationOverrides",
+      "keys": [
+        "ses:OpenTrackingEnabled",
+        "ses:ClickTrackingEnabled"
+      ]
+    }
+  ]
+}

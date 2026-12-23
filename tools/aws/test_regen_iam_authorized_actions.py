@@ -5426,3 +5426,99 @@ def test_a_data_api_request_needs_reading_the_secret_it_names():
 def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
     with pytest.raises(ValueError):
         r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())
+
+
+# --------------------------------------------------------------------------- #
+# companions: the action an SES send carrying a configuration override needs
+# --------------------------------------------------------------------------- #
+
+SES_SENDS = {"Name": "ses", "Operations": [
+    {"Name": "SendEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendEmail"},
+                                                {"Service": "ses", "Name": "SendRawEmail"}],
+     "SDK": [{"Name": "ses"}, {"Name": "sesv2"}]},
+    {"Name": "SendBulkEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendBulkEmail"}],
+     "SDK": [{"Name": "sesv2"}]}], "Actions": [
+    {"Name": "SendEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendRawEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendBulkEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "ApplyTrackingConfigurationOverrides",
+     "ActionConditionKeys": ["ses:ClickTrackingEnabled", "ses:OpenTrackingEnabled"]}]}
+
+
+def ses_override_models(tracking: dict | None = None) -> dict:
+    """botocore's v1 SendEmail, with no overrides, and v2's SendEmail and SendBulkEmail carrying them."""
+    v2 = {"FeatureStatus": {"type": "string", "enum": ["ENABLED", "DISABLED"]},
+          "TrackingConfigurationOverrides": tracking or {"type": "structure", "members": {
+              "OpenTrackingEnabled": {"shape": "FeatureStatus"}, "ClickTrackingEnabled": {"shape": "FeatureStatus"}}},
+          "ConfigurationOverrides": {"type": "structure", "members": {
+              "Tracking": {"shape": "TrackingConfigurationOverrides"}}}}
+    for operation in ("SendEmail", "SendBulkEmail"):
+        v2[f"{operation}Request"] = {"type": "structure", "members": {
+            "ConfigurationOverrides": {"shape": "ConfigurationOverrides"}}}
+    return {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}}},
+                    "shapes": {"SendEmailRequest": {"type": "structure", "members": {"Source": {"shape": "S"}}},
+                               "S": {"type": "string"}}},
+            "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                                     "SendBulkEmail": {"input": {"shape": "SendBulkEmailRequest"}}},
+                      "shapes": v2}}
+
+
+def ses_override_source(**changed) -> dict:
+    """The page's sentences as tools/aws/fetch_ses_override_permissions.py copies them."""
+    source = {
+        "parameter": {"parameter": "ConfigurationOverrides", "operations": ["SendEmail", "SendBulkEmail"]},
+        "members": {"parameter": "ConfigurationOverrides"},
+        "categories": [{"category": "Tracking", "settings": ["OpenTrackingEnabled", "ClickTrackingEnabled"]}],
+        "requirements": [{"category": "Tracking", "own": ["ses:SendEmail", "ses:SendBulkEmail"],
+                          "action": "ses:ApplyTrackingConfigurationOverrides"}],
+        "conditionKeys": [{"action": "ses:ApplyTrackingConfigurationOverrides",
+                           "keys": ["ses:OpenTrackingEnabled", "ses:ClickTrackingEnabled"]}]}
+    source.update(changed)
+    return source
+
+
+def test_a_send_carrying_a_tracking_override_needs_the_overrides_action_on_any_resource_with_its_settings():
+    tracking = {"action": "ses:ApplyTrackingConfigurationOverrides", "member": "ConfigurationOverrides.Tracking.*",
+                "anyResource": True, "keys": {
+                    "ses:OpenTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"},
+                    "ses:ClickTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"}},
+                "callerPolicyWhenChained": False}
+    assert r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models()) == {
+        "ses": {"SendBulkEmail": [tracking], "SendEmail": [tracking]}}
+    assert r.ses_override_companions([SES_SENDS], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.ses_override_companions([RDS_DATA], ses_override_source(), ses_override_models()) == {}
+
+
+def test_the_vendored_page_and_botocore_give_a_tracking_override_its_action():
+    tracking = r.ses_override_companions([SES_SENDS], r.load_ses_override_permissions())
+    assert tracking == r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models())
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["ses"]
+    for operation in ("SendEmail", "SendBulkEmail"):
+        assert [each for each in companions[operation]
+                if each["action"] == "ses:ApplyTrackingConfigurationOverrides"] == tracking["ses"][operation]
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([SES_SENDS], ses_override_source(members={"parameter": "Overrides"}), None, "what each member of Overrides is"),
+    ([SES_SENDS], ses_override_source(categories=[]), None, "gives no Tracking row"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3]}], ses_override_source(), None, "does not list"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3] + [{**SES_SENDS["Actions"][3],
+                                                            "Resources": [{"Name": "identity"}]}]}],
+     ses_override_source(), None, "gives it a resource type"),
+    ([SES_SENDS], ses_override_source(conditionKeys=[]), None, "but the reference gives it"),
+    ([SES_SENDS], ses_override_source(categories=[{"category": "Tracking", "settings": ["OpenTrackingEnabled"]}]),
+     None, "name no setting of its Tracking category"),
+    ([SES_SENDS], ses_override_source(parameter={"parameter": "ConfigurationOverrides",
+                                                 "operations": ["SendEmail", "SendTemplatedEmail"]}),
+     None, "no ses operation SendTemplatedEmail"),
+    ([SES_SENDS], ses_override_source(requirements=[{"category": "Tracking", "own": ["ses:SendRawEmail"],
+                                                     "action": "ses:ApplyTrackingConfigurationOverrides"}]),
+     None, "no ses operation SendBulkEmail authorized as one of"),
+    ([SES_SENDS], ses_override_source(), ses_override_models({"type": "structure", "members": {
+        "OpenTrackingEnabled": {"shape": "FeatureStatus"}}}), "holding"),
+])
+def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, source, models,
+                                                                                    message):
+    with pytest.raises(ValueError, match=message):
+        r.ses_override_companions(documents, source, models or ses_override_models())

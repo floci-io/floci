@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses.address;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import org.apache.james.mime4j.dom.Message;
@@ -57,7 +58,7 @@ public final class SesAddressLength {
             return null;
         }
         String trimmed = address.trim();
-        int open = SesSendAddresses.lastUnquotedAngle(trimmed);
+        int open = MimeMessages.lastUnquotedAngle(trimmed);
         if (open < 0 || !trimmed.endsWith(">")) {
             return trimmed;
         }

@@ -991,6 +991,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
 	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
 	tools/aws/test_fetch_cognito_ses_senders.py \
+	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \
+	tools/aws/test_fetch_ses_override_permissions.py \
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
@@ -1129,6 +1131,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
+	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
@@ -1188,6 +1192,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
+	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \

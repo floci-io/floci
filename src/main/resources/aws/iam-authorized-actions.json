@@ -3621,6 +3621,40 @@
         }
       ]
     },
+    "ses": {
+      "SendBulkEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SendEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "states": {
       "CreateStateMachine": [
         {

@@ -521,7 +521,7 @@ def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_
     assert not r.validate(document)
 
 
-def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
+def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others():
     # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
     # request names it FunctionUrlAuthType, which is read by name.
     import regen_request_condition_keys as r
@@ -531,10 +531,13 @@ def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_whe
         "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
     assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
         "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
-    # Another namespace's key a page gives is read from no other action's request: EventBridge's events:source is
-    # PutRule's event pattern's and PutEvents' entries' alone, not CreateEventSource's.
-    assert r.page_reads("events", "events:source", "CreateEventSource")
-    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) == []
+    # So in every namespace: EventBridge's page gives events:source PutRule's event pattern and PutEvents' entries, and
+    # CreateEventSource, which takes it too, is left to the name reading, which finds no member of its name there.
+    assert r.page_reads("events", "events:source", "PutRule")
+    assert not r.page_reads("events", "events:source", "CreateEventSource")
+    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) \
+        == ["events:source"]
+    assert "events:CreateEventSource" not in json.loads(OUTPUT.read_text())["members"]
 
 
 def test_the_vendored_table_reads_a_function_url_s_auth_type():
@@ -2306,3 +2309,148 @@ def test_a_request_key_table_s_namespace_is_its_keys_and_one_of_two_namespaces_i
             r.available_sources()
     finally:
         r.available_sources.cache_clear()
+
+
+def sends_model() -> dict:
+    """A Query model of a send naming its sender, its recipients in a destination or in a list of them, and a raw
+    message."""
+    def structure(**members):
+        return {"type": "structure", "members": {name: {"shape": shape} for name, shape in members.items()}}
+    return {"metadata": {"protocol": "query", "apiVersion": "2010-12-01"},
+            "operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                           "SendBulk": {"input": {"shape": "SendBulkRequest"}},
+                           "SendRaw": {"input": {"shape": "SendRawRequest"}}},
+            "shapes": {"String": {"type": "string"}, "Blob": {"type": "blob"},
+                       "Addresses": {"type": "list", "member": {"shape": "String"}},
+                       "Destination": structure(ToAddresses="Addresses", CcAddresses="Addresses"),
+                       "BulkDestination": structure(Destination="Destination"),
+                       "BulkDestinations": {"type": "list", "member": {"shape": "BulkDestination"}},
+                       "RawMessage": structure(Data="Blob"),
+                       "SendEmailRequest": structure(Source="String", Destination="Destination"),
+                       "SendBulkRequest": structure(Source="String", Destinations="BulkDestinations"),
+                       "SendRawRequest": structure(Source="String", Destinations="Addresses",
+                                                   RawMessage="RawMessage")}}
+
+
+@pytest.mark.parametrize("path, carried", [
+    ("Source", ("Source", "String")),
+    ("Destination.ToAddresses", ("Destination.ToAddresses.member.*", "String")),
+    ("Destinations.*.Destination.ToAddresses", ("Destinations.member.*.Destination.ToAddresses.member.*", "String")),
+    ("RawMessage.Data", ("RawMessage.Data", "Blob")),
+])
+def test_a_flat_form_numbers_each_list_a_path_passes_through_or_ends_at(path, carried):
+    import regen_request_condition_keys as r
+    shape = {"Source": "SendEmailRequest", "Destination.ToAddresses": "SendEmailRequest",
+             "Destinations.*.Destination.ToAddresses": "SendBulkRequest", "RawMessage.Data": "SendRawRequest"}[path]
+    assert r.flat_carried(sends_model(), shape, path, "query") == carried
+
+
+@pytest.mark.parametrize("shape, path", [
+    ("SendBulkRequest", "Destinations.Destination.ToAddresses"),
+    ("SendEmailRequest", "Source.*"),
+    ("SendEmailRequest", "Destination.BccAddresses"),
+])
+def test_a_flat_path_stepping_otherwise_than_its_lists_is_refused(shape, path):
+    import regen_request_condition_keys as r
+    with pytest.raises(ValueError):
+        r.flat_carried(sends_model(), shape, path, "query")
+
+
+def sends_source(tmp_path, **raw) -> object:
+    page = tmp_path / "sends.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {
+            "SendEmail": {"paths": ["Source"]}, "SendBulk": {"paths": ["Source"]},
+            "SendRaw": {"paths": ["Source"], "headers": {"in": "RawMessage.Data", "names": ["From"],
+                                                         "instances": "first"}, **raw}}},
+        {"key": "svc:Recipients", "form": "addrSpec", "request": {
+            "SendEmail": {"paths": ["Destination.ToAddresses", "Destination.CcAddresses"]},
+            "SendBulk": {"paths": ["Destinations.*.Destination.ToAddresses"]},
+            "SendRaw": {"paths": ["Destinations"]}}},
+        {"key": "svc:FeedbackAddress", "form": "addrSpec", "request": {
+            "SendRaw": {"headers": {"in": "RawMessage.Data", "names": ["Return-Path"], "instances": "first"}}}}]}))
+    return page
+
+
+def test_a_source_gives_a_value_several_members_header_lines_standing_in_and_a_form(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    monkeypatch.setitem(r.CONDITION_SOURCES, "svc", [{"model": "svc", "source": sends_source(tmp_path)}])
+    service = r.vendored_service("svc")
+    assert service["request"]["svc:Recipients"]["SendEmail"] == ("Destination.ToAddresses", "Destination.CcAddresses")
+    assert service["request"]["svc:FeedbackAddress"] == {"SendRaw": ()}
+    assert service["forms"] == {"svc:FromAddress": "addrSpec", "svc:Recipients": "addrSpec",
+                                "svc:FeedbackAddress": "addrSpec"}
+    assert service["headers"]["svc:FromAddress"] == {"SendRaw": {"in": "RawMessage.Data", "names": ["From"],
+                                                                 "instances": "first"}}
+    monkeypatch.setitem(r.SERVICES, "svc", service)
+    actions = {f"svc:{operation}": ["svc:FeedbackAddress", "svc:FromAddress", "svc:Recipients"]
+               for operation in ("SendEmail", "SendBulk", "SendRaw")}
+    assert request_members("svc", sends_model(), actions, "svc") == {
+        "svc:SendBulk": {"svc:FromAddress": ["Source"],
+                         "svc:Recipients": ["Destinations.member.*.Destination.ToAddresses.member.*"]},
+        "svc:SendEmail": {"svc:FromAddress": ["Source"],
+                          "svc:Recipients": ["Destination.ToAddresses.member.*", "Destination.CcAddresses.member.*"]},
+        "svc:SendRaw": {"svc:FromAddress": ["Source"], "svc:Recipients": ["Destinations.member.*"]},
+    }
+    monkeypatch.setattr(r, "_model", lambda data, client: sends_model())
+    assert r.member_headers(actions, None) == {"svc:SendRaw": {
+        "svc:FeedbackAddress": {"in": "RawMessage.Data", "names": ["Return-Path"], "instances": "first"},
+        "svc:FromAddress": {"in": "RawMessage.Data", "names": ["From"], "instances": "first"}}}
+    # An action not taking the key reads no header line for it.
+    assert r.member_headers({"svc:SendRaw": ["svc:FromAddress"]}, None) == {"svc:SendRaw": {
+        "svc:FromAddress": {"in": "RawMessage.Data", "names": ["From"], "instances": "first"}}}
+
+
+def test_header_lines_in_a_member_holding_no_message_are_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = sends_source(tmp_path, headers={"in": "Destinations", "names": ["From"], "instances": "first"})
+    monkeypatch.setitem(r.CONDITION_SOURCES, "svc", [{"model": "svc", "source": page}])
+    monkeypatch.setitem(r.SERVICES, "svc", r.vendored_service("svc"))
+    monkeypatch.setattr(r, "_model", lambda data, client: sends_model())
+    with pytest.raises(ValueError, match="holds none"):
+        r.member_headers({"svc:SendRaw": ["svc:FromAddress"]}, None)
+
+
+def test_an_action_read_in_two_protocols_reads_each_member_for_its_own_api_alone():
+    import regen_request_condition_keys as r
+    v1 = {"metadata": {"protocol": "query", "apiVersion": "2010-12-01"}}
+    v2 = {"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"}}
+    protocols, read_apis, member_apis = {}, {}, {}
+    r._read_in(protocols, read_apis, "svc:SendEmail", v1, ["Source", "Destination.ToAddresses.member.*"])
+    r._read_in(protocols, read_apis, "svc:SendEmail", v2, ["TenantName"])
+    r._read_in(protocols, read_apis, "svc:SendBulk", v1, ["Source"])
+    members = {"svc:SendEmail": {"svc:FromAddress": ["Source"], "svc:Recipients": ["Destination.ToAddresses.member.*"],
+                                 "svc:TenantName": ["TenantName"]},
+               "svc:SendBulk": {"svc:FromAddress": ["Source"]}}
+    r._apis_of_protocols(protocols, read_apis, members, member_apis, {})
+    assert protocols == {"svc:SendEmail": "query", "svc:SendBulk": "query"}
+    assert member_apis == {"svc:SendEmail": {"Source": ["query/2010-12-01"],
+                                             "Destination.ToAddresses.member.*": ["query/2010-12-01"],
+                                             "TenantName": ["rest-json/2019-09-27"]}}
+    # A member of such an action read for no API is refused.
+    members["svc:SendEmail"]["svc:Other"] = ["Other.*()"]
+    with pytest.raises(ValueError, match="for no API"):
+        r._apis_of_protocols(protocols, read_apis, members, {}, {})
+
+
+def test_the_vendored_ses_sends_botocore_and_the_generated_table_agree():
+    import regen_request_condition_keys as r
+    from regen_partitions import resolve_botocore_data
+    vendored = json.loads((r.REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json").read_text())
+    table = json.loads(OUTPUT.read_text())
+    model = r._model(resolve_botocore_data(None)[0], "ses")
+    for entry in vendored["keys"]:
+        assert table["addressForms"][entry["key"]] == entry["form"]
+        for operation, read in entry["request"].items():
+            action = f"ses:{operation}"
+            shape = model["operations"][operation]["input"]["shape"]
+            spelled = [r.flat_carried(model, shape, path, "query")[0] for path in read.get("paths", [])]
+            assert table["members"][action].get(entry["key"], []) == spelled
+            for path in spelled:
+                assert table["memberApis"].get(action, {}).get(path, ["query/2010-12-01"]) == ["query/2010-12-01"]
+            if "headers" in read:
+                assert table["memberHeaders"][action][entry["key"]] == read["headers"]
+            else:
+                assert entry["key"] not in table["memberHeaders"].get(action, {})
+    # v2's SendEmail is read for v2 alone, in its own body.
+    assert table["memberApis"]["ses:SendEmail"]["TenantName"] == ["rest-json/2019-09-27"]
