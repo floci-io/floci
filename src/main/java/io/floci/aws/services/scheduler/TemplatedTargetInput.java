@@ -3,10 +3,10 @@ package io.floci.aws.services.scheduler;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Jackson2Values;
 
 import java.io.IOException;
 
@@ -45,12 +45,7 @@ final class TemplatedTargetInput {
             return NOT_JSON;
         }
         try (JsonParser parser = JACKSON2.createParser(input)) {
-            for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
-                if (token == JsonToken.VALUE_STRING) {
-                    // The parser decodes a string only when asked, and a malformed one must still fail.
-                    parser.getText();
-                }
-            }
+            Jackson2Values.readAll(parser);
             return null;
         } catch (StreamConstraintsException e) {
             return NOT_JSON;
