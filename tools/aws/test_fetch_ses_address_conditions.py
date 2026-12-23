@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Tests for fetch_ses_address_conditions.py, on pages in the markup of SES's developer guide and API references, a
+guide page in the shape of AWS's data perimeter examples, and a capture in the shape of the published measurement."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fetch_ses_address_conditions as f
+
+V1 = "https://docs.aws.amazon.com/ses/latest/APIReference/API_{}.html"
+V2 = "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_{}.html"
+ROW = ('<tr><td tabindex="-1"><p><code class="code">{key}</code></p></td><td tabindex="-1"><p>{said}</p></td>'
+       '<td tabindex="-1"><p>{apis}</p></td></tr>')
+ROWS = [("ses:Recipients", 'Restricts the recipient addresses, which include the To:, "CC", and "BCC" addresses.',
+         "SendEmail, SendRawEmail"),
+        ("ses:FromAddress", 'Restricts the "From" address.', "SendEmail, SendRawEmail, SendBounce"),
+        ("ses:FromDisplayName", 'Restricts the "From" address that is used as the display name.',
+         "SendEmail, SendRawEmail"),
+        ("ses:FeedbackAddress", 'Restricts the "Return-Path" address, which is the address where bounces and\n '
+         "complaints can be sent to you by email feedback forwarding.", "SendEmail, SendRawEmail"),
+        ("ses:MultiRegionEndpointId", "Allows you to control what endpoint ID is used when sending email",
+         "SendEmail, SendBulkEmail")]
+AUTHORIZATION = ("This parameter is used only for sending authorization. It is the ARN of the identity that is associated "
+                 "with the sending authorization policy that permits you to use the email address specified in the {} "
+                 "parameter.")
+V2_MEMBERS = {"Destination": ("An object that contains the recipients of the email message.", "Destination"),
+              "FeedbackForwardingEmailAddress": ("The address that you want bounce and complaint notifications to be "
+                                                 "sent to.", None),
+              "FeedbackForwardingEmailAddressIdentityArn": (AUTHORIZATION.format("FeedbackForwardingEmailAddress"),
+                                                            None),
+              "FromEmailAddress": ('The email address to use as the "From" address for the email. The address that '
+                                   "you specify has to be verified.", None),
+              "FromEmailAddressIdentityArn": (AUTHORIZATION.format("FromEmailAddress"), None),
+              "ReplyToAddresses": ('The "Reply-to" email addresses for the message.', None)}
+DESTINATION = {"BccAddresses": 'An array that contains the email addresses of the "BCC" (blind carbon copy) recipients '
+                               "for the email.",
+               "CcAddresses": 'An array that contains the email addresses of the "CC" (carbon copy) recipients for the '
+                              "email.",
+               "ToAddresses": 'An array that contains the email addresses of the "To" recipients for the email.'}
+V1_MEMBERS = {"BounceSender": 'The address to use in the "From" header of the bounce message. This must be an identity '
+                              "that you have verified with Amazon SES.",
+              "BounceSenderArn": AUTHORIZATION.format("BounceSender"),
+              "OriginalMessageId": "The message ID of the message to be bounced."}
+POLICY = {"Version": "2012-10-17", "Statement": [
+    {"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*",
+     "Condition": {"StringEquals": {"ses:ApiVersion": "2"}, "StringLike": {"ses:FromAddress": "*@example.com"}}}]}
+CODE = '''import os
+
+import boto3
+
+ses = boto3.client("sesv2", region_name=os.environ["AWS_REGION"])
+FROM_ADDRESS = os.environ["SES_FROM_ADDRESS"]
+
+
+def send_email(to_address):
+    return ses.send_email(FromEmailAddress=FROM_ADDRESS, Destination={"ToAddresses": [to_address]})
+'''
+CONDITIONS = ('<p>This policy grants <code class="code">ses:SendEmail</code> under the following conditions:</p>'
+              '<div class="itemizedlist"><ul class="itemizedlist"><li class="listitem"><p>The request uses the SES API '
+              'v2. This is the\n <code class="code">ses:ApiVersion</code> condition.</p></li><li class="listitem"><p>'
+              'The From address is at your domain. This is the <code class="code">ses:FromAddress</code> condition.'
+              "</p></li></ul></div>")
+SAMPLE = ("# Amazon SES v2\n\n## Data perimeter controls\n\nIntro.\n\n## Email sending\n\n"
+          "[SendEmail](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html) allows you to "
+          "specify an email address as the value for the `Destination` request parameter. Consider implementing "
+          "`ses:Recipients` in an SCP to restrict who can receive email.\n")
+FROM = "probe@example.invalid"
+REFUSED = ("User 'arn:aws:sts::000000000000:assumed-role/probe-role/classic-{session}' is not authorized to perform "
+           "'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:{resource}'")
+EMULATED = {"keys": [
+    {"key": "ses:Recipients", "form": "addrSpec",
+     "request": {"SendEmail": {"paths": ["Destination.ToAddresses"]}, "SendRawEmail": {"paths": ["Destinations"]}}},
+    {"key": "ses:FromAddress", "form": "addrSpec",
+     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"]}}},
+    {"key": "ses:FromDisplayName", "form": "displayName",
+     "request": {"SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"]}}},
+    {"key": "ses:FeedbackAddress", "form": "addrSpec",
+     "request": {"SendEmail": {"paths": ["ReturnPath"]}, "SendRawEmail": {"paths": ["ReturnPath"]}}}]}
+
+
+def structure(*members: str) -> dict:
+    return {"type": "structure", "members": {member: {"shape": "String"} for member in members}}
+
+
+MODELS = {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                                 "SendRawEmail": {"input": {"shape": "SendRawEmailRequest"}},
+                                 "SendBounce": {"input": {"shape": "SendBounceRequest"}}},
+                  "shapes": {"SendEmailRequest": structure("Source"), "SendRawEmailRequest": structure("Source"),
+                             "SendBounceRequest": structure(*V1_MEMBERS)}},
+          "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}}},
+                    "shapes": {"SendEmailRequest": structure(*V2_MEMBERS)}}}
+
+
+@pytest.fixture(autouse=True)
+def emulated(tmp_path, monkeypatch):
+    source = tmp_path / "ses-sending-conditions.json"
+    source.write_text(json.dumps(EMULATED))
+    monkeypatch.setattr(f, "EMULATOR_SOURCE", source)
+    monkeypatch.setattr(f, "botocore_models", lambda: (MODELS, "botocore test"))
+
+
+def page(content: str) -> str:
+    return f'<html><div id="main-col-body">{content}<div id="js_error_message"></div></html>'
+
+
+def access(rows: list[tuple] | None = None) -> str:
+    cells = "".join(f"<th><p>{column}</p></th>" for column in ("Condition Key", "Description", "API"))
+    body = "".join(ROW.format(key=key, said=said, apis=", ".join(f'<code class="code">{api}</code>'
+                                                                 for api in apis.split(", ")))
+                   for key, said, apis in (ROWS if rows is None else rows))
+    return page(f'<table id="d0e1"><thead><tr>{cells}</tr></thead>{body}</table>')
+
+
+def v2_member(prefix: str, name: str, said: str, linked: str | None) -> str:
+    kind = f'Type: <a href="./API_{linked}.html">{linked}</a> object' if linked else "Type: String"
+    return f'<dt id="{prefix}-{name}"><span>{name}</span></dt><dd><p>{said}</p><p>{kind}</p></dd>'
+
+
+def send_email(members: dict | None = None) -> str:
+    return "<html><dl>" + "".join(v2_member("SES-SendEmail-request", name, said, linked)
+                                  for name, (said, linked) in (members or V2_MEMBERS).items()) + "</dl></html>"
+
+
+def destination(members: dict | None = None) -> str:
+    return "<html><dl>" + "".join(v2_member("SES-Type-Destination", name, said, None)
+                                  for name, said in (members or DESTINATION).items()) + "</dl></html>"
+
+
+def send_bounce(members: dict | None = None) -> str:
+    listed = "".join(f'<dt><span class="term"><b>{name}</b></span></dt><dd><p>{said}</p><p>Type: String</p></dd>'
+                     for name, said in (members or V1_MEMBERS).items())
+    return (f'<html><h2 id="API_SendBounce_RequestParameters">Request Parameters</h2><dl>{listed}</dl>'
+            f'<h2 id="API_SendBounce_ResponseElements">Response Elements</h2></html>')
+
+
+def transactional(conditions: str = CONDITIONS, code: str = CODE, policy: dict | None = None) -> str:
+    shown = json.dumps(policy or POLICY)
+    return page(f'{conditions}<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
+                f'<code class="json ">{shown}</code></pre><pre class="programlisting"><div class="code-btn-container">'
+                f'</div><!--DEBUG: cli (python)--><code class="python ">{code}</code></pre>')
+
+
+def measured(resource: str = f"identity/{FROM}", extra: dict | None = None) -> str:
+    calls = [{"label": "iam-unconditional-v2-simple", "service": "sesv2", "operation": "send-email",
+              "parameters": {"FromEmailAddress": FROM}, "code": "MessageRejected",
+              "error": {"Message": "Email address is not verified."}},
+             {"label": "iam-1-v2-simple", "service": "sesv2", "operation": "send-email",
+              "parameters": {"FromEmailAddress": FROM}, "code": "AccessDeniedException",
+              "error": {"Message": REFUSED.format(session="1", resource=resource)}},
+             {"label": "iam-1-simple", "service": "ses", "operation": "send-email", "parameters": {"Source": FROM},
+              "code": "AccessDenied", "error": {"Message": REFUSED.format(session="1", resource=f"identity/{FROM}")}}]
+    return json.dumps({"captured_at": "2026-09-28T13:36:32+00:00", "region": "us-east-1",
+                       "calls": calls + ([extra] if extra else [])})
+
+
+def pages(**replaced) -> dict[str, str]:
+    found = {f.ACCESS: access(), f.TRANSACTIONAL: transactional(), f.SAMPLES: SAMPLE, f.MEASURED: measured(),
+             V2.format("SendEmail"): send_email(), V2.format("Destination"): destination(),
+             V1.format("SendBounce"): send_bounce()}
+    found.update(replaced)
+    return found
+
+
+def build(read: dict[str, str]) -> dict:
+    return f.build(read.__getitem__, MODELS, "botocore test")
+
+
+def test_each_address_is_read_from_the_member_the_reference_gives_it_on_the_apis_the_emulator_does_not_read_it_on():
+    built = build(pages())
+    assert [(entry["key"], entry["client"], entry["form"], entry["request"]) for entry in built["keys"]] == [
+        ("ses:FeedbackAddress", "sesv2", "addrSpec", {"SendEmail": {"paths": ["FeedbackForwardingEmailAddress"]}}),
+        ("ses:FromAddress", "ses", "addrSpec", {"SendBounce": {"paths": ["BounceSender"]}}),
+        ("ses:FromAddress", "sesv2", "addrSpec", {"SendEmail": {"paths": ["FromEmailAddress"]}}),
+        ("ses:FromDisplayName", "sesv2", "displayName", {"SendEmail": {"paths": ["FromEmailAddress"]}}),
+        ("ses:Recipients", "sesv2", "addrSpec", {"SendEmail": {"paths": [
+            "Destination.ToAddresses", "Destination.CcAddresses", "Destination.BccAddresses"]}})]
+    recipients = built["keys"][-1]["sentences"]["SendEmail"]
+    assert recipients["Destination"] == V2_MEMBERS["Destination"][0]
+    assert recipients["Destination.CcAddresses"] == DESTINATION["CcAddresses"]
+    assert [row["key"] for row in built["rows"]] == [key for key, _, _ in ROWS]
+
+
+def test_the_pages_naming_a_member_a_key_restricts_are_kept_with_it():
+    stated = build(pages())["stated"]
+    assert [(each["key"], each["client"], each["operation"], each["member"]) for each in stated] == [
+        ("ses:FromAddress", "sesv2", "SendEmail", "FromEmailAddress"),
+        ("ses:Recipients", "sesv2", "SendEmail", "Destination")]
+    assert stated[0]["sentence"] == "The From address is at your domain. This is the ses:FromAddress condition."
+    assert stated[0]["action"] == "ses:SendEmail"
+    assert stated[1]["sentence"] == ("SendEmail allows you to specify an email address as the value for the "
+                                     "`Destination` request parameter.")
+
+
+def test_a_v2_send_naming_no_identity_arn_is_checked_on_the_identity_of_its_from_address():
+    built = build(pages())
+    assert built["identity"] == {"type": "identity", "key": "ses:FromAddress"}
+    measured_ = built["measured"]
+    assert (measured_["client"], measured_["operation"], measured_["member"], measured_["type"]) == (
+        "sesv2", "SendEmail", "FromEmailAddress", "identity")
+    assert [call["label"] for call in measured_["calls"]] == ["iam-1-v2-simple"]
+    assert measured_["calls"][0]["refusal"].endswith("identity/{FromEmailAddress}'")
+
+
+def test_a_send_naming_an_identity_arn_is_not_read_for_the_identity_it_is_checked_on():
+    named = {"label": "iam-2-v2-arn", "service": "sesv2", "operation": "send-email",
+             "parameters": {"FromEmailAddress": FROM, "FromEmailAddressIdentityArn": "arn"},
+             "code": "AccessDeniedException", "error": {"Message": REFUSED.format(session="2", resource="other/x")}}
+    assert [call["label"] for call in build(pages(**{f.MEASURED: measured(extra=named)}))["measured"]["calls"]] == [
+        "iam-1-v2-simple"]
+
+
+def test_a_key_the_emulator_does_not_read_is_not_read_here():
+    assert "ses:MultiRegionEndpointId" not in {entry["key"] for entry in build(pages())["keys"]}
+
+
+def test_a_member_used_only_for_sending_authorization_is_not_the_address():
+    quoting = {**V2_MEMBERS, "FromEmailAddressIdentityArn": (AUTHORIZATION.format('"From" address'), None)}
+    built = build(pages(**{V2.format("SendEmail"): send_email(quoting)}))
+    assert built["keys"][2]["request"] == {"SendEmail": {"paths": ["FromEmailAddress"]}}
+
+
+def test_two_members_quoting_the_address_are_refused():
+    twice = {**V2_MEMBERS, "ReplyToAddresses": ('The "From" address to reply to.', None)}
+    with pytest.raises(ValueError, match='has 2 members of the "From" address'):
+        build(pages(**{V2.format("SendEmail"): send_email(twice)}))
+
+
+def test_an_address_no_member_carries_is_refused():
+    without = {name: each for name, each in V2_MEMBERS.items() if name != "FeedbackForwardingEmailAddress"}
+    with pytest.raises(ValueError, match='has 0 members of the "Return-Path" address'):
+        build(pages(**{V2.format("SendEmail"): send_email(without)}))
+
+
+def test_a_recipient_the_type_gives_no_member_of_is_refused():
+    without = {name: said for name, said in DESTINATION.items() if name != "CcAddresses"}
+    with pytest.raises(ValueError, match='has 0 members of the "CC" recipients'):
+        build(pages(**{V2.format("Destination"): destination(without)}))
+
+
+def test_a_request_with_no_member_holding_the_recipients_is_refused():
+    reworded = {**V2_MEMBERS, "Destination": ("The recipients.", "Destination")}
+    with pytest.raises(ValueError, match="has 0 members holding the recipients"):
+        build(pages(**{V2.format("SendEmail"): send_email(reworded)}))
+
+
+def test_a_row_naming_no_quoted_address_is_refused():
+    rows = [(key, said.replace('"From"', "From") if key == "ses:FromAddress" else said, apis)
+            for key, said, apis in ROWS]
+    with pytest.raises(ValueError, match="no quoted address"):
+        build(pages(**{f.ACCESS: access(rows)}))
+
+
+def test_a_member_the_model_does_not_have_is_refused():
+    models = json.loads(json.dumps(MODELS))
+    del models["ses"]["shapes"]["SendBounceRequest"]["members"]["BounceSender"]
+    with pytest.raises(ValueError, match="botocore's ses model gives SendBounce no BounceSender"):
+        f.build(pages().__getitem__, models, "botocore test")
+
+
+def test_a_reference_page_listing_no_request_member_is_refused():
+    with pytest.raises(ValueError, match="the ses API reference gives SendBounce no request members"):
+        build(pages(**{V1.format("SendBounce"): "<html></html>"}))
+
+
+def test_a_send_giving_the_address_by_a_member_not_read_for_it_is_refused():
+    code = CODE.replace("FromEmailAddress=FROM_ADDRESS", "ReplyToAddresses=FROM_ADDRESS")
+    with pytest.raises(ValueError, match="ses:FromAddress is said of the sesv2 SendEmail's ReplyToAddresses"):
+        build(pages(**{f.TRANSACTIONAL: transactional(code=code)}))
+
+
+def test_a_sample_naming_a_member_not_read_for_its_key_is_refused():
+    with pytest.raises(ValueError, match="ses:Recipients is said of the sesv2 SendEmail's ReplyToAddresses"):
+        build(pages(**{f.SAMPLES: SAMPLE.replace("`Destination`", "`ReplyToAddresses`")}))
+
+
+def test_a_transactional_page_granting_no_action_under_the_key_is_refused():
+    policy = {"Version": "2012-10-17", "Statement": [{**POLICY["Statement"][0], "Condition": {}}]}
+    with pytest.raises(ValueError, match="grants \\[\\] under ses:FromAddress"):
+        build(pages(**{f.TRANSACTIONAL: transactional(policy=policy)}))
+
+
+def test_a_transactional_page_naming_no_key_is_refused():
+    with pytest.raises(ValueError, match="says no key is a condition of its policy"):
+        build(pages(**{f.TRANSACTIONAL: transactional(conditions="<p>No conditions.</p>")}))
+
+
+def test_a_refusal_on_another_address_than_the_send_names_is_refused():
+    with pytest.raises(ValueError, match="refuses iam-1-v2-simple on .*identity/other@example.invalid"):
+        build(pages(**{f.MEASURED: measured("identity/other@example.invalid")}))
+
+
+def test_a_measurement_refusing_no_v2_send_is_refused():
+    capture = json.loads(measured())
+    capture["calls"] = [call for call in capture["calls"] if call["label"] != "iam-1-v2-simple"]
+    with pytest.raises(ValueError, match="refuses no v2 SendEmail naming no identity ARN"):
+        build(pages(**{f.MEASURED: json.dumps(capture)}))
+
+
+def test_read_all_reads_the_reference_page_of_each_api_read_and_of_each_type_its_request_links():
+    read = pages()
+    assert set(f.read_all(read.__getitem__)) == set(read)
+
+
+def test_stale_compares_what_the_pages_give_now():
+    read = pages()
+    vendored = build(read)
+    given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED])
+    assert not f.stale(vendored, *given, fetch=read.__getitem__)
+    reworded = {**read, V2.format("Destination"): destination({**DESTINATION, "CcAddresses": DESTINATION[
+        "CcAddresses"].replace("carbon copy", "courtesy copy")})}
+    assert f.stale(vendored, *given, fetch=reworded.__getitem__)

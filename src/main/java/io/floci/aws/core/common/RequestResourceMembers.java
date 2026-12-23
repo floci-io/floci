@@ -723,7 +723,8 @@ final class RequestResourceMembers {
      * checks SES's v1 sends on the identity of their {@code ses:FromAddress}, botocore's {@code SourceArn} names the
      * identity whose policy "permits you to send for the email address specified in the Source parameter", and
      * SendRawEmail's {@code FromArn} the one for "a particular "From" address in the header of the raw email", which
-     * gives the key only where the request names no Source.
+     * gives the key only where the request names no Source; a measurement on AWS refuses a v2 SendEmail on the
+     * identity of its {@code FromEmailAddress}, which its {@code FromEmailAddressIdentityArn} covers.
      */
     record KeyResource(String type, String variable, String key, List<Unless> unless, List<String> apis) {
     }

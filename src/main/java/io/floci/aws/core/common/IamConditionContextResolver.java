@@ -584,10 +584,10 @@ public class IamConditionContextResolver {
     /**
      * {@code members} with each key the request holds by the API it reached the service by
      * ({@link RequestConditionKeys#apiValues}), where its members give that key none: a request of SES's API v2 holds
-     * {@code ses:ApiVersion} {@code 2}. The API is the one its route or its Query form names
-     * ({@link RequestResources#requestApi}), never a member a caller adds, so a v1 request declaring v2's API version
-     * in its form is still of Query's family and holds none. {@code members} as they are where the request's API is not
-     * known or the table gives none.
+     * {@code ses:ApiVersion} {@code 2}, and one of its API v1 {@code 1}. The API is the one its route or its Query form
+     * names ({@link RequestResources#requestApi}), never a member a caller adds, read as its members are read
+     * ({@link #apiReads}): a v1 request declaring v2's API version in its form, or none, is run by v1's handler and
+     * holds {@code 1}. {@code members} as they are where the request's API is not known or the table gives none.
      */
     private static Map<String, List<String>> withApiConditions(Map<String, List<String>> members, String action,
                                                                String operation, ContainerRequestContext ctx) {
@@ -596,13 +596,15 @@ public class IamConditionContextResolver {
         if (values.isEmpty() || operation == null) {
             return members;
         }
-        RequestResources.Api api = RequestResources.requestApi(operation, ctx);
-        if (api == null) {
+        Set<String> apis = new LinkedHashSet<>();
+        values.values().forEach(byApi -> apis.addAll(byApi.keySet()));
+        Predicate<String> reads = apiReads(apis, RequestResources.requestApi(operation, ctx), ctx);
+        if (reads == null) {
             return members;
         }
         Map<String, List<String>> conditions = members == null ? new LinkedHashMap<>() : new LinkedHashMap<>(members);
         values.forEach((key, byApi) -> byApi.forEach((named, value) -> {
-            if (api.reads(named)) {
+            if (reads.test(named)) {
                 conditions.putIfAbsent(key, List.of(value));
             }
         }));
@@ -935,7 +937,7 @@ public class IamConditionContextResolver {
         // An action whose members the table reads for some APIs alone is read in the protocol of the API the request
         // reached the service by: SES's SendEmail in v1's Query form or in v2's JSON body.
         Predicate<String> reads = operation == null ? null
-                : apiReads(entry, RequestResources.requestApi(operation, ctx), ctx);
+                : apiReads(RequestConditionKeys.entryApis(entry), RequestResources.requestApi(operation, ctx), ctx);
         String protocol = reads == null ? RequestConditionKeys.protocol(entry)
                 : RequestConditionKeys.protocol(entry, reads);
         List<String> bodyMembers = Stream.concat(keys.stream()
@@ -1040,15 +1042,14 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * Which of the APIs the table reads some of {@code entry}'s members for alone
-     * ({@link RequestConditionKeys#memberApis}) a request of {@code api} is read as: its own, where it is one of them;
-     * else, for a request in Query's wire
+     * Which of {@code apis}, those the table reads some of an entry's members for alone
+     * ({@link RequestConditionKeys#memberApis}) or gives a key a value on ({@link RequestConditionKeys#apiValues}), a
+     * request of {@code api} is read as: its own, where it is one of them; else, for a request in Query's wire
      * protocol, which names its API by a {@code Version} the caller writes, the one Query API among them, as the
      * handler serving that API runs the request whatever Version it declares, or none (an SES SendEmail declaring
      * 2011-01-01 is sent as v1's). Null where the request's API is not known.
      */
-    private static Predicate<String> apiReads(String entry, RequestResources.Api api, ContainerRequestContext ctx) {
-        Set<String> apis = RequestConditionKeys.entryApis(entry);
+    private static Predicate<String> apiReads(Set<String> apis, RequestResources.Api api, ContainerRequestContext ctx) {
         if (api != null && apis.stream().anyMatch(api::reads) || !RequestResources.queryWire(ctx)) {
             return api == null ? null : api::reads;
         }
@@ -1601,8 +1602,8 @@ public class IamConditionContextResolver {
      * The values {@code key} takes in a request for {@code action} carrying {@code request}, read as
      * {@link #requestConditions(String, SentRequest, String, String)} reads them with no resource looked up, as its
      * members give them, unspelled. The request resources table names a resource by the value of a key holding no ARN
-     * so ({@link RequestResourceMembers.KeyResource}): SES's v1 sends are checked on the identity of their
-     * {@code ses:FromAddress}.
+     * so ({@link RequestResourceMembers.KeyResource}): SES's v1 sends, and its v2 SendEmail, are checked on the identity
+     * of their {@code ses:FromAddress}.
      */
     static List<String> keyValues(String action, String key, SentRequest request) {
         Map<String, List<String>> conditions = sentConditions(action, request, resource -> List.of(),

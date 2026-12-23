@@ -43,8 +43,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from botocore import xform_name
-
 import vendored_sources
 from fetch_eks_conditions import fetch_url
 from fetch_ses_mail_manager_conditions import parameters
@@ -144,6 +142,10 @@ def read_all(fetch) -> dict[str, str]:
 
 
 def build(fetch) -> dict:
+    # Imported here so that a module reading `rows` alone, as the SES address keys' fetcher does, needs no botocore:
+    # the drift workflow's selector tests import each fetcher a generator reads without it.
+    from botocore import xform_name
+
     table = rows(body(fetch(ACCESS), ACCESS))
     endpoints = body(fetch(ENDPOINTS), ENDPOINTS)
     parameter, fragment = one(endpoints, PARAMETER_RE, "which parameter of an API takes a value")
