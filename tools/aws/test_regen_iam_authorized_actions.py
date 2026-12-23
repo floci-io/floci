@@ -5578,6 +5578,76 @@ def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(stat
 
 
 # --------------------------------------------------------------------------- #
+# companions: the action a delivery source needs of the service sending its logs
+# --------------------------------------------------------------------------- #
+
+LOGS_DELIVERY = {"Name": "logs", "Operations": [
+    {"Name": "PutDeliverySource", "AuthorizedActions": [{"Service": "logs", "Name": "PutDeliverySource"},
+                                                        {"Service": "logs", "Name": "TagResource"}],
+     "SDK": [{"Name": "logs"}]}], "Actions": [
+    {"Name": "PutDeliverySource", "Resources": [{"Name": "delivery-source"}]}]}
+VENDING = [{"Name": "s3", "Actions": [{"Name": "AllowVendedLogDeliveryForResource", "Resources": [{"Name": "bucket"}]},
+                                      {"Name": "GetObject", "Resources": [{"Name": "object"}]}]},
+           {"Name": "context", "Actions": [
+               {"Name": "AllowVendedLogDeliveryForResource", "Resources": [{"Name": "agent-context"}]}]},
+           {"Name": "elasticloadbalancing", "Actions": [{"Name": "AllowVendedLogDeliveryForResource"}]},
+           {"Name": "workmail", "Actions": [{"Name": "DescribeOrganization", "Resources": [{"Name": "organization"}]}]},
+           {"Name": "events", "Actions": [
+               {"Name": "AllowVendedLogDeliveryForResource",
+                "Resources": [{"Name": "event-bus"}, {"Name": "subscriber"}]}]}]
+FORMATTED = {"s3": frozenset({"bucket", "object"}), "events": frozenset({"event-bus"}),
+             "elasticloadbalancing": frozenset({"loadbalancer/app/"})}
+
+
+def vended_log_models(member: dict | None = None) -> dict:
+    """botocore's PutDeliverySource request naming the resource that sends the logs by its ARN."""
+    return {"logs": {"operations": {"PutDeliverySource": {"input": {"shape": "PutDeliverySourceRequest"}}},
+                     "shapes": {"Arn": {"type": "string"}, "LogType": {"type": "string"},
+                                "PutDeliverySourceRequest": {"type": "structure", "members": member or {
+                                    "resourceArn": {"shape": "Arn"}, "logType": {"shape": "LogType"}}}}}}
+
+
+def vended_log_source(**changed) -> dict:
+    callers = [{"operation": "PutDeliverySource", "own": "logs:PutDeliverySource",
+                "action": "s3:AllowVendedLogDeliveryForResource", "page": "s3"},
+               {"operation": "PutDeliverySource", "action": "context:AllowVendedLogDeliveryForResource",
+                "member": "resourceArn", "page": "context"}]
+    callers[changed.pop("caller", 0)].update(changed)
+    return {"authorization": {"action": "AllowVendedLogDeliveryForResource"}, "callers": callers}
+
+
+def test_a_delivery_source_needs_the_vending_services_action_on_the_resource_it_names():
+    assert r.vended_log_companions([LOGS_DELIVERY, *VENDING], vended_log_source(), vended_log_models(),
+                                   FORMATTED) == {
+        "logs": {"PutDeliverySource": [
+            {"action": "events:AllowVendedLogDeliveryForResource", "member": "resourceArn", "on": ["resourceArn"],
+             "types": ["event-bus"], "callerPolicyWhenChained": False},
+            {"action": "s3:AllowVendedLogDeliveryForResource", "member": "resourceArn", "on": ["resourceArn"],
+             "types": ["bucket"], "callerPolicyWhenChained": False}]}}
+    assert r.vended_log_companions([LOGS_DELIVERY, *VENDING], None) == {}
+    # A reference of some namespaces only, as a verification reads, gives the operation's none.
+    assert r.vended_log_companions(VENDING, vended_log_source(), vended_log_models(), FORMATTED) == {}
+
+
+@pytest.mark.parametrize("source, member", [
+    # Another operation, another own action, or another member named.
+    (vended_log_source(caller=1, operation="CreateDelivery"), None),
+    (vended_log_source(caller=1, own="logs:CreateDelivery"), None),
+    (vended_log_source(member="sourceArn"), None),
+    # An action of another name, or one a namespace the reference gives does not list.
+    (vended_log_source(action="s3:PutBucketLogging"), None),
+    (vended_log_source(action="workmail:AllowVendedLogDeliveryForResource"), None),
+    # The operation's own action not the reference's, or a member its request does not hold as a string.
+    (vended_log_source(own="logs:CreateDelivery"), None),
+    (vended_log_source(), {"logType": {"shape": "LogType"}}),
+    (vended_log_source(), {"resourceArn": {"shape": "PutDeliverySourceRequest"}}),
+])
+def test_guides_naming_the_check_otherwise_fail_the_generation(source, member):
+    with pytest.raises(ValueError):
+        r.vended_log_companions([LOGS_DELIVERY, *VENDING], source, vended_log_models(member), FORMATTED)
+
+
+# --------------------------------------------------------------------------- #
 # companions: the action an SES send carrying a configuration override needs
 # --------------------------------------------------------------------------- #
 

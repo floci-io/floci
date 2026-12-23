@@ -398,6 +398,10 @@ STEPFUNCTIONS_TASK_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-ta
 # The Aurora user guide's sentences on the Data API reading the secret a request names as its caller, and the minimum
 # policy it gives a user, as tools/aws/fetch_rds_data_secret_permissions.py copies them.
 RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-permissions.json"
+# The CloudWatch Logs user guide's sentence on what a service's AllowVendedLogDeliveryForResource action authorizes, and
+# the Amazon S3 and AWS Context user guides' on the operation and request member it is checked for, as
+# tools/aws/fetch_vended_log_delivery_permissions.py copies them.
+VENDED_LOG_DELIVERY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/vended-log-delivery-permissions.json"
 # The AWS KMS developer guide's AWS KMS permissions a Parameter Store caller needs for a SecureString value, with its
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
@@ -1523,6 +1527,13 @@ def load_rds_data_secret_permissions(source: Path = RDS_DATA_SECRET_PERMISSIONS)
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERMISSIONS) -> dict:
+    """The vendored guides' sentences on the action of the service whose resource sends a delivery source's logs. The
+    file is required: without it a delivery source would be created from a resource its caller may not send logs
+    from."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
     SecureString value. The file is required: without it a read that decrypts would need nothing beside its
@@ -2474,6 +2485,67 @@ def _secret_read_companions(by_name: dict[str, dict], operations: dict, read: di
             _companion_entry(found, namespace, operation["Name"],
                              {"action": action, "member": path, "on": [path], "types": of_types,
                               "callerPolicyWhenChained": False})
+    return found
+
+
+def vended_log_companions(documents: list[dict], source: dict | None, models: dict[str, dict] | None = None,
+                          formatted: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a delivery source needs of the service whose resource sends its logs, from the CloudWatch Logs user
+    guide (`source`, `VENDED_LOG_DELIVERY_PERMISSIONS`): "some services require explicit authorization that customers
+    are allowed to send logs from their resources [...] This policy authorizes the `AllowVendedLogDeliveryForResource`
+    action for resources that vend logs within that service", and the guides naming the operation it is checked for,
+    and the request member naming the resource: S3's "**Access Denied on `PutDeliverySource`** – The caller needs the
+    `logs:PutDeliverySource` and `s3:AllowVendedLogDeliveryForResource` permission", and AWS Context's "the user or role
+    that calls `PutDeliverySource` [...] must have the `context:AllowVendedLogDeliveryForResource` permission for the
+    Agent Context", "Pass the Agent Context ARN as the `resourceArn`". The operation then needs, on what its request
+    names in that member (`on`), each namespace's action of the name the guide gives, where the reference lists one
+    with resource types (`types`), of those types Floci's request resources table gives an ARN format (`formatted`,
+    `resource_types` unless given): a resource of a namespace Floci formats no ARN of is one it cannot name. The member
+    is a string of the operation's request in botocore's model of the client the reference lists it for (`models` by
+    client, botocore's own unless given). A reference giving no document of the operation's namespace gives it none.
+    Guides naming more than one operation, own action or member, an action of another name, one a namespace the
+    reference gives does not list, an operation it does not list or lists for no one client, or a member the request
+    does not hold, fail the generation."""
+    if not source:
+        return {}
+    name = source["authorization"]["action"]
+    callers = source["callers"]
+    operations = {caller["operation"] for caller in callers}
+    owns = {caller["own"] for caller in callers if "own" in caller}
+    members = {caller["member"] for caller in callers if "member" in caller}
+    if len(operations) != 1 or len(owns) != 1 or len(members) != 1:
+        raise ValueError(f"the vended log guides name the operations {sorted(operations)}, own actions {sorted(owns)} "
+                         f"and members {sorted(members)} for {name}, not one of each")
+    by_name = {document.get("Name"): document for document in documents}
+    for caller in callers:
+        vending = caller["action"].split(":", 1)[0]
+        if caller["action"].split(":", 1)[1] != name \
+                or vending in by_name and _action_and_types(by_name, caller["action"])[0] is None:
+            raise ValueError(f"{caller['page']} names {caller['action']}, which is not a {name} the reference lists")
+    operation, own, member = operations.pop(), owns.pop(), members.pop()
+    namespace = own.split(":", 1)[0]
+    if namespace not in by_name:
+        # A reference of some namespaces only, as a verification reads, gives the operation's none.
+        return {}
+    listed = next((each for each in by_name.get(namespace, {}).get("Operations") or [] if each["Name"] == operation),
+                  None)
+    if listed is None or (namespace, own.split(":", 1)[1]) not in _authorized_actions(namespace, listed):
+        raise ValueError(f"the reference does not authorize {namespace}:{operation} as {own}")
+    clients = _sdk_clients(namespace, listed)
+    if len(clients) != 1:
+        raise ValueError(f"the reference lists {namespace}:{operation} for the clients {sorted(clients)}, not one")
+    model = _client_model(clients.pop(), models)
+    held = _shape_members(model, model["operations"].get(operation, {}).get("input"))
+    if member not in held or model["shapes"][held[member]["shape"]].get("type") != "string":
+        raise ValueError(f"botocore's request of {namespace}:{operation} holds no string {member}")
+    kinds = resource_types() if formatted is None else formatted
+    found: dict[str, dict[str, list[dict]]] = {}
+    for vending in sorted(each for each in by_name if each):
+        action = f"{vending}:{name}"
+        types = [kind for kind in _action_and_types(by_name, action)[1] if kind in kinds.get(vending, frozenset())]
+        if types:
+            _companion_entry(found, namespace, operation, {"action": action, "member": member, "on": [member],
+                                                           "types": types, "callerPolicyWhenChained": False})
     return found
 
 
@@ -4735,7 +4807,8 @@ def companions(documents: list[dict], page: dict | None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
                refusals: dict | None = None, data_api: dict | None = None,
-               overrides: dict | None = None, deed: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               overrides: dict | None = None, deed: dict | None = None,
+               vended: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -4788,6 +4861,7 @@ def companions(documents: list[dict], page: dict | None,
                                                          models)[0].items(),
                                   *refused_companions(documents, refusals, models).items(),
                                   *rds_data_companions(documents, data_api, models).items(),
+                                  *vended_log_companions(documents, vended, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items()]:
         for operation, needed in operations.items():
@@ -5184,7 +5258,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
-        deed=load_ses_deed_permissions())
+        deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -6647,11 +6721,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.source_dir is None:
                 import fetch_rds_data_secret_permissions
                 import fetch_stepfunctions_task_permissions
+                import fetch_vended_log_delivery_permissions
                 for vendored_source, fetcher, path, authority in (
                         (load_stepfunctions_task_permissions(), fetch_stepfunctions_task_permissions,
                          STEPFUNCTIONS_TASK_PERMISSIONS, "Step Functions developer guide"),
                         (load_rds_data_secret_permissions(), fetch_rds_data_secret_permissions,
-                         RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide")):
+                         RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide"),
+                        (load_vended_log_delivery_permissions(), fetch_vended_log_delivery_permissions,
+                         VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
