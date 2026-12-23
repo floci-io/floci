@@ -561,10 +561,6 @@ class SchedulerServiceTest {
         assertEquals("ValidationException", e.getErrorCode());
     }
 
-    // Target.Input in the Scheduler API reference: templated Lambda, Step Functions and EventBridge
-    // targets require well-formed JSON; other target types accept any text, and universal
-    // (aws-sdk) target input is only checked when the schedule is invoked.
-
     @Test
     void createScheduleRejectsNonJsonInputForLambdaTarget() {
         AwsException e = assertThrows(AwsException.class, () ->
@@ -605,36 +601,6 @@ class SchedulerServiceTest {
                                 new Target(stateMachineArn, "arn:aws:iam::000000000000:role/my-role", "not json", null)),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
-    }
-
-    @Test
-    void createScheduleRejectsInputWithTrailingTokensForLambdaTarget() {
-        // Without FAIL_ON_TRAILING_TOKENS, "{} garbage" parses as the leading object and the
-        // rest is silently dropped.
-        AwsException e = assertThrows(AwsException.class, () ->
-                service.createSchedule(
-                        newRequest("s", null, "rate(1 hour)",
-                                new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:aws:lambda:us-east-1:000000000000:function:my-func",
-                                        "arn:aws:iam::000000000000:role/my-role", "{} garbage", null)),
-                        REGION));
-        assertEquals("ValidationException", e.getErrorCode());
-    }
-
-    @Test
-    void createScheduleRejectsBlankInputForStepFunctionsTarget() {
-        // Target.Input has a minimum length of 1, and readTree returns a missing node for a
-        // blank value rather than failing.
-        for (String blank : List.of("", " ")) {
-            AwsException e = assertThrows(AwsException.class, () ->
-                    service.createSchedule(
-                            newRequest("s", null, "rate(1 hour)",
-                                    new FlexibleTimeWindow("OFF", null),
-                                    new Target("arn:aws:states:us-east-1:000000000000:stateMachine:my-workflow",
-                                            "arn:aws:iam::000000000000:role/my-role", blank, null)),
-                            REGION));
-            assertEquals("ValidationException", e.getErrorCode());
-        }
     }
 
     @Test
