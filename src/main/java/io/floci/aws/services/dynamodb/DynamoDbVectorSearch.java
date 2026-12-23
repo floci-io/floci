@@ -110,6 +110,8 @@ final class DynamoDbVectorSearch {
 
     // ── SearchConditionExpression ──
 
+    private static final int MAX_CONDITIONS = 50;
+
     /**
      * Parses the condition and checks it without the table, returning null when there is none.
      * AWS does this before it looks up the table: syntax, then the generic checks in written
@@ -129,6 +131,10 @@ final class DynamoDbVectorSearch {
         collectLeaves(condition, false, leaves);
         for (Leaf leaf : leaves) {
             checkLeafShape(leaf.expr());
+        }
+        if (MAX_CONDITIONS < leaves.size()) {
+            throw invalidCondition("The expression contains too many conditions; number of conditions: "
+                    + leaves.size() + ", maximum: " + MAX_CONDITIONS);
         }
         return condition;
     }
@@ -226,6 +232,17 @@ final class DynamoDbVectorSearch {
                 throw invalidCondition("SearchConditionExpression cannot have conditions on "
                         + "nested attributes");
             }
+        }
+        if (leaf instanceof ExpressionEvaluator.InExpr in && in.candidates().stream()
+                .anyMatch(ExpressionEvaluator.PathOperand.class::isInstance)) {
+            throw invalidCondition("The IN operator list must contain only expression attribute values "
+                    + "(:value), not attribute names");
+        }
+        if (leaf instanceof ExpressionEvaluator.BetweenExpr between
+                && (between.low() instanceof ExpressionEvaluator.PathOperand
+                || between.high() instanceof ExpressionEvaluator.PathOperand)) {
+            throw invalidCondition("The BETWEEN operator bounds must be expression attribute values "
+                    + "(:value), not attribute names");
         }
         if (paths.isEmpty()) {
             throw invalidCondition("Invalid condition in SearchConditionExpression: No attribute "

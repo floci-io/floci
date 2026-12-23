@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -407,7 +408,8 @@ final class ExpressionEvaluator {
      * Validates an expression for the structural and semantic errors that DynamoDB rejects
      * at parse time with a ValidationException, independent of the item being evaluated:
      *   - redundant parentheses, e.g. {@code ((a = b))}
-     *   - {@code contains(x, x)} where the first operand is not distinct from the second
+     *   - {@code x = x} or {@code contains(x, x)} where another operand repeats the first attribute
+     *   - IN with more than 100 values, or more than 300 operators in all
      *   - {@code begins_with(path, value)} where the value operand is not a string/binary
      *
      * {@code exprType} is the label used in the {@code "Invalid <exprType>: ..."} prefix
@@ -416,7 +418,7 @@ final class ExpressionEvaluator {
     static void validateExpression(String expression, String exprType,
                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
         validateSyntax(expression, exprType);
-        validateSemantics(parse(expression), exprType, exprAttrNames, exprAttrValues, false);
+        validateSemantics(expression, exprType, exprAttrNames, exprAttrValues, false);
     }
 
     /**
@@ -444,7 +446,44 @@ final class ExpressionEvaluator {
      */
     static void validateSemantics(String expression, String exprType,
                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        validateSemantics(parse(expression), exprType, exprAttrNames, exprAttrValues, true);
+        validateSemantics(expression, exprType, exprAttrNames, exprAttrValues, true);
+    }
+
+    private static void validateSemantics(String expression, String exprType, JsonNode names, JsonNode values,
+                                          boolean requireDefined) {
+        Expr expr = parse(expression);
+        if (expr == null) {
+            return;
+        }
+        validateSemantics(expr, exprType, names, values, requireDefined);
+        int operators = operatorCount(expr);
+        if (MAX_OPERATORS < operators) {
+            throw invalidExpression(exprType,
+                    "The expression contains too many operators; operator count: " + operators);
+        }
+    }
+
+    private static int operatorCount(Expr expr) {
+        return switch (expr) {
+            case AndExpr and -> operatorCount(and.operands());
+            case OrExpr or -> operatorCount(or.operands());
+            case NotExpr not -> 1 + operatorCount(not.operand());
+            default -> 1 + functionCount(conditionOperands(expr));
+        };
+    }
+
+    private static int operatorCount(List<Expr> joined) {
+        return joined.size() - 1 + joined.stream().mapToInt(ExpressionEvaluator::operatorCount).sum();
+    }
+
+    private static int functionCount(List<Operand> operands) {
+        int count = 0;
+        for (Operand operand : operands) {
+            if (operand instanceof FunctionOperand function) {
+                count += 1 + functionCount(function.args());
+            }
+        }
+        return count;
     }
 
     static AwsException undefinedName(String exprType, String name) {
@@ -488,28 +527,52 @@ final class ExpressionEvaluator {
         return -1;
     }
 
+    private static final int MAX_OPERATORS = 300;
+
     private static final Map<TokenType, String> ORDERING_OPERATORS = Map.of(
             TokenType.LT, "<", TokenType.LE, "<=", TokenType.GT, ">", TokenType.GE, ">=");
 
     private static void validateSemantics(Expr expr, String exprType, JsonNode names, JsonNode values,
                                           boolean requireDefined) {
-        if (expr == null) return;
         conditionOperands(expr).forEach(operand -> checkOperand(operand, exprType, names, values, requireDefined));
         switch (expr) {
             case AndExpr a -> a.operands().forEach(o -> validateSemantics(o, exprType, names, values, requireDefined));
             case OrExpr o -> o.operands().forEach(x -> validateSemantics(x, exprType, names, values, requireDefined));
             case NotExpr n -> validateSemantics(n.operand(), exprType, names, values, requireDefined);
             case FunctionCallExpr f -> validateFunction(f, exprType, names, values);
-            case InExpr in when in.candidates().size() > DynamoDbPartiQLParser.MAX_IN_OPERANDS ->
-                    throw invalidExpression(exprType,
-                            DynamoDbPartiQLParser.tooManyInOperands(in.candidates().size()));
-            case CompareExpr c when ORDERING_OPERATORS.containsKey(c.op()) ->
-                    requireOrderedOperands(ORDERING_OPERATORS.get(c.op()), exprType, values, c.left(), c.right());
+            case CompareExpr c -> {
+                String operator = ORDERING_OPERATORS.get(c.op());
+                if (operator != null) {
+                    requireOrderedOperands(operator, exprType, values, c.left(), c.right());
+                } else {
+                    operator = c.op() == TokenType.EQ ? "=" : "<>";
+                }
+                requireDistinct(operator, exprType, names, conditionOperands(c));
+            }
             case BetweenExpr b -> {
                 requireOrderedOperands("BETWEEN", exprType, values, b.value(), b.low(), b.high());
+                requireDistinct("BETWEEN", exprType, names, conditionOperands(b));
                 validateBetween(b, exprType, values);
             }
-            default -> {}
+            case InExpr in -> {
+                if (DynamoDbPartiQLParser.MAX_IN_OPERANDS < in.candidates().size()) {
+                    throw invalidExpression(exprType,
+                            DynamoDbPartiQLParser.tooManyInOperands(in.candidates().size()));
+                }
+                requireDistinct("IN", exprType, names, conditionOperands(in));
+            }
+        }
+    }
+
+    private static void requireDistinct(String operator, String exprType, JsonNode names, List<Operand> operands) {
+        if (operands.isEmpty() || !(operands.getFirst() instanceof PathOperand first)) {
+            return;
+        }
+        for (Operand operand : operands.subList(1, operands.size())) {
+            if (operand instanceof PathOperand path && samePath(first, path, names)) {
+                throw invalidExpression(exprType,
+                        DynamoDbPartiQLParser.firstOperandRepeated(operator, displayPath(first, names)));
+            }
         }
     }
 
@@ -697,13 +760,7 @@ final class ExpressionEvaluator {
                 requireAttributeTypeName(f.args().get(1), exprType, values);
             }
         }
-        if (name.equals("contains") && f.args().size() >= 2
-                && operandsIdentical(f.args().get(0), f.args().get(1), names)) {
-            throw new AwsException("ValidationException",
-                    "Invalid " + exprType + ": The first operand must be distinct from the remaining operands "
-                    + "for this operator or function; operator: contains, first operand: "
-                    + displayOperand(f.args().get(0), names), 400);
-        }
+        requireDistinct(f.functionName(), exprType, names, f.args());
         if (name.equals("begins_with") && f.args().size() >= 2) {
             String type = operandValueType(f.args().get(1), values);
             if (type != null && !type.equals("S") && !type.equals("B")) {
@@ -727,16 +784,6 @@ final class ExpressionEvaluator {
         }
     }
 
-    private static boolean operandsIdentical(Operand a, Operand b, JsonNode names) {
-        if (a instanceof PathOperand pa && b instanceof PathOperand pb) {
-            return samePath(pa, pb, names);
-        }
-        if (a instanceof PlaceholderOperand xa && b instanceof PlaceholderOperand xb) {
-            return xa.name().equals(xb.name());
-        }
-        return false;
-    }
-
     // The DynamoDB type code (S, N, B, ...) of a value or size() operand, or null
     // when the operand is a document path whose type can only be known at runtime.
     private static String operandValueType(Operand operand, JsonNode values) {
@@ -753,21 +800,10 @@ final class ExpressionEvaluator {
     }
 
     // Renders a path operand the way DynamoDB does in operand errors, e.g. "[data]" or "[a, b]".
-    private static String displayOperand(Operand operand, JsonNode names) {
-        if (operand instanceof PathOperand path) {
-            ArrayList<String> parts = new ArrayList<>();
-            for (String seg : path.segments()) {
-                if (seg.startsWith("[")) {
-                    if (!parts.isEmpty()) parts.set(parts.size() - 1, parts.getLast() + seg);
-                    else parts.add(seg);
-                } else {
-                    parts.add(resolveAttributeName(seg, names));
-                }
-            }
-            return "[" + String.join(", ", parts) + "]";
-        }
-        if (operand instanceof PlaceholderOperand p) return p.name();
-        return operand.toString();
+    private static String displayPath(PathOperand path, JsonNode names) {
+        return path.segments().stream()
+                .map(segment -> isListIndex(segment) ? segment : resolveAttributeName(segment, names))
+                .collect(Collectors.joining(", ", "[", "]"));
     }
 
     // ── Key condition splitting ──

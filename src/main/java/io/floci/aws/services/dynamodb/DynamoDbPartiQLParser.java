@@ -1348,8 +1348,7 @@ public class DynamoDbPartiQLParser {
 
     private void requireDistinct(String operator, Path first, Path other) {
         if (first != null && first.equals(other)) {
-            deferExpression("The first operand must be distinct from the remaining operands for this "
-                    + "operator or function; operator: " + operator + ", first operand: " + first.display());
+            deferExpression(firstOperandRepeated(operator, first.display()));
         }
     }
 
@@ -1416,6 +1415,11 @@ public class DynamoDbPartiQLParser {
     static String betweenTypeMismatch(String lower, String upper) {
         return "The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: "
                 + lower + ", upper bound operand: " + upper;
+    }
+
+    static String firstOperandRepeated(String operator, String operand) {
+        return "The first operand must be distinct from the remaining operands for this operator or function; "
+                + "operator: " + operator + ", first operand: " + operand;
     }
 
     static String betweenReversed(String lower, String upper) {
