@@ -296,6 +296,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface StorageConfig extends CoreStorageConfig {
+        /** JSON file of explicit legacy Region ownership mappings; absent means preserve default ownership. */
+        Optional<String> regionMigrationFile();
+
         /** The path on the host machine where data is stored. Useful for Docker-in-Docker. */
         @Override
         @WithDefault("${floci.storage.persistent-path}")

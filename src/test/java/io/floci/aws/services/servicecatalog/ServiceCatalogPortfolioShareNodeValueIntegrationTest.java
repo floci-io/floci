@@ -103,7 +103,7 @@ class ServiceCatalogPortfolioShareNodeValueIntegrationTest extends ServiceCatalo
         ObjectNode share = JsonNodeFactory.instance.objectNode().put("PortfolioId", portfolioId)
                 .put("PortfolioShareToken", "share-stored").put("Status", "COMPLETED");
         share.putObject("OrganizationNode").put("Type", "ORGANIZATIONAL_UNIT").put("Value", "ou-999999");
-        stores.getLast().putForAccount(ACCOUNT, portfolioId + "|ORGANIZATIONAL_UNIT:ou-999999", share);
+        stores.getLast().putForAccount(ACCOUNT, regional(portfolioId + "|ORGANIZATIONAL_UNIT:ou-999999"), share);
         assertEquals(List.of("ou-999999"), principals(
                 client.describePortfolioShares(request -> request.portfolioId(portfolioId))));
 

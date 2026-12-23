@@ -2,6 +2,7 @@ package io.floci.aws.services.servicecatalog;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -159,8 +160,9 @@ class ServiceCatalogRecordAndResourceQueryConsumerTest {
                 .then().statusCode(200).extract().response();
         String provisionedId = imported.path("RecordDetail.ProvisionedProductId");
         String importedRecordId = imported.path("RecordDetail.RecordId");
-        AccountAwareStorageBackend<ObjectNode> records = storageFactory.create("servicecatalog",
-                "servicecatalog-associations.json", new TypeReference<Map<String, ObjectNode>>() {});
+        AccountAwareStorageBackend<ObjectNode> records = storageFactory.createRegional("servicecatalog",
+                "servicecatalog-associations.json", new TypeReference<Map<String, ObjectNode>>() {},
+                WriteProfile.DEFAULT, null);
         assertEquals(1, records.deleteAllAccountsMatching(
                 record -> importedRecordId.equals(record.path("RecordId").asString())));
 

@@ -77,23 +77,23 @@ class StorageOperationsTest {
     void regionViewDeletionKeepsOtherRegionsAndLegacyOwnership(String region) {
         InMemoryStorage<String, String> raw = spy(new InMemoryStorage<>());
         raw.putAll(Map.of(
-                "db:legacy", "db",
-                "111111111111/db:regionless", "db",
-                "111111111111/us-east-1/db:east", "db",
-                "111111111111/eu-west-1/db:west", "db",
-                "111111111111/eu-west-1/db:neighbor:kept", "neighbor"));
+                "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:legacy", "db",
+                "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:regionless", "db",
+                "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:east", "db",
+                "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("eu-west-1") + "db:west", "db",
+                "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("eu-west-1") + "db:neighbor:kept", "neighbor"));
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getDefaultRegion()).thenReturn("us-east-1");
         when(regions.getRegion()).thenReturn(region);
-        RegionScopedStorage<String> storage = new RegionScopedStorage<>(
+        RegionScopedStorage<String> storage = RegionScopedStorage.versioned(
                 new AccountAwareStorageBackend<>(raw, null, "111111111111"), regions);
         clearInvocations(raw);
 
         StorageOperations.deleteMatchingAtomically(storage, "db"::equals);
 
         Set<String> removed = region.equals("us-east-1")
-                ? Set.of("db:legacy", "111111111111/db:regionless", "111111111111/us-east-1/db:east")
-                : Set.of("111111111111/eu-west-1/db:west");
+                ? Set.of("111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:legacy", "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:regionless", "111111111111/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "db:east")
+                : Set.of("111111111111/" + VersionedRegionKeys.INSTANCE.prefix("eu-west-1") + "db:west");
         verify(raw).apply(StorageBatch.deletes(removed));
         verify(raw, never()).delete(any());
         verify(raw, never()).put(any(), any());
