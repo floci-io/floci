@@ -510,4 +510,28 @@ class WafV2IntegrationTest {
                 .then().statusCode(400)
                 .body("__type", equalTo("WAFNonexistentItemException"));
     }
+
+    @Test
+    @Order(24)
+    void getWebAclReturnsDataProtectionConfig() {
+        String visibility = "\"VisibilityConfig\":{\"SampledRequestsEnabled\":true,"
+                + "\"CloudWatchMetricsEnabled\":true,\"MetricName\":\"dp\"}";
+        String protection = "\"DataProtectionConfig\":{\"DataProtections\":[{\"Field\":"
+                + "{\"FieldType\":\"SINGLE_HEADER\",\"FieldKeys\":[\"authorization\"]},\"Action\":\"HASH\"}]}";
+        Response created = call("CreateWebACL",
+                "{\"Name\":\"floci-waf-dp\",\"Scope\":\"REGIONAL\",\"DefaultAction\":{\"Allow\":{}},"
+                        + visibility + "," + protection + "}");
+        created.then().statusCode(200);
+        String key = "\"Name\":\"floci-waf-dp\",\"Scope\":\"REGIONAL\",\"Id\":\""
+                + created.jsonPath().getString("Summary.Id") + "\"";
+
+        call("GetWebACL", "{" + key + "}")
+                .then().statusCode(200)
+                .body("WebACL.DataProtectionConfig.DataProtections[0].Field.FieldKeys[0]", equalTo("authorization"))
+                .body("WebACL.DataProtectionConfig.DataProtections[0].Action", equalTo("HASH"));
+
+        call("DeleteWebACL", "{" + key + ",\"LockToken\":\""
+                + created.jsonPath().getString("Summary.LockToken") + "\"}")
+                .then().statusCode(200);
+    }
 }
