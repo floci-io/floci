@@ -121,12 +121,12 @@ AWS::EFS::MountTarget	engine
 AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
 AWS::EMR::Cluster	engine
-AWS::EMR::InstanceFleetConfig	provisioner
-AWS::EMR::InstanceGroupConfig	provisioner
-AWS::EMR::SecurityConfiguration	provisioner
-AWS::EMR::Step	provisioner
+AWS::EMR::InstanceFleetConfig	engine
+AWS::EMR::InstanceGroupConfig	engine
+AWS::EMR::SecurityConfiguration	engine
+AWS::EMR::Step	engine
 AWS::EMR::Studio	engine
-AWS::EMR::StudioSessionMapping	provisioner
+AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
