@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -16,7 +17,11 @@ public class SecretVersion {
     private List<String> versionStages;
     private Instant createdDate;
     private Instant lastAccessedDate;
-    /** The ARN of the key of the account that encrypts this version; null under the AWS managed key. */
+    /**
+     * The ARN of the key of the account that encrypts this version; null under the AWS managed key, and then left out
+     * of what is stored, which stays as it was before versions recorded it.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String encryptionKeyArn;
 
     public SecretVersion() {
