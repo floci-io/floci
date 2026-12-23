@@ -953,6 +953,27 @@ public final class RequestResources {
                 rows);
     }
 
+    /** The actions that may filter this operation's response, with the keys evaluated against each item. */
+    public static Map<String, List<String>> responseActions(String operation) {
+        return RequestResourceMembers.table().responseActions().getOrDefault(operation, Map.of());
+    }
+
+    static JsonNode conditionValues(String action) {
+        return RequestResourceMembers.table().conditionValues().path(action);
+    }
+
+    /** The dimension groups the service supports, in the order of its service matrix. */
+    public static Map<String, List<String>> conditionValueGroups(String namespace) {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        RequestResourceMembers.table().conditionValueGroups().path(namespace).properties().forEach(group ->
+                groups.put(group.getKey(), group.getValue().valueStream().map(JsonNodes::asText).toList()));
+        return Collections.unmodifiableMap(groups);
+    }
+
+    static JsonNode conditionValueGroup(String namespace, String group) {
+        return RequestResourceMembers.table().conditionValueGroups().path(namespace).path(group);
+    }
+
     /**
      * A request an operation's service makes to another service as the caller, which the caller needs permission for
      * too: {@code action} on {@code resource}, sent from {@code endpoint}, the operation's endpoint prefix, which the

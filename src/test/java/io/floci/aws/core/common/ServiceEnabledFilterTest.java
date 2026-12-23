@@ -12,9 +12,12 @@ import org.mockito.ArgumentCaptor;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,5 +47,31 @@ class ServiceEnabledFilterTest {
         XmlPath body = XmlPath.from((String) refused.getValue().getEntity());
         assertThat(body.getString("ErrorResponse.Error.Code"), equalTo("ServiceNotAvailableException"));
         assertThat(body.getString("ErrorResponse.RequestId"), matchesPattern(S3_REQUEST_ID));
+    }
+
+    @Test
+    void performanceInsightsCanBeDisabledWithoutDisablingRds() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().rds().enabled()).thenReturn(true);
+        ResolvedServiceCatalog catalog = new ResolvedServiceCatalog(config);
+        ServiceEnabledFilter filter = new ServiceEnabledFilter(new ServiceConfigAccess(catalog, config), catalog);
+        ContainerRequestContext piRequest = mock(ContainerRequestContext.class);
+        ServiceDescriptor pi = catalog.matchTarget("PerformanceInsightsv20180227.GetResourceMetadata")
+                .orElseThrow().descriptor();
+        when(piRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_JSON_1_1, pi, "GetResourceMetadata",
+                        "PerformanceInsightsv20180227.GetResourceMetadata"));
+        ContainerRequestContext rdsRequest = mock(ContainerRequestContext.class);
+        ServiceDescriptor rds = catalog.byExternalKey("rds").orElseThrow();
+        when(rdsRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, rds, "DescribeDBInstances", null));
+
+        filter.filter(piRequest);
+        filter.filter(rdsRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.forClass(Response.class);
+        verify(piRequest).abortWith(response.capture());
+        assertEquals("ServiceNotAvailableException", response.getValue().getHeaderString("X-Amzn-Errortype"));
+        verify(rdsRequest, never()).abortWith(any());
     }
 }

@@ -5,6 +5,10 @@ import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.services.dsql.ExternalPostgresServer.DockerUnavailableException;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.RdsService.PostgresTelemetryTarget;
+import io.floci.aws.services.rds.container.RdsContainerHandle;
+import io.floci.aws.services.rds.container.RdsContainerHandle.PostgresSuperuser;
+import io.floci.aws.services.rds.container.RdsContainerManager;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -56,6 +60,9 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
     @Inject
     RdsService service;
 
+    @Inject
+    RdsContainerManager containers;
+
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void recordsTheBlockedQueryUnderTheInstanceResourceId() throws Exception {
@@ -76,10 +83,13 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
                 DBInstance instance = waitForAvailableInstance(rds, id);
                 assertTrue(instance.performanceInsightsEnabled());
                 assertEquals(7, instance.performanceInsightsRetentionPeriod());
-                verifyLockSample(instance.endpoint().port(), instance.dbiResourceId());
                 PostgresTelemetryTarget target = service.postgresTelemetryTargets().stream()
                         .filter(candidate -> candidate.resourceId().equals(instance.dbiResourceId()))
                         .findFirst().orElseThrow();
+                configurePlanLogging(target.runtimeId());
+                rds.rebootDBInstance(b -> b.dbInstanceIdentifier(id));
+                DBInstance restarted = waitForAvailableInstance(rds, id);
+                verifyLockSample(restarted.endpoint().port(), restarted.dbiResourceId());
 
                 rds.modifyDBInstance(b -> b.dbInstanceIdentifier(id)
                         .enablePerformanceInsights(false).applyImmediately(true));
@@ -142,11 +152,31 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
         }
     }
 
+    private void configurePlanLogging(String runtimeId) throws SQLException {
+        RdsContainerHandle backend = containers.postgresTelemetryBackend(runtimeId);
+        assertNotNull(backend);
+        PostgresSuperuser operator = backend.getPostgresSuperuser();
+        assertNotNull(operator);
+        String url = "jdbc:postgresql://" + backend.getHost() + ":" + backend.getPort() + "/" + DATABASE
+                + "?sslmode=disable&connectTimeout=5&socketTimeout=25";
+        try (Connection connection = JdbcConnections.open(url, operator.user(), operator.password());
+             Statement statement = connection.createStatement()) {
+            statement.execute("LOAD 'auto_explain'");
+            for (String setting : List.of("logging_collector = on", "log_destination = 'stderr,jsonlog'",
+                    "log_error_verbosity = verbose", "log_timezone = 'UTC'", "compute_query_id = on",
+                    "session_preload_libraries = 'auto_explain'", "auto_explain.log_format = 'json'",
+                    "auto_explain.log_min_duration = 0")) {
+                statement.execute("ALTER SYSTEM SET " + setting);
+            }
+        }
+    }
+
     private void verifyLockSample(int port, String resourceId) throws Exception {
         try (Connection blocker = connect(port); Connection blocked = connect(port);
              Statement blockerStatement = blocker.createStatement(); Statement blockedStatement = blocked.createStatement()) {
             // Installing the view alone should still let the collector read live activity.
             blockerStatement.execute("CREATE EXTENSION pg_stat_statements");
+            int blockerPid = backendPid(blockerStatement);
             int waitingPid = backendPid(blockedStatement);
             blocker.setAutoCommit(false);
             blockerStatement.execute(BLOCKED_SQL);
@@ -160,11 +190,18 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
                 assertNotNull(waiting.host());
                 assertFalse(waiting.normalized());
                 assertEquals(BLOCKED_SQL, waiting.sql());
+                assertEquals(List.of(blockerPid), waiting.blockers());
                 assertTrue(history.read(ACCOUNT, REGION, "db-other", started, Instant.now()).isEmpty());
             } finally {
                 blocker.rollback();
                 query.get(5, TimeUnit.SECONDS);
             }
+            Plan plan = await().atMost(Duration.ofSeconds(12)).until(() -> history
+                    .read(ACCOUNT, REGION, resourceId, started, Instant.now()).stream()
+                    .flatMap(sample -> sample.plans().stream())
+                    .filter(item -> item.pid() == waitingPid && BLOCKED_SQL.equals(item.sql()))
+                    .findFirst().orElse(null), item -> item != null);
+            assertTrue(plan.rawPlan().contains("Node Type"));
         }
     }
 

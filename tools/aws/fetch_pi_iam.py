@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Vendor the AWS API request fields and IAM examples for Performance Insights."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+API = "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_"
+PAGES = {name: f"{API}{name}.md" for name in (
+    "DimensionGroup", "MetricQuery", "DescribeDimensionKeys", "GetResourceMetrics",
+    "GetDimensionKeyDetails", "ListAvailableResourceDimensions",
+)}
+PAGES["Policies"] = ("https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
+                     "USER_PerfInsights.access-control.dimensionAccess-policy.md")
+OUTPUT = Path(__file__).resolve().parent / "sources" / "pi-iam.json"
+FIELD = re.compile(r'^ .*<a name="performanceinsights-(?:Type-\w+|\w+-request)-(\w+)"></a>\s*$', re.M)
+
+
+def fields(page: str) -> dict[str, str]:
+    """The API reference's named request parameters or structure members."""
+    parts = FIELD.split(page.split("## Response Syntax", 1)[0])
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def field(members: dict[str, str], pattern: str) -> tuple[str, str]:
+    matches = [(name, text) for name, text in members.items() if re.search(pattern, text)]
+    if len(matches) != 1:
+        raise ValueError(f"expected one parameter matching {pattern!r}, found {[name for name, _ in matches]}")
+    return matches[0]
+
+
+def code_items(text: str) -> list[str]:
+    return re.findall(r"^\+\s+`([\w.]+)`", text, re.M)
+
+
+def group_paths(pages: dict[str, str], page: str, path: tuple[str, ...] = ()) -> list[dict]:
+    result = []
+    for member, text in fields(pages[page]).items():
+        place = [*path, member]
+        if "Type: [DimensionGroup]" in text:
+            result.append({"at": place, "type": "group"})
+        elif "Type: String to string map" in text and "filter for any other dimension" in text:
+            result.append({"at": place, "type": "keys"})
+        elif "Type: Array of [MetricQuery]" in text:
+            result.extend(group_paths(pages, "MetricQuery", (*place, "*")))
+    return result
+
+
+def read_pages(pages: dict[str, str]) -> dict:
+    group_fields = fields(pages["DimensionGroup"])
+    group, groups = field(group_fields, r"(?m)^The name of the dimension group")
+    select, dimensions = field(group_fields, r"signifies that all of the dimensions in the group")
+    detail_fields = fields(pages["GetDimensionKeyDetails"])
+    selector, _ = field(detail_fields, r"(?m)^The name of the dimension group\.")
+    requested, detail = field(detail_fields, r"returns all dimension data within the specified dimension group")
+    detail_names = {}
+    for line in detail.splitlines():
+        if not line.startswith("+"):
+            continue
+        names = re.findall(r"`([\w.]+)`", line)
+        if len(names) != 3 or f"{names[0]}.{names[2]}" != names[1]:
+            raise ValueError(f"could not read the dimensions for the details request: {line}")
+        detail_names[names[0]] = names[1:]
+    if not detail_names:
+        raise ValueError("the details request no longer lists its groups and dimensions")
+
+    discovery_page = "ListAvailableResourceDimensions"
+    selection, text = field(fields(pages[discovery_page]), r"dimensions common for all the actions")
+    allowed = re.search(r"(?m)^Valid Values: `([\w |]+)`", text)
+    policy = pages["Policies"]
+    guide = re.search(r"[Uu]se the `(\w+)` parameter in `(\w+)`.*?as follows:\s*((?:\+[^\n]+\n)+)", policy, re.S)
+    if (allowed is None or guide is None or guide.groups()[:2] != (selection, discovery_page)
+            or set(code_items(guide[3])) != set(allowed[1].split(" | "))):
+        raise ValueError("the API reference and IAM guide disagree on response action selection")
+
+    key = re.search(r'"(\w+:\w+)":\s*\[\s*"db\.', policy)
+    arn = re.search(r'"(arn:[^"\s]+)"', policy)
+    example = re.search(r'// Request\s*(\{.*?\})', policy, re.S)
+    if key is None or arn is None or example is None:
+        raise ValueError("the IAM guide no longer shows the example condition, request and resource ARN")
+    request = json.loads(example[1])
+    example_members = {name: value for name, value in request.items() if isinstance(value, str)
+                       and any(value.lower() == part.lower() for part in arn[1].split(":", 5)[-1].split("/"))}
+
+    paths = {name: group_paths(pages, name) for name in ("DescribeDimensionKeys", "GetResourceMetrics")}
+    if not all({entry["type"] for entry in rows} == {"group", "keys"} for rows in paths.values()):
+        raise ValueError("the API reference no longer documents grouping and filtering for each read")
+    return {
+        "condition": key[1],
+        "arnExample": {"arn": arn[1], "request": example_members},
+        "dimensions": {"group": group, "select": select, "groups": code_items(groups), "members": code_items(dimensions)},
+        "reads": paths,
+        "details": {"operation": "GetDimensionKeyDetails", "group": selector,
+                    "select": requested, "dimensions": detail_names},
+        "discovery": {"operation": discovery_page, "member": selection, "actions": allowed[1].split(" | ")},
+    }
+
+
+def fetch_url(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8")
+
+
+def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
+    return ({name: fetch(url) for name, url in PAGES.items()},)
+
+
+def stale(vendored: dict, pages: dict[str, str]) -> bool:
+    return {key: value for key, value in vendored.items() if key != "_source"} != read_pages(pages)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", action="store_true")
+    args = parser.parse_args()
+    pages, = fetch_all()
+    if args.verify:
+        if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), pages):
+            raise SystemExit(f"{OUTPUT.name} differs from the AWS API reference or IAM guide")
+    else:
+        source = {"_source": {"pages": list(PAGES.values()), "fetcher": "tools/aws/fetch_pi_iam.py"}, **read_pages(pages)}
+        OUTPUT.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

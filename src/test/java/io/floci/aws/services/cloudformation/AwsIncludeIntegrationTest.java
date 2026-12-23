@@ -578,6 +578,8 @@ class AwsIncludeIntegrationTest {
         .then()
             .statusCode(200);
 
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
         String processedBody = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "GetTemplate")

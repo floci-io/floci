@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.telemetry;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,8 +19,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.NavigableSet;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 @ApplicationScoped
@@ -38,6 +41,7 @@ public class PostgresLoadHistory {
     private final Budget total;
     private final Map<Resource, Budget> resources = new HashMap<>();
     private final Map<String, Budget> accounts = new HashMap<>();
+    private final Map<Resource, NavigableMap<Instant, NavigableSet<Entry>>> plansByTime = new HashMap<>();
     private final NavigableSet<Entry> expiry = new TreeSet<>(Comparator.comparing(Entry::expiresAt)
             .thenComparing(BY_TIME));
     private boolean indexed;
@@ -65,7 +69,7 @@ public class PostgresLoadHistory {
         Resource resource = new Resource(account, region + "/" + resourceId + "/");
         Instant timestamp = sample.sampledAt();
         Instant expiresAt = timestamp.plus(Duration.ofDays(retentionDays));
-        Entry entry = new Entry(resource, timestamp, expiresAt, weight(sample));
+        Entry entry = Entry.of(resource, expiresAt, sample);
         Entry existing = total.entries.ceiling(entry);
         if (existing != null && BY_TIME.compare(existing, entry) == 0) {
             return;
@@ -93,12 +97,32 @@ public class PostgresLoadHistory {
             if (budget == null || !start.isBefore(end)) {
                 return List.of();
             }
-            matching = budget.entries.subSet(new Entry(resource, start, start, 0), true,
-                    new Entry(resource, end, end, 0), false).stream()
+            matching = budget.entries.subSet(new Entry(resource, start, start, 0, List.of()), true,
+                    new Entry(resource, end, end, 0, List.of()), false).stream()
                     .filter(entry -> entry.expiresAt().isAfter(now)).toList();
         }
         return matching.stream().flatMap(entry -> samples.getForAccount(account, entry.key()).stream())
                 .map(StoredSample::sample).toList();
+    }
+
+    /** Reads plans by their log time, independently of when the collector stored their samples. */
+    public List<Plan> readPlans(String account, String region, String resourceId, Instant start, Instant end) {
+        Resource resource = new Resource(account, region + "/" + resourceId + "/");
+        Instant now = clock.instant();
+        List<Entry> matching;
+        synchronized (this) {
+            initialize();
+            NavigableMap<Instant, NavigableSet<Entry>> plans = plansByTime.get(resource);
+            if (plans == null || !start.isBefore(end)) {
+                return List.of();
+            }
+            NavigableSet<Entry> candidates = new TreeSet<>(BY_TIME);
+            plans.subMap(start, true, end, false).values().forEach(candidates::addAll);
+            matching = candidates.stream().filter(entry -> entry.expiresAt().isAfter(now)).toList();
+        }
+        return matching.stream().flatMap(entry -> samples.getForAccount(account, entry.key()).stream())
+                .flatMap(stored -> stored.sample().plans().stream())
+                .filter(plan -> !plan.loggedAt().isBefore(start) && plan.loggedAt().isBefore(end)).toList();
     }
 
     synchronized void removeExpired() {
@@ -118,7 +142,7 @@ public class PostgresLoadHistory {
             int timestampStart = key.lastIndexOf('/') + 1;
             Resource resource = new Resource(key.substring(0, accountEnd),
                     key.substring(accountEnd + 1, timestampStart));
-            index(new Entry(resource, stored.sample().sampledAt(), stored.expiresAt(), weight(stored.sample())));
+            index(Entry.of(resource, stored.expiresAt(), stored.sample()));
         });
         for (Budget budget : new ArrayList<>(resources.values())) {
             enforceBudget(budget);
@@ -134,6 +158,7 @@ public class PostgresLoadHistory {
         indexed = false;
         resources.clear();
         accounts.clear();
+        plansByTime.clear();
         total.entries.clear();
         total.bytes = 0;
         expiry.clear();
@@ -145,6 +170,10 @@ public class PostgresLoadHistory {
         accounts.computeIfAbsent(resource.account(), ignored -> new Budget(accountBudget)).add(entry);
         total.add(entry);
         expiry.add(entry);
+        for (Instant loggedAt : entry.planTimes()) {
+            plansByTime.computeIfAbsent(resource, ignored -> new TreeMap<>())
+                    .computeIfAbsent(loggedAt, ignored -> new TreeSet<>(BY_TIME)).add(entry);
+        }
     }
 
     private void enforceBudget(Budget budget) {
@@ -178,6 +207,24 @@ public class PostgresLoadHistory {
             unindex(accounts, resource.account(), entry);
             total.remove(entry);
             expiry.remove(entry);
+            unindexPlans(entry);
+        }
+    }
+
+    private void unindexPlans(Entry entry) {
+        if (entry.planTimes().isEmpty()) {
+            return;
+        }
+        NavigableMap<Instant, NavigableSet<Entry>> plans = plansByTime.get(entry.resource());
+        for (Instant loggedAt : entry.planTimes()) {
+            NavigableSet<Entry> batch = plans.get(loggedAt);
+            batch.remove(entry);
+            if (batch.isEmpty()) {
+                plans.remove(loggedAt);
+            }
+        }
+        if (plans.isEmpty()) {
+            plansByTime.remove(entry.resource());
         }
     }
 
@@ -194,7 +241,12 @@ public class PostgresLoadHistory {
         long bytes = 256;
         for (Session session : sample.sessions()) {
             bytes += 256 + 6L * (length(session.database()) + length(session.user()) + length(session.host())
-                    + length(session.waitEventType()) + length(session.waitEvent()) + length(session.sql()));
+                    + length(session.waitEventType()) + length(session.waitEvent()) + length(session.sql()))
+                    + 12L * session.blockers().size();
+        }
+        for (Plan plan : sample.plans()) {
+            bytes += 256 + 6L * (length(plan.database()) + length(plan.user()) + length(plan.sql())
+                    + length(plan.rawPlan()));
         }
         return bytes;
     }
@@ -225,7 +277,13 @@ public class PostgresLoadHistory {
 
     private record Resource(String account, String prefix) {}
 
-    private record Entry(Resource resource, Instant timestamp, Instant expiresAt, long bytes) {
+    private record Entry(Resource resource, Instant timestamp, Instant expiresAt, long bytes,
+                         List<Instant> planTimes) {
+        static Entry of(Resource resource, Instant expiresAt, PostgresLoadSample sample) {
+            List<Instant> planTimes = sample.plans().stream().map(Plan::loggedAt).distinct().toList();
+            return new Entry(resource, sample.sampledAt(), expiresAt, weight(sample), planTimes);
+        }
+
         String key() {
             return resource.prefix() + timestamp;
         }

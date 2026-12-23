@@ -98,11 +98,10 @@ Floci keys history by AWS account, Region, and `DbiResourceId`. Aurora members s
 backend, so its load is attributed to the current writer's resource ID. Collection leaves paused
 backends asleep. Each sample expires according to the retention setting in effect when it was
 recorded. History also has estimated storage budgets of 64 MiB per resource, 256 MiB per account,
-and 512 MiB across the emulator. The oldest samples in a scope are evicted when its budget is reached.
+and 512 MiB across the emulator. These budgets include lock blockers and captured plans. Floci
+evicts the oldest samples in a scope when needed to stay within its budget.
 Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a normal
-emulator restart. The Performance Insights API and dashboard are tracked in
-[#11395](https://github.com/floci-io/floci/issues/11395) and
-[floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
+emulator restart. Query retained samples through the [Performance Insights API](pi.md).
 
 ## Supported Management Actions
 

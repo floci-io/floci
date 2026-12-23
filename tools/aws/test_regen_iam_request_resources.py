@@ -525,6 +525,28 @@ def model(operations: dict[str, dict[str, str]], protocol: str = "json") -> dict
     return {"metadata": {"apiVersion": "2020-01-01", "protocol": protocol}, "operations": ops, "shapes": shapes}
 
 
+def test_response_actions_read_the_documented_selector_and_its_reference_condition_key(tmp_path, monkeypatch):
+    source = tmp_path / "discovery.json"
+    source.write_text(json.dumps({
+        "discovery": {"operation": "ListThings", "member": "ActionScope", "actions": ["GetThing"]},
+        "condition": "svc:Dimensions",
+    }), encoding="utf-8")
+    monkeypatch.setattr(r, "DIMENSION_SOURCES", {"svc": source})
+    service = model({"ListThings": {"ActionScope": "ActionList"}, "GetThing": {}})
+    service["shapes"].update(ActionList={"type": "list", "member": {"shape": "Action"}},
+                             Action={"type": "string", "enum": ["GetThing"]})
+    write_models(tmp_path, {"svc": service})
+    document = reference("svc", {"ListThings": ["thing"], "GetThing": ["thing"]}, {"thing": FORMATS["thing"]})
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "svc", "Name": "GetThing"})
+    document["Actions"][1]["ActionConditionKeys"] = ["aws:ResourceTag/${TagKey}", "svc:Dimensions"]
+    namespaces = {"svc": ["svc"]}
+    assert r.response_actions([document], namespaces, tmp_path) == {
+        "svc:ListThings": {"svc:GetThing": ["svc:Dimensions"]}}
+    document["Actions"].pop()
+    with pytest.raises(ValueError, match="documented selector differs"):
+        r.response_actions([document], namespaces, tmp_path)
+
+
 def test_a_row_only_some_clients_read_applies_to_the_requests_of_their_apis():
     # SES v1 (Query) and v2 (REST) share the `email` endpoint and the operation's name; v1's request has a `SourceArn`,
     # v2's a `FromArn`. Each row names the APIs it is read for, so a v2 request never reads v1's member.
@@ -6427,7 +6449,7 @@ def test_a_copy_s_source_reads_the_authorized_actions_table_gives_are_not_listed
         {"Name": name, "Service": "s3"} for name in ("PutObject", "GetObject", "GetObjectVersion", "Other")]}]}]
     operations = {"s3:UploadPartCopy": {"action": "s3:PutObject"}}
     table = {"copySource": {"s3": {"UploadPartCopy": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}}
-    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}) == {
+    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}, response={}) == {
         "s3:UploadPartCopy": {"s3:Other": "listed"}}
     vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["unreadActions"]
     assert "s3:CopyObject" not in vendored and "s3:UploadPartCopy" not in vendored
@@ -6437,7 +6459,7 @@ def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_
     documents = [{"Name": "svc", "Operations": [
         {"Name": "Create", "AuthorizedActions": [{"Name": name, "Service": service} for service, name in (
             ("svc", "Create"), ("svc", "Flagged"), ("svc", "Grouped"), ("svc", "TagResource"), ("svc", "Unread"),
-            ("svc", "Token"), ("svc", "Untag"), ("svc", "Make"), ("iam", "PassRole"))]},
+            ("svc", "Token"), ("svc", "Untag"), ("svc", "Make"), ("svc", "ReadItem"), ("iam", "PassRole"))]},
         {"Name": "Routed", "AuthorizedActions": [{"Name": "POST", "Service": "svc"}, {"Name": "GET", "Service": "svc"},
                                                  {"Name": "Other", "Service": "svc"}]},
         {"Name": "Unknown", "AuthorizedActions": [{"Name": "Elsewhere", "Service": "svc"}]}],
@@ -6459,7 +6481,8 @@ def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_
     # AWS's Smithy model requires is marked so.
     # The route's method is the one its vendored routes give it; another method is not its own.
     methods = {"svc": {"Routed": ["POST"]}}
-    assert r.unread_actions(documents, operations, table, tagging, connectors, smithy, methods) == {
+    response = {"svc:Create": {"svc:ReadItem": ["svc:Category"]}}
+    assert r.unread_actions(documents, operations, table, tagging, connectors, smithy, methods, response=response) == {
         "svc:Create": {"svc:Make": "listed", "svc:Unread": "required"},
         "svc:Routed": {"svc:GET": "listed", "svc:Other": "listed"}}
     formats = {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}}

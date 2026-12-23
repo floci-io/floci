@@ -141,6 +141,7 @@ public class IamConditionContextResolver {
     private final Instance<IamService> iamService;
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
+
     private final Instance<StoredResourceArns> storedResourceArns;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
@@ -573,6 +574,15 @@ public class IamConditionContextResolver {
         });
         Map<String, List<String>> members = withApiConditions(
                 requestMemberConditions(credentialScope, action, operation, ctx), action, operation, ctx);
+        JsonNode rules = RequestResources.conditionValues(action);
+        if (!rules.isMissingNode()) {
+            Map<String, List<String>> documented = ConditionValueReaders.values(rules, PassedRoles.jsonBody(ctx));
+            if (!documented.isEmpty()) {
+                Map<String, List<String>> conditions = new LinkedHashMap<>(members == null ? Map.of() : members);
+                conditions.putAll(documented);
+                members = conditions;
+            }
+        }
         if (own == null || members == null) {
             return own == null ? members : own;
         }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.telemetry;
 
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,8 +35,10 @@ class PostgresLoadHistoryTest {
         Instant start = Instant.parse("2026-01-01T00:00:00Z");
         Instant expiry = start.plus(Duration.ofDays(7));
         Instant end = expiry.plusSeconds(1);
+        Instant loggedAt = start.minusMillis(10);
+        Plan plan = new Plan(loggedAt, 42, "appdb", "app", 9L, "SELECT $1", "{}");
         PostgresLoadSample blocked = new PostgresLoadSample(start, 1, List.of(
-                new Session(42, "appdb", "app", "127.0.0.1", "Lock", "advisory", 9L, "SELECT $1", true)));
+                new Session(42, "appdb", "app", "127.0.0.1", "Lock", "advisory", 9L, "SELECT $1", true)), List.of(plan));
         PostgresLoadSample idle = new PostgresLoadSample(start.plusSeconds(1), 0, List.of());
 
         StorageFactory first = StorageFactories.open(directory, mode, ACCOUNT);
@@ -56,10 +60,16 @@ class PostgresLoadHistoryTest {
             assertTrue(beforeExpiry.read(ACCOUNT, "us-west-2", RESOURCE, start, end).isEmpty());
             assertTrue(beforeExpiry.read(ACCOUNT, REGION, "db-other", start, end).isEmpty());
 
+            assertEquals(List.of(plan), beforeExpiry.readPlans(ACCOUNT, REGION, RESOURCE, loggedAt, start));
+            assertTrue(beforeExpiry.readPlans(ACCOUNT, REGION, RESOURCE, start, end).isEmpty());
+            assertTrue(beforeExpiry.readPlans("222222222222", REGION, RESOURCE, loggedAt, start).isEmpty());
+
             PostgresLoadHistory atExpiry = new PostgresLoadHistory(reopened, Clock.fixed(expiry, ZoneOffset.UTC));
             assertEquals(List.of(idle), atExpiry.read(ACCOUNT, REGION, RESOURCE, start, end));
+            assertTrue(atExpiry.readPlans(ACCOUNT, REGION, RESOURCE, loggedAt, start).isEmpty());
             atExpiry.removeExpired();
             assertEquals(List.of(idle), beforeExpiry.read(ACCOUNT, REGION, RESOURCE, start, end));
+            assertTrue(beforeExpiry.readPlans(ACCOUNT, REGION, RESOURCE, loggedAt, start).isEmpty());
         } finally {
             reopened.shutdownAll();
         }
@@ -96,6 +106,28 @@ class PostgresLoadHistoryTest {
             assertTrue(history.read(ACCOUNT, REGION, RESOURCE, start, end).isEmpty());
             assertEquals(List.of(start.plusSeconds(299).plusNanos(1000)), history
                     .read(ACCOUNT, REGION, otherResource, start, end).stream().map(PostgresLoadSample::sampledAt).toList());
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    @Test
+    void chargesPlansAndBlockersAgainstTheResourceBudget() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        StorageFactory factory = StorageFactories.open(directory, "memory", ACCOUNT);
+        try {
+            PostgresLoadHistory history = new PostgresLoadHistory(factory, Clock.fixed(start, ZoneOffset.UTC),
+                    4_000, 8_000, 16_000);
+            Plan plan = new Plan(start, 42, "appdb", "app", 9L, "SELECT 1", "P".repeat(2_000));
+            history.record(ACCOUNT, REGION, RESOURCE, 7,
+                    new PostgresLoadSample(start, 0, List.of(), List.of(plan)));
+            assertTrue(history.read(ACCOUNT, REGION, RESOURCE, start, start.plusSeconds(1)).isEmpty());
+            assertTrue(history.readPlans(ACCOUNT, REGION, RESOURCE, start, start.plusSeconds(1)).isEmpty());
+            Session blocked = new Session(42, "appdb", "app", null, "Lock", "advisory", 9L,
+                    "SELECT 1", false, IntStream.range(100, 600).boxed().toList());
+            history.record(ACCOUNT, REGION, RESOURCE, 7,
+                    new PostgresLoadSample(start.plusSeconds(1), 1, List.of(blocked)));
+            assertTrue(history.read(ACCOUNT, REGION, RESOURCE, start, start.plusSeconds(2)).isEmpty());
         } finally {
             factory.shutdownAll();
         }

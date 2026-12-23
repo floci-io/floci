@@ -23,6 +23,7 @@ lightsail	no non-commercial partition publishes the service, so a case would be 
 macie2	no non-commercial partition publishes the service, so a case would be skipped in every partition
 marketplace	the ARN-minting calls are pinned to us-east-1 except ResolveCustomer, whose record nothing removes, so a case would leak state into the shared emulator
 neptune	CreateDBCluster starts a graph container whenever Docker is reachable, and the package has no container-free resource
+pi	the generated report ARN uses the request Region's partition for IAM tag checks and tag lookups, and is internal to the service
 redshiftdata	the only ARN it mints is internal and never returned, and every action needs a running cluster container
 rum	no RUM response carries the app monitor ARN: it is minted only for Resource Explorer listings
 s3	covered by S3PartitionIntegrationTest (bucket rules, all partitions)
