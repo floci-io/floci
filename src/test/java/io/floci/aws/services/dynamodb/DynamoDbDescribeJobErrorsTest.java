@@ -1,0 +1,66 @@
+package io.floci.aws.services.dynamodb;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.Test;
+
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class DynamoDbDescribeJobErrorsTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final String ID = "01700000000000-0a1b2c3d";
+
+    private final DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+            new RegionResolver(REGION, ACCOUNT), null, null, DynamoDbService.TableStateWindows.NONE);
+
+    private static String arn(String service, String region, String account, String resource) {
+        return "arn:aws:" + service + ":" + region + ":" + account + ":" + resource;
+    }
+
+    private static void assertRefused(Consumer<String> describe, String jobArn, String code, String message) {
+        AwsException e = assertThrows(AwsException.class, () -> describe.accept(jobArn), jobArn);
+        assertEquals(code, e.getErrorCode(), jobArn);
+        assertEquals(message, e.getMessage(), jobArn);
+    }
+
+    private static void assertArnErrors(Consumer<String> describe, String kind, String otherKind, String label) {
+        String job = "table/Table/" + kind + "/" + ID;
+        assertRefused(describe, arn("dynamodb", "eu-west-1", ACCOUNT, job), label + "NotFoundException",
+                label + " not found: Invalid " + kind + " arn");
+        for (String account : new String[] {"111122223333", ""}) {
+            for (String resource : new String[] {job, "table/Table", "table/Table/" + kind + "/abc"}) {
+                assertRefused(describe, arn("dynamodb", REGION, account, resource), "AccessDeniedException",
+                        "Access is denied");
+            }
+        }
+        for (String malformed : new String[] {null, "", "abc", arn("dynamodb", REGION, ACCOUNT, "table/Table"),
+                arn("dynamodb", REGION, ACCOUNT, "table/Table/" + otherKind + "/" + ID),
+                arn("dynamodb", REGION, ACCOUNT, job + "/x"), arn("dynamodb", REGION, ACCOUNT, "table/ab/" + kind + "/" + ID),
+                arn("dynamodb", REGION, ACCOUNT, "table/Table/" + kind + "/ab"), arn("", REGION, ACCOUNT, job)}) {
+            assertRefused(describe, malformed, "ValidationException", "Invalid " + label + " ARN");
+        }
+        for (String invalid : new String[] {arn("dynamodb", REGION, ACCOUNT, "table/Table/" + kind + "/abc"),
+                arn("dynamodb", REGION, ACCOUNT, "table/Table/" + kind + "/01700000000000-zzzzzzzz"),
+                arn("dynamodb", "eu-west-1", ACCOUNT, "table/Table/" + kind + "/abc"),
+                arn("s3", REGION, ACCOUNT, job),
+                arn("dynamodb", REGION, ACCOUNT, job).replace("arn:aws:", "arn:aws-cn:")}) {
+            assertRefused(describe, invalid, "ValidationException", "Invalid Request: " + label + " ARN is invalid.");
+        }
+    }
+
+    @Test
+    void describeExport_unusableArn_answersTheErrorOfItsFault() {
+        assertArnErrors(service::describeExport, "export", "import", "Export");
+    }
+
+    @Test
+    void describeImport_unusableArn_answersTheErrorOfItsFault() {
+        assertArnErrors(service::describeImport, "import", "export", "Import");
+    }
+}
