@@ -1,5 +1,6 @@
 package io.floci.aws.services.pi;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbInstance;
@@ -19,6 +20,7 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -97,6 +99,35 @@ class PiServiceTest {
         expireAndCheckNextPage(request, "MetricList", () -> service.metrics(instance, REGION, request),
                 series(Map.of("Metric", "db.load.avg", "Dimensions", SQL_A), 1.5, 0.0),
                 series(Map.of("Metric", "db.load.avg", "Dimensions", SQL_B), 1.0, 0.0));
+    }
+
+    @Test
+    void purgingAnAccountInvalidatesItsPaginationTokensAcrossRegions() {
+        String otherRegion = "us-west-2";
+        String otherAccount = "111111111111";
+        PostgresLoadSample load = sample(0, "SELECT 1", "SELECT 1", "SELECT 2");
+        setSamples(load);
+        when(history.read(ACCOUNT, otherRegion, RESOURCE, START, END)).thenReturn(List.of(load));
+        when(history.read(otherAccount, REGION, RESOURCE, START, END)).thenReturn(List.of(load));
+
+        ObjectNode request = window().put("Metric", "db.load.avg").put("MaxResults", 1);
+        sqlGroup(request).put("Limit", 2);
+        ObjectNode firstRegionPage = describeNextPage(request, REGION);
+        ObjectNode otherRegionPage = describeNextPage(request, otherRegion);
+        when(regionResolver.getAccountId()).thenReturn(otherAccount);
+        ObjectNode otherAccountPage = describeNextPage(request, REGION);
+
+        service.purgeAccount(ACCOUNT);
+
+        assertEquals(List.of(Map.of("Dimensions", SQL_B, "Total", 1.0)),
+                service.describe(instance, REGION, otherAccountPage).get("Keys"));
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
+        assertThrows(AwsException.class, () -> service.describe(instance, REGION, firstRegionPage));
+        assertThrows(AwsException.class, () -> service.describe(instance, otherRegion, otherRegionPage));
+    }
+
+    private ObjectNode describeNextPage(ObjectNode request, String region) {
+        return request.deepCopy().put("NextToken", (String) service.describe(instance, region, request).get("NextToken"));
     }
 
     private void expireAndCheckNextPage(ObjectNode request, String field,

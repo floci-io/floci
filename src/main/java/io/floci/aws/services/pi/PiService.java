@@ -1,5 +1,6 @@
 package io.floci.aws.services.pi;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.pi.PiDimensions.Group;
@@ -32,7 +33,7 @@ import java.util.function.Predicate;
 import static io.floci.aws.services.pi.PiDimensions.invalid;
 
 @ApplicationScoped
-public class PiService implements Resettable {
+public class PiService implements Resettable, AccountPurgeable {
 
     private static final List<String> METRICS = List.of("db.load", "db.sampledload");
     private static final List<Integer> PERIODS = List.of(1, 60, 300, 3600, 86400);
@@ -53,6 +54,11 @@ public class PiService implements Resettable {
     @Override
     public void clear() {
         pagination.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        pagination.purgeAccount(accountId);
     }
 
     DbInstance instance(JsonNode request, String region) {
