@@ -83,7 +83,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1"));
 
-        assertEquals("AccessDeniedException", failure.getErrorCode());
+        assertEquals("FAILED_TO_ASSUME_ROLE", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("does not trust events.amazonaws.com"), failure.getMessage());
         verify(redshiftDataService, never()).executeStatement(any(), any(), any());
     }

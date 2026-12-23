@@ -439,6 +439,9 @@ EVENTBRIDGEV2_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridgev2-
 # of target a rule reaches through a resource-based policy: tools/aws/fetch_eventbridge_rule_target_permissions.py
 # copies them.
 EVENTBRIDGE_RULE_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridge-rule-target-permissions.json"
+# The EventBridge user guide's dead-letter error codes, and the codes AWS's evaluation suite records a rule's failed
+# deliveries dead-lettered with: tools/aws/fetch_eventbridge_dead_letter_codes.py copies them.
+EVENTBRIDGE_DEAD_LETTER_CODES = REPO_ROOT / "tools/aws/sources/eventbridge-dead-letter-codes.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
@@ -1600,6 +1603,13 @@ def load_eventbridge_rule_target_permissions(source: Path = EVENTBRIDGE_RULE_TAR
     """The vendored EventBridge user guide's sentence on the role in a rule target's RoleARN, and its policy statements
     for each kind of target a rule reaches through a resource-based policy. The file is required: without it a rule
     would reach every target whatever its role says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_eventbridge_dead_letter_codes(source: Path = EVENTBRIDGE_DEAD_LETTER_CODES) -> dict:
+    """The vendored EventBridge user guide's dead-letter error codes, and what each check of AWS's evaluation suite
+    putting a rule's targets compares a dead-lettered message's code with and gives its targets as roles. The file is
+    required: without it a target whose role cannot be assumed would be dead-lettered with no code AWS gives."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4343,12 +4353,13 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
 
 
-def rule_targets(documents: list[dict], source: dict) -> dict:
+def rule_targets(documents: list[dict], source: dict, dead_letters: dict) -> dict:
     """What an EventBridge rule needs to reach its targets, from the vendored user guide (`source`,
     `load_eventbridge_rule_target_permissions`): the actions the resource-based policy of each kind of target a rule
     reaches through one grants EventBridge, by the service its ARN names, and the service principal those policies
     grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM execution role ... by setting
-    the RoleARN parameter in PutTargets"), which must trust that principal.
+    the RoleARN parameter in PutTargets"), which must trust that principal, and a delivery to it whose role cannot be
+    assumed is dead-lettered with the code `role_not_assumed` reads from `dead_letters`.
 
     The principal is the one every section's statements grant: the page is on EventBridge's resource-based policies,
     so one the sections do not share is not EventBridge's. A section's service is the one an ARN of the resource the
@@ -4384,7 +4395,27 @@ def rule_targets(documents: list[dict], source: dict) -> dict:
     if shared is None or len(shared) != 1:
         raise ValueError(f"the EventBridge user guide's resource-based policies share the service principals "
                          f"{sorted(shared or [])}, not one")
-    return {"principal": shared.pop(), "resourcePolicies": dict(sorted(targets.items()))}
+    principal = shared.pop()
+    return {"principal": principal, "resourcePolicies": dict(sorted(targets.items())),
+            "roleNotAssumed": role_not_assumed(dead_letters, principal)}
+
+
+def role_not_assumed(dead_letters: dict, principal: str) -> str:
+    """The dead-letter code of a delivery to a target whose role EventBridge cannot assume, from the vendored guide's
+    codes and AWS's evaluation suite (`dead_letters`, `load_eventbridge_dead_letter_codes`): the one code every check
+    giving a target a role whose trust policy names other service principals than `principal` compares the code of a
+    dead-lettered message with. A check whose roles' trust was not read says nothing of it. No such check, or checks
+    sharing no code or several, fail rather than choosing one."""
+    untrusting = [observation for observation in dead_letters["observations"]
+                  if any(trusts is not None and principal not in trusts for trusts in observation["targetRoles"])]
+    shared = set.intersection(*(set(observation["codes"]) for observation in untrusting)) if untrusting else set()
+    if len(shared) != 1:
+        raise ValueError(f"the checks of AWS's evaluation suite giving a target a role {principal} cannot assume "
+                         f"({len(untrusting)}) share the dead-letter codes {sorted(shared)}, not one")
+    code = shared.pop()
+    if code not in dead_letters["codes"]:
+        raise ValueError(f"the dead-letter code {code} is not one the EventBridge user guide lists")
+    return code
 
 
 def _boolean_member_operations(model: dict, member: str) -> list[str]:
@@ -5752,7 +5783,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
-        "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions()),
+        "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
+                                    load_eventbridge_dead_letter_codes()),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
@@ -6174,14 +6206,16 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
     targets = document.get("ruleTargets")
-    if targets is not None and (not isinstance(targets, dict) or set(targets) != {"principal", "resourcePolicies"}
+    if targets is not None and (not isinstance(targets, dict)
+                                or set(targets) != {"principal", "resourcePolicies", "roleNotAssumed"}
                                 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", str(targets.get("principal")))
+                                or not re.fullmatch(r"[A-Z][A-Z_]*", str(targets.get("roleNotAssumed")))
                                 or not isinstance(targets.get("resourcePolicies"), dict)
                                 or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and isinstance(actions, list)
                                            and actions and all(ACTION_RE.match(str(action)) for action in actions)
                                            for service, actions in targets["resourcePolicies"].items())):
-        problems.append("ruleTargets is not a service principal and the actions of each target's resource-based "
-                        "policy by the service of its ARN")
+        problems.append("ruleTargets is not a service principal, the actions of each target's resource-based "
+                        "policy by the service of its ARN and the dead-letter code of a role not assumed")
     for namespace, kinds in (document.get("executionRole") or {}).items():
         if not isinstance(kinds, dict) or not kinds:
             problems.append(f"executionRole {namespace} is not a map from each kind of execution to what it needs")
@@ -6921,6 +6955,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"(run tools/aws/fetch_eventbridge_rule_target_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_eventbridge_dead_letter_codes
+                if fetch_eventbridge_dead_letter_codes.stale(load_eventbridge_dead_letter_codes()):
+                    print(f"error: {EVENTBRIDGE_DEAD_LETTER_CODES.relative_to(REPO_ROOT)} no longer says what the "
+                          f"EventBridge user guide and AWS's evaluation suite do "
+                          f"(run tools/aws/fetch_eventbridge_dead_letter_codes.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_ssm_secret_references
                 if fetch_ssm_secret_references.stale(
                         load_ssm_secret_references(),
@@ -7125,7 +7166,8 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
-                    "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions()),
+                    "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
+                                                load_eventbridge_dead_letter_codes()),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),

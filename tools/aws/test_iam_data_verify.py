@@ -436,7 +436,12 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-access-denied-forms-verify"], calls, path)
+            if path == "tools/aws/fetch_access_denied_forms.py":
+                # The EventBridge dead-letter codes fetcher reads the suite through it.
+                self.assertIn("iam-access-denied-forms-verify", calls, path)
+                self.assertIn("iam-authorized-actions-verify", calls, path)
+            else:
+                self.assertEqual(["iam-access-denied-forms-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):

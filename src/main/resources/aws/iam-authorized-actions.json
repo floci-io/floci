@@ -5673,7 +5673,8 @@
       "sqs": [
         "sqs:SendMessage"
       ]
-    }
+    },
+    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"
   },
   "executionRole": {
     "states": {

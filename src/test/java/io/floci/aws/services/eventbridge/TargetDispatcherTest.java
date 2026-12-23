@@ -521,6 +521,26 @@ class TargetDispatcherTest {
                 failure, RULE_ARN, target.getId(), DLQ_ARN, failure.getMessage());
     }
 
+    // Catches: a role EventBridge cannot assume dead-lettered as NO_PERMISSIONS, or retried, as a 403 from a target is.
+    @Test
+    void aRoleNotAssumedIsDeadLetteredWithItsOwnCodeWithoutRetry() {
+        EventBridgeInvoker refusing = mock(EventBridgeInvoker.class);
+        doThrow(new AwsException("FAILED_TO_ASSUME_ROLE", "The role does not trust events.amazonaws.com.", 403))
+                .when(refusing).invokeTarget(any(), anyString(), anyString(), anyString());
+        TargetDispatcher refused = new TargetDispatcher(refusing, sqsService, BASE_URL, clock, null);
+        Target target = sqsTarget(null, DLQ_ARN);
+
+        refused.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        clockNow.set(T0.plusSeconds(10));
+        refused.tick();
+
+        verify(refusing, times(1)).invokeTarget(any(), anyString(), anyString(), anyString());
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "FAILED_TO_ASSUME_ROLE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "The role does not trust events.amazonaws.com.");
+        assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
+    }
+
     @Test
     void retryLookupFailureRetainsCauseAndAllowsOtherPendingDelivery() {
         RuntimeException failure = new IllegalStateException("lookup unavailable", new IllegalArgumentException("nested"));

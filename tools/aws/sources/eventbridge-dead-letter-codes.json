@@ -1,0 +1,577 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
+    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "license": "CC0-1.0 (the suite)",
+    "fetcher": "tools/aws/fetch_eventbridge_dead_letter_codes.py",
+    "retrieved": "2026-12-23",
+    "note": "`codes`: the error codes the page lists under a dead-lettered message's ERROR_CODE. `observations`: each check of the suite putting a rule's targets that compares a dead-lettered message's ERROR_CODE with one of them, or gives a target a role, with those codes and the service principals each such role's trust policy names (null where it is not read)."
+  },
+  "codes": [
+    "ACTION_DECRYPTION_FAILURE",
+    "CONNECTION_FAILURE",
+    "CROSS_ACCOUNT_INGESTION_FAILED",
+    "CROSS_REGION_INGESTION_FAILED",
+    "ERROR_FROM_TARGET",
+    "EVENT_DECRYPTION_FAILURE",
+    "EVENT_ENCRYPTION_FAILURE",
+    "EVENTS_IN_BATCH_REQUEST_REJECTED",
+    "FAILED_TO_ASSUME_ROLE",
+    "INTERNAL_ERROR",
+    "INVALID_JSON",
+    "INVALID_PARAMETER",
+    "NO_PERMISSIONS",
+    "NO_RESOURCE",
+    "RESOURCE_ALREADY_EXISTS",
+    "RESOURCE_LIMIT_EXCEEDED",
+    "RESOURCE_MODIFICATION_COLLISION",
+    "RULE_DECRYPTION_FAILURE",
+    "SDK_CLIENT_ERROR",
+    "THIRD_ACCOUNT_HOP_DETECTED",
+    "THIRD_REGION_HOP_DETECTED",
+    "THROTTLING",
+    "TIMEOUT",
+    "TRANSIENT_ASSUME_ROLE",
+    "UNKNOWN"
+  ],
+  "observations": [
+    {
+      "check": "behavioral/apigateway__events__sqs/check_xsvc_apigateway_1_stage_500_is_retried_then_dead_lettered_with_error_code.py",
+      "codes": [
+        "CONNECTION_FAILURE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/apigateway__events__sqs/check_xsvc_apigateway_1_target_role_without_execute_api_invoke_is_denied.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/appsync__dynamodb__events/check_xsvc_appsync_2_near_miss_events_not_delivered_while_the_pipeline_is_live.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/appsync__dynamodb__events/check_xsvc_appsync_2_resolver_error_in_a_200_response_is_a_successful_delivery_not_dead_lettered.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/appsync__dynamodb__events/check_xsvc_appsync_2_role_without_graphql_denied_dead_letters_and_counts_failed_invocations.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE",
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/appsync__dynamodb__events/check_xsvc_appsync_2_rule_input_transformer_mutation_writes_the_mapped_item.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/cloudfront__events/check_eventbridge_lambda_invalidation_failure_routes_to_dlq.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudfront__events/check_eventbridge_lambda_target_missing_permission_blocks_delivery.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudfront__events/check_iam_role_missing_events_trust_blocks_target_invocation.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ],
+        [
+          "lambda.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/cloudfront__events/check_iam_role_trust_scoped_with_external_condition_enforced.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/cloudfront__events/check_iam_role_without_events_trust_rejected_as_rule_target_role.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ],
+        [
+          "lambda.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/cloudwatch__events__s3__sqs/check_xsvc_s3_2_eventbridge_target_without_queue_policy_dead_letters_and_counts_failures_until_fixed.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudwatch__events__sqs/check_failed_invocations_records_the_bus_forwarding_the_destination_policy_denied.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudwatch__events__sqs/check_invocations_sent_to_dlq_counts_only_the_rule_whose_target_failed.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudwatch__events__sqs/check_xsvc_cloudwatch_2_alarm_change_event_denied_by_queue_policy_dead_letters_and_counts_failed_invocations.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/cloudwatch__lambda__logs/check_cloudwatch_alarm_missing_lambda_permission_negative.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/ec2__events__sqs/check_xsvc_ec2_1_state_change_transformed_delivery_while_rejected_target_dead_letters.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/ecs__events__logs__sqs/check_xsvc_ecs_2_ecs_target_without_passrole_dead_letters_the_event_and_launches_no_task.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/elbv2__events__sqs/check_xsvc_elbv2_1_unpermitted_queue_target_routes_event_to_dead_letter_queue.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_api_destination_4xx_dead_letters_without_retry_while_5xx_is_retried_until_its_retry_attempts_are_used_up.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events/check_disabled_rule_with_a_dead_letter_configured_target_drops_the_event_instead_of_dead_lettering_it.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_input_transformer_plain_text_template_does_not_escape_strings_and_dead_letters_invalid_json.py",
+      "codes": [
+        "INVALID_JSON"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_queue_policy_deny_and_missing_allow_both_dead_letter_as_no_resource_without_retries.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_sns_target_on_a_kms_encrypted_topic_dead_letters_as_no_permissions_until_the_key_policy_grants_events.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_sns_target_without_topic_policy_dead_letters_as_access_denied_until_the_policy_grants_publish.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events/check_sqs_target_encrypted_with_a_key_events_cannot_use_dead_letters_until_the_key_policy_grants_it.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__firehose__s3/check_events_target_role_without_trust_rejected.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "ec2.amazonaws.com"
+        ],
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__iam__sqs__stepfunctions/check_xsvc_iam_3_events_role_starts_sfn_execution_with_the_event_as_input.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__iam__sqs__stepfunctions/check_xsvc_iam_3_role_without_events_trust_rejected_at_delivery_failed_to_assume_role.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ],
+        [
+          "lambda.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__iam__sqs__stepfunctions/check_xsvc_iam_3_role_without_start_execution_denied_dead_letters_and_counts_failed_invocations.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE",
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_parameters_on_a_queue_target_rejected_while_the_same_parameters_on_a_stream_deliver.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_partition_key_path_outside_dot_notation_rejected_while_the_dot_path_keys_records.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_target_constant_input_replaces_every_event_yet_each_record_is_keyed_by_its_own_event.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_target_input_transformer_writes_the_rendered_template_keyed_by_an_original_event_field.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_target_partition_key_path_routes_by_event_field.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis/check_kinesis_target_without_role_arn_rejected_until_the_target_names_a_role.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__kinesis__kms__sqs/check_kms_encrypted_stream_target_role_without_generate_data_key_dead_letters_while_a_keyed_twin_delivers.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__kinesis__sqs/check_kinesis_target_role_without_put_record_dead_letters_while_a_permitted_twin_delivers.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__rds__sqs/check_xsvc_rds_3_eventbridge_lambda_target_without_invoke_permission_dead_letters_rds_event.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__sns/check_iam_role_wrong_principal_events_trust_rejected.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ],
+        [
+          "s3.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__lambda__sqs/check_eventbridge_lambda_target_missing_permission_dlq.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__sqs/check_eventbridge_rule_dlq_on_failed_lambda_invoke.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__sqs/check_events_delivery_and_failure_deleted_lambda_target_dead_letters_as_no_permissions.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__ssm/check_eventbridge_dlq_captures_failed_lambda_invocation.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__lambda__ssm/check_eventbridge_rule_without_lambda_permission_blocks_invocation.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__s3__sqs/check_eventbridge_dlq_on_target_failure.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__sns/check_put_rule_arn_on_a_custom_bus_is_the_source_arn_the_topic_admits.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__sqs/check_api_destination_timeout_retries_are_bounded_by_maximum_retry_attempts.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__sqs/check_events_delivery_and_failure_deleted_queue_target_dead_letters_no_resource_while_sibling_delivers.py",
+      "codes": [
+        "NO_RESOURCE"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__sqs/check_events_delivery_and_failure_object_in_quoted_template_string_dead_letters_as_invalid_json.py",
+      "codes": [
+        "INVALID_JSON"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__sqs__stepfunctions/check_xsvc_sfn_2_dlq_missing_permission.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__sqs__stepfunctions/check_xsvc_sfn_2_dlq_twin_with_permission_starts_execution.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_automation_target_missing_required_parameter_accepted_never_runs.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_automation_target_wildcard_account_arn_rejected_account_arn_runs_runbook.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_rule_automation_target_runs_runbook_with_event_parameter.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_rule_automation_target_runs_runbook_with_event_value.py",
+      "codes": [
+        "FAILED_TO_ASSUME_ROLE"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com",
+          "ssm.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_rule_opsitem_target_creates_one_item_per_dedup_string.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_rule_opsitem_target_creates_opsitem_from_transformed_event.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_run_command_target_sends_the_document_to_the_tag_targets_of_its_parameters.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/events__ssm/check_run_command_target_with_document_wrapper_input_rejected_to_its_dead_letter_queue.py",
+      "codes": [],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
+      "check": "behavioral/redshift__sqs/check_sqs_dead_letter_queue_captures_failed_eventbridge_delivery_positive.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    }
+  ]
+}
