@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DynamoDbDescribeJobErrorsServiceTest {
 
@@ -81,10 +82,12 @@ class DynamoDbDescribeJobErrorsServiceTest {
     @Test
     void startImport_namesTheImportByItsStartTime() {
         Clock clock = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_123L), ZoneOffset.UTC);
+        S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn(ACCOUNT);
+        when(s3.listObjects("bucket", "", null, Integer.MAX_VALUE)).thenReturn(List.of());
         DynamoDbService timed = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null, mock(S3Service.class), JacksonConfig.jsonMapper(), 0,
-                0, 0, clock);
+                new RegionResolver(REGION, ACCOUNT), null, null, s3, JacksonConfig.jsonMapper(), 0, 0, 0, clock);
         TableDefinition table = timed.createTable("Table", List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
 
@@ -96,6 +99,7 @@ class DynamoDbDescribeJobErrorsServiceTest {
         assertTrue(started.getImportArn().contains("/import/01700000000123-"), started.getImportArn());
         assertEquals(1_700_000_000L, started.getStartTime());
         // The import runs in the background, where one that throws would fail whatever test is waiting beside this.
-        await().until(() -> "FAILED".equals(timed.describeImport(started.getImportArn()).getImportStatus()));
+        await().until(() -> !"IN_PROGRESS".equals(timed.describeImport(started.getImportArn()).getImportStatus()));
+        assertEquals("S3NoSuchKey", timed.describeImport(started.getImportArn()).getFailureCode());
     }
 }
