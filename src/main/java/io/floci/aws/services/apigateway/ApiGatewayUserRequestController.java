@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -43,6 +44,20 @@ public class ApiGatewayUserRequestController {
                               @PathParam("stageName") String stageName,
                               @PathParam("proxy") String proxy) {
         return executeController.dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
+    }
+
+    /**
+     * Dispatched as {@code HEAD}, which is how the REST API's own method lookup then matches a
+     * {@code HEAD} method on the resource. Without a handler of its own JAX-RS answers it through
+     * {@code @GET}, which reports it as {@code GET}.
+     */
+    @HEAD
+    @Path("/{proxy: .*}")
+    public Response handleHead(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               @PathParam("apiId") String apiId,
+                               @PathParam("stageName") String stageName,
+                               @PathParam("proxy") String proxy) {
+        return executeController.dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
     @POST

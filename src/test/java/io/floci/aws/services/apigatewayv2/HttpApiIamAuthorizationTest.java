@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -42,6 +43,7 @@ class HttpApiIamAuthorizationTest {
 
     private static HttpServer backendServer;
     private static final AtomicInteger backendHits = new AtomicInteger();
+    private static final AtomicReference<String> backendMethod = new AtomicReference<>();
 
     private static String httpApiId;
 
@@ -50,6 +52,7 @@ class HttpApiIamAuthorizationTest {
         backendServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backendServer.createContext("/", exchange -> {
             backendHits.incrementAndGet();
+            backendMethod.set(exchange.getRequestMethod());
             byte[] body = "reached the integration".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -104,6 +107,22 @@ class HttpApiIamAuthorizationTest {
         given().contentType(ContentType.JSON)
                 .body("""
                         {"routeKey":"GET /open","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + httpApiId + "/routes")
+                .then().statusCode(201);
+
+        given().contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"HEAD /headonly","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + httpApiId + "/routes")
+                .then().statusCode(201);
+
+        // An AWS_IAM route a HEAD can match. The paths beside it name GET only, which is what makes a
+        // HEAD answered through the GET handler look like a signature that was checked as a GET.
+        given().contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"ANY /iamany","authorizationType":"AWS_IAM","target":"integrations/%s"}
                         """.formatted(integrationId))
                 .when().post("/v2/apis/" + httpApiId + "/routes")
                 .then().statusCode(201);
@@ -232,6 +251,44 @@ class HttpApiIamAuthorizationTest {
                 .then().statusCode(200);
 
         assertEquals(1, backendHits.get(), "enforcement must be scoped to AWS_IAM routes");
+    }
+
+    @Test
+    @Order(18)
+    void validlySignedHeadReachesTheIntegrationAsHead() throws Exception {
+        backendHits.set(0);
+        backendMethod.set(null);
+
+        // The signature covers a HEAD canonical request. Answered by the GET handler, the verifier
+        // compares it against a GET one and refuses a request AWS accepts.
+        Map<String, String> headers = ExecuteApiRequestSigner.signedHeaders(
+                "HEAD", "/execute-api/" + httpApiId + "/test/iamany", Map.of(), host(), null,
+                ACCESS_KEY, SECRET_KEY, REGION, Instant.now());
+
+        given().headers(headers)
+                .when().head("/execute-api/" + httpApiId + "/test/iamany")
+                .then().statusCode(200);
+
+        assertEquals(1, backendHits.get(),
+                "a signed HEAD must reach the integration rather than fail as an invalid GET signature");
+        assertEquals("HEAD", backendMethod.get(), "the HTTP_PROXY must forward the method the caller used");
+    }
+
+    @Test
+    @Order(19)
+    void headRouteIsMatchedRatherThanTheGetRouteBesideIt() {
+        backendHits.set(0);
+
+        // Only HEAD /headonly is defined. Dispatched as GET the request finds no route and answers
+        // 404, which is what every HEAD did before HEAD had a handler of its own.
+        given().when().head("/execute-api/" + httpApiId + "/test/headonly")
+                .then().statusCode(200);
+        assertEquals(1, backendHits.get());
+
+        backendHits.set(0);
+        given().when().get("/execute-api/" + httpApiId + "/test/headonly")
+                .then().statusCode(404);
+        assertEquals(0, backendHits.get(), "a HEAD route must not answer a GET");
     }
 
     @Test
