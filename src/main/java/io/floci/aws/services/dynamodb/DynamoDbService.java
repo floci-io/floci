@@ -6237,14 +6237,25 @@ public class DynamoDbService {
     }
 
     public ExportDescription describeExport(String exportArn) {
-        if (exportStore == null) {
-            throw new AwsException("ExportNotFoundException",
-                    "Export not found: " + exportArn, 400);
+        return requireJob(exportStore, exportArn, DynamoDbBackupArns.Kind.EXPORT, "Export not found: " + exportArn);
+    }
+
+    private <T> T requireJob(StorageBackend<String, T> store, String jobArn, DynamoDbBackupArns.Kind kind,
+                             String notFound) {
+        return Optional.ofNullable(store)
+                .filter(jobs -> jobArn != null && inRequestRegion(jobArn))
+                .flatMap(jobs -> jobs.get(jobArn))
+                .orElseThrow(() -> unusableJobArn(jobArn, kind, notFound));
+    }
+
+    private AwsException unusableJobArn(String jobArn, DynamoDbBackupArns.Kind kind, String notFound) {
+        DynamoDbBackupArns.BackupArn arn = requireOwnArn(jobArn, kind);
+        if (!isValid(arn)) {
+            return new AwsException("ValidationException", "Invalid Request: " + kind.label() + " ARN is invalid.", 400);
         }
-        return exportStore.get(exportArn)
-                .filter(d -> inRequestRegion(d.getExportArn()))
-                .orElseThrow(() -> new AwsException("ExportNotFoundException",
-                        "Export not found: " + exportArn, 400));
+        boolean ofRequestRegion = arn.region().equals(regionResolver.getRegion());
+        return new AwsException(kind.label() + "NotFoundException", kind.label() + " not found: "
+                + (ofRequestRegion ? notFound : "Invalid " + kind.segment() + " arn"), 400);
     }
 
     /** Export and import jobs are stored by ARN for every region; a request sees only its own region's. */
@@ -6308,10 +6319,6 @@ public class DynamoDbService {
         return new Page<>(sorted.subList(startIdx, end), newNextToken);
     }
 
-    private static String newJobId() {
-        return System.currentTimeMillis() + "-" + UUID.randomUUID().toString().replace("-", "");
-    }
-
     // --- Backup Operations ---
 
     // The live table object is shared and later mutated in place, so a backup keeps its own copy.
@@ -6373,11 +6380,15 @@ public class DynamoDbService {
         return backup;
     }
 
-    /** AWS checks the account of a backup ARN before the rest of it. */
     DynamoDbBackupArns.BackupArn requireOwnBackupArn(String backupArn) {
-        DynamoDbTableNames.requireSameAccount(DynamoDbBackupArns.split(backupArn).accountId(),
+        return requireOwnArn(backupArn, DynamoDbBackupArns.Kind.BACKUP);
+    }
+
+    /** AWS checks the account of a backup, export or import ARN before the rest of it. */
+    private DynamoDbBackupArns.BackupArn requireOwnArn(String arn, DynamoDbBackupArns.Kind kind) {
+        DynamoDbTableNames.requireSameAccount(DynamoDbBackupArns.split(arn, kind).accountId(),
                 regionResolver.getAccountId());
-        return DynamoDbBackupArns.parse(backupArn);
+        return DynamoDbBackupArns.parse(arn, kind);
     }
 
     public TableBackup describeBackup(String backupArn, String region) {
@@ -6651,8 +6662,9 @@ public class DynamoDbService {
     public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
+        Instant startTime = clock.instant();
         String importArn = regionResolver.buildArn("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + newJobId());
+                "table/" + tableName + "/import/" + DynamoDbBackupArns.timedId(startTime));
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -6669,7 +6681,7 @@ public class DynamoDbService {
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(regionResolver.buildArn("logs", region, accountId,
                 "log-group:/aws-dynamodb/imports:*"));
-        desc.setStartTime(Instant.now().getEpochSecond());
+        desc.setStartTime(startTime.getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);
         }
@@ -6715,7 +6727,7 @@ public class DynamoDbService {
             failImport(desc, "UNKNOWN", e.getMessage());
         }
         persistItems(regionKey(region, tableName));
-        desc.setEndTime(Instant.now().getEpochSecond());
+        desc.setEndTime(clock.instant().getEpochSecond());
         activateTable(tableName, region);
         if (importStore != null) {
             importStore.put(desc.getImportArn(), desc);
@@ -6854,11 +6866,8 @@ public class DynamoDbService {
     }
 
     public ImportTableDescription describeImport(String importArn) {
-        return Optional.ofNullable(importStore)
-                .flatMap(store -> store.get(importArn))
-                .filter(d -> inRequestRegion(d.getImportArn()))
-                .orElseThrow(() -> new AwsException("ImportNotFoundException",
-                        "The specified import was not found.", 400));
+        return requireJob(importStore, importArn, DynamoDbBackupArns.Kind.IMPORT,
+                "Import with arn: " + importArn + " doesn't exist");
     }
 
     public record ListImportsResult(List<ImportSummary> importSummaryList, String nextToken) {}

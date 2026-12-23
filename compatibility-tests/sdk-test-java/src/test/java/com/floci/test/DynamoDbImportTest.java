@@ -150,7 +150,7 @@ class DynamoDbImportTest {
     @Order(6)
     void describeImport_notFound_throwsImportNotFoundException() {
         assertThatThrownBy(() -> ddb.describeImport(DescribeImportRequest.builder()
-                        .importArn("arn:aws:dynamodb:us-east-1:000000000000:table/T/import/doesnotexist")
+                        .importArn("arn:aws:dynamodb:us-east-1:000000000000:table/Unknown/import/01700000000000-0a1b2c3d")
                         .build()))
                 .isInstanceOf(ImportNotFoundException.class);
     }
