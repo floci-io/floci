@@ -1790,11 +1790,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket bucket = ownedBucket.value();
         String resourceArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
         String read = S3ObjectActions.forOperation("GetObject");
+        boolean ignorePublicAcls = blockPublicAccessFor(bucket, ownedBucket.account()).ignorePublicAcls();
         S3PublicAccessEvaluator.PublicAccessDecision decision = cloudFrontPolicyDecision(ownedBucket, principal,
                 sourceArn, read, resourceArn);
         if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
                 || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                        && !canonicalUserObjectAclAdmits(bucket, bucketName, key, canonicalUserId, read))) {
+                        && !canonicalUserObjectAclAdmits(bucket, bucketName, key, canonicalUserId, read,
+                                ignorePublicAcls))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         // S3 answers a key that does not exist, or whose current version is a delete marker, with
@@ -1805,9 +1807,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             S3PublicAccessEvaluator.PublicAccessDecision listDecision = cloudFrontPolicyDecision(ownedBucket,
                     principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
             boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                    || canonicalUserBucketAclAdmits(bucket, canonicalUserId, listing)
-                    || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
-                            && publicAclAdmits(bucket, bucketName, null, null, listing));
+                    || canonicalUserBucketAclAdmits(bucket, canonicalUserId, listing, ignorePublicAcls)
+                    || (!ignorePublicAcls && publicAclAdmits(bucket, bucketName, null, null, listing));
             if (listDecision == S3PublicAccessEvaluator.PublicAccessDecision.DENY || !listGranted) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
             }
@@ -2561,24 +2562,31 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 && iamService.findSecretKey(accessKeyId, authorization.sessionToken()).isPresent();
     }
 
-    /** Whether the bucket ACL grants {@code canonicalUserId} a permission the ACL overview maps to {@code action}. */
-    private boolean canonicalUserBucketAclAdmits(Bucket bucket, String canonicalUserId, String action) {
+    /**
+     * Whether the bucket ACL grants {@code canonicalUserId} a permission the ACL overview maps to {@code action}.
+     * Where Block Public Access ignores public ACLs ({@code ignorePublicAcls}), a public one grants nothing: the
+     * setting "causes Amazon S3 to ignore all public ACLs on this bucket and objects in this bucket".
+     */
+    private boolean canonicalUserBucketAclAdmits(Bucket bucket, String canonicalUserId, String action,
+                                                 boolean ignorePublicAcls) {
         if (ownershipIsEnforced(bucket)) {
             return false;
         }
-        return S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(bucket.getAcl(), true, action, canonicalUserId);
+        return S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(bucket.getAcl(), true, action, canonicalUserId,
+                ignorePublicAcls);
     }
 
     /** As {@link #canonicalUserBucketAclAdmits}, for the ACL of the object {@code key} names. */
     private boolean canonicalUserObjectAclAdmits(
-            Bucket bucket, String bucketName, String key, String canonicalUserId, String action) {
+            Bucket bucket, String bucketName, String key, String canonicalUserId, String action,
+            boolean ignorePublicAcls) {
         if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
                 .map(object -> S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(object.getAcl(), false, action,
-                        canonicalUserId))
+                        canonicalUserId, ignorePublicAcls))
                 .orElse(false);
     }
 
