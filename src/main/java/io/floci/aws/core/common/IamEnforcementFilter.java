@@ -812,8 +812,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             List<String> companionOn = !sets ? checkedOn
-                    : !companion.on().isEmpty() ? RequestResources.namedIn(resolvedOperation.operation(),
-                            companion.action(), companion.types(), companion.on(), credentialScope, ctx)
+                    : !companion.on().isEmpty() ? asStored(RequestResources.namedIn(resolvedOperation.operation(),
+                            companion.action(), companion.types(), companion.on(), credentialScope, ctx),
+                            companion.types())
                     : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
@@ -831,7 +832,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
             if (sets && companion.forwarded() != null && abortIfHeldForwardedDenied(ctx, caller, principal,
-                    callerArns.orElse(null), companion, action, credentialScope, companionOn, region,
+                    callerArns.orElse(null), companion.forwarded(), action, credentialScope, companionOn, region,
                     accountId, akid)) {
                 return;
             }
@@ -1260,6 +1261,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Each of {@code named}, the ARNs of resources of {@code types} a request gives, as the ARN its service stores the
+     * resource under in the account and Region it names, which is what AWS authorizes: a secret named without its
+     * random suffix, as the full ARN a policy denies or the secret's own policy is kept under. One its service does
+     * not hold, or finds by no other ARN, is kept as given.
+     */
+    private List<String> asStored(List<String> named, List<String> types) {
+        return named.stream().map(resource -> {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
+            return stored == null ? resource : types.stream()
+                    .flatMap(type -> stored.findInAccount(type, List.of(resource), arn.accountId(), arn.region())
+                            .stream())
+                    .findFirst().orElse(resource);
+        }).distinct().toList();
+    }
+
+    /**
      * A request whose companion has its own service ask another, as the caller, to act on what each of
      * {@code resources} holds ({@link Companion#forwarded}) also needs that action there, as
      * {@link #abortIfForwardedDenied} checks what the request's own service asks for: the key a secret is encrypted
@@ -1271,24 +1289,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private boolean abortIfHeldForwardedDenied(ContainerRequestContext ctx, CallerContext caller,
                                                RequestPrincipal principal, CallerArns callerArns,
-                                               Companion companion, String action,
+                                               IamAuthorizedActions.HeldForwarded forwarded, String action,
                                                String credentialScope, List<String> resources, String region,
                                                String accountId, String akid) {
-        IamAuthorizedActions.HeldForwarded forwarded = companion.forwarded();
         IamAuthorizedActions.Forwarded use = forwarded.use();
         StoredResourceArns service = forwardedService(use);
         if (service == null) {
             return false;
         }
-        for (String resource : resources) {
-            AwsArnUtils.Arn holder = AwsArnUtils.parse(resource);
+        for (String arn : resources) {
+            AwsArnUtils.Arn holder = AwsArnUtils.parse(arn);
             StoredResourceArns stored = arnBuilder.storedResourceArns(holder.service());
             if (stored == null) {
                 continue;
             }
-            // The full ARN of what a partial one names, in the account it names, whoever the caller is.
-            String arn = companion.types().stream().flatMap(type -> stored.findInAccount(type, List.of(resource),
-                    holder.accountId(), holder.region()).stream()).findFirst().orElse(resource);
             Optional<String> named = stored.recorded(arn, forwarded.held());
             if (named.isEmpty()) {
                 continue;

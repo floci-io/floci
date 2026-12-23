@@ -151,6 +151,23 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
         refused(putFilter(user(LOGS + "," + read("*")), group(), "apiKey", partial), "kms:Decrypt", key);
     }
 
+    /** A Deny on the secret, in the caller's policy or the secret's own, is on its full ARN however it is named. */
+    @Test
+    void aPartialArnDoesNotPassADenyOnTheSecret() {
+        String partial = secret.substring(0, secret.lastIndexOf('-'));
+        String allowed = LOGS + "," + read("*") + "," + statement("kms:Decrypt", "*", "");
+        String group = group();
+        putFilter(user(allowed), group, "apiKey", partial).statusCode(200);
+
+        refused(putFilter(user(allowed + "," + read(secret).replace("Allow", "Deny")), group, "apiKey", partial),
+                "secretsmanager:GetSecretValue", secret);
+
+        secrets("PutResourcePolicy", Map.of("SecretId", secret, "ResourcePolicy", "{\"Version\":\"2012-10-17\","
+                + "\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"*\"}]}")).statusCode(200);
+        refused(putFilter(user(allowed), group, "apiKey", partial), "secretsmanager:GetSecretValue", secret);
+    }
+
     @Test
     void aSecretNamingTheAwsManagedKeyNeedsItsReadAlone() {
         String managed = secret(Map.of("KmsKeyId", "alias/aws/secretsmanager"));
