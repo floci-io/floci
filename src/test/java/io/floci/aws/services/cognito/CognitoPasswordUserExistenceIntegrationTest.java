@@ -205,7 +205,7 @@ class CognitoPasswordUserExistenceIntegrationTest {
                         .body("CodeDeliveryDetails.AttributeName",
                                 equalTo("SMS".equals(medium) ? "phone_number" : "email"))
                         .body("CodeDeliveryDetails.Destination",
-                                matchesPattern("SMS".equals(medium) ? "\\+\\*+0123" : ".\\*{3}@.\\*{3}"))
+                                matchesPattern("SMS".equals(medium) ? "\\+\\*+0123" : "n\\*{3}@[a-z]\\*{3}"))
                         .extract().path("CodeDeliveryDetails.Destination");
                 forgotPassword(clientId, username).then()
                         .statusCode(200)
@@ -239,7 +239,7 @@ class CognitoPasswordUserExistenceIntegrationTest {
                         .statusCode(200)
                         .extract().path("ChallengeParameters.SALT"));
                 derived.add("verified_email".equals(mechanism)
-                        ? "%c***@%c***".formatted('a' + Math.floorMod(salt[0], 26), 'a' + Math.floorMod(salt[1], 26))
+                        ? "n***@%c***".formatted('a' + Math.floorMod(salt[0], 26))
                         : "%04d".formatted(Math.floorMod(ByteBuffer.wrap(salt).getInt(), 10_000)));
                 String destination = forgotPassword(clientId, username).then()
                         .statusCode(200)

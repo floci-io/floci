@@ -4888,8 +4888,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * The code delivery ForgotPassword reports for an unknown user when the client prevents user existence
      * errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
      * input username format and verification settings of the user pool": an email address or a phone number
-     * names its own medium, and any other username takes the pool's first recovery mechanism. No code is
-     * issued and no message or trigger is sent. The destination is stable for the same username.
+     * names its own medium, and any other username takes the pool's first recovery mechanism. An invented
+     * address keeps the username's first character, as AWS's does. No code is issued and no message or
+     * trigger is sent. The destination is stable for the same username.
      */
     private DeliveryTarget simulatedPasswordResetDeliveryTarget(UserPool pool, String username) {
         if (username.matches("[^@]+@[^@]+")) {
@@ -4903,9 +4904,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             int lastDigits = Math.floorMod(ByteBuffer.wrap(bytes).getInt(), 10_000);
             return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber("+1555555%04d".formatted(lastDigits)));
         }
-        char local = (char) ('a' + Math.floorMod(bytes[0], 26));
-        char domain = (char) ('a' + Math.floorMod(bytes[1], 26));
-        return new DeliveryTarget("email", "EMAIL", maskEmail(local + "@" + domain));
+        String signInKey = signInKey(pool, username);
+        String local = signInKey.substring(0, signInKey.offsetByCodePoints(0, 1));
+        char domain = (char) ('a' + Math.floorMod(bytes[0], 26));
+        return new DeliveryTarget("email", "EMAIL", local + "***@" + domain + "***");
     }
 
     /**
