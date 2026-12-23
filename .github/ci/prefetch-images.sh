@@ -398,6 +398,11 @@ if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then
     [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT" && pull "${MYSQL_DEFAULT%:*}:8.4"
     [ -n "$MARIADB_DEFAULT" ] && pull "$MARIADB_DEFAULT"
 fi
+# RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest replays dumps into MySQL 8.0.36, MySQL 8.0 and MariaDB 10.11.
+if starts RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest; then
+    [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:8.0.36" && pull "${MYSQL_DEFAULT%:*}:8.0"
+    [ -n "$MARIADB_DEFAULT" ] && pull "${MARIADB_DEFAULT%:*}:10.11"
+fi
 # The InfluxDB and k3s pins live in application.yml like the sidecars above.
 INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q '/timestreaminfluxdb/' "$SHARD_FILE" && [ -n "$INFLUX_IMAGE" ] && pull "$INFLUX_IMAGE"
