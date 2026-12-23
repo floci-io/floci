@@ -4369,6 +4369,94 @@ class CognitoServiceTest {
         assertEquals(List.of("EMAIL_OTP"), result.get("AvailableChallenges"));
     }
 
+    /** Observed on AWS: a passwordless user with an unverified email is emailed a code, which verifies it. */
+    @Test
+    void userAuthEmailOtpReachesAnUnverifiedEmailAndVerifiesIt() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        assertEquals("EMAIL_OTP", challenge.get("ChallengeName"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        assertEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "alice")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthEmailOtpDoesNotVerifyAnAddressChangedAfterTheCodeWasSent() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        serviceWithVerification.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("email", "other@example.com"));
+        serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "alice")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthEmailOtpLeavesAnAliasAnotherUserHoldsUnverified() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("shared@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = serviceWithVerification.createUserPool(Map.of("PoolName", "AliasPool",
+                "AliasAttributes", List.of("email"),
+                "Policies", Map.of("SignInPolicy",
+                        Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP")))), "us-east-1");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "shared@example.com", "email_verified", "true"), null);
+        serviceWithVerification.adminCreateUser(pool.getId(), "bob", Map.of("email", "shared@example.com"), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "bob", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "bob", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        assertNotEquals("true", serviceWithVerification.adminGetUser(pool.getId(), "bob")
+                .getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthOffersNoCodeForABlankPhoneNumber() {
+        CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP", "SMS_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "phone_number", " "), null);
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice"));
+
+        assertTrue(String.valueOf(challenge.get("AvailableChallenges")).contains("EMAIL_OTP"));
+        assertFalse(String.valueOf(challenge.get("AvailableChallenges")).contains("SMS_OTP"));
+    }
+
     /** Observed on AWS: a pool created without a SignInPolicy, on any tier, describes it as PASSWORD alone. */
     @ParameterizedTest
     @CsvSource({"LITE", "ESSENTIALS", "PLUS"})

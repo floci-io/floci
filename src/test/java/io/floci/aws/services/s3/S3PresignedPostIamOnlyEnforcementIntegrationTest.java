@@ -2,7 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
@@ -59,6 +62,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
 
     @Inject
     CloudTrailLogWriter trailWriter;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -539,6 +545,57 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .post("/" + bucket)
         .then()
                 .statusCode(204);
+    }
+
+    /**
+     * A form asking for SSE-KMS and naming no key is encrypted under the AWS managed key of the form credential's
+     * account, which S3 asks KMS for as the caller though no request of that account has read KMS before: a user whose
+     * policy denies {@code kms:GenerateDataKey} is refused, and one with no KMS permission of its own writes, as that
+     * key's policy lets its account's principals have S3 use it.
+     */
+    @Test
+    void presignedPostNamingNoKeyIsCheckedOnTheAwsManagedKeyOfAnAccountThatNeverReadIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-default-key-" + suffix;
+        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
+        cleanup.register(() -> EnforcementFixtures.removeBucket(RestAssured.port, auth("test", "s3"), bucket));
+        createBucketAsRoot(bucket);
+        String deniedName = "presigned-post-default-key-deny-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), deniedName));
+        String denied = createUser(deniedName, account);
+        putUserPolicy(deniedName, "DenyGenerateDataKey", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}
+                ]}""".formatted(bucket), account);
+        String allowedName = "presigned-post-default-key-user-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), allowedName));
+        String allowed = createUser(allowedName, account);
+        putUserPolicy(allowedName, "AllowPutObject", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(bucket), account);
+
+        postNamingNoKey(bucket, "refused.txt", denied).statusCode(403);
+        postNamingNoKey(bucket, "written.txt", allowed).statusCode(204);
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .get("/" + bucket + "/refused.txt")
+        .then()
+                .statusCode(404);
+    }
+
+    /** A form signed with {@code accessKeyId} asking for SSE-KMS and naming no key, writing {@code key}. */
+    private static ValidatableResponse postNamingNoKey(String bucket, String key, String accessKeyId) {
+        return given()
+                .multiPart("key", key)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("file", key, "no key named".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then();
     }
 
     @ParameterizedTest

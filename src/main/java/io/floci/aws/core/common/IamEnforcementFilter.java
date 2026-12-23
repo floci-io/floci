@@ -394,7 +394,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = requestRegion();
         String accountId = requestContext.getAccountId() == null
                 ? accountResolver.resolve(auth)
                 : requestContext.getAccountId();
@@ -1593,12 +1593,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
                     .toList();
-            List<String> effectiveResourcePolicies = policyDocs.isEmpty() ? null : policyDocs;
 
             ResourceAccountRelationship accountRelationship = resourceOwnerAccountId == null
                     || accountId.equals(resourceOwnerAccountId)
                     ? ResourceAccountRelationship.SAME_ACCOUNT
                     : ResourceAccountRelationship.CROSS_ACCOUNT;
+            // The owner's root calls these past the resource's policy, which only the endpoint's policy and the
+            // Organizations policies, both still checked below, can refuse it.
+            boolean pastPolicy = accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
+                    && IamAuthorizedActions.rootPastPolicy(principal.arn(), action);
+            List<String> effectiveResourcePolicies = policyDocs.isEmpty() || pastPolicy ? null : policyDocs;
 
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;
@@ -1923,7 +1927,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                 .filter(doc -> doc != null && !doc.isBlank())
                 .toList();
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = requestRegion();
         String calledIn = regionCalled(action, resource, region);
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 conditionContextResolver.withResourceContext(
@@ -2064,9 +2068,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * account and Region an ARN names, else in {@code account}, the caller's where it is null, and {@code region},
      * checked as the caller against the resource's own policy with {@code aws:ViaAWSService} true and the action's
      * {@code ViaService} key naming the service's endpoint there. An S3 PutObject encrypting with a customer managed
-     * key has S3 ask KMS for {@code kms:GenerateDataKey} so. Nothing is checked for a resource whose policy lets every
-     * principal of its account have a service act on it (an AWS managed key), nor for a name the action's service holds
-     * nothing under, which the handler takes as it does with IAM enforcement off; one it holds but no longer acts on
+     * key has S3 ask KMS for {@code kms:GenerateDataKey} so, and an AWS managed key is decided by the key policy it
+     * holds. Nothing is checked for a name the action's service holds nothing under, which the handler takes as it
+     * does with IAM enforcement off; one it holds but no longer acts on
      * (a disabled key) is refused, as that service refuses it. The request also carries the keys its JSON body
      * {@code request} gives, where it has one ({@link IamConditionContextResolver#jsonRequestConditions}): the
      * encryption context S3 sends KMS gives {@code kms:EncryptionContext:aws:s3:arn}. The resource's own keys, its
@@ -2287,8 +2291,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // no action maps the route. For both, S3 refuses an unknown key itself, under S3 auth
             // enforcement by verifying the signature and under IAM enforcement alone by asking
             // whether IAM holds the key.
-            String region = requestContext.getRegion() == null
-                    ? config.defaultRegion() : requestContext.getRegion();
+            String region = requestRegion();
             // The policy of a VPC endpoint the request was made through limits an account's root as well.
             Caller caller = callerOf(akid, accountId, now,
                     accountRootChecked || throughEndpoint(connection, action, regionCalled(action, resource, region)));
@@ -2359,7 +2362,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     private String requestRegion() {
-        return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        return RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
     }
 
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests) {

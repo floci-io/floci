@@ -544,6 +544,29 @@
         "UpdateType": {"method": "POST", "requestUri": "/v1/apis/{apiId}/types/{typeName}"}
       }
     },
+    "aps-prometheus": {
+      "credentialScope": "aps",
+      "documented": {"page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html", "routes": "tools/aws/sources/aps-prometheus-routes.json"},
+      "operations": {
+        "CreateAlertManagerAlerts": {"method": "POST", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts", "located": {"workspaceId": "{workspaceId}"}},
+        "DeleteAlertManagerSilence": {"method": "DELETE", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}", "located": {"silenceID": "{silenceID}", "workspaceId": "{workspaceId}"}},
+        "GetAlertManagerSilence": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}", "located": {"silenceID": "{silenceID}", "workspaceId": "{workspaceId}"}},
+        "GetAlertManagerStatus": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/status", "located": {"workspaceId": "{workspaceId}"}},
+        "GetLabels": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/labels", "located": {"workspaceId": "{workspaceId}"}, "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/labels", "located": {"workspaceId": "{workspaceId}"}}, {"requestUri": "/workspaces/{workspaceId}/api/v1/label/{label-name}/values", "located": {"workspaceId": "{workspaceId}"}}]},
+        "GetMetricMetadata": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/metadata", "located": {"workspaceId": "{workspaceId}"}},
+        "GetSeries": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/series", "located": {"workspaceId": "{workspaceId}"}, "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/series", "located": {"workspaceId": "{workspaceId}"}}]},
+        "ListAlertManagerAlertGroups": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts/groups", "located": {"workspaceId": "{workspaceId}"}},
+        "ListAlertManagerAlerts": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts", "located": {"workspaceId": "{workspaceId}"}},
+        "ListAlertManagerReceivers": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/receivers", "located": {"workspaceId": "{workspaceId}"}},
+        "ListAlertManagerSilences": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silences", "located": {"workspaceId": "{workspaceId}"}},
+        "ListAlerts": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/alerts", "located": {"workspaceId": "{workspaceId}"}},
+        "ListRules": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/rules", "located": {"workspaceId": "{workspaceId}"}},
+        "PreviewAnomalyDetector": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/anomalydetectors/preview", "located": {"workspaceId": "{workspaceId}"}, "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/anomalydetectors/preview", "located": {"workspaceId": "{workspaceId}"}}]},
+        "PutAlertManagerSilences": {"method": "POST", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silences", "located": {"workspaceId": "{workspaceId}"}},
+        "QueryMetrics": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/query", "located": {"workspaceId": "{workspaceId}"}, "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/query", "located": {"workspaceId": "{workspaceId}"}}, {"requestUri": "/workspaces/{workspaceId}/api/v1/query_range", "located": {"workspaceId": "{workspaceId}"}}, {"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/query_range", "located": {"workspaceId": "{workspaceId}"}}]},
+        "RemoteWrite": {"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/remote_write", "located": {"workspaceId": "{workspaceId}"}}
+      }
+    },
     "athena": {
       "credentialScope": "athena",
       "apiVersion": "2017-05-18",

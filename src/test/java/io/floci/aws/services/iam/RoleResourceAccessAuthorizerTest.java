@@ -265,8 +265,8 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A request a service sends as the role is checked as the same request made directly: Invoke as the
      * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
-     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
-     * action the function alone.
+     * written into the name, or given as Qualifier, is part of it: AWS checks an invoke giving Qualifier on
+     * function:<name>:<qualifier> (#11687).
      */
     @Test
     void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
@@ -276,10 +276,12 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
         assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
-        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
-        String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
-        assertThat(refusal, containsString("lambda:InvokeFunction"));
-        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+        for (ObjectNode qualified : List.of(invoke.deepCopy().put("Qualifier", "live"),
+                invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live"))) {
+            String refusal = requestRefusal(qualified).orElseThrow();
+            assertThat(refusal, containsString("lambda:InvokeFunction"));
+            assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+        }
     }
 
     /**

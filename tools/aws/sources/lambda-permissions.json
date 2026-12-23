@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html",
-      "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html"
+      "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html"
     ],
     "fetcher": "tools/aws/fetch_lambda_permissions.py",
-    "retrieved": "2026-12-20",
-    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names."
+    "retrieved": "2026-12-22",
+    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names; and each row of the policies page's table of the actions a function, version or alias ARN restricts, copied as it stands with the operations, the permission it names for each it names one for, and the resources it names; and the policies page's paragraph naming the members a request gives a version or alias in, copied as it stands with each member."
   },
   "apiPermissions": [
     {
@@ -34,5 +35,99 @@
         "PutRuntimeManagementConfig"
       ]
     }
-  ]
+  ],
+  "qualifiedResources": [
+    {
+      "row": "AddPermission RemovePermission Invoke (Permission: lambda:InvokeFunction) Function version Function alias N/A",
+      "operations": [
+        {
+          "operation": "AddPermission"
+        },
+        {
+          "operation": "RemovePermission"
+        },
+        {
+          "operation": "Invoke",
+          "action": "lambda:InvokeFunction"
+        }
+      ],
+      "resources": [
+        "Function version",
+        "Function alias"
+      ]
+    },
+    {
+      "row": "ListDurableExecutionsByFunction Function version N/A",
+      "operations": [
+        {
+          "operation": "ListDurableExecutionsByFunction"
+        }
+      ],
+      "resources": [
+        "Function version"
+      ]
+    },
+    {
+      "row": "StopDurableExecutionsByFunction Function version lambda:ExecutionStatuses",
+      "operations": [
+        {
+          "operation": "StopDurableExecutionsByFunction"
+        }
+      ],
+      "resources": [
+        "Function version"
+      ]
+    },
+    {
+      "row": "ListDurableExecutionJobs GetDurableExecutionJob CancelDurableExecutionJob Function version N/A",
+      "operations": [
+        {
+          "operation": "ListDurableExecutionJobs"
+        },
+        {
+          "operation": "GetDurableExecutionJob"
+        },
+        {
+          "operation": "CancelDurableExecutionJob"
+        }
+      ],
+      "resources": [
+        "Function version"
+      ]
+    },
+    {
+      "row": "UpdateFunctionConfiguration N/A lambda:CodeSigningConfigArn",
+      "operations": [
+        {
+          "operation": "UpdateFunctionConfiguration"
+        }
+      ],
+      "resources": []
+    },
+    {
+      "row": "CreateFunctionUrlConfig DeleteFunctionUrlConfig GetFunctionUrlConfig UpdateFunctionUrlConfig Function alias N/A",
+      "operations": [
+        {
+          "operation": "CreateFunctionUrlConfig"
+        },
+        {
+          "operation": "DeleteFunctionUrlConfig"
+        },
+        {
+          "operation": "GetFunctionUrlConfig"
+        },
+        {
+          "operation": "UpdateFunctionUrlConfig"
+        }
+      ],
+      "resources": [
+        "Function alias"
+      ]
+    }
+  ],
+  "qualifiedBy": {
+    "paragraph": "When making Lambda API calls, users can specify a version or alias by passing a version ARN or alias ARN in the GetFunction FunctionName parameter, or by setting a value in the GetFunction Qualifier parameter. Lambda makes authorization decisions by comparing the resource element in the IAM policy with both the FunctionName and Qualifier passed in API calls. If there is a mismatch, Lambda denies the request.",
+    "named": "FunctionName",
+    "qualifier": "Qualifier"
+  }
 }

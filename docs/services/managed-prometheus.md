@@ -79,9 +79,11 @@ container on AWS's open-source library, and writes its scores and bands back to 
 
 AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
 the list from `src/main/resources/aws/aps-prometheus-apis.json`, which
-`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's
+`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's table of contents: every page
+that gives an API's HTTP verbs, the sixteen the
 [Prometheus-compatible APIs](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html)
-page and the page of each API it lists (`make aps-prometheus-apis-sync`).
+page lists and PreviewAnomalyDetector, which the guide documents with anomaly detection
+(`make aps-prometheus-apis-sync`).
 
 | API | Method and path |
 |---|---|
@@ -101,6 +103,7 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 | `PutAlertManagerSilences` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
 | `GetAlertManagerSilence` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
 | `DeleteAlertManagerSilence` | `DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+| `PreviewAnomalyDetector` | `GET`, `POST /workspaces/{workspaceId}/anomalydetectors/preview` |
 
 - A request reaches these APIs when it is **signed for `aps`** (the SigV4 credential scope's
   service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
@@ -109,7 +112,7 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 - The workspace must exist in the caller's account and region; otherwise the answer is
   `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
-  reach Cortex.
+  reach Cortex. Floci answers `PreviewAnomalyDetector` itself (see [Anomaly detectors](#anomaly-detectors)).
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
   each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
   client sent, along with its credentials.
@@ -271,15 +274,15 @@ than a threshold, and its resource policy is kept for the accounts and services 
   AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
   workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
   `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
-- **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
+- **The resource policy.** `PutResourcePolicy` stores the document as
   given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
   `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
   other than the current one, or `NO_POLICY` when the workspace already has a policy, is
   `ConflictException` (409), as is `DeleteResourcePolicy` with a stale one; without a `revisionId`
   the policy is replaced whatever its revision. A retry of a put, with its `clientToken`, answers
   the revision that put made, even after a later put, and the token reused with another document
-  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
-  does not read the policy yet, so it grants no other account access.
+  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. With
+  IAM enforcement on, the policy gives the Prometheus-compatible APIs it names (see [IAM](#iam)).
 
 ## Anomaly detectors
 
@@ -553,10 +556,30 @@ than 1 MB.
 
 ### IAM
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
-checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
-the API model Floci generates its route table from, so a request to them is allowed whatever the
-caller's policies say. The workspace check above still applies.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, each Prometheus-compatible API is checked as
+the action AWS authorizes it as, on the workspace its path names: `QueryMetrics` on every one of
+its paths as `aps:QueryMetrics`, `RemoteWrite` as `aps:RemoteWrite`, and so on for all seventeen.
+The Service Authorization Reference's
+[actions table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html)
+links each action to the user guide page documenting its API.
+`tools/aws/fetch_aps_prometheus_routes.py` vendors those links, with the endpoint the guide's
+`awscurl` examples sign for `aps`, and `tools/aws/regen_rest_routes.py` reads them into
+`src/main/resources/aws/rest-routes.json`. The reference links `aps:DeleteAlertManagerSilence` and
+`aps:PreviewAnomalyDetector` to pages the guide does not have; those two APIs are checked as those
+actions from what the guide documents of them.
+
+- A scraper's collector writes as the scraper's service-linked role, whose AWS managed policy
+  `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
+  account. A scraper writing to another account's workspace writes as the target role its role
+  configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A workspace's resource policy gives a caller the Prometheus-compatible APIs it allows, as the
+  [PutResourcePolicy](https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html)
+  reference says: "Only Prometheus-compatible APIs can be used for workspace sharing". Those are
+  the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
+  a control plane one or `aps:PreviewAnomalyDetector`, is ignored. A caller of the workspace's
+  account needs no identity policy of its own for what the workspace policy allows.
+- **Not yet.** A caller of another account reaches no workspace of yours, as the data plane finds the
+  workspace in the caller's account, so a workspace policy naming another account gives it nothing.
 
 ## Supported Operations
 

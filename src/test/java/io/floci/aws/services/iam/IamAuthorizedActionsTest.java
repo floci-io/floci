@@ -438,6 +438,46 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The Amazon Cognito developer guide: "If your User pool Region matches at least one value in Amazon SES Region,
+     * configure your sending authorization policy with the global service principal", and "If your Region is marked
+     * as Alternate Region, configure your sending authorization policies with the Regional service principal"; its
+     * footnote's "configure EmailConfiguration with a SourceArn parameter in the format
+     * arn:${Partition}:ses:*:${Account}:identity/${IdentityName}".
+     */
+    @Test
+    void theFileGivesWhatTheSesIdentityAUserPoolSendsFromMustAllowCognito() {
+        IamAuthorizedActions.CognitoSesSenders senders = IamAuthorizedActions.cognitoSesSenders();
+        assertEquals(List.of("EmailSendingAccount", "COGNITO_DEFAULT", "EmailConfiguration", "SourceArn"),
+                List.of(senders.member(), senders.value(), senders.configuration(), senders.sourceArn()));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("email.cognito-idp",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("us-east-1", "us-west-2", "eu-west-1"), null)),
+                senders.sender("us-east-1"));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("cognito-idp.me-central-1",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("eu-central-1", "eu-west-2"), "*")),
+                senders.sender("me-central-1"));
+        assertEquals(Optional.empty(), senders.sender("cn-north-1"));
+        assertEquals(Optional.empty(), senders.sender(null));
+        // With its own SES configuration, a user pool in an alternate Region uses an identity in the first one listed.
+        assertEquals("DEVELOPER", senders.otherValue());
+        assertEquals(List.of("eu-central-1"), senders.otherRegions().get("me-central-1").ses());
+        assertFalse(senders.otherRegions().containsKey("us-east-1"));
+    }
+
+    @Test
+    void cognitoSendersWithoutWhatTheIdentityMustAllowAreRefused() {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(
+                json("""
+                        {"authorizedActions": {"sqs": {"A": "sqs:B"}}, "actionsWithoutResourceTypes": {},
+                         "authorizedByMethod": {}, "cognitoSesSenders": {"member": "EmailSendingAccount",
+                         "value": "COGNITO_DEFAULT", "configuration": "EmailConfiguration", "sourceArn": "SourceArn",
+                         "regions": {"us-east-1": {"principal": "email.cognito-idp", "actions": ["SendEmail"],
+                                                   "ses": ["us-east-1"]}},
+                         "other": {"value": "DEVELOPER", "regions": {}}}}
+                        """)));
+        assertTrue(refused.getMessage().contains("Amazon Cognito sender of us-east-1"), refused.getMessage());
+    }
+
+    /**
      * The actions botocore documents as needing no permission: GetCallerIdentity's "No permissions are required to
      * perform this operation" and GetSessionToken's "No permissions are required for users to perform this operation".
      */
@@ -555,6 +595,58 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
         assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * The read a copy needs on its source, as the S3 user guide's table gives it: "Required if you want to copy an
+     * object from the source bucket without specifying versionId in the request", and the version's counterpart.
+     */
+    @Test
+    void theFileGivesTheReadACopyNeedsOnItsSource() {
+        for (String operation : List.of("CopyObject", "UploadPartCopy")) {
+            IamAuthorizedActions.CopySource source = IamAuthorizedActions.copySource("s3", operation).orElseThrow();
+            assertEquals("s3:GetObject", source.forVersion(null));
+            assertEquals("s3:GetObjectVersion", source.forVersion("3HL4kqtJlcpXroDTDmJ"));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.copySource("s3", "PutObject"));
+    }
+
+    /**
+     * The operations botocore's S3 model says only an identity in the bucket owner's account may call, the 405 Method
+     * Not Allowed a caller outside it holding the permission gets, and the owner's root calling them past its bucket
+     * policy.
+     */
+    @Test
+    void theFileGivesTheOperationsOnlyTheBucketOwnersAccountMayCall() {
+        for (String operation : List.of("GetBucketPolicy", "PutBucketPolicy", "DeleteBucketPolicy")) {
+            assertEquals(Optional.of(new IamAuthorizedActions.OwnerAccount(operation, 405, "MethodNotAllowed", true)),
+                    IamAuthorizedActions.ownerAccountOnly("s3:" + operation));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.ownerAccountOnly("s3:GetBucketTagging"));
+    }
+
+    /** The operations botocore's S3 model says refuse every anonymous request. */
+    @Test
+    void theFileGivesTheOperationsRefusingEveryAnonymousRequest() {
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "SelectObjectContent"));
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "CreateBucket"));
+        assertFalse(IamAuthorizedActions.anonymousRefused("s3", "GetObject"));
+    }
+
+    /**
+     * The key the S3 user guide says a write naming none is encrypted with, as its alias in the uploading account. A
+     * namespace the file gives none, or a blank one, is a defect of the file rather than a write left unchecked.
+     */
+    @Test
+    void theFileGivesTheKeyAWriteNamingNoneIsEncryptedWith() {
+        assertEquals("alias/aws/s3", IamAuthorizedActions.defaultKmsKey("s3"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.defaultKmsKey("dynamodb"));
+        IllegalStateException blank = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json("""
+                        {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                         "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "defaultKmsKey": {"s3": " "}}
+                        """)));
+        assertTrue(blank.getMessage().contains("defaultKmsKey.s3"), blank.getMessage());
     }
 
     /**

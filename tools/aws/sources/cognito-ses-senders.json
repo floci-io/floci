@@ -1,0 +1,398 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html",
+    "fetcher": "tools/aws/fetch_cognito_ses_senders.py",
+    "retrieved": "2026-12-22",
+    "note": "The Amazon Cognito developer guide's sentences on the sending authorization policy a user pool sending from a custom FROM address as Cognito needs, the statement each gives for the global and the Regional service principal, what one sending with its own SES configuration in an alternate Region needs, and its Regions table, copied as they stand."
+  },
+  "when": {
+    "member": "EmailSendingAccount",
+    "value": "COGNITO_DEFAULT",
+    "sentence": "Complete this step only if you configure your user pool to Send email with Cognito or set EmailSendingAccount to COGNITO_DEFAULT."
+  },
+  "global": {
+    "pool": "User pool Region",
+    "ses": "Amazon SES Region",
+    "sentence": "If your User pool Region matches at least one value in Amazon SES Region, configure your sending authorization policy with the global service principal in the following example.",
+    "statement": {
+      "principals": [
+        "email.cognito-idp"
+      ],
+      "actions": [
+        "SES:SendEmail",
+        "SES:SendRawEmail"
+      ],
+      "resources": [
+        "arn:aws:ses:us-east-1:111122223333:identity/support@example.com"
+      ],
+      "sourceArns": [
+        "arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"
+      ],
+      "sourceAccounts": [
+        "111122223333"
+      ]
+    }
+  },
+  "regional": {
+    "option": "Alternate Region",
+    "example": "me-central-1",
+    "sentence": "If your Region is marked as Alternate Region, configure your sending authorization policies with the Regional service principal as in the following example.",
+    "exampleSentence": "Replace the example Region identifier me-central-1 with the required Region ID as needed.",
+    "statement": {
+      "principals": [
+        "cognito-idp.me-central-1"
+      ],
+      "actions": [
+        "SES:SendEmail",
+        "SES:SendRawEmail"
+      ],
+      "resources": [
+        "arn:aws:ses:us-east-1:111122223333:identity/support@example.com"
+      ],
+      "sourceArns": [
+        "arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"
+      ],
+      "sourceAccounts": [
+        "111122223333"
+      ]
+    }
+  },
+  "other": {
+    "value": "DEVELOPER",
+    "sentence": "With the Amazon SES email configuration of DEVELOPER in these Regions, you must use a verified identity in the first listed Region and configure it to trust the Amazon Cognito service principal in the user pool Region.",
+    "example": {
+      "pool": "Middle East (UAE)",
+      "ses": "Europe (Frankfurt)",
+      "principal": "cognito-idp.me-central-1",
+      "sentence": "For example, in a user pool in Middle East (UAE), configure a verified identity in Europe (Frankfurt) to trust cognito-idp.me-central-1.amazonaws.com."
+    }
+  },
+  "regions": [
+    {
+      "region": "US East (N. Virginia)",
+      "option": "Backwards compatible",
+      "ses": [
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "US East (Ohio)",
+      "option": "Backwards compatible",
+      "ses": [
+        "US East (Ohio)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "US West (N. California)",
+      "option": "In-Region only",
+      "ses": [
+        "US West (N. California)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "US West (Oregon)",
+      "option": "Backwards compatible",
+      "ses": [
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Canada (Central)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Canada (Central)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Canada West (Calgary)",
+      "option": "Alternate Region",
+      "ses": [
+        "Canada (Central)",
+        "US West (N. California)"
+      ],
+      "marked": [
+        "US West (N. California)"
+      ]
+    },
+    {
+      "region": "Mexico (Central)",
+      "option": "Alternate Region",
+      "ses": [
+        "US East (N. Virginia)",
+        "US West (Oregon)"
+      ],
+      "marked": [
+        "US West (Oregon)"
+      ]
+    },
+    {
+      "region": "Asia Pacific (Tokyo)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Asia Pacific (Tokyo)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Hong Kong)",
+      "option": "Alternate Region",
+      "ses": [
+        "Asia Pacific (Singapore)",
+        "Asia Pacific (Tokyo)"
+      ],
+      "marked": [
+        "Asia Pacific (Tokyo)"
+      ]
+    },
+    {
+      "region": "Asia Pacific (Seoul)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Asia Pacific (Seoul)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Malaysia)",
+      "option": "Alternate Region",
+      "ses": [
+        "Asia Pacific (Sydney)",
+        "Asia Pacific (Singapore)"
+      ],
+      "marked": [
+        "Asia Pacific (Singapore)"
+      ]
+    },
+    {
+      "region": "Asia Pacific (Thailand)",
+      "option": "Alternate Region",
+      "ses": [
+        "Asia Pacific (Singapore)",
+        "Asia Pacific (Mumbai)"
+      ],
+      "marked": [
+        "Asia Pacific (Mumbai)"
+      ]
+    },
+    {
+      "region": "Asia Pacific (Mumbai)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Asia Pacific (Mumbai)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Hyderabad)",
+      "option": "Alternate Region",
+      "ses": [
+        "Asia Pacific (Mumbai)",
+        "Asia Pacific (Singapore)"
+      ],
+      "marked": [
+        "Asia Pacific (Singapore)"
+      ]
+    },
+    {
+      "region": "Asia Pacific (Singapore)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Asia Pacific (Singapore)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Sydney)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Asia Pacific (Sydney)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Osaka)",
+      "option": "In-Region only",
+      "ses": [
+        "Asia Pacific (Osaka)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Jakarta)",
+      "option": "In-Region only",
+      "ses": [
+        "Asia Pacific (Jakarta)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Asia Pacific (Melbourne)",
+      "option": "Alternate Region",
+      "ses": [
+        "Asia Pacific (Sydney)",
+        "Asia Pacific (Singapore)"
+      ],
+      "marked": [
+        "Asia Pacific (Singapore)"
+      ]
+    },
+    {
+      "region": "Europe (Ireland)",
+      "option": "Backwards compatible",
+      "ses": [
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (London)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Europe (London)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (Paris)",
+      "option": "In-Region only",
+      "ses": [
+        "Europe (Paris)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (Frankfurt)",
+      "option": "Backwards compatible",
+      "ses": [
+        "Europe (Frankfurt)",
+        "US East (N. Virginia)",
+        "US West (Oregon)",
+        "Europe (Ireland)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (Zurich)",
+      "option": "Alternate Region",
+      "ses": [
+        "Europe (Frankfurt)",
+        "Europe (London)"
+      ],
+      "marked": [
+        "Europe (London)"
+      ]
+    },
+    {
+      "region": "Europe (Stockholm)",
+      "option": "In-Region only",
+      "ses": [
+        "Europe (Stockholm)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (Milan)",
+      "option": "In-Region only",
+      "ses": [
+        "Europe (Milan)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Europe (Spain)",
+      "option": "Alternate Region",
+      "ses": [
+        "Europe (Paris)",
+        "Europe (Stockholm)"
+      ],
+      "marked": [
+        "Europe (Stockholm)"
+      ]
+    },
+    {
+      "region": "Middle East (Bahrain)",
+      "option": "In-Region only",
+      "ses": [
+        "Middle East (Bahrain)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Middle East (UAE)",
+      "option": "Alternate Region",
+      "ses": [
+        "Europe (Frankfurt)",
+        "Europe (London)"
+      ],
+      "marked": [
+        "Europe (London)"
+      ]
+    },
+    {
+      "region": "South America (São Paulo)",
+      "option": "In-Region only",
+      "ses": [
+        "South America (São Paulo)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Israel (Tel Aviv)",
+      "option": "In-Region only",
+      "ses": [
+        "Israel (Tel Aviv)"
+      ],
+      "marked": []
+    },
+    {
+      "region": "Africa (Cape Town)",
+      "option": "In-Region only",
+      "ses": [
+        "Africa (Cape Town)"
+      ],
+      "marked": []
+    }
+  ],
+  "footnote": {
+    "sentence": "Used in user pools with the default email configuration.",
+    "configuration": "EmailConfiguration",
+    "member": "SourceArn",
+    "format": "arn:${Partition}:ses:*:${Account}:identity/${IdentityName}",
+    "formatSentence": "To use a custom FROM address, configure EmailConfiguration with a SourceArn parameter in the format arn:${Partition}:ses:*:${Account}:identity/${IdentityName}."
+  }
+}

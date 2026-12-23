@@ -928,6 +928,14 @@ public class NativeDynamoDbTableService {
         }
     }
 
+    static void requireThroughputWhenProvisioned(String billingMode, boolean throughputGiven) {
+        if (!"PAY_PER_REQUEST".equals(billingMode) && !throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED", 400);
+        }
+    }
+
     private void requireStreamStatusChange(TableSettings settings, String tableName, String region) {
         if (settings.streamEnabled() == null) {
             return;

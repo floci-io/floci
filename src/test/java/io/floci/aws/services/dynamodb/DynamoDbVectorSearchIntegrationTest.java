@@ -434,7 +434,8 @@ class DynamoDbVectorSearchIntegrationTest {
                      "Projection": {"ProjectionType": "ALL"},
                      "Dimensions": 3,
                      "DistanceFunction": "COSINE"}
-                ]
+                ],
+                "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}
             }
             """.formatted(REJECTED),
                 "One or more parameter values were invalid: Vector indexes are only supported "
@@ -881,7 +882,8 @@ class DynamoDbVectorSearchIntegrationTest {
     @Order(35)
     void updateTableRejectsLeavingPayPerRequestWhileAVectorIndexExists() {
         expectValidation("UpdateTable", """
-            {"TableName": "%s", "BillingMode": "PROVISIONED"}
+            {"TableName": "%s", "BillingMode": "PROVISIONED",
+             "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}
             """.formatted(PLAIN),
                 "One or more parameter values were invalid: Vector indexes are only supported "
                 + "for PAY_PER_REQUEST tables");

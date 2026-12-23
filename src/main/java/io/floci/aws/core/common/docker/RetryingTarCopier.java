@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.DockerClientException;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -194,6 +195,27 @@ public final class RetryingTarCopier {
             return out.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException("Could not build in-memory tar for " + entryName, e);
+        }
+    }
+
+    /** Creates the symbolic link {@code remotePath/linkName} to {@code target}, a path in the container. */
+    public static void copySymlink(DockerClient docker, String containerId, String remotePath,
+                                   String linkName, String target) {
+        copyArchive(docker, containerId, remotePath, linkName, symlinkTar(linkName, target));
+    }
+
+    static byte[] symlinkTar(String linkName, String target) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (TarArchiveOutputStream tar = newTarStream(out)) {
+                TarArchiveEntry entry = new TarArchiveEntry(linkName, TarConstants.LF_SYMLINK);
+                entry.setLinkName(target);
+                tar.putArchiveEntry(entry);
+                tar.closeArchiveEntry();
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not build in-memory tar for " + linkName, e);
         }
     }
 

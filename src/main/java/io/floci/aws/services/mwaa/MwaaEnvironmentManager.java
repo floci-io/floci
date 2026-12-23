@@ -65,12 +65,61 @@ public class MwaaEnvironmentManager {
     private static final int POSTGRES_PORT = 5432;
     private static final int AIRFLOW_WEBSERVER_PORT = 8080;
     private static final String SQL_ALCHEMY_CONN_PREFIX = "postgresql+psycopg2://airflow:";
-    private static final String DAGS_MOUNT = "/opt/airflow/dags";
-    private static final String LOGS_MOUNT = "/opt/airflow/logs";
+    /** Where the apache/airflow image keeps Airflow's folders, owned by the user it runs as. */
+    private static final String IMAGE_AIRFLOW_HOME = "/opt/airflow";
+    private static final String DAGS_MOUNT = IMAGE_AIRFLOW_HOME + "/dags";
+    private static final String LOGS_MOUNT = IMAGE_AIRFLOW_HOME + "/logs";
+    /** Airflow's home on Amazon MWAA, {@code /usr/local/airflow}, a link to the image's. */
+    private static final String AIRFLOW_HOME_PARENT = "/usr/local";
+    private static final String AIRFLOW_HOME_NAME = "airflow";
+    private static final String AIRFLOW_HOME = AIRFLOW_HOME_PARENT + "/" + AIRFLOW_HOME_NAME;
+    /** The constraints of the image's Airflow and Python versions, which only the later images hold. */
+    private static final String IMAGE_CONSTRAINTS_PATH = "/home/airflow/constraints.txt";
+    /** The same file as Apache Airflow publishes it, by Airflow version and Python version. */
+    private static final String PUBLISHED_CONSTRAINTS_URL =
+            "https://raw.githubusercontent.com/apache/airflow/constraints-%s/constraints-%s.txt";
+
+    /**
+     * Succeeds when the requirements file named after it has a constraint, of its own or in a file or URL it includes.
+     * Read as pip reads it: a line that ends in a backslash goes on in the next, unless it is a comment, each
+     * {@code ${VARIABLE}} is expanded, and an included path is relative to the file it is in. A URL that
+     * never ends is given up on, so that pip gets its turn.
+     */
+    private static final String NAMES_A_CONSTRAINT = """
+            timeout 30 python3 -c '
+            import os, re, sys
+            from urllib.parse import urljoin
+            from urllib.request import urlopen
+            files, seen = [sys.argv[1]], set()
+            while files:
+                file = files.pop()
+                if file in seen:
+                    continue
+                seen.add(file)
+                try:
+                    with urlopen(file, timeout=30) if re.match("https?:", file) else open(file, "rb") as source:
+                        text = source.read().decode(errors="replace")
+                except (OSError, ValueError):
+                    continue
+                text = re.sub(r"(?m)^[ \\t]*#.*$", "", text)
+                for line in re.sub(r"\\\\\\r?\\n", "", text).splitlines():
+                    line = re.sub(r"\\$\\{([A-Z0-9_]+)\\}", lambda name: os.getenv(name[1]) or name[0], line)
+                    if re.match(r"\\s*(-c|--constraint)", line):
+                        sys.exit(0)
+                    included = re.match(r"\\s*(-r|--requirement)[\\s=]*[\\x22\\x27]?([^\\s\\x22\\x27#]+)", line)
+                    if included:
+                        files.append(urljoin(file, included[2]))
+            sys.exit(1)
+            '\s""";
+
+    private static final String TRIGGERER_ENABLED_OPTION = "mwaa.triggerer_enabled";
     /** The OS user the stock apache/airflow image runs its process as (uid 50000) — distinct from
      *  the Airflow web-UI admin login username configured via {@code _AIRFLOW_WWW_USER_USERNAME}. */
     private static final String CONTAINER_OS_USER = "airflow";
     private static final String REQUIREMENTS_DIR = "/tmp";
+    private static final String PLUGINS_FILE = "mwaa-plugins.zip";
+    private static final String PLUGINS_PATH = REQUIREMENTS_DIR + "/" + PLUGINS_FILE;
+    private static final String PLUGINS_FOLDER = IMAGE_AIRFLOW_HOME + "/plugins";
     private static final String REQUIREMENTS_FILE = "mwaa-requirements.txt";
     private static final String REQUIREMENTS_PATH = REQUIREMENTS_DIR + "/" + REQUIREMENTS_FILE;
     private static final String INSTALL_SCRIPT_FILE = "mwaa-install-requirements.sh";
@@ -166,9 +215,10 @@ public class MwaaEnvironmentManager {
      *                              startup script and before Airflow starts, or {@code null}/empty
      */
     public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
-                                 byte[] requirementsContent) {
+                                 byte[] requirementsContent, byte[] pluginsContent) {
         prepareNewEnvironment(environment);
-        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent,
+                pluginsContent);
     }
 
     /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
@@ -222,7 +272,7 @@ public class MwaaEnvironmentManager {
      * containers or volumes are left fails the start, with nothing removed.
      */
     public void restartEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
-                                   byte[] requirementsContent) {
+                                   byte[] requirementsContent, byte[] pluginsContent) {
         if (!hasSecrets(environment)) {
             throw new IllegalStateException("MWAA environment " + environment.getName()
                     + " has no saved secrets to start its metadata database with");
@@ -231,7 +281,8 @@ public class MwaaEnvironmentManager {
         removeSurvivingContainers(environment);
         // One removed from outside Floci is not found by its name, and still holds its VPC address.
         releaseVpcLeaseIfGone(environment.getAirflowContainerId());
-        launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+        launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent,
+                pluginsContent);
     }
 
     /** Whether the environment carries the secrets its metadata database was set up with. */
@@ -241,7 +292,7 @@ public class MwaaEnvironmentManager {
     }
 
     private void launch(Environment environment, Volumes volumes, String airflowVersion, byte[] startupScriptContent,
-                        byte[] requirementsContent) {
+                        byte[] requirementsContent, byte[] pluginsContent) {
         String name = environment.getName();
         String dbPassword = environment.getDbPassword();
         String dbContainerName = dbContainerName(environment);
@@ -273,7 +324,7 @@ public class MwaaEnvironmentManager {
                 dbContainerId, name, dbIp, String.valueOf(POSTGRES_PORT));
 
         startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent,
-                requirementsContent, volumes);
+                requirementsContent, pluginsContent, volumes);
         stopIfOvertaken(environment);
     }
 
@@ -301,8 +352,29 @@ public class MwaaEnvironmentManager {
         environment.setDbContainerId(db.get().getId());
         environment.setAirflowContainerId(info.containerId());
         applyAirflowEndpoint(environment, info);
+        if (!AIRFLOW_HOME.equals(airflowEnv.get("AIRFLOW_HOME"))) {
+            linkAirflowHomeInOlderContainer(environment);
+        }
         LOG.infov("Took over the running containers of MWAA environment {0}", environment.getName());
         return true;
+    }
+
+    /**
+     * Gives a running container an older Floci started Amazon MWAA's Airflow home, which leads to the one it uses, so
+     * its tasks run on. One that cannot get it serves as it did before.
+     */
+    private void linkAirflowHomeInOlderContainer(Environment environment) {
+        try {
+            linkAirflowHome(environment.getAirflowContainerId());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not create {0} in the Airflow container of MWAA environment {1}: {2}", AIRFLOW_HOME,
+                    environment.getName(), e.getMessage());
+        }
+    }
+
+    private void linkAirflowHome(String containerId) {
+        RetryingTarCopier.copySymlink(lifecycleManager.getDockerClient(), containerId, AIRFLOW_HOME_PARENT,
+                AIRFLOW_HOME_NAME, IMAGE_AIRFLOW_HOME);
     }
 
     /**
@@ -418,13 +490,14 @@ public class MwaaEnvironmentManager {
     // construction directly with a mocked ContainerLifecycleManager, without needing to also mock
     // the exec-based Postgres readiness wait that startEnvironment() performs first.
     void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
-                               byte[] startupScriptContent, byte[] requirementsContent) {
+                               byte[] startupScriptContent, byte[] requirementsContent, byte[] pluginsContent) {
         startAirflowContainer(environment, airflowVersion, dbIp, dbPassword, startupScriptContent, requirementsContent,
-                currentVolumes(environment));
+                pluginsContent, currentVolumes(environment));
     }
 
     private void startAirflowContainer(Environment environment, String airflowVersion, String dbIp, String dbPassword,
-                                       byte[] startupScriptContent, byte[] requirementsContent, Volumes volumes) {
+                                       byte[] startupScriptContent, byte[] requirementsContent,
+                                       byte[] pluginsContent, Volumes volumes) {
         String name = environment.getName();
         String airflowContainerName = airflowContainerName(environment);
         String dagsVolume = volumes.dags();
@@ -455,6 +528,7 @@ public class MwaaEnvironmentManager {
                 "AIRFLOW__CORE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
                 "AIRFLOW__CORE__FERNET_KEY=" + environment.getFernetKey(),
                 "AIRFLOW__CORE__LOAD_EXAMPLES=false",
+                "AIRFLOW_HOME=" + AIRFLOW_HOME,
                 "_AIRFLOW_WWW_USER_USERNAME=" + AIRFLOW_ADMIN_USER,
                 "_AIRFLOW_WWW_USER_PASSWORD=" + adminPassword));
         env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
@@ -471,7 +545,8 @@ public class MwaaEnvironmentManager {
                 // scheduler and, on Airflow 3, the DAG processor, and execs the webserver (Airflow 3's
                 // API server) as PID 1 so container signals reach it directly.
                 .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of(airflowBootstrapScript(airflowVersion)))
+                .withCmd(List.of(airflowBootstrapScript(airflowVersion,
+                        isTriggererEnabled(environment.getAirflowConfigurationOptions()))))
                 .withNamedVolume(dagsVolume, DAGS_MOUNT)
                 .withNamedVolume(logsVolume, LOGS_MOUNT)
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
@@ -493,6 +568,7 @@ public class MwaaEnvironmentManager {
         ContainerInfo info;
         try {
             joinVpcNetwork(environment, containerId);
+            linkAirflowHome(containerId);
             // Real MWAA documents startup scripts using "sudo yum install ..." as the baseline way
             // to install OS packages — sudo is assumed to just work for the airflow user. The stock
             // apache/airflow image ships sudo but requires a password, so without this grant every
@@ -510,17 +586,16 @@ public class MwaaEnvironmentManager {
                 // skip it and the environment would reach AVAILABLE without ever having applied the
                 // requested setup. Hard-fail instead, matching real MWAA gating environment creation on
                 // startup-script failure.
-                if (!copyFileIntoContainer(containerId, "/", "startup.sh", startupScriptContent)) {
-                    throw new IllegalStateException(
-                            "Could not inject the configured startup script into MWAA container "
-                                    + containerId + " for environment " + environment.getName());
-                }
+                requireInjected(copyFileIntoContainer(containerId, "/", "startup.sh", startupScriptContent),
+                        "startup script", containerId, environment);
             }
-            if (requirementsContent != null && requirementsContent.length > 0
-                    && !copyRequirementsIntoContainer(containerId, requirementsContent)) {
-                throw new IllegalStateException(
-                        "Could not inject the configured requirements.txt into MWAA container "
-                                + containerId + " for environment " + environment.getName());
+            if (requirementsContent != null && requirementsContent.length > 0) {
+                requireInjected(copyRequirementsIntoContainer(containerId, airflowVersion, requirementsContent),
+                        "requirements.txt", containerId, environment);
+            }
+            if (pluginsContent != null) {
+                requireInjected(copyFileIntoContainer(containerId, REQUIREMENTS_DIR, PLUGINS_FILE, pluginsContent),
+                        "plugins.zip", containerId, environment);
             }
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
@@ -571,7 +646,7 @@ public class MwaaEnvironmentManager {
             try (InputStream in = conn.getInputStream()) {
                 body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
-            return isHealthy(body, airflowVersion);
+            return isHealthy(body, airflowVersion, isTriggererEnabled(environment.getAirflowConfigurationOptions()));
         } catch (Exception e) {
             return false;
         }
@@ -581,12 +656,17 @@ public class MwaaEnvironmentManager {
      * Requires {@code metadatabase}, {@code scheduler} and {@code triggerer} to report
      * {@code "healthy"}, so an environment is never AVAILABLE without the triggerer its deferrable
      * tasks need, and on Airflow 3 {@code dag_processor} too: DAGs are parsed there, not in the
-     * scheduler.
+     * scheduler. An environment that turned its triggerer off is not held to it.
      */
-    static boolean isHealthy(String body, String airflowVersion) {
+    static boolean isHealthy(String body, String airflowVersion, boolean triggererEnabled) {
         return healthySection(body, "metadatabase") && healthySection(body, "scheduler")
-                && healthySection(body, "triggerer")
+                && (!triggererEnabled || healthySection(body, "triggerer"))
                 && (!isAirflow3(airflowVersion) || healthySection(body, "dag_processor"));
+    }
+
+    /** "If set to False, Amazon MWAA will not start any triggerer processes"; the default is True (user guide). */
+    static boolean isTriggererEnabled(Map<String, String> options) {
+        return options == null || !"false".equalsIgnoreCase(options.get(TRIGGERER_ENABLED_OPTION));
     }
 
     static String healthPath(String airflowVersion) {
@@ -856,7 +936,8 @@ public class MwaaEnvironmentManager {
      */
     public void installRequirements(Environment environment, byte[] requirementsContent) {
         String containerId = environment.getAirflowContainerId();
-        if (containerId == null || !copyRequirementsIntoContainer(containerId, requirementsContent)) {
+        if (containerId == null
+                || !copyRequirementsIntoContainer(containerId, environment.getAirflowVersion(), requirementsContent)) {
             return;
         }
         try {
@@ -1175,7 +1256,7 @@ public class MwaaEnvironmentManager {
      * start racing the migration instead of after it, since {@code &} has lower precedence than
      * {@code &&} and would apply to the entire left-hand chain.
      */
-    static String airflowBootstrapScript(String airflowVersion) {
+    static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled) {
         List<String> protectedVars = protectedEnvVars(airflowVersion);
         boolean airflow3 = isAirflow3(airflowVersion);
         String snapshot = protectedVars.stream()
@@ -1185,12 +1266,15 @@ public class MwaaEnvironmentManager {
                 .map(v -> "export " + v + "=\"$_FLOCI_ORIG_" + v + "\"")
                 .collect(Collectors.joining("\n", "", "\n"));
 
-        // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
+        // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The plugins are
+        // there before both, since either may use them, such as requirements.txt installing their wheels. The
         // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
         // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
         // would bring them back.
-        return snapshot
+        return "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
+                + " || exit 1; fi\n"
+                + snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
                 + "(umask 077; export -p > " + STARTUP_ENV_PATH + ")\n"
@@ -1200,7 +1284,7 @@ public class MwaaEnvironmentManager {
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
                 + "--password \"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
-                + restartedInBackground("triggerer")
+                + (triggererEnabled ? restartedInBackground("triggerer") : "")
                 + (airflow3 ? restartedInBackground("dag-processor") : "")
                 + restartedInBackground("scheduler")
                 + "exec airflow " + (airflow3 ? "api-server" : "webserver");
@@ -1209,6 +1293,29 @@ public class MwaaEnvironmentManager {
     private static String restartedInBackground(String component) {
         return "(while true; do airflow " + component + "; echo 'airflow " + component
                 + " exited; restarting it' >&2; sleep 5; done) & ";
+    }
+
+    /**
+     * Unpacks plugins.zip with Python, since the image has no {@code unzip}, and gives each file the permissions the
+     * archive holds for it, which Python leaves out: a plugin may bring programs to run. A file already there, from
+     * the container's start before, is replaced, as it may be read-only.
+     */
+    static String unpackPluginsCommand(String zip, String folder) {
+        return """
+                python3 -c '
+                import os, sys, zipfile
+                with zipfile.ZipFile(sys.argv[1]) as plugins:
+                    for entry in plugins.infolist():
+                        # The path extract() writes to.
+                        parts = [part for part in entry.filename.split("/") if part not in ("", ".", "..")]
+                        path = os.path.join(sys.argv[2], *parts)
+                        if os.path.isfile(path):
+                            os.remove(path)
+                        plugins.extract(entry, sys.argv[2])
+                        mode = entry.external_attr >> 16 & 0o777
+                        if mode and not entry.is_dir():
+                            os.chmod(path, mode)
+                ' %s %s""".formatted(zip, folder);
     }
 
     /**
@@ -1230,10 +1337,11 @@ public class MwaaEnvironmentManager {
         }
     }
 
-    private boolean copyRequirementsIntoContainer(String containerId, byte[] requirementsContent) {
+    private boolean copyRequirementsIntoContainer(String containerId, String airflowVersion,
+                                                  byte[] requirementsContent) {
         return copyFileIntoContainer(containerId, REQUIREMENTS_DIR, REQUIREMENTS_FILE, requirementsContent)
                 && copyFileIntoContainer(containerId, REQUIREMENTS_DIR, INSTALL_SCRIPT_FILE,
-                        requirementsInstallScript().getBytes(StandardCharsets.UTF_8));
+                        requirementsInstallScript(airflowVersion).getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -1243,10 +1351,21 @@ public class MwaaEnvironmentManager {
      * {@link #lastRequirementsInstallExitCode}. Runs pip as {@code python -m pip}: the image's
      * {@code PATH} starts with {@code /root/bin}, which the {@code airflow} user cannot read, so a
      * bare {@code pip} exec fails with "Permission denied".
+     *
+     * <p>A file with no constraint, {@code -c} or {@code --constraint}, of its own or in a file it includes with
+     * {@code -r}, is installed under the published ones of its Airflow version, from the image when it holds them: "If you don't provide a constraint,
+     * Amazon MWAA will specify one for you" (user guide, from 2.7.2 on, so for every version Amazon MWAA offers).
      */
-    static String requirementsInstallScript() {
+    static String requirementsInstallScript(String airflowVersion) {
+        String published = PUBLISHED_CONSTRAINTS_URL.formatted(airflowVersion,
+                pythonTagFor(airflowVersion).substring("python".length()));
         return "if [ -f " + STARTUP_ENV_PATH + " ]; then . " + STARTUP_ENV_PATH + "; fi\n"
-                + "timeout " + REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + " python -m pip install --no-cache-dir -r "
+                + "set --\n"
+                + "if ! " + NAMES_A_CONSTRAINT + REQUIREMENTS_PATH + "; then\n"
+                + "  if [ -f " + IMAGE_CONSTRAINTS_PATH + " ]; then set -- --constraint " + IMAGE_CONSTRAINTS_PATH
+                + "; else set -- --constraint " + published + "; fi\n"
+                + "fi\n"
+                + "timeout " + REQUIREMENTS_INSTALL_TIMEOUT_SECONDS + " python -m pip install --no-cache-dir \"$@\" -r "
                 + REQUIREMENTS_PATH + "\n"
                 + "code=$?\n"
                 + "echo \"$code\" > " + INSTALL_EXIT_CODE_PATH + "\n"
@@ -1298,6 +1417,13 @@ public class MwaaEnvironmentManager {
             }
         }
         return inspect.getNetworkSettings().getIpAddress();
+    }
+
+    private static void requireInjected(boolean copied, String file, String containerId, Environment environment) {
+        if (!copied) {
+            throw new IllegalStateException("Could not inject the configured " + file + " into MWAA container "
+                    + containerId + " for environment " + environment.getName());
+        }
     }
 
     /**

@@ -2255,7 +2255,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** The words, quoted names, literals and other characters of {@code sql} before {@code end}, comments aside. */
-    private static List<Span> tokens(String sql, int end) {
+    static List<Span> tokens(String sql, int end) {
         List<Span> tokens = new ArrayList<>();
         int i = 0;
         while (i < end) {
@@ -2310,7 +2310,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** The token in upper case when it is a bare word, empty otherwise. */
-    private static String word(String sql, Span token) {
+    static String word(String sql, Span token) {
         char first = sql.charAt(token.start());
         return isIdentifierChar(first) && !Character.isDigit(first)
                 ? sql.substring(token.start(), token.end()).toUpperCase(Locale.ROOT)
@@ -2318,7 +2318,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** Whether the token is a bare word or a quoted identifier. */
-    private static boolean isName(String sql, Span token) {
+    static boolean isName(String sql, Span token) {
         char first = sql.charAt(token.start());
         return first == '"' || first == '`' || !word(sql, token).isEmpty();
     }
@@ -2379,7 +2379,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** A stretch of a statement's text, from {@code start} to just before {@code end}. */
-    private record Span(int start, int end) {
+    record Span(int start, int end) {
     }
 
     /** An expression giving an instant, and one giving the zone it is to be written in. */

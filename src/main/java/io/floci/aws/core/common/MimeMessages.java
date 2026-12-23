@@ -1,11 +1,20 @@
 package io.floci.aws.core.common;
 
+import org.apache.james.mime4j.dom.Entity;
+import org.apache.james.mime4j.dom.Header;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.message.DefaultMessageBuilder;
+import org.apache.james.mime4j.stream.Field;
 import org.apache.james.mime4j.stream.MimeConfig;
+import org.jboss.logging.Logger;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
 
 /**
  * Parses client-supplied MIME (SES raw messages, EKS user data) within fixed limits on its shape, so a
@@ -41,6 +50,8 @@ public final class MimeMessages {
             .setMaxTotalHeaderLen(MAX_TOTAL_HEADER_LENGTH)
             .build();
 
+    private static final Logger LOG = Logger.getLogger(MimeMessages.class);
+
     private MimeMessages() {
     }
 
@@ -52,5 +63,92 @@ public final class MimeMessages {
         DefaultMessageBuilder builder = new DefaultMessageBuilder();
         builder.setMimeEntityConfig(CONFIG);
         return builder.parseMessage(input);
+    }
+
+    /**
+     * The trimmed value of the first instance of each header {@code names} gives that the raw message {@code raw} has,
+     * in that order, reading its header block alone; none for a blank value, or a message whose header cannot be read.
+     * The message may be base64-encoded or plain ({@link #decodeRaw}). SES reads its {@code X-SES-*} headers so: "If
+     * you include multiple instances of an X-header, Amazon SES uses only the first instance."
+     */
+    public static List<String> firstHeaders(String raw, List<String> names) {
+        if (raw == null || raw.isBlank() || names.isEmpty()) {
+            return List.of();
+        }
+        Header header;
+        try {
+            DefaultMessageBuilder builder = new DefaultMessageBuilder();
+            builder.setMimeEntityConfig(CONFIG);
+            header = builder.parseHeader(new ByteArrayInputStream(decodeRaw(raw)));
+        } catch (Exception e) {
+            LOG.debugv("MIME header could not be parsed: {0}", e.toString());
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (String name : names) {
+            String value = headerValue(header, name);
+            if (value != null) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    /**
+     * The trimmed body of the first {@code name} field on {@code entity}, or {@code null} when the
+     * field is absent or blank.
+     */
+    public static String headerValue(Entity entity, String name) {
+        return headerValue(entity.getHeader(), name);
+    }
+
+    private static String headerValue(Header header, String name) {
+        if (header == null) {
+            return null;
+        }
+        Field field = header.getField(name);
+        if (field == null || field.getBody() == null) {
+            return null;
+        }
+        String value = field.getBody().trim();
+        return value.isEmpty() ? null : value;
+    }
+
+    /**
+     * Decodes a raw message such as SES's {@code RawMessage.Data} blob, which SDK callers send base64-encoded but
+     * which Floci also accepts as plain RFC 5322 text.
+     *
+     * <p>The alphabet is checked before decoding rather than relying on the decoder to reject
+     * plain text: {@link Base64#getMimeDecoder()} skips characters outside the base64 alphabet, so
+     * a plain-text message decodes into garbage whenever the remaining alphabet characters happen
+     * to form a valid length. A real RFC 5322 message always carries a header separator, which is
+     * not in the alphabet, so the check separates the two cases reliably.
+     */
+    public static byte[] decodeRaw(String data) {
+        if (looksBase64Encoded(data)) {
+            try {
+                return Base64.getMimeDecoder().decode(data);
+            } catch (IllegalArgumentException e) {
+                LOG.debugv("Raw message looked base64-encoded but did not decode, treating it as plain text");
+            }
+        }
+        return data.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean looksBase64Encoded(String data) {
+        boolean sawPayload = false;
+        for (int i = 0; i < data.length(); i++) {
+            char c = data.charAt(i);
+            if (c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == '=') {
+                continue;
+            }
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '+' || c == '/') {
+                sawPayload = true;
+                continue;
+            }
+            return false;
+        }
+        return sawPayload;
     }
 }

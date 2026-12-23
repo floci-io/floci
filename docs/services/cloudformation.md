@@ -586,6 +586,8 @@ status, named with its stack or by its ARN alone; a `StackName` that names no st
 
 ## Lambda Stack Updates
 
+Creating a function under a name that already exists fails the resource. Rollback leaves the original function intact.
+
 `AWS::Lambda::Function` resources are reconciled during `UpdateStack` in the same shape as CloudFormation/CDK deployments:
 
 - A no-op redeploy keeps the existing physical function name and does not call Lambda update APIs, so warm containers can be reused.

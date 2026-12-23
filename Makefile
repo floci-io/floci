@@ -978,6 +978,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
 	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
+	tools/aws/test_fetch_cognito_ses_senders.py \
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
@@ -1127,7 +1129,9 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/test_fetch_bedrock_responses_routes.py tools/aws/fetch_bedrock_guardrail_conditions.py \
 	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/sources/bedrock-managed-agents-routes.json \
 	tools/aws/fetch_bedrock_managed_agents_routes.py tools/aws/test_fetch_bedrock_managed_agents_routes.py \
-	tools/aws/fetch_required_resource_types.py
+	tools/aws/fetch_required_resource_types.py tools/aws/sources/aps-prometheus-routes.json \
+	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	$(SERVED_NAMESPACES_PATHS) \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
@@ -1194,7 +1198,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/fetch_bedrock_responses_routes.py tools/aws/test_fetch_bedrock_responses_routes.py \
 	tools/aws/fetch_bedrock_guardrail_conditions.py tools/aws/fetch_bedrock_reranking_permissions.py \
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
-	tools/aws/test_fetch_bedrock_managed_agents_routes.py
+	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
+	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -1263,10 +1269,11 @@ SLR_REFUSALS_PATHS := src/main/resources/iam/service-linked-role-refusals.json t
 	tools/aws/test_fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt
 # The fetcher grants a resource type only where the request resources table gives it an ARN format, so that table is
-# its source too.
+# its source too, and reads the actions a workspace policy gives through the documented routes, so are they.
 RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-requirements.json \
 	tools/aws/fetch_resource_policy_requirements.py tools/aws/test_fetch_resource_policy_requirements.py \
-	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
+	$(DOCUMENTED_ROUTES_PATHS)
 IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-messages.json \
 	tools/aws/fetch_iam_access_denied_messages.py tools/aws/test_fetch_iam_access_denied_messages.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
@@ -1419,7 +1426,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ]; then \
 		echo ""; \
-		echo "error: vendored IAM data does not match upstream:"; \
+		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
 			echo "       the service namespace list, see its message above"; \
 		fi; \
@@ -1489,8 +1496,6 @@ iam-authorized-actions-check: ## CI gate (offline): the vendored map of operatio
 iam-authorized-actions-verify: ## CI gate (online): every vendored operation must still be authorized as AWS says
 	@$(PYTHON) tools/aws/regen_iam_authorized_actions.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
-		echo ""; \
-		echo "error: could not reach AWS's service reference, so nothing was verified."; \
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
@@ -1727,6 +1732,7 @@ documented-routes-verify: ## CI gate (online): the vendored documented and legac
 	$(PYTHON) tools/aws/fetch_glue_catalog_arns.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_bedrock_responses_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_bedrock_managed_agents_routes.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_aps_prometheus_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
 	exit $$status
 

@@ -2063,19 +2063,19 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void putParameterIntelligentTieringCutsOverAbove4096Utf8Bytes() {
-        // An e-acute is one char but two UTF-8 bytes, so the multibyte values sit under 4096 chars.
+    void putParameterIntelligentTieringCutsOverAbove4096Characters() {
+        // An e-acute is one character but two UTF-8 bytes: 4096 characters stay Standard whatever they encode to.
         putIntelligentTiering("/attr-it-size/ascii-4096", "a".repeat(4096));
         putIntelligentTiering("/attr-it-size/ascii-4097", "a".repeat(4097));
-        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9".repeat(2048));
-        putIntelligentTiering("/attr-it-size/utf8-4098", "\\u00e9".repeat(2049));
+        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9" + "a".repeat(4095));
+        putIntelligentTiering("/attr-it-size/utf8-4097", "\\u00e9" + "a".repeat(4096));
         describeParameters("""
                 { "ParameterFilters": [{ "Key": "Path", "Values": ["/attr-it-size"] }] }
                 """)
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4096' }.Tier", equalTo("Standard"))
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4097' }.Tier", equalTo("Advanced"))
             .body("Parameters.find { it.Name == '/attr-it-size/utf8-4096' }.Tier", equalTo("Standard"))
-            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4098' }.Tier", equalTo("Advanced"));
+            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4097' }.Tier", equalTo("Advanced"));
     }
 
     @Test
@@ -2107,6 +2107,53 @@ class SsmIntegrationTest {
                 { "ParameterFilters": [{ "Key": "Name", "Values": ["/attr-bad-tier/p"] }] }
                 """)
             .body("Parameters", hasSize(0));
+    }
+
+    private static final String STANDARD_TOO_LARGE = "Standard tier parameters support a maximum parameter value of"
+            + " 4096 characters. To create a larger parameter value, upgrade the parameter to use the"
+            + " advanced-parameter tier. For more information, see"
+            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+            + "parameter-store-advanced-parameters.html";
+    private static final String ADVANCED_TOO_LARGE = "The specified parameter value is too large."
+            + " Advanced-tier parameters support a maximum parameter value of 8192 characters.";
+
+    static Stream<Arguments> valuesOverTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Standard\"", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8193, ADVANCED_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8193,
+                        ADVANCED_TOO_LARGE));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesOverTheTierLimit")
+    void putParameterRejectsAValueOverTheTierLimitAndStoresNothing(String tier, int length, String message) {
+        String name = "/tier-limit/" + UUID.randomUUID();
+        putSizedValue(name, tier, length)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+        describeParameters("{ \"ParameterFilters\": [{ \"Key\": \"Name\", \"Values\": [\"" + name + "\"] }] }")
+            .body("Parameters", hasSize(0));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesAtTheTierLimit")
+    void putParameterAcceptsAValueAtTheTierLimit(String tier, int length) {
+        putSizedValue("/tier-limit-ok/" + UUID.randomUUID(), tier, length).statusCode(200);
+    }
+
+    static Stream<Arguments> valuesAtTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4096),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8192),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8192));
+    }
+
+    private ValidatableResponse putSizedValue(String name, String extra, int length) {
+        return ssm("PutParameter", "{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
+                + "\", \"Type\": \"String\"" + extra + " }");
     }
 
     @Test
