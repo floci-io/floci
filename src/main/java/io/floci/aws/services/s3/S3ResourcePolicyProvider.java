@@ -95,8 +95,8 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
     }
 
     /**
-     * Keeps a deletion an ACL grant admitted on the caller's account owning the object, where nothing else the bucket
-     * holds allowed it, for the delete to check again ({@link S3Service#ownerOnlyGrantDecided}).
+     * Keeps a request an ACL grant admitted on who owns the object, a deletion or a write, where nothing else the
+     * bucket holds allowed it, for the delete or the store to check again ({@link S3Service#ownershipGrantDecided}).
      */
     @Override
     public void decidedByGrants(String resourceArn, String action, String account) {
@@ -106,7 +106,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         }
         int slash = arn.resource().indexOf('/');
         if (slash > 0) {
-            s3Service.ownerOnlyGrantDecided(extractBucketName(arn), arn.resource().substring(slash + 1), action,
+            s3Service.ownershipGrantDecided(extractBucketName(arn), arn.resource().substring(slash + 1), action,
                     account);
         }
     }
