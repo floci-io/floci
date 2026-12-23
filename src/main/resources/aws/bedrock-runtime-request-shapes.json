@@ -4,7 +4,9 @@
     "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
-    "ApplyGuardrail": "ApplyGuardrailRequest"
+    "ApplyGuardrail": "ApplyGuardrailRequest",
+    "InvokeModel": "InvokeModelRequest",
+    "InvokeModelWithResponseStream": "InvokeModelWithResponseStreamRequest"
   },
   "shapes": {
     "ApplyGuardrailRequest": {
@@ -22,6 +24,12 @@
         "content": "GuardrailContentBlockList",
         "outputScope": "GuardrailOutputScope"
       }
+    },
+    "Body": {
+      "type": "blob",
+      "min": 0,
+      "max": 25000000,
+      "sensitive": true
     },
     "GuardrailContentBlock": {
       "type": "structure",
@@ -112,8 +120,91 @@
       "type": "string",
       "pattern": "(|([1-9][0-9]{0,7})|(DRAFT))"
     },
+    "InvokeModelIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/[a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}/[a-z0-9]{12})|(:foundation-model/[a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.:]?[a-z0-9-]{1,63}))|([0-9]{12}:imported-model/[a-z0-9]{12})|([0-9]{12}:provisioned-model/[a-z0-9]{12})|([0-9]{12}:custom-model-deployment/[a-z0-9]{12})|([0-9]{12}:(inference-profile|application-inference-profile)/[a-zA-Z0-9-:.]+)))|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.:]?[a-z0-9-]{1,63}))|(([0-9a-zA-Z][_-]?)+)|([a-zA-Z0-9-:.]+)$|(^(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:prompt/[0-9a-zA-Z]{10}(?::[0-9]{1,5})?))$|(^arn:aws:sagemaker:[a-z0-9-]+:[0-9]{12}:endpoint/[a-zA-Z0-9-]+$)|(^arn:aws(-[^:]+)?:bedrock:([0-9a-z-]{1,20}):([0-9]{12}):(default-)?prompt-router/[a-zA-Z0-9-:.]+$)"
+    },
+    "InvokeModelRequest": {
+      "type": "structure",
+      "required": [
+        "modelId"
+      ],
+      "members": {
+        "body": "Body",
+        "contentType": "MimeType",
+        "accept": "MimeType",
+        "modelId": "InvokeModelIdentifier",
+        "trace": "Trace",
+        "guardrailIdentifier": "GuardrailIdentifier",
+        "guardrailVersion": "GuardrailVersion",
+        "performanceConfigLatency": "PerformanceConfigLatency",
+        "serviceTier": "ServiceTierType",
+        "requestMetadata": "RequestMetadataJson",
+        "projectIdentifier": "ProjectIdentifier"
+      }
+    },
+    "InvokeModelWithResponseStreamRequest": {
+      "type": "structure",
+      "required": [
+        "modelId"
+      ],
+      "members": {
+        "body": "Body",
+        "contentType": "MimeType",
+        "accept": "MimeType",
+        "modelId": "InvokeModelIdentifier",
+        "trace": "Trace",
+        "guardrailIdentifier": "GuardrailIdentifier",
+        "guardrailVersion": "GuardrailVersion",
+        "performanceConfigLatency": "PerformanceConfigLatency",
+        "serviceTier": "ServiceTierType",
+        "requestMetadata": "RequestMetadataJson",
+        "projectIdentifier": "ProjectIdentifier"
+      }
+    },
+    "MimeType": {
+      "type": "string"
+    },
+    "PerformanceConfigLatency": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "optimized"
+      ]
+    },
+    "ProjectIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "([a-zA-Z0-9_-]+|arn:aws(|-us-gov|-cn|-iso|-iso-b|-iso-f|-eusc):bedrock:[0-9a-z-]{1,20}:[0-9]{12}:project/[a-zA-Z0-9_-]+)"
+    },
+    "RequestMetadataJson": {
+      "type": "string",
+      "min": 0,
+      "max": 8500,
+      "sensitive": true
+    },
+    "ServiceTierType": {
+      "type": "string",
+      "enum": [
+        "priority",
+        "default",
+        "flex",
+        "reserved"
+      ]
+    },
     "String": {
       "type": "string"
+    },
+    "Trace": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "ENABLED_FULL",
+        "DISABLED"
+      ]
     }
   }
 }
