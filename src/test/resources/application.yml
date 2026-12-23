@@ -263,6 +263,8 @@ floci:
       proxy-max-connections: 100
       aurora-auto-pause-enabled: true
       aurora-resume-delay-millis: 0
+    pi:
+      enabled: true
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180

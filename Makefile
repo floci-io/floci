@@ -1168,6 +1168,7 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
 	tools/aws/fetch_athena_glue_ddl_permissions.py tools/aws/test_fetch_athena_glue_ddl_permissions.py \
+	tools/aws/fetch_pi_iam.py tools/aws/test_fetch_pi_iam.py tools/aws/sources/pi-iam.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/sources/s3-required-actions.json \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \
 	tools/aws/test_fetch_bedrock_runtime_required_actions.py \

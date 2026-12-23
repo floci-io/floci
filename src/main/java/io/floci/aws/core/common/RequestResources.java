@@ -953,6 +953,19 @@ public final class RequestResources {
                 rows);
     }
 
+    /** The actions that may filter this operation's response, with the keys evaluated against each item. */
+    public static Map<String, List<String>> responseActions(String operation) {
+        return RequestResourceMembers.table().responseActions().getOrDefault(operation, Map.of());
+    }
+
+    static JsonNode conditionValues(String action) {
+        return RequestResourceMembers.table().conditionValues().path(action);
+    }
+
+    static JsonNode conditionValueGroup(String namespace, String group) {
+        return RequestResourceMembers.table().conditionValueGroups().path(namespace).path(group);
+    }
+
     /**
      * A request an operation's service makes to another service as the caller, which the caller needs permission for
      * too: {@code action} on {@code resource}, sent from {@code endpoint}, the operation's endpoint prefix, which the
