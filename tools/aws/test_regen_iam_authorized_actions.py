@@ -3721,12 +3721,23 @@ RULE_TARGET_SOURCE = {
                          "actions": ["sqs:SendMessage"]}]},
         {"section": "eb-x-permissions", "title": "Amazon X permissions",
          "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}]}
+DEAD_LETTER_CODES = {
+    "codes": ["FAILED_TO_ASSUME_ROLE", "NO_PERMISSIONS", "TIMEOUT"],
+    "observations": [
+        {"check": "behavioral/a/check_untrusted.py", "codes": ["FAILED_TO_ASSUME_ROLE"],
+         "targetRoles": [["events.amazonaws.com"], ["lambda.amazonaws.com"]]},
+        {"check": "behavioral/b/check_wrong_principal.py", "codes": ["FAILED_TO_ASSUME_ROLE", "TIMEOUT"],
+         "targetRoles": [["s3.amazonaws.com"]]},
+        {"check": "behavioral/c/check_no_permission.py", "codes": ["NO_PERMISSIONS"],
+         "targetRoles": [["events.amazonaws.com"]]},
+        {"check": "behavioral/d/check_unread.py", "codes": [], "targetRoles": [None]}]}
 
 
 def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_principal_every_policy_grants():
-    targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE)
+    targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE, DEAD_LETTER_CODES)
     assert targets == {"principal": "events.amazonaws.com",
-                       "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]}}
+                       "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]},
+                       "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"}
     document = anchored()
     document["ruleTargets"] = targets
     assert r.validate(document, []) == []
@@ -3734,22 +3745,40 @@ def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_p
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
     document["ruleTargets"] = {**targets, "resourcePolicies": {"sqs": []}}
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
+    document["ruleTargets"] = {**targets, "roleNotAssumed": "failed"}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+
+
+def test_the_code_of_a_role_not_assumed_is_the_one_every_check_with_an_untrusting_target_role_compares():
+    # Catches: a code read from checks whose roles all trust EventBridge, or one only some untrusting checks give.
+    observations = DEAD_LETTER_CODES["observations"]
+    assert r.role_not_assumed(DEAD_LETTER_CODES, "events.amazonaws.com") == "FAILED_TO_ASSUME_ROLE"
+    disagreeing = {**observations[1], "codes": ["TIMEOUT"]}
+    with pytest.raises(ValueError, match=r"\(2\) share the dead-letter codes \[\], not one"):
+        r.role_not_assumed({**DEAD_LETTER_CODES, "observations": [observations[0], disagreeing]},
+                           "events.amazonaws.com")
+    with pytest.raises(ValueError, match=r"\(0\) share"):
+        r.role_not_assumed({**DEAD_LETTER_CODES, "observations": observations[2:]}, "events.amazonaws.com")
+    with pytest.raises(ValueError, match="TIMEOUT is not one the EventBridge user guide lists"):
+        r.role_not_assumed({"codes": ["FAILED_TO_ASSUME_ROLE"], "observations": [
+            {**observations[1], "codes": ["TIMEOUT"]}]}, "events.amazonaws.com")
 
 
 def test_a_page_without_the_role_sentence_or_a_principal_every_policy_grants_is_refused():
     with pytest.raises(ValueError, match="role is its RoleARN"):
-        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roles": []})
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roles": []}, DEAD_LETTER_CODES)
     other = {"section": "eb-y-permissions", "title": "Amazon Y permissions",
              "statements": [{"principals": ["delivery.logs.amazonaws.com"], "actions": ["y:Send"]}]}
     with pytest.raises(ValueError, match="share the service principals \\[\\], not one"):
         r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": [
-            RULE_TARGET_SOURCE["resourcePolicies"][0], other]})
+            RULE_TARGET_SOURCE["resourcePolicies"][0], other]}, DEAD_LETTER_CODES)
 
 
 def test_a_section_granting_an_unlisted_action_or_two_services_or_a_service_twice_is_refused():
     def refused(match: str, *sections: dict):
         with pytest.raises(ValueError, match=match):
-            r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": list(sections)})
+            r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": list(sections)},
+                           DEAD_LETTER_CODES)
 
     lambda_section, sqs_section = RULE_TARGET_SOURCE["resourcePolicies"][:2]
     refused("grant lambda:InvokeFunctions, which the Service Reference does not list",

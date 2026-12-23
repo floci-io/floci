@@ -1022,6 +1022,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/eventbridge-rule-target-permissions.json \
 	tools/aws/fetch_eventbridge_rule_target_permissions.py \
 	tools/aws/test_fetch_eventbridge_rule_target_permissions.py \
+	tools/aws/sources/eventbridge-dead-letter-codes.json \
+	tools/aws/fetch_eventbridge_dead_letter_codes.py \
+	tools/aws/test_fetch_eventbridge_dead_letter_codes.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \

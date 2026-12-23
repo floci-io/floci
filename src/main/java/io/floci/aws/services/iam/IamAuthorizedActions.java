@@ -302,9 +302,11 @@ public final class IamAuthorizedActions {
      * resource-based policy of each kind of target a rule reaches through one grants EventBridge ("Using
      * resource-based policies for Amazon EventBridge"), by the service the target's ARN names, and the service
      * principal those policies grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM
-     * execution role ... by setting the RoleARN parameter in PutTargets"), which must trust that principal.
+     * execution role ... by setting the RoleARN parameter in PutTargets"), which must trust that principal. A delivery
+     * to a target whose role cannot be assumed is dead-lettered with the code {@code roleNotAssumed}, the one AWS's
+     * evaluation suite records for a target role trusting other services, among those the user guide lists.
      */
-    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies) {
+    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies, String roleNotAssumed) {
 
         /** Whether a rule reaches a target whose ARN names {@code service} only as the role in its RoleArn. */
         public boolean needRole(String service) {
@@ -2034,12 +2036,14 @@ public final class IamAuthorizedActions {
             service.getValue().forEach(action -> actions.add(JsonNodes.asText(action, "")));
             policies.put(service.getKey(), List.copyOf(actions));
         });
-        if (principal.isEmpty() || policies.values().stream().anyMatch(actions -> actions.isEmpty()
-                || actions.stream().anyMatch(action -> action.indexOf(':') <= 0))) {
+        String roleNotAssumed = JsonNodes.asText(targets.path("roleNotAssumed"), "");
+        if (principal.isEmpty() || roleNotAssumed.isEmpty() || policies.values().stream().anyMatch(
+                actions -> actions.isEmpty() || actions.stream().anyMatch(action -> action.indexOf(':') <= 0))) {
             throw new IllegalStateException(RESOURCE_NAME + " gives rule targets " + targets
-                    + " that are not a service principal and the actions of each target's resource-based policy");
+                    + " that are not a service principal, the actions of each target's resource-based policy and the"
+                    + " dead-letter code of a role not assumed");
         }
-        return new RuleTargets(principal, Map.copyOf(policies));
+        return new RuleTargets(principal, Map.copyOf(policies), roleNotAssumed);
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */
