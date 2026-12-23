@@ -45,6 +45,7 @@ class MwaaEnvironmentCfnIntegrationTest {
                 equalTo(output(created, "TaskLogGroup")))
             .body("Environment.Status", equalTo("AVAILABLE"))
             .body("Environment.DagS3Path", equalTo("dags"))
+            .body("Environment.KmsKey", equalTo(output(created, "Key")))
             .body("Environment.AirflowVersion", equalTo("2.10.3"))
             .body("Environment.ExecutionRoleArn", equalTo("arn:aws:iam::000000000000:role/airflow"))
             .body("Environment.NetworkConfiguration.SubnetIds", contains("subnet-1", "subnet-2"))
@@ -92,11 +93,13 @@ class MwaaEnvironmentCfnIntegrationTest {
         return """
             {
               "Resources": {
+                "Key": {"Type": "AWS::KMS::Key", "Properties": {}},
                 "Airflow": {
                   "Type": "AWS::MWAA::Environment",
                   "Properties": {
                     "Name": "%s",
                     "AirflowVersion": "%s",
+                    "KmsKey": {"Fn::GetAtt": ["Key", "Arn"]},
                     "DagS3Path": "dags",
                     "SourceBucketArn": "arn:aws:s3:::mwaa-cfn-it",
                     "ExecutionRoleArn": {"Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/airflow"},
@@ -110,6 +113,7 @@ class MwaaEnvironmentCfnIntegrationTest {
               },
               "Outputs": {
                 "Ref": {"Value": {"Ref": "Airflow"}},
+                "Key": {"Value": {"Fn::GetAtt": ["Key", "Arn"]}},
                 "Arn": {"Value": {"Fn::GetAtt": ["Airflow", "Arn"]}},
                 "WebserverUrl": {"Value": {"Fn::GetAtt": ["Airflow", "WebserverUrl"]}},
                 "TaskLogGroup": {"Value": {"Fn::GetAtt":

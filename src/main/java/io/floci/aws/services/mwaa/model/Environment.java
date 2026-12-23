@@ -35,6 +35,9 @@ public class Environment {
     @JsonProperty("ExecutionRoleArn")
     private String executionRoleArn;
 
+    @JsonProperty("KmsKey")
+    private String kmsKey;
+
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
 
@@ -185,6 +188,9 @@ public class Environment {
 
     public String getAirflowVersion() { return airflowVersion; }
     public void setAirflowVersion(String airflowVersion) { this.airflowVersion = airflowVersion; }
+
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
 
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }

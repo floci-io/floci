@@ -18,6 +18,9 @@ public class CreateEnvironmentRequest {
     @JsonProperty("ExecutionRoleArn")
     private String executionRoleArn;
 
+    @JsonProperty("KmsKey")
+    private String kmsKey;
+
     @JsonProperty("SourceBucketArn")
     private String sourceBucketArn;
 
@@ -88,6 +91,9 @@ public class CreateEnvironmentRequest {
 
     public String getExecutionRoleArn() { return executionRoleArn; }
     public void setExecutionRoleArn(String executionRoleArn) { this.executionRoleArn = executionRoleArn; }
+
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
 
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }

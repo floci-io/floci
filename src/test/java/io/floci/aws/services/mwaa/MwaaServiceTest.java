@@ -77,6 +77,7 @@ class MwaaServiceTest {
 
     private MwaaService mwaaService;
     private final MwaaEventPublisher events = Mockito.mock(MwaaEventPublisher.class);
+    private final MwaaKmsKey kmsKeys = Mockito.mock(MwaaKmsKey.class);
     private final List<EnvironmentStatus> sentStatuses = new CopyOnWriteArrayList<>();
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
@@ -108,7 +109,7 @@ class MwaaServiceTest {
         Mockito.doAnswer(call -> sentStatuses.add(call.getArgument(1))).when(events)
                 .statusChanged(any(), any(), any(), any());
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Mockito.mock(MwaaLogShipper.class), events, Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), events, kmsKeys, Runnable::run, clock);
     }
 
     @Test
@@ -419,7 +420,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service, Mockito.mock(MwaaLogShipper.class), events);
+                s3Service, Mockito.mock(MwaaLogShipper.class), events, kmsKeys);
     }
 
     @Test
@@ -859,7 +860,7 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
-                    events, queuedInstalls::add, clock);
+                    events, kmsKeys, queuedInstalls::add, clock);
         }
 
         private Environment availableEnvironment(String name) {
@@ -1003,6 +1004,49 @@ class MwaaServiceTest {
             verify(portAllocator).release(8701);
             verify(environmentManager).stopEnvironment(environment);
             verify(proxyManager).stopProxy(mwaaService.environmentIdentity(environment));
+        }
+
+        /** The grants are kept beside the environment while its runtime record is rewritten, and go with it. */
+        @Test
+        void aDeletedEnvironmentTakesTheGrantsItsCreateMade() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1", "grant-2"));
+            Environment environment = availableEnvironment("kms-env");
+            assertEquals(List.of("grant-1", "grant-2"), runtimeStore.getForAccount("000000000000",
+                    "us-east-1/kms-env").orElseThrow().getKmsGrantIds());
+
+            realModeService.deleteEnvironment("kms-env");
+
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1", "grant-2"));
+        }
+
+        @Test
+        void anEnvironmentThatCannotBeCreatedLeavesNoGrants() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            Mockito.doThrow(new IllegalStateException("no database")).when(environmentManager)
+                    .startEnvironment(any(), any(), any(), any(), any());
+
+            Environment environment = realModeService.createEnvironment("failed-kms-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, environment.getStatus());
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
+            assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/failed-kms-env").isEmpty());
+        }
+
+        @Test
+        void anEnvironmentThatFailsAfterItsImagesArePulledLeavesNoGrants() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            when(environmentManager.needsImagePull(any())).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("no image")).when(environmentManager)
+                    .restartEnvironment(any(), any(), any(), any(), any());
+
+            Environment environment = realModeService.createEnvironment("unpulled-kms-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/unpulled-kms-env").isEmpty()));
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("unpulled-kms-env").getStatus());
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
         }
 
         private Environment createWithRequirements(String name, byte[] requirements) {
