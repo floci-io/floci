@@ -4,12 +4,12 @@ import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RdsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
@@ -64,14 +64,15 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
     private final String pgId = "dms-cdc-pg-" + suffix;
     private final String parameterGroup = "dms-cdc-group-" + suffix;
 
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private int previousPort;
     private int pgPort;
     private DmsRedshiftTargetFixture fixture;
 
     @BeforeAll
     void start() throws Exception {
+        previousPort = ClassFixturePort.pin(baseUri);
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for RDS and Redshift");
-        // Quarkus sets the port before each test only: when this class runs first, there is none yet.
-        RestAssured.port = baseUri.getPort();
         RestAssuredJsonUtils.configureAwsContentTypes();
 
         rds("CreateDBParameterGroup")
@@ -96,12 +97,16 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
 
     @AfterAll
     void stop() {
-        if (fixture != null) {
-            fixture.stop();
+        try {
+            if (fixture != null) {
+                fixture.stop();
+            }
+            DmsRedshiftTargetFixture.cleanUp("RDS instance " + pgId, () -> RdsRequests.deleteInstance(pgId));
+            DmsRedshiftTargetFixture.cleanUp("DB parameter group " + parameterGroup, () -> rds("DeleteDBParameterGroup")
+                    .formParam("DBParameterGroupName", parameterGroup).when().post("/").then().statusCode(200));
+        } finally {
+            ClassFixturePort.restore(previousPort);
         }
-        DmsRedshiftTargetFixture.cleanUp("RDS instance " + pgId, () -> RdsRequests.deleteInstance(pgId));
-        DmsRedshiftTargetFixture.cleanUp("DB parameter group " + parameterGroup, () -> rds("DeleteDBParameterGroup")
-                .formParam("DBParameterGroupName", parameterGroup).when().post("/").then().statusCode(200));
     }
 
     @Test
