@@ -727,6 +727,90 @@ class DynamoDbTableStateWindowTest {
         assertShows(described(), 8, 9, 8, 9);
     }
 
+    private String backupOfSource() {
+        call("CreateTable", createRequest("Source", ""));
+        timer.endWindows();
+        putItem("Source");
+        return call("CreateBackup", "{\"TableName\": \"Source\", \"BackupName\": \"backup\"}")
+                .path("BackupDetails").path("BackupArn").asText();
+    }
+
+    private static String restoreRequest(String target, String backupArn) {
+        return "{\"TargetTableName\": \"" + target + "\", \"BackupArn\": \"" + backupArn + "\"}";
+    }
+
+    private void assertRefused(String action, String request, String code, String message) {
+        AwsException e = refused(action, request);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void restoreTableFromBackup_creatingWindow_keepsTheTableCreatingWithItsRestoreSummary() {
+        useWindows(WINDOW_MS, 0, 0);
+        String backupArn = backupOfSource();
+
+        JsonNode answer = call("RestoreTableFromBackup", restoreRequest("Restored", backupArn))
+                .path("TableDescription");
+        JsonNode described = call("DescribeTable", named("Restored")).path("Table");
+
+        for (JsonNode table : List.of(answer, described)) {
+            assertThat(table.path("TableStatus").asText(), is("CREATING"));
+            assertThat(table.path("RestoreSummary").path("SourceBackupArn").asText(), is(backupArn));
+            assertThat(table.path("RestoreSummary").path("RestoreInProgress").asBoolean(), is(true));
+        }
+        timer.endWindows();
+        JsonNode active = call("DescribeTable", named("Restored")).path("Table");
+        assertThat(active.path("TableStatus").asText(), is("ACTIVE"));
+        assertThat(active.has("RestoreSummary"), is(false));
+        assertThat(call("Scan", named("Restored")).path("Count").asInt(), is(1));
+        call("DeleteBackup", "{\"BackupArn\": \"" + backupArn + "\"}");
+    }
+
+    @Test
+    void restoreTableFromBackup_creatingWindow_refusesTheBackupAndTheTableUntilItEnds() {
+        useWindows(WINDOW_MS, 0, 0);
+        String backupArn = backupOfSource();
+        call("RestoreTableFromBackup", restoreRequest("Restored", backupArn));
+
+        assertRefused("RestoreTableFromBackup", restoreRequest("Restored", backupArn), "TableInUseException",
+                "Table: Restored is already being restored from backup: " + backupArn);
+        assertRefused("RestoreTableFromBackup", restoreRequest("Source", backupArn), "TableAlreadyExistsException",
+                "Table already exists: Source");
+        assertRefused("RestoreTableFromBackup", restoreRequest("Other", backupArn), "BackupInUseException",
+                "Backup is being used to restore another table: " + backupArn);
+        assertRefused("DeleteBackup", "{\"BackupArn\": \"" + backupArn + "\"}", "BackupInUseException",
+                "Backup is being used to restore table: " + backupArn);
+        assertRefused("DeleteTable", named("Restored"), "ResourceInUseException",
+                "Attempt to change a resource which is still in use: Table: Restored is being used.");
+        assertRefused("CreateBackup", "{\"TableName\": \"Restored\", \"BackupName\": \"backup\"}",
+                "TableNotFoundException", "Table not found: Restored");
+
+        timer.endWindows();
+        call("RestoreTableFromBackup", restoreRequest("Other", backupArn));
+        call("DeleteTable", named("Restored"));
+    }
+
+    @Test
+    void restoreTableToPointInTime_creatingWindow_refusesASecondRestoreToTheTable() {
+        useWindows(WINDOW_MS, 0, 0);
+        backupOfSource();
+        call("UpdateContinuousBackups", "{\"TableName\": \"Source\", "
+                + "\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}}");
+        String restore = "{\"SourceTableName\": \"Source\", \"TargetTableName\": \"%s\", "
+                + "\"UseLatestRestorableTime\": true}";
+
+        JsonNode answer = call("RestoreTableToPointInTime", restore.formatted("Restored")).path("TableDescription");
+
+        assertThat(answer.path("RestoreSummary").has("SourceBackupArn"), is(false));
+        assertRefused("RestoreTableToPointInTime", restore.formatted("Restored"), "TableInUseException",
+                "Table is in the process of being created: Restored");
+        call("RestoreTableToPointInTime", restore.formatted("Other"));
+        timer.endWindows();
+        assertThat(statusOf("Restored"), is("ACTIVE"));
+        assertThat(statusOf("Other"), is("ACTIVE"));
+    }
+
     @Test
     void reset_dropsTheWindowAndLeavesTheTableCreating() {
         useWindows(WINDOW_MS, 0, 0);

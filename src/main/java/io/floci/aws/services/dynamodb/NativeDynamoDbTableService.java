@@ -12,6 +12,7 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
@@ -206,7 +207,7 @@ public class NativeDynamoDbTableService {
      * TTL, point-in-time recovery, tags, deletion protection or table class.
      */
     TableDefinition restoreTable(TableDefinition source, String targetTableName, RestoreOverrides overrides,
-                                 String region) {
+                                 RestoreSummary restore, String region) {
         String billingMode = overrides.billingMode() != null
                 ? overrides.billingMode()
                 : "PAY_PER_REQUEST".equals(source.getBillingMode()) ? "PAY_PER_REQUEST" : "PROVISIONED";
@@ -242,9 +243,11 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
         dynamoDbService.requireRestoreTarget(targetTableName, region);
-        return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        dynamoDbService.requireBackupNotRestoring(restore.sourceBackupArn());
+        TableDefinition table = createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
                 null), "CREATING", region);
+        return dynamoDbService.startRestore(table, restore, region);
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,

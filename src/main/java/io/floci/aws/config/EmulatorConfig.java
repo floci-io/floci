@@ -1826,7 +1826,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int vectorIndexBackfillSeconds();
 
         /**
-         * Milliseconds CreateTable keeps a table CREATING. 0 makes it ACTIVE at once.
+         * Milliseconds CreateTable or a restore keeps a table CREATING. 0 makes it ACTIVE at once.
          * Env: FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS
          */
         @WithDefault("0")

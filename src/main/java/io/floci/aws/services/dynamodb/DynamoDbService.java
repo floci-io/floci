@@ -30,6 +30,7 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableBackup;
@@ -1253,6 +1254,10 @@ public class DynamoDbService {
             removeStoredTable(storageKey, table, region);
             return;
         }
+        if (table.getRestoreSummary() != null) {
+            throw new AwsException("ResourceInUseException",
+                    RESOURCE_IN_USE + "Table: " + table.getTableName() + " is being used.", 400);
+        }
         requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
         if (table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::creating)) {
@@ -1328,7 +1333,7 @@ public class DynamoDbService {
         return tableStateWindows.creatingMs() > 0 ? "CREATING" : "ACTIVE";
     }
 
-    /** Starts the CREATING window of a table CreateTable stored as CREATING. */
+    /** Starts the CREATING window of a table CreateTable or a restore stored as CREATING. */
     void startCreatingWindow(TableDefinition table, String region) {
         if (tableStateWindows.creatingMs() > 0 && "CREATING".equals(table.getTableStatus())) {
             String tableName = table.getTableName();
@@ -6389,6 +6394,9 @@ public class DynamoDbService {
                     + "system backup with arn " + backupArn + ". It will automatically expire on "
                     + backup.getExpiryDateTime(), 400);
         }
+        if (isRestoring(backupArn)) {
+            throw backupInUse("Backup is being used to restore table: " + backupArn);
+        }
         backupStore.delete(backupArn);
         LOG.infov("Deleted backup {0}", backupArn);
         return backup;
@@ -6426,6 +6434,11 @@ public class DynamoDbService {
 
     void requireRestoreTarget(String tableName, String region) {
         tableStore.get(regionKey(region, tableName)).ifPresent(table -> {
+            RestoreSummary restore = table.getRestoreSummary();
+            if (restore != null && restore.sourceBackupArn() != null) {
+                throw new AwsException("TableInUseException", "Table: " + tableName
+                        + " is already being restored from backup: " + restore.sourceBackupArn(), 400);
+            }
             if ("CREATING".equals(table.getTableStatus())) {
                 throw new AwsException("TableInUseException",
                         "Table is in the process of being created: " + tableName, 400);
@@ -6434,7 +6447,35 @@ public class DynamoDbService {
         });
     }
 
-    /** Loads the restored items into the table a restore created and makes it ACTIVE. */
+    void requireBackupNotRestoring(String backupArn) {
+        if (backupArn != null && isRestoring(backupArn)) {
+            throw backupInUse("Backup is being used to restore another table: " + backupArn);
+        }
+    }
+
+    private boolean isRestoring(String backupArn) {
+        return tableStore.scan(key -> true).stream()
+                .map(TableDefinition::getRestoreSummary)
+                .anyMatch(restore -> restore != null && backupArn.equals(restore.sourceBackupArn()));
+    }
+
+    private static AwsException backupInUse(String message) {
+        return new AwsException("BackupInUseException", message, 400);
+    }
+
+    TableDefinition startRestore(TableDefinition table, RestoreSummary restore, String region) {
+        String storageKey = regionKey(region, table.getTableName());
+        synchronized (tableLock(storageKey)) {
+            table.setRestoreSummary(restore);
+            tableStore.put(storageKey, table);
+        }
+        return table;
+    }
+
+    /**
+     * Loads the restored items into the table a restore created. The table turns ACTIVE at once, or when the
+     * CREATING window ends.
+     */
     public void finishRestore(String tableName, List<JsonNode> items, String region) {
         String storageKey = regionKey(region, tableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -6445,7 +6486,11 @@ public class DynamoDbService {
         }
         itemsByTable.put(scopedItemsKey(storageKey), restored);
         persistItems(storageKey);
-        activateTable(tableName, region);
+        if (tableStateWindows.creatingMs() > 0) {
+            startCreatingWindow(table, region);
+        } else {
+            activateTable(tableName, region);
+        }
         LOG.infov("Restored {0} items into table {1}", items.size(), tableName);
     }
 
@@ -6710,6 +6755,7 @@ public class DynamoDbService {
             tableStore.get(storageKey).ifPresent(table -> {
                 if ("CREATING".equals(table.getTableStatus())) {
                     table.setTableStatus("ACTIVE");
+                    table.setRestoreSummary(null);
                     tableStore.put(storageKey, table);
                 }
             });
@@ -6764,6 +6810,7 @@ public class DynamoDbService {
                 if (interrupted || settledIndex || settledIops) {
                     if (interrupted) {
                         table.setTableStatus("ACTIVE");
+                        table.setRestoreSummary(null);
                     }
                     tables.putForAccount(entry.accountId(), entry.key(), table);
                 } else if ("DELETING".equals(table.getTableStatus())) {
