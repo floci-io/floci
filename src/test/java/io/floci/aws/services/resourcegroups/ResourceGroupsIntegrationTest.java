@@ -1,9 +1,11 @@
 package io.floci.aws.services.resourcegroups;
 
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -22,6 +24,11 @@ class ResourceGroupsIntegrationTest {
 
     @Inject
     ServiceRegistry registry;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @Test
     void standardServiceRegistrationIncludesResourceGroups() {
