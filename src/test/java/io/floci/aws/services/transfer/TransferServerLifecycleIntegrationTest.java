@@ -10,6 +10,7 @@ import java.util.List;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -266,6 +267,80 @@ class TransferServerLifecycleIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    // CreateUser's SshPublicKeyBody must be stored with the new user, as on
+    // AWS; it used to be accepted with a 200 and then dropped (#11966).
+    @Test
+    void createUserAttachesTheSshPublicKeyItWasGiven() {
+        String serverId = createServer();
+        String keyBody = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDreproKeyMaterial repro@floci";
+
+        given()
+            .header("X-Amz-Target", "TransferService.CreateUser")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                    "ServerId": "%s",
+                    "UserName": "keyuser",
+                    "Role": "arn:aws:iam::000000000000:role/transfer-role",
+                    "SshPublicKeyBody": "%s"
+                }
+                """.formatted(serverId, keyBody))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ServerId", equalTo(serverId))
+            .body("UserName", equalTo("keyuser"));
+
+        given()
+            .header("X-Amz-Target", "TransferService.DescribeUser")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ServerId\": \"" + serverId + "\", \"UserName\": \"keyuser\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("User.SshPublicKeys", hasSize(1))
+            .body("User.SshPublicKeys[0].SshPublicKeyBody", equalTo(keyBody))
+            .body("User.SshPublicKeys[0].SshPublicKeyId", startsWith("key-"));
+
+        given()
+            .header("X-Amz-Target", "TransferService.ListUsers")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ServerId\": \"" + serverId + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Users[0].SshPublicKeyCount", equalTo(1));
+
+        // A user created without a key still has none.
+        given()
+            .header("X-Amz-Target", "TransferService.CreateUser")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                    "ServerId": "%s",
+                    "UserName": "nokeyuser",
+                    "Role": "arn:aws:iam::000000000000:role/transfer-role"
+                }
+                """.formatted(serverId))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "TransferService.DescribeUser")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ServerId\": \"" + serverId + "\", \"UserName\": \"nokeyuser\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("User.SshPublicKeys", hasSize(0));
     }
 
     @Test

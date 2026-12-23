@@ -438,4 +438,46 @@ class TransferServiceTest {
         assertEquals(Map.of(), service.heldTags(server.getArn() + "x"));
         assertEquals(Map.of(), service.heldTags("not-an-arn"));
     }
+
+    // CreateUser's SshPublicKeyBody must be stored with the new user, as on
+    // AWS; it used to be accepted and then dropped (#11966).
+    @Test
+    void createUserAttachesTheSshPublicKeyItWasGiven() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null);
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        TransferHandler handler = new TransferHandler(service, mapper);
+        String keyBody = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDreproKeyMaterial repro@floci";
+
+        ObjectNode create = mapper.createObjectNode()
+                .put("ServerId", server.getServerId())
+                .put("UserName", "keyuser")
+                .put("Role", "arn:aws:iam::111111111111:role/transfer-role")
+                .put("SshPublicKeyBody", keyBody);
+        Response created = handler.handle("CreateUser", create, "us-east-1");
+        assertEquals(200, created.getStatus());
+
+        ObjectNode describe = mapper.createObjectNode()
+                .put("ServerId", server.getServerId()).put("UserName", "keyuser");
+        JsonNode user = ((JsonNode) handler.handle("DescribeUser", describe, "us-east-1")
+                .getEntity()).path("User");
+        assertEquals(1, user.path("SshPublicKeys").size());
+        assertEquals(keyBody, user.path("SshPublicKeys").path(0).path("SshPublicKeyBody").asString());
+        assertTrue(user.path("SshPublicKeys").path(0).path("SshPublicKeyId").asString()
+                .startsWith("key-"));
+
+        ObjectNode list = mapper.createObjectNode().put("ServerId", server.getServerId());
+        JsonNode users = ((JsonNode) handler.handle("ListUsers", list, "us-east-1")
+                .getEntity()).path("Users");
+        assertEquals(1, users.path(0).path("SshPublicKeyCount").asInt());
+
+        // A user created without a key still has none.
+        ObjectNode createNoKey = mapper.createObjectNode()
+                .put("ServerId", server.getServerId())
+                .put("UserName", "nokeyuser")
+                .put("Role", "arn:aws:iam::111111111111:role/transfer-role");
+        assertEquals(200, handler.handle("CreateUser", createNoKey, "us-east-1").getStatus());
+        assertEquals(0, service.getUser(server.getServerId(), "nokeyuser")
+                .getSshPublicKeys().size());
+    }
 }

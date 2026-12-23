@@ -151,6 +151,7 @@ public class TransferHandler {
         String homeDirectory = textOrNull(req, "HomeDirectory");
         String homeDirectoryType = textOrNull(req, "HomeDirectoryType");
         List<HomeDirectoryMapping> mappings = parseHomeDirectoryMappings(req.path("HomeDirectoryMappings"));
+        String sshPublicKeyBody = textOrNull(req, "SshPublicKeyBody");
         Map<String, String> tags = parseTags(req.path("Tags"));
 
         if (userName == null || userName.isEmpty()) {
@@ -162,6 +163,12 @@ public class TransferHandler {
 
         User user = service.createUser(serverId, region, userName, role, homeDirectory,
                 homeDirectoryType, mappings, tags);
+
+        // AWS stores the key given at creation; without this the 200 response
+        // silently drops it and DescribeUser reports no keys (#11966).
+        if (sshPublicKeyBody != null && !sshPublicKeyBody.isBlank()) {
+            service.importSshPublicKey(serverId, userName, sshPublicKeyBody);
+        }
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
