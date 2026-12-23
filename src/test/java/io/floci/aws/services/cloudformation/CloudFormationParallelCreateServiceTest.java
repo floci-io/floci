@@ -234,6 +234,31 @@ class CloudFormationParallelCreateServiceTest {
     }
 
     @Test
+    void aCreateRefusedDuringShutdownStillRollsBackTheRunningOnes() throws Exception {
+        CountDownLatch last = new CountDownLatch(1);
+        Future<?> create = start("""
+                Resources:
+                  First:
+                    Type: AWS::Lambda::Function
+                    Properties: {Description: finish}
+                  Second:
+                    Type: AWS::Lambda::Function
+                    Properties: {Description: finishLast}
+                  Refused:
+                    Type: AWS::Lambda::Function
+                    DependsOn: First
+                """, 2, last);
+        service.stop();
+        release.countDown();
+        await().atMost(10, TimeUnit.SECONDS).until(() -> events(stack(STACK)).contains("Refused:CREATE_IN_PROGRESS"));
+        last.countDown();
+        create.get(10, TimeUnit.SECONDS);
+        Stack stack = stack(STACK);
+        assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
+        assertEquals(2, deleted.size());
+    }
+
+    @Test
     void nestedCreateOverlapsFunctionsAndReturnsItsOutputs() throws Exception {
         String child = PAIR + """
                 Outputs:
@@ -256,7 +281,23 @@ class CloudFormationParallelCreateServiceTest {
                 stack(STACK).getOutputs().get("Result"));
     }
 
+    private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (true) {
+            try {
+                assertTrue(latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS), "never released");
+                return;
+            } catch (InterruptedException e) {
+                // A create that finishes although shutdown interrupted it.
+            }
+        }
+    }
+
     private Future<?> start(String template, int held) throws Exception {
+        return start(template, held, release);
+    }
+
+    private Future<?> start(String template, int held, CountDownLatch last) throws Exception {
         CountDownLatch entered = new CountDownLatch(held);
         CountDownLatch failures = new CountDownLatch(template.contains("failAgain") ? 2 : 1);
         when(lambda.createFunction(eq(REGION), anyMap())).thenAnswer(call -> {
@@ -276,6 +317,10 @@ class CloudFormationParallelCreateServiceTest {
             if ("hold".equals(request.get("Description"))) {
                 entered.countDown();
                 assertTrue(release.await(15, TimeUnit.SECONDS), "worker was never released");
+            }
+            if ("finish".equals(request.get("Description")) || "finishLast".equals(request.get("Description"))) {
+                entered.countDown();
+                awaitIgnoringInterrupts("finish".equals(request.get("Description")) ? release : last);
             }
             LambdaFunction function = new LambdaFunction();
             function.setFunctionName((String) request.get("FunctionName"));

@@ -3410,13 +3410,30 @@ public class CloudFormationService implements ResourceProvider {
                             return RequestScopes.callAs(accountId, region, this::provision);
                         } catch (RuntimeException e) {
                             // Resolution and nested stacks can fail before the dispatcher returns a result.
-                            StackResource failed = new StackResource();
-                            failed.setLogicalId(logicalId);
-                            failed.setResourceType(type);
-                            failed.setStatus("CREATE_FAILED");
-                            failed.setStatusReason(e.getMessage());
-                            return failed;
+                            return failed(e.getMessage());
                         }
+                    }
+
+                    CompletableFuture<StackResource> start() {
+                        // Nested stacks recurse on the operation thread. Leaf work never queues behind it.
+                        if (STACK_TYPE.equals(type)) {
+                            return CompletableFuture.completedFuture(create());
+                        }
+                        try {
+                            return CompletableFuture.supplyAsync(this::create, createWorkers);
+                        } catch (RejectedExecutionException e) {
+                            // Shutting down. As a failed create it still lets the running ones finish and roll back.
+                            return CompletableFuture.completedFuture(failed("Resource creation cancelled"));
+                        }
+                    }
+
+                    private StackResource failed(String reason) {
+                        StackResource failed = new StackResource();
+                        failed.setLogicalId(logicalId);
+                        failed.setResourceType(type);
+                        failed.setStatus("CREATE_FAILED");
+                        failed.setStatusReason(reason);
+                        return failed;
                     }
                 }
 
@@ -3442,10 +3459,7 @@ public class CloudFormationService implements ResourceProvider {
                             }
                             pending.remove(id);
                             ResourceOperation next = new ResourceOperation(id);
-                            // Nested stacks recurse on the operation thread. Leaf work never queues behind it.
-                            running.put(next, STACK_TYPE.equals(next.type)
-                                    ? CompletableFuture.completedFuture(next.create())
-                                    : CompletableFuture.supplyAsync(next::create, createWorkers));
+                            running.put(next, next.start());
                         }
                         if (running.isEmpty()) {
                             break;
