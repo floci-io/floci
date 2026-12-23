@@ -264,14 +264,15 @@ final class ConverseGuardrail {
     }
 
     /**
-     * Refuses a missing guardrail, then evaluates the input: the model's request carries {@code guardContent} as plain
-     * text, and the masked text where the guardrail masked it.
+     * Refuses a missing guardrail, then evaluates the input: the model's request carries no {@code guardrailConfig},
+     * {@code guardContent} as plain text, and the masked text where the guardrail masked it.
      */
     private ModelInput assessInput(ObjectNode request, boolean guardedOnly) {
         if (identifier == null || version == null) {
             throw new AwsException("ValidationException", MISSING, 400);
         }
         ObjectNode modelRequest = request.deepCopy();
+        modelRequest.remove("guardrailConfig");
         List<ObjectNode> blocks = new ArrayList<>();
         List<JsonNode> qualifiers = new ArrayList<>();
         collect(modelRequest.path("system"), true, blocks, qualifiers);

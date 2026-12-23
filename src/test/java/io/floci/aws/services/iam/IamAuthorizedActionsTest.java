@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -72,6 +73,23 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequest("cloudwatch:ListMetrics", List.of())),
                 IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
         assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
+    }
+
+    /**
+     * A delivery source needs the {@code AllowVendedLogDeliveryForResource} action of the service whose resource its
+     * {@code resourceArn} names, on that resource: S3's on a bucket ("Access Denied on PutDeliverySource – The caller
+     * needs the logs:PutDeliverySource and s3:AllowVendedLogDeliveryForResource permission").
+     */
+    @Test
+    void aDeliverySourceNeedsTheVendingServicesActionOnTheResourceItNames() {
+        IamAuthorizedActions.Companion bucket = IamAuthorizedActions.companions("logs:PutDeliverySource").stream()
+                .filter(companion -> companion.action().equals("s3:AllowVendedLogDeliveryForResource"))
+                .findFirst().orElseThrow();
+        assertEquals(List.of("resourceArn"), bucket.on());
+        assertEquals(List.of("bucket"), bucket.types());
+        assertTrue(IamAuthorizedActions.companions("logs:PutDeliverySource").stream()
+                .allMatch(companion -> companion.action().endsWith(":AllowVendedLogDeliveryForResource")
+                        && companion.on().equals(List.of("resourceArn"))));
     }
 
     @Test
@@ -565,6 +583,19 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
     }
 
+    /**
+     * The ACL overview's WRITE grant on a bucket creates new objects, and allows "the bucket and object owners of
+     * existing objects" their deletions, the action the DeleteObject page says every deletion needs; no version
+     * deletion.
+     */
+    @Test
+    void theFileGivesTheDeletionAWriteGrantAllowsOnlyTheOwnersOfAnObject() {
+        assertEquals(Set.of("s3:PutObject"), IamAuthorizedActions.aclNewObjectsOnly());
+        assertTrue(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObjectVersion"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
+    }
+
     @Test
     void theFileGivesTheFormFieldABrowserPostGivesTheObjectsTagsIn() {
         assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());
@@ -1021,6 +1052,36 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
     }
 
+    /**
+     * A workspace naming a customer managed key has AMP make, as the caller, the requests the AMP user guide's
+     * encryption at rest page gives, in its key policy's order: DescribeKey, then the CreateGrant giving AMP's endpoint
+     * in the Region the key's operations, with the members its CloudTrail event gives, and nothing for another
+     * operation.
+     */
+    @Test
+    void aWorkspaceWithACustomerManagedKeyHasAmpMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("aps:CreateWorkspace");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("key", use.type());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("aps", use.endpoint());
+        }
+        assertNull(uses.get(0).request());
+        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ViaService}")
+                .put("GranteePrincipal", "${ViaService}");
+        grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
+        assertEquals(grant, uses.get(1).request());
+        // Sent from AMP's endpoint, which fills each place the table writes it, the table's own request unchanged.
+        ObjectNode sent = grant.deepCopy().put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
+                .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
+        assertEquals(sent, uses.get(1).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(grant, uses.get(1).request());
+        assertNull(uses.get(0).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({
@@ -1061,7 +1122,8 @@ class IamAuthorizedActionsTest {
             "\"unless\": \"METADATA_ONLY\"",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
-                    + "\"bucketKeyArn\": \"bucket\"}"
+                    + "\"bucketKeyArn\": \"bucket\"}",
+            "\"request\": {}", "\"request\": \"GranteePrincipal\"", "\"request\": [\"Decrypt\"]"
     })
     void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
         InputStream file = json("""
@@ -1371,10 +1433,26 @@ class IamAuthorizedActionsTest {
             + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", " + CONNECTIONS
             + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
 
-    /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
-    private static final String MAPPING_ROLE = """
+    /** What a mapping's execution role needs on its OnFailure destination as the file gives it. */
+    private static final String DESTINATION_ROLE = """
+            "onFailureDestinationRoleActions": {"s3": [
+                {"action": "s3:PutObject", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"]},
+                {"action": "s3:ListBucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"]}]}""";
+
+    /** What {@link #DESTINATION_ROLE} is read as. */
+    private static final List<IamAuthorizedActions.DestinationAction> BUCKET_WRITES = List.of(
+            new IamAuthorizedActions.DestinationAction("s3:PutObject",
+                    List.of("arn:${Partition}:s3:::${BucketName}/${ObjectName}")),
+            new IamAuthorizedActions.DestinationAction("s3:ListBucket",
+                    List.of("arn:${Partition}:s3:::${BucketName}")));
+
+    /** What a mapping's execution role needs on its queue as the file gives it. */
+    private static final String QUEUE_ROLE = """
             "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
                                                       "sqs:GetQueueAttributes"]}""";
+
+    /** What a mapping's execution role needs as the file gives it, for a fixture that needs it. */
+    private static final String MAPPING_ROLE = QUEUE_ROLE + "," + DESTINATION_ROLE;
 
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
@@ -1535,12 +1613,15 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
-        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
-        assertThrows(IllegalStateException.class,
-                () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
+        for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
+                QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
+        }
+        IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"));
         assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
-                IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"))
-                        .eventSourceMappingRoleActions());
+                table.eventSourceMappingRoleActions());
+        assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
     }
 
     @Test
@@ -1556,6 +1637,39 @@ class IamAuthorizedActionsTest {
         }
         assertEquals(Map.of(),
                 IamAuthorizedActions.parse(json(actions.formatted("{}"))).eventSourceMappingRoleActions());
+    }
+
+    @Test
+    void anOnFailureDestinationNeedsActionsOfItsOwnNamespaceEachOnceWithItsTypes() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "onFailureDestinationRoleActions": %s}""";
+        String put = "{\"action\": \"s3:PutObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}";
+        for (String malformed : List.of("[" + put + "]", "{\"s3\": []}", "{\"s3\": [\"s3:PutObject\"]}",
+                "{\"sqs\": [" + put + "]}", "{\"s3\": [" + put + ", " + put + "]}",
+                "{\"s3\": [{\"action\": \"s3:PutObject\"}]}",
+                "{\"s3\": [{\"action\": \"s3:PutObject\", \"arnFormats\": []}]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(),
+                IamAuthorizedActions.parse(json(actions.formatted("{}"))).onFailureDestinationRoleActions());
+    }
+
+    /** The Lambda guide's list: "For an S3 destination: s3:PutObject and s3:ListBucket". */
+    @Test
+    void theShippedFileGivesWhatEachOnFailureDestinationNeeds() {
+        List<IamAuthorizedActions.DestinationAction> s3 = IamAuthorizedActions.onFailureDestinationRoleActions("s3");
+        assertEquals(List.of("s3:PutObject", "s3:ListBucket"),
+                s3.stream().map(IamAuthorizedActions.DestinationAction::action).toList());
+        assertTrue(s3.getFirst().describes("arn:aws:s3:::failures/aws/lambda/record"));
+        assertFalse(s3.getFirst().describes("arn:aws:s3:::failures"));
+        assertTrue(s3.getLast().describes("arn:aws:s3:::failures"));
+        assertFalse(s3.getLast().describes("arn:aws:s3:::failures/aws/lambda/record"));
+        assertEquals(List.of(new IamAuthorizedActions.DestinationAction("sqs:SendMessage",
+                        List.of("arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"))),
+                IamAuthorizedActions.onFailureDestinationRoleActions("sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
     /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */

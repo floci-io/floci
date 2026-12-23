@@ -86,6 +86,3 @@ arn-split	src/main/java/io/floci/aws/services/iam/IamPolicyEvaluator.java	2
 arn-split	src/main/java/io/floci/aws/services/lambdaweb/LambdaWebService.java	1
 arn-split	src/main/java/io/floci/aws/services/ram/RamService.java	1
 global-arn-region	src/main/java/io/floci/aws/core/common/AwsArnUtils.java	1
-global-arn-region	src/main/java/io/floci/aws/services/cloudwatch/dashboards/CloudWatchDashboardsService.java	1
-global-arn-region	src/main/java/io/floci/aws/services/eks/EksAccessEntryService.java	1
-global-arn-region	src/main/java/io/floci/aws/services/ssoadmin/SsoAdminService.java	1

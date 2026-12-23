@@ -4398,8 +4398,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, clientMetadata);
     }
 
+    Map<String, Object> answerManagedLoginMfa(UserPoolClient client, String username, String challenge,
+                                              String session, String code) {
+        return authFlowHandler.answerManagedLoginMfa(describeUserPool(client.getUserPoolId()), client, username,
+                challenge, session, code);
+    }
+
     /** Managed login's username and password check; see {@link CognitoAuthFlowHandler#authenticateManagedLogin}. */
-    CognitoUser authenticateManagedLogin(UserPoolClient client, String username, String password) {
+    Map<String, Object> authenticateManagedLogin(UserPoolClient client, String username, String password) {
         return authFlowHandler.authenticateManagedLogin(describeUserPool(client.getUserPoolId()), client,
                 username, password);
     }
@@ -8121,6 +8127,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
                     && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
                 user.getAttributes().put(attributeName + "_verified", "true");
+                user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+                userStore.put(userKey(poolId, user.getUsername()), user);
+            }
+        }
+    }
+
+    /** As on AWS, a correct passwordless one-time password confirms an unconfirmed user. */
+    void confirmByOneTimePassword(String poolId, String username) {
+        synchronized (userLock(poolId, username)) {
+            CognitoUser user = adminGetUser(poolId, username);
+            if ("UNCONFIRMED".equals(user.getUserStatus())) {
+                user.setUserStatus("CONFIRMED");
                 user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
                 userStore.put(userKey(poolId, user.getUsername()), user);
             }

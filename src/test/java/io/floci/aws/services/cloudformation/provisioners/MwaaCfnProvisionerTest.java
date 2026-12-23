@@ -150,6 +150,53 @@ class MwaaCfnProvisionerTest {
         verify(mwaa, times(3)).getEnvironment("etl");
     }
 
+    /** As AWS's handler does, so the endpoints the environment waits for can be in the same template. */
+    @Test
+    void aCreateIsThroughOnceTheEnvironmentWaitsForItsEndpoints() {
+        Environment pending = environment(EnvironmentStatus.PENDING);
+        pending.setDatabaseVpcEndpointService("com.amazonaws.vpce.us-east-1.vpce-svc-1");
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(pending);
+        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(pending);
+        StackResource r = resource();
+        ObjectNode template = template();
+        template.put("EndpointManagement", "CUSTOMER");
+
+        provisioner.provision(r, template, ctx(null, null));
+
+        ArgumentCaptor<CreateEnvironmentRequest> sent = ArgumentCaptor.forClass(CreateEnvironmentRequest.class);
+        verify(mwaa).createEnvironment(eq("etl"), sent.capture());
+        assertEquals("CUSTOMER", sent.getValue().getEndpointManagement());
+        assertEquals("com.amazonaws.vpce.us-east-1.vpce-svc-1", r.getAttributes().get("DatabaseVpcEndpointService"));
+        assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
+        assertEquals("localhost:8081", r.getAttributes().get("WebserverUrl"));
+    }
+
+    @Test
+    void anUpdateOfAnEnvironmentThatWaitsForItsEndpointsIsThrough() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.PENDING));
+        StackResource r = provisioned();
+
+        provisioner.provision(r, template(), ctx("etl", template()));
+
+        verify(mwaa).updateEnvironment(eq("etl"), any());
+        assertEquals("etl", r.getPhysicalId());
+    }
+
+    /** A replacement starts from the attributes of the environment it replaces. */
+    @Test
+    void anEnvironmentWithoutEndpointServicesKeepsNoneOfAnEarlierOne() {
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(environment(EnvironmentStatus.CREATING));
+        StackResource r = resource();
+        r.getAttributes().put("DatabaseVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-1");
+        r.getAttributes().put("WebserverVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-2");
+
+        provisioner.provision(r, template(), ctx(null, null));
+
+        assertFalse(r.getAttributes().containsKey("DatabaseVpcEndpointService"));
+        assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
+    }
+
     @Test
     void aCreateThatFailsRemovesTheEnvironment() {
         when(mwaa.getEnvironment("etl")).thenThrow(notFound())

@@ -65,8 +65,11 @@ public class SqsEventSourcePoller implements Resettable {
     private final ObjectMapper objectMapper;
     private final PipesFilterMatcher filterMatcher;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
-    // Tracks ESMs with an in-flight poll to prevent concurrent deliveries of the same message
+    // Tracks ESMs that are receiving a batch, so one thread at a time reads the queue for a mapping
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
+    // Batches each ESM is delivering now, capped by its MaximumConcurrency. Only ever raised inside the
+    // activePolls-guarded section, so the cap cannot be passed.
+    private final ConcurrentHashMap<String, Integer> activeInvocations = new ConcurrentHashMap<>();
     // Underfilled batches held open by MaximumBatchingWindowInSeconds, keyed by ESM uuid. Only ever
     // mutated inside the activePolls-guarded section, so one thread touches a given entry at a time.
     private final ConcurrentHashMap<String, PendingBatch> pendingBatches = new ConcurrentHashMap<>();
@@ -119,6 +122,7 @@ public class SqsEventSourcePoller implements Resettable {
         timerIds.values().forEach(vertx::cancelTimer);
         timerIds.clear();
         activePolls.clear();
+        activeInvocations.clear();
         pendingBatches.clear();
     }
 
@@ -168,173 +172,243 @@ public class SqsEventSourcePoller implements Resettable {
     }
 
     /**
-     * Package-private (not private) only so unit tests can drive a single poll directly and wait
-     * for it to finish through the returned future.
+     * Starts one tick's work for a mapping. The returned future completes once every batch the tick
+     * started has been delivered. Package-private (not private) only so unit tests can drive a single
+     * poll directly and wait for it to finish through the returned future.
      */
     Future<?> pollAndInvoke(EventSourceMapping esm) {
-        // Skip this tick if a previous poll for this ESM is still in progress.
-        // This prevents concurrent deliveries of the same message when the Lambda
-        // cold-start / execution time exceeds the SQS visibility timeout.
-        if (activePolls.putIfAbsent(esm.getUuid(), Boolean.TRUE) != null) {
+        return pollAndInvoke(esm, maximumConcurrency(esm));
+    }
+
+    /**
+     * Receives one batch and invokes the function with it, and meanwhile starts on the next batch, up to
+     * {@code batches} of them. A tick's batches are bounded so that invocations which end at once, as
+     * throttled ones do, cannot run through the whole queue.
+     */
+    private CompletableFuture<Void> pollAndInvoke(EventSourceMapping esm, int batches) {
+        String uuid = esm.getUuid();
+        if (activePolls.putIfAbsent(uuid, Boolean.TRUE) != null) {
             return CompletableFuture.completedFuture(null);
         }
-        return pollExecutor.submit(() -> {
-            try {
-                // Look up the function first so we can set an appropriate visibility
-                // timeout: fn.timeout + 30s keeps messages hidden while Lambda runs.
-                // Use account-scoped lookup since this runs outside request scope.
-                LambdaFunction fn = targetResolver.resolveMappingTarget(esm).orElse(null);
-                if (fn == null) {
-                    LOG.warnv("ESM {0}: function {1} not found in region {2}, skipping",
-                            esm.getUuid(), esm.getFunctionName(), esm.getRegion());
-                    return;
-                }
-
-                // MaximumBatchingWindowInSeconds holds an underfilled batch open: keep messages
-                // received across earlier polls invisible and only invoke once the batch fills or
-                // the window since the first buffered message expires.
-                int window = esm.getMaximumBatchingWindowInSeconds() == null
-                        ? 0 : esm.getMaximumBatchingWindowInSeconds();
-                // A message can be buffered for the whole window, wait out a cold start's Init
-                // budget and then be processed for the full function timeout, so visibility has to
-                // cover all three plus AWS's 30s margin, not the largest of them. Otherwise a long
-                // invoke can outlive the visibility and another consumer receives the message,
-                // causing a duplicate delivery and a stale handle.
-                int visibilityTimeout = fn.getTimeout() + Math.max(window, 0) + initTimeoutSeconds + 30;
-
-                PendingBatch pending = pendingBatches.get(esm.getUuid());
-                int alreadyBuffered = pending != null ? pending.messages.size() : 0;
-                int wanted = Math.max(1, esm.getBatchSize() - alreadyBuffered);
-
-                List<Message> received = sqsService.receiveMessage(
-                        esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
-
-                List<Message> messages;
-                Map<String, ReceivedMessage> receivedById;
-                if (window <= 0) {
-                    // No window, or one that was just turned off: deliver now, draining anything a
-                    // previous positive window had buffered so those messages are not stranded
-                    // until their visibility expires (and cannot be replayed if the window returns).
-                    List<Message> batch = pending != null ? pending.messages : new ArrayList<>();
-                    receivedById = pending != null ? pending.receivedById : new HashMap<>();
-                    pendingBatches.remove(esm.getUuid());
-                    batch.addAll(received);
-                    recordReceipts(received, receivedById);
-                    if (batch.isEmpty()) {
-                        return;
-                    }
-                    messages = batch;
-                } else {
-                    if (pending == null) {
-                        pending = new PendingBatch();
-                        pendingBatches.put(esm.getUuid(), pending);
-                    }
-                    if (pending.messages.isEmpty() && !received.isEmpty()) {
-                        pending.windowStartedAtMs = clockMs.getAsLong();
-                    }
-                    pending.messages.addAll(received);
-                    recordReceipts(received, pending.receivedById);
-                    if (pending.messages.isEmpty()) {
-                        return;
-                    }
-                    boolean batchFull = pending.messages.size() >= esm.getBatchSize();
-                    boolean windowElapsed =
-                            clockMs.getAsLong() - pending.windowStartedAtMs >= window * 1000L;
-                    if (!batchFull && !windowElapsed) {
-                        return;
-                    }
-                    messages = new ArrayList<>(pending.messages);
-                    receivedById = new HashMap<>(pending.receivedById);
-                    pendingBatches.remove(esm.getUuid());
-                }
-
-                LOG.infov("ESM {0}: received {1} message(s)", esm.getUuid(), messages.size());
-
-                // Apply FilterCriteria. AWS consumes (permanently deletes) filtered-out SQS messages, so
-                // non-matching messages are deleted immediately: leaving them would redeliver every
-                // visibility window forever and never reach the DLQ. A batch that matches nothing
-                // short-circuits without invoking.
-                List<Message> matched = messages;
-                JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
-                if (filterParams != null) {
-                    List<JsonNode> recordNodes = new ArrayList<>(messages.size());
-                    for (Message m : messages) {
-                        recordNodes.add(buildSqsRecordNode(m, esm));
-                    }
-                    matched = EsmFilterCriteriaUtils.selectMatched(
-                            messages, recordNodes, filterMatcher.applyFilterCriteria(recordNodes, filterParams));
-                    Set<Message> keep = Collections.newSetFromMap(new IdentityHashMap<>());
-                    keep.addAll(matched);
-                    for (Message m : messages) {
-                        if (!keep.contains(m)) {
-                            try {
-                                sqsService.deleteMessage(esm.getQueueUrl(), m.getReceiptHandle(), esm.getRegion());
-                            } catch (Exception e) {
-                                LOG.warnv("ESM {0}: failed to delete filtered-out message {1}: {2}",
-                                        esm.getUuid(), m.getMessageId(), e.getMessage());
-                            }
-                        }
-                    }
-                    if (matched.isEmpty()) {
-                        return;
-                    }
-                }
-
-                String eventJson = buildSqsEvent(matched, esm);
-                LOG.infov("ESM {0}: invoking function {1}", esm.getUuid(), fn.getFunctionName());
-                InvokeResult result;
+        // Receive nothing while every slot is taken: the messages stay visible to other consumers, and
+        // their visibility timeout does not run while they wait for a slot.
+        if (activeInvocations.getOrDefault(uuid, 0) >= maximumConcurrency(esm)) {
+            activePolls.remove(uuid);
+            return CompletableFuture.completedFuture(null);
+        }
+        CompletableFuture<Void> tick = new CompletableFuture<>();
+        try {
+            pollExecutor.execute(() -> {
+                CompletableFuture<Void> later = CompletableFuture.completedFuture(null);
                 try {
-                    String qualifier = LambdaTargetResolver.mappingQualifier(esm);
-                    result = qualifier == null
-                            ? executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse)
-                            : executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse, 0, qualifier);
-                } catch (AwsException e) {
-                    if ("TooManyRequestsException".equals(e.getErrorCode())) {
-                        LOG.infov("ESM {0}: function {1} throttled, messages will return to queue after visibility timeout",
-                                esm.getUuid(), fn.getFunctionName());
+                    ReceivedBatch batch = null;
+                    try {
+                        batch = receiveBatch(esm);
+                        if (batch != null) {
+                            activeInvocations.merge(uuid, 1, Integer::sum);
+                        }
+                    } catch (Exception e) {
+                        logPollError(esm, e);
+                    } finally {
+                        activePolls.remove(uuid);
+                    }
+                    if (batch == null) {
                         return;
                     }
-                    throw e;
-                }
-
-                if (result.getFunctionError() == null) {
-                    // Only the delivered (matched) messages are subject to delete/return here; filtered-out
-                    // messages were already deleted above, so a batchItemFailure id that names one is inert.
-                    Set<String> failedIds = extractBatchItemFailures(esm, result, messages);
-                    List<Message> toDelete = failedIds.isEmpty()
-                            ? matched
-                            : matched.stream().filter(m -> !failedIds.contains(m.getMessageId())).toList();
-                    LOG.infov("ESM {0}: Lambda succeeded, deleting {1} of {2} delivered message(s) ({3} reported as failed)",
-                            esm.getUuid(), toDelete.size(), matched.size(), failedIds.size());
-                    for (Message msg : toDelete) {
-                        try {
-                            sqsService.deleteMessage(esm.getQueueUrl(),
-                                    msg.getReceiptHandle(), esm.getRegion());
-                        } catch (Exception e) {
-                            LOG.warnv("Failed to delete message {0}: {1}",
-                                    msg.getMessageId(), e.getMessage());
+                    try {
+                        if (batches > 1 && timerIds.containsKey(uuid)) {
+                            later = pollAndInvoke(esm, batches - 1);
                         }
+                        deliverBatch(esm, batch);
+                    } catch (Exception e) {
+                        logPollError(esm, e);
+                    } finally {
+                        activeInvocations.computeIfPresent(uuid, (key, running) -> running > 1 ? running - 1 : null);
                     }
-                    // Reported partial-batch failures are not deleted; return them to the
-                    // queue immediately so they can be retried/redriven rather than sitting
-                    // in-flight for the full execution-cover visibility window.
-                    if (!failedIds.isEmpty()) {
-                        List<Message> toReturn = matched.stream()
-                                .filter(m -> failedIds.contains(m.getMessageId())).toList();
-                        returnMessagesToQueue(esm, toReturn, receivedById);
-                    }
-                } else {
-                    LOG.warnv("ESM {0}: Lambda returned error [{1}], returning {2} delivered message(s) to queue for retry/redrive",
-                            esm.getUuid(), result.getFunctionError(), matched.size());
-                    returnMessagesToQueue(esm, matched, receivedById);
+                } finally {
+                    // The tick ends with the last of the batches it chained, not with its own.
+                    later.whenComplete((done, failure) -> tick.complete(null));
                 }
-            } catch (Exception e) {
-                LOG.warnv("ESM {0}: poll/invoke error: {1} ({2})",
-                        esm.getUuid(), e.getMessage(), e.getClass().getSimpleName());
-            } finally {
-                activePolls.remove(esm.getUuid());
+            });
+        } catch (RuntimeException e) {
+            activePolls.remove(uuid);
+            throw e;
+        }
+        return tick;
+    }
+
+    /** A mapping with no MaximumConcurrency invokes one batch at a time: see docs/services/lambda.md. */
+    private static int maximumConcurrency(EventSourceMapping esm) {
+        Integer configured = esm.getMaximumConcurrency();
+        return configured == null ? 1 : Math.max(1, configured);
+    }
+
+    private static void logPollError(EventSourceMapping esm, Exception e) {
+        LOG.warnv("ESM {0}: poll/invoke error: {1} ({2})",
+                esm.getUuid(), e.getMessage(), e.getClass().getSimpleName());
+    }
+
+    /** A batch ready to deliver, with the receipt each of its messages was received under. */
+    private record ReceivedBatch(LambdaFunction function, List<Message> messages,
+                                 Map<String, ReceivedMessage> receivedById) {
+    }
+
+    /** Receives the mapping's next batch, or returns null while there is none to deliver yet. */
+    private ReceivedBatch receiveBatch(EventSourceMapping esm) {
+        // Look up the function first so we can set an appropriate visibility
+        // timeout: fn.timeout + 30s keeps messages hidden while Lambda runs.
+        // Use account-scoped lookup since this runs outside request scope.
+        LambdaFunction fn = targetResolver.resolveMappingTarget(esm).orElse(null);
+        if (fn == null) {
+            LOG.warnv("ESM {0}: function {1} not found in region {2}, skipping",
+                    esm.getUuid(), esm.getFunctionName(), esm.getRegion());
+            return null;
+        }
+
+        // MaximumBatchingWindowInSeconds holds an underfilled batch open: keep messages
+        // received across earlier polls invisible and only invoke once the batch fills or
+        // the window since the first buffered message expires.
+        int window = esm.getMaximumBatchingWindowInSeconds() == null
+                ? 0 : esm.getMaximumBatchingWindowInSeconds();
+        // A message can be buffered for the whole window, wait out a cold start's Init
+        // budget and then be processed for the full function timeout, so visibility has to
+        // cover all three plus AWS's 30s margin, not the largest of them. Otherwise a long
+        // invoke can outlive the visibility and another consumer receives the message,
+        // causing a duplicate delivery and a stale handle.
+        int visibilityTimeout = fn.getTimeout() + Math.max(window, 0) + initTimeoutSeconds + 30;
+
+        PendingBatch pending = pendingBatches.get(esm.getUuid());
+        int alreadyBuffered = pending != null ? pending.messages.size() : 0;
+        int wanted = Math.max(1, esm.getBatchSize() - alreadyBuffered);
+
+        List<Message> received = sqsService.receiveMessage(
+                esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
+
+        List<Message> messages;
+        Map<String, ReceivedMessage> receivedById;
+        if (window <= 0) {
+            // No window, or one that was just turned off: deliver now, draining anything a
+            // previous positive window had buffered so those messages are not stranded
+            // until their visibility expires (and cannot be replayed if the window returns).
+            List<Message> batch = pending != null ? pending.messages : new ArrayList<>();
+            receivedById = pending != null ? pending.receivedById : new HashMap<>();
+            pendingBatches.remove(esm.getUuid());
+            batch.addAll(received);
+            recordReceipts(received, receivedById);
+            if (batch.isEmpty()) {
+                return null;
             }
-        });
+            messages = batch;
+        } else {
+            if (pending == null) {
+                pending = new PendingBatch();
+                pendingBatches.put(esm.getUuid(), pending);
+            }
+            if (pending.messages.isEmpty() && !received.isEmpty()) {
+                pending.windowStartedAtMs = clockMs.getAsLong();
+            }
+            pending.messages.addAll(received);
+            recordReceipts(received, pending.receivedById);
+            if (pending.messages.isEmpty()) {
+                return null;
+            }
+            boolean batchFull = pending.messages.size() >= esm.getBatchSize();
+            boolean windowElapsed =
+                    clockMs.getAsLong() - pending.windowStartedAtMs >= window * 1000L;
+            if (!batchFull && !windowElapsed) {
+                return null;
+            }
+            messages = new ArrayList<>(pending.messages);
+            receivedById = new HashMap<>(pending.receivedById);
+            pendingBatches.remove(esm.getUuid());
+        }
+        return new ReceivedBatch(fn, messages, receivedById);
+    }
+
+    private void deliverBatch(EventSourceMapping esm, ReceivedBatch batch) {
+        LambdaFunction fn = batch.function();
+        List<Message> messages = batch.messages();
+        Map<String, ReceivedMessage> receivedById = batch.receivedById();
+        LOG.infov("ESM {0}: received {1} message(s)", esm.getUuid(), messages.size());
+
+        // Apply FilterCriteria. AWS consumes (permanently deletes) filtered-out SQS messages, so
+        // non-matching messages are deleted immediately: leaving them would redeliver every
+        // visibility window forever and never reach the DLQ. A batch that matches nothing
+        // short-circuits without invoking.
+        List<Message> matched = messages;
+        JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
+        if (filterParams != null) {
+            List<JsonNode> recordNodes = new ArrayList<>(messages.size());
+            for (Message m : messages) {
+                recordNodes.add(buildSqsRecordNode(m, esm));
+            }
+            matched = EsmFilterCriteriaUtils.selectMatched(
+                    messages, recordNodes, filterMatcher.applyFilterCriteria(recordNodes, filterParams));
+            Set<Message> keep = Collections.newSetFromMap(new IdentityHashMap<>());
+            keep.addAll(matched);
+            for (Message m : messages) {
+                if (!keep.contains(m)) {
+                    try {
+                        sqsService.deleteMessage(esm.getQueueUrl(), receivedHandle(m, receivedById), esm.getRegion());
+                    } catch (Exception e) {
+                        LOG.warnv("ESM {0}: failed to delete filtered-out message {1}: {2}",
+                                esm.getUuid(), m.getMessageId(), e.getMessage());
+                    }
+                }
+            }
+            if (matched.isEmpty()) {
+                return;
+            }
+        }
+
+        String eventJson = buildSqsEvent(matched, esm);
+        LOG.infov("ESM {0}: invoking function {1}", esm.getUuid(), fn.getFunctionName());
+        InvokeResult result;
+        try {
+            String qualifier = LambdaTargetResolver.mappingQualifier(esm);
+            result = qualifier == null
+                    ? executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse)
+                    : executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse, 0, qualifier);
+        } catch (AwsException e) {
+            if ("TooManyRequestsException".equals(e.getErrorCode())) {
+                LOG.infov("ESM {0}: function {1} throttled, messages will return to queue after visibility timeout",
+                        esm.getUuid(), fn.getFunctionName());
+                return;
+            }
+            throw e;
+        }
+
+        if (result.getFunctionError() == null) {
+            // Only the delivered (matched) messages are subject to delete/return here; filtered-out
+            // messages were already deleted above, so a batchItemFailure id that names one is inert.
+            Set<String> failedIds = extractBatchItemFailures(esm, result, messages);
+            List<Message> toDelete = failedIds.isEmpty()
+                    ? matched
+                    : matched.stream().filter(m -> !failedIds.contains(m.getMessageId())).toList();
+            LOG.infov("ESM {0}: Lambda succeeded, deleting {1} of {2} delivered message(s) ({3} reported as failed)",
+                    esm.getUuid(), toDelete.size(), matched.size(), failedIds.size());
+            for (Message msg : toDelete) {
+                try {
+                    sqsService.deleteMessage(esm.getQueueUrl(),
+                            receivedHandle(msg, receivedById), esm.getRegion());
+                } catch (Exception e) {
+                    LOG.warnv("Failed to delete message {0}: {1}",
+                            msg.getMessageId(), e.getMessage());
+                }
+            }
+            // Reported partial-batch failures are not deleted; return them to the
+            // queue immediately so they can be retried/redriven rather than sitting
+            // in-flight for the full execution-cover visibility window.
+            if (!failedIds.isEmpty()) {
+                List<Message> toReturn = matched.stream()
+                        .filter(m -> failedIds.contains(m.getMessageId())).toList();
+                returnMessagesToQueue(esm, toReturn, receivedById);
+            }
+        } else {
+            LOG.warnv("ESM {0}: Lambda returned error [{1}], returning {2} delivered message(s) to queue for retry/redrive",
+                    esm.getUuid(), result.getFunctionError(), matched.size());
+            returnMessagesToQueue(esm, matched, receivedById);
+        }
     }
 
     /**
@@ -377,6 +451,16 @@ public class SqsEventSourcePoller implements Resettable {
                         esm.getUuid(), msg.getMessageId(), e.getMessage());
             }
         }
+    }
+
+    /**
+     * The receipt handle this mapping received the message under. The live message's handle is the
+     * newest delivery's, which a later receive replaces while an earlier invocation still runs, so a
+     * delete with it would remove a delivery this batch does not own.
+     */
+    private static String receivedHandle(Message msg, Map<String, ReceivedMessage> receivedById) {
+        ReceivedMessage receipt = receivedById.get(msg.getMessageId());
+        return receipt == null ? msg.getReceiptHandle() : receipt.receiptHandle();
     }
 
     /**

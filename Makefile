@@ -65,8 +65,8 @@
 # tools/aws/regen_emr_containers_shapes.py.
 # src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
 # constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
-# src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail request
-# constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
+# src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail and InvokeModel
+# request constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
@@ -166,6 +166,10 @@
 # src/main/resources/aws/iam-access-denied-forms.json, the form each API words an access denied message in, is
 # generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py vendors, and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
+# src/main/resources/aws/cloudcontrol-handler-requests.json, the request each Cloud Control API resource handler makes,
+# is generated from the calls AWS's emulator publishes, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
+# vendored handler permissions and the request resources table, by tools/aws/regen_cloudcontrol_handler_requests.py
+# (make cloudcontrol-handler-requests-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -213,6 +217,8 @@ PREFIX ?= $(HOME)/.local
         cfn-create-only-sync cfn-create-only-verify cfn-create-only-test \
         cfn-handler-permissions-sync cfn-handler-permissions-check cfn-handler-permissions-verify \
         cfn-handler-permissions-test cfn-property-gaps-sync \
+        cloudcontrol-handler-requests-sync cloudcontrol-handler-requests-check \
+        cloudcontrol-handler-requests-verify cloudcontrol-handler-requests-test \
         iam-authorized-actions-verify iam-authorized-actions-test iam-passed-roles-sync iam-passed-roles-check \
         iam-passed-roles-verify iam-passed-roles-test iam-passed-network-connectors-sync \
         iam-passed-network-connectors-check iam-passed-network-connectors-verify \
@@ -862,6 +868,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
 	@$(MAKE) --no-print-directory iam-access-denied-forms-check
+	@$(MAKE) --no-print-directory cloudcontrol-handler-requests-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
@@ -990,8 +997,12 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_stepfunctions_task_permissions.py \
 	tools/aws/sources/rds-data-secret-permissions.json tools/aws/fetch_rds_data_secret_permissions.py \
 	tools/aws/test_fetch_rds_data_secret_permissions.py \
+	tools/aws/sources/vended-log-delivery-permissions.json tools/aws/fetch_vended_log_delivery_permissions.py \
+	tools/aws/test_fetch_vended_log_delivery_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
+	tools/aws/sources/aps-kms-permissions.json tools/aws/fetch_aps_kms_permissions.py \
+	tools/aws/test_fetch_aps_kms_permissions.py \
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
@@ -1147,6 +1158,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ses-endpoint-condition-keys.json tools/aws/fetch_ses_endpoint_conditions.py \
 	tools/aws/test_fetch_ses_endpoint_conditions.py \
 	tools/aws/sources/ses-api-versions.json tools/aws/fetch_ses_api_versions.py tools/aws/test_fetch_ses_api_versions.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
@@ -1208,6 +1221,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
@@ -1777,6 +1792,18 @@ cfn-handler-permissions-verify: ## CI gate (online): the vendored CloudFormation
 
 cfn-handler-permissions-test: ## Run the CloudFormation handler permission generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_handler_permissions.py -q
+
+cloudcontrol-handler-requests-sync: ## Regenerate src/main/resources/aws/cloudcontrol-handler-requests.json from the vendored handler calls, handler permissions and request resources (commit the result)
+	$(PYTHON) tools/aws/regen_cloudcontrol_handler_requests.py
+
+cloudcontrol-handler-requests-check: ## CI gate (offline): the Cloud Control handler requests must be what their vendored sources give
+	@$(PYTHON) tools/aws/regen_cloudcontrol_handler_requests.py --check
+
+cloudcontrol-handler-requests-verify: ## CI gate (online): the vendored Cloud Control handler calls must still be what AWS's emulator publishes
+	@$(PYTHON) tools/aws/fetch_cloudcontrol_handler_calls.py --verify
+
+cloudcontrol-handler-requests-test: ## Run the unit tests of the Cloud Control handler call fetcher and handler request generator
+	$(PYTHON) -m pytest tools/aws/test_fetch_cloudcontrol_handler_calls.py tools/aws/test_regen_cloudcontrol_handler_requests.py -q
 
 .PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify
 dynamodb-condition-keys-sync: ## Regenerate DynamoDB IAM condition keys from AWS and botocore

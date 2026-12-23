@@ -30,6 +30,7 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableBackup;
@@ -91,6 +92,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -126,6 +128,7 @@ public class DynamoDbService {
     private final StorageBackend<String, TableDefinition> tableStore;
     private final StripedLocks tableControlLocks = new StripedLocks(256);
     private final StripedLocks exportTokenLocks = new StripedLocks(256);
+    private final StripedLocks backupLocks = new StripedLocks(256);
     private final StorageBackend<String, Map<String, JsonNode>> itemStore;
     private final StorageBackend<String, ExportDescription> exportStore;
     private final StorageBackend<String, ImportTableDescription> importStore;
@@ -1231,6 +1234,11 @@ public class DynamoDbService {
         return exportTokenLocks.lockFor(scopedItemsKey(regionKey(region, clientToken)));
     }
 
+    /** Held while a restore claims the backup and while the backup is deleted. Taken before any table lock. */
+    Object backupLock(String backupArn) {
+        return backupLocks.lockFor(backupArn);
+    }
+
     public void deleteTable(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
             deleteTableLocked(tableName, region, false);
@@ -1252,6 +1260,10 @@ public class DynamoDbService {
         if ("DELETING".equals(table.getTableStatus()) && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             removeStoredTable(storageKey, table, region);
             return;
+        }
+        if (table.getRestoreSummary() != null) {
+            throw new AwsException("ResourceInUseException",
+                    RESOURCE_IN_USE + "Table: " + table.getTableName() + " is being used.", 400);
         }
         requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
@@ -1328,7 +1340,7 @@ public class DynamoDbService {
         return tableStateWindows.creatingMs() > 0 ? "CREATING" : "ACTIVE";
     }
 
-    /** Starts the CREATING window of a table CreateTable stored as CREATING. */
+    /** Starts the CREATING window of a table CreateTable or a restore stored as CREATING. */
     void startCreatingWindow(TableDefinition table, String region) {
         if (tableStateWindows.creatingMs() > 0 && "CREATING".equals(table.getTableStatus())) {
             String tableName = table.getTableName();
@@ -4796,6 +4808,17 @@ public class DynamoDbService {
         }
     }
 
+    public void validateUpdateExpression(String updateExpression, JsonNode exprAttrNames, JsonNode exprAttrValues) {
+        if (updateExpression == null || updateExpression.isEmpty()) {
+            return;
+        }
+        try {
+            DynamoDbUpdateExpressionSyntax.check(updateExpression, exprAttrNames, exprAttrValues);
+        } catch (AwsException e) {
+            throw SmithyValidationErrors.inEnvelope(e);
+        }
+    }
+
     public void validateFilterExpression(String filterExpression, JsonNode exprAttrNames, JsonNode exprAttrValues) {
         validateExpression(filterExpression, "FilterExpression", exprAttrNames, exprAttrValues);
     }
@@ -5456,8 +5479,6 @@ public class DynamoDbService {
         String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
         JsonNode avl = condition.get("AttributeValueList");
         JsonNode compareAttr = avl != null && avl.isArray() && !avl.isEmpty() ? avl.get(0) : null;
-        String compareValue = extractScalarValue(compareAttr);
-        String actual = extractScalarValue(attrValue);
 
         return switch (op) {
             case "EQ" -> {
@@ -5477,36 +5498,40 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> {
-                if (attrValue != null && compareAttr != null && attrValue.has("B") && compareAttr.has("B")) {
+                if (attrValue == null || compareAttr == null) {
+                    yield false;
+                }
+                if (attrValue.has("B") && compareAttr.has("B")) {
                     yield ExpressionEvaluator.startsWith(
                             DynamoDbKeyHash.bytesOf(attrValue), DynamoDbKeyHash.bytesOf(compareAttr));
                 }
-                yield actual != null && compareValue != null && actual.startsWith(compareValue);
+                yield attrValue.has("S") && compareAttr.has("S")
+                        && JsonNodes.asText(attrValue.get("S")).startsWith(JsonNodes.asText(compareAttr.get("S")));
             }
             case "CONTAINS" -> attrValue != null && compareAttr != null
                     && ExpressionEvaluator.contains(attrValue, compareAttr);
-            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
-                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "NOT_CONTAINS" -> attrValue != null && compareAttr != null
+                    && !ExpressionEvaluator.contains(attrValue, compareAttr);
             case "IN" -> {
-                if (actual == null || avl == null) yield false;
-                for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }
-                yield false;
+                if (attrValue == null || avl == null) {
+                    yield false;
+                }
+                yield avl.valueStream().anyMatch(value -> attributeValuesEqual(attrValue, value));
             }
-            case "GT" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) > 0;
-            case "GE" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) >= 0;
-            case "LT" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) < 0;
-            case "LE" -> actual != null && compareValue != null
-                    && ExpressionEvaluator.compareAttributeValues(attrValue, compareAttr) <= 0;
-            case "BETWEEN" -> {
-                if (actual == null || avl == null || avl.size() < 2) yield false;
-                yield ExpressionEvaluator.compareAttributeValues(attrValue, avl.get(0)) >= 0
-                        && ExpressionEvaluator.compareAttributeValues(attrValue, avl.get(1)) <= 0;
-            }
+            case "GT" -> comparesAs(attrValue, compareAttr, order -> 0 < order);
+            case "GE" -> comparesAs(attrValue, compareAttr, order -> 0 <= order);
+            case "LT" -> comparesAs(attrValue, compareAttr, order -> order < 0);
+            case "LE" -> comparesAs(attrValue, compareAttr, order -> order <= 0);
+            case "BETWEEN" -> avl != null && 2 <= avl.size()
+                    && comparesAs(attrValue, avl.get(0), order -> 0 <= order)
+                    && comparesAs(attrValue, avl.get(1), order -> order <= 0);
             default -> true;
         };
+    }
+
+    private static boolean comparesAs(JsonNode attrValue, JsonNode operand, IntPredicate order) {
+        return attrValue != null && operand != null && ExpressionEvaluator.areOrdered(attrValue, operand)
+                && order.test(ExpressionEvaluator.compareAttributeValues(attrValue, operand));
     }
 
     private static int compareKeyAttributes(JsonNode a, JsonNode b, List<String> keyNames) {
@@ -6212,14 +6237,25 @@ public class DynamoDbService {
     }
 
     public ExportDescription describeExport(String exportArn) {
-        if (exportStore == null) {
-            throw new AwsException("ExportNotFoundException",
-                    "Export not found: " + exportArn, 400);
+        return requireJob(exportStore, exportArn, DynamoDbBackupArns.Kind.EXPORT, "Export not found: " + exportArn);
+    }
+
+    private <T> T requireJob(StorageBackend<String, T> store, String jobArn, DynamoDbBackupArns.Kind kind,
+                             String notFound) {
+        return Optional.ofNullable(store)
+                .filter(jobs -> jobArn != null && inRequestRegion(jobArn))
+                .flatMap(jobs -> jobs.get(jobArn))
+                .orElseThrow(() -> unusableJobArn(jobArn, kind, notFound));
+    }
+
+    private AwsException unusableJobArn(String jobArn, DynamoDbBackupArns.Kind kind, String notFound) {
+        DynamoDbBackupArns.BackupArn arn = requireOwnArn(jobArn, kind);
+        if (!isValid(arn)) {
+            return new AwsException("ValidationException", "Invalid Request: " + kind.label() + " ARN is invalid.", 400);
         }
-        return exportStore.get(exportArn)
-                .filter(d -> inRequestRegion(d.getExportArn()))
-                .orElseThrow(() -> new AwsException("ExportNotFoundException",
-                        "Export not found: " + exportArn, 400));
+        boolean ofRequestRegion = arn.region().equals(regionResolver.getRegion());
+        return new AwsException(kind.label() + "NotFoundException", kind.label() + " not found: "
+                + (ofRequestRegion ? notFound : "Invalid " + kind.segment() + " arn"), 400);
     }
 
     /** Export and import jobs are stored by ARN for every region; a request sees only its own region's. */
@@ -6283,10 +6319,6 @@ public class DynamoDbService {
         return new Page<>(sorted.subList(startIdx, end), newNextToken);
     }
 
-    private static String newJobId() {
-        return System.currentTimeMillis() + "-" + UUID.randomUUID().toString().replace("-", "");
-    }
-
     // --- Backup Operations ---
 
     // The live table object is shared and later mutated in place, so a backup keeps its own copy.
@@ -6348,11 +6380,15 @@ public class DynamoDbService {
         return backup;
     }
 
-    /** AWS checks the account of a backup ARN before the rest of it. */
     DynamoDbBackupArns.BackupArn requireOwnBackupArn(String backupArn) {
-        DynamoDbTableNames.requireSameAccount(DynamoDbBackupArns.split(backupArn).accountId(),
+        return requireOwnArn(backupArn, DynamoDbBackupArns.Kind.BACKUP);
+    }
+
+    /** AWS checks the account of a backup, export or import ARN before the rest of it. */
+    private DynamoDbBackupArns.BackupArn requireOwnArn(String arn, DynamoDbBackupArns.Kind kind) {
+        DynamoDbTableNames.requireSameAccount(DynamoDbBackupArns.split(arn, kind).accountId(),
                 regionResolver.getAccountId());
-        return DynamoDbBackupArns.parse(backupArn);
+        return DynamoDbBackupArns.parse(arn, kind);
     }
 
     public TableBackup describeBackup(String backupArn, String region) {
@@ -6362,8 +6398,11 @@ public class DynamoDbService {
         return backupStore.get(backupArn)
                 .filter(backup -> backup.getRegion().equals(region))
                 .filter(this::isUnexpired)
-                .orElseThrow(() -> new AwsException("BackupNotFoundException",
-                        "Backup not found: " + backupArn, 400));
+                .orElseThrow(() -> backupNotFound(backupArn));
+    }
+
+    private static AwsException backupNotFound(String backupArn) {
+        return new AwsException("BackupNotFoundException", "Backup not found: " + backupArn, 400);
     }
 
     private boolean isValid(DynamoDbBackupArns.BackupArn arn) {
@@ -6382,11 +6421,21 @@ public class DynamoDbService {
     }
 
     public TableBackup deleteBackup(String backupArn, String region) {
+        requireOwnBackupArn(backupArn);
+        synchronized (backupLock(backupArn)) {
+            return deleteBackupLocked(backupArn, region);
+        }
+    }
+
+    private TableBackup deleteBackupLocked(String backupArn, String region) {
         TableBackup backup = describeBackup(backupArn, region);
         if ("SYSTEM".equals(backup.getBackupType())) {
             throw new AwsException("ValidationException", "Invalid Request: User is not allowed to delete the "
                     + "system backup with arn " + backupArn + ". It will automatically expire on "
                     + backup.getExpiryDateTime(), 400);
+        }
+        if (isRestoring(backupArn)) {
+            throw backupInUse("Backup is being used to restore table: " + backupArn);
         }
         backupStore.delete(backupArn);
         LOG.infov("Deleted backup {0}", backupArn);
@@ -6425,6 +6474,11 @@ public class DynamoDbService {
 
     void requireRestoreTarget(String tableName, String region) {
         tableStore.get(regionKey(region, tableName)).ifPresent(table -> {
+            RestoreSummary restore = table.getRestoreSummary();
+            if (restore != null && restore.sourceBackupArn() != null) {
+                throw new AwsException("TableInUseException", "Table: " + tableName
+                        + " is already being restored from backup: " + restore.sourceBackupArn(), 400);
+            }
             if ("CREATING".equals(table.getTableStatus())) {
                 throw new AwsException("TableInUseException",
                         "Table is in the process of being created: " + tableName, 400);
@@ -6433,7 +6487,38 @@ public class DynamoDbService {
         });
     }
 
-    /** Loads the restored items into the table a restore created and makes it ACTIVE. */
+    void requireRestorableBackup(String backupArn) {
+        if (isRestoring(backupArn)) {
+            throw backupInUse("Backup is being used to restore another table: " + backupArn);
+        }
+        if (backupStore.get(backupArn).isEmpty()) {
+            throw backupNotFound(backupArn);
+        }
+    }
+
+    private boolean isRestoring(String backupArn) {
+        return tableStore.scan(key -> true).stream()
+                .map(TableDefinition::getRestoreSummary)
+                .anyMatch(restore -> restore != null && backupArn.equals(restore.sourceBackupArn()));
+    }
+
+    private static AwsException backupInUse(String message) {
+        return new AwsException("BackupInUseException", message, 400);
+    }
+
+    TableDefinition startRestore(TableDefinition table, RestoreSummary restore, String region) {
+        String storageKey = regionKey(region, table.getTableName());
+        synchronized (tableLock(storageKey)) {
+            table.setRestoreSummary(restore);
+            tableStore.put(storageKey, table);
+        }
+        return table;
+    }
+
+    /**
+     * Loads the restored items into the table a restore created. The table turns ACTIVE at once, or when the
+     * CREATING window ends.
+     */
     public void finishRestore(String tableName, List<JsonNode> items, String region) {
         String storageKey = regionKey(region, tableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -6444,7 +6529,11 @@ public class DynamoDbService {
         }
         itemsByTable.put(scopedItemsKey(storageKey), restored);
         persistItems(storageKey);
-        activateTable(tableName, region);
+        if (tableStateWindows.creatingMs() > 0) {
+            startCreatingWindow(table, region);
+        } else {
+            activateTable(tableName, region);
+        }
         LOG.infov("Restored {0} items into table {1}", items.size(), tableName);
     }
 
@@ -6573,8 +6662,9 @@ public class DynamoDbService {
     public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
+        Instant startTime = clock.instant();
         String importArn = regionResolver.buildArn("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + newJobId());
+                "table/" + tableName + "/import/" + DynamoDbBackupArns.timedId(startTime));
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -6591,7 +6681,7 @@ public class DynamoDbService {
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(regionResolver.buildArn("logs", region, accountId,
                 "log-group:/aws-dynamodb/imports:*"));
-        desc.setStartTime(Instant.now().getEpochSecond());
+        desc.setStartTime(startTime.getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);
         }
@@ -6637,7 +6727,7 @@ public class DynamoDbService {
             failImport(desc, "UNKNOWN", e.getMessage());
         }
         persistItems(regionKey(region, tableName));
-        desc.setEndTime(Instant.now().getEpochSecond());
+        desc.setEndTime(clock.instant().getEpochSecond());
         activateTable(tableName, region);
         if (importStore != null) {
             importStore.put(desc.getImportArn(), desc);
@@ -6709,6 +6799,7 @@ public class DynamoDbService {
             tableStore.get(storageKey).ifPresent(table -> {
                 if ("CREATING".equals(table.getTableStatus())) {
                     table.setTableStatus("ACTIVE");
+                    table.setRestoreSummary(null);
                     tableStore.put(storageKey, table);
                 }
             });
@@ -6763,6 +6854,7 @@ public class DynamoDbService {
                 if (interrupted || settledIndex || settledIops) {
                     if (interrupted) {
                         table.setTableStatus("ACTIVE");
+                        table.setRestoreSummary(null);
                     }
                     tables.putForAccount(entry.accountId(), entry.key(), table);
                 } else if ("DELETING".equals(table.getTableStatus())) {
@@ -6774,11 +6866,8 @@ public class DynamoDbService {
     }
 
     public ImportTableDescription describeImport(String importArn) {
-        return Optional.ofNullable(importStore)
-                .flatMap(store -> store.get(importArn))
-                .filter(d -> inRequestRegion(d.getImportArn()))
-                .orElseThrow(() -> new AwsException("ImportNotFoundException",
-                        "The specified import was not found.", 400));
+        return requireJob(importStore, importArn, DynamoDbBackupArns.Kind.IMPORT,
+                "Import with arn: " + importArn + " doesn't exist");
     }
 
     public record ListImportsResult(List<ImportSummary> importSummaryList, String nextToken) {}

@@ -148,6 +148,8 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                JsonNode expressionAttributeValues, String returnValues, String conditionExpression) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
+        dynamoDbService.validateUpdateExpression(updateExpression, expressionAttributeNames,
+                expressionAttributeValues);
         DynamoDbService.UpdateResult result = RequestScopes.callAs(scope.accountId(), () ->
                 dynamoDbService.updateItem(tableName, key,
                         DynamoDbMapOrder.sortedAttributeUpdates(attributeUpdates), updateExpression,

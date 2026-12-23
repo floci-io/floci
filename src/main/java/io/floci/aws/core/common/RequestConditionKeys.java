@@ -122,7 +122,8 @@ final class RequestConditionKeys {
      * The value each key {@code entry} takes holds on a request of one API, by key and by API, its protocol and API
      * version as {@link #memberApis} names one, whatever the request's members hold: the SES developer guide gives
      * {@code ses:ApiVersion} {@code 2} on "the SES actions of API version 2", whose client it names {@code sesv2}, so
-     * a request of {@code rest-json/2019-09-27} holds it. Empty when none.
+     * a request of {@code rest-json/2019-09-27} holds it, and a published measurement on AWS has a request of the
+     * {@code ses} client, {@code query/2010-12-01}, hold {@code 1}. Empty when none.
      */
     static Map<String, Map<String, String>> apiValues(String entry) {
         Map<String, Map<String, String>> values = new LinkedHashMap<>();
@@ -131,6 +132,19 @@ final class RequestConditionKeys {
             key.getValue().properties().forEach(api -> byApi.put(api.getKey(), JsonNodes.asText(api.getValue())));
             values.put(key.getKey(), byApi);
         });
+        return values;
+    }
+
+    /**
+     * The value each key {@code action} takes holds on a call an AWS service makes for a principal, and on no call of
+     * the principal's own: the KMS developer guide says {@code kms:GrantIsForAWSResource} "only applies for Forward
+     * access sessions", and its example allows the services integrated with AWS KMS with {@code true}. Empty when
+     * none.
+     */
+    static Map<String, String> forwardedValues(String action) {
+        Map<String, String> values = new LinkedHashMap<>();
+        TABLE.path("forwardedValues").path(action).properties()
+                .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
     }
 

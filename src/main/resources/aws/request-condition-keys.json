@@ -1312,6 +1312,7 @@
       "kms:CallerAccount",
       "kms:GrantConstraintSourceArn",
       "kms:GrantConstraintType",
+      "kms:GrantIsForAWSResource",
       "kms:GrantOperations",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -1455,7 +1456,8 @@
       "kms:CallerAccount"
     ],
     "kms:ListGrants": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:ListKeyPolicies": [
       "kms:CallerAccount"
@@ -1498,7 +1500,8 @@
       "kms:CallerAccount"
     ],
     "kms:RevokeGrant": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:RotateKeyOnDemand": [
       "kms:CallerAccount"
@@ -2318,10 +2321,16 @@
     "ses:CancelExportJob": [
       "ses:ApiVersion"
     ],
+    "ses:CloneReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:CreateConfigurationSet": [
       "ses:ApiVersion"
     ],
     "ses:CreateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:CreateContact": [
@@ -2365,6 +2374,18 @@
     "ses:CreateMultiRegionEndpoint": [
       "ses:ApiVersion"
     ],
+    "ses:CreateReceiptFilter": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateTemplate": [
+      "ses:ApiVersion"
+    ],
     "ses:CreateTenant": [
       "ses:ApiVersion"
     ],
@@ -2375,6 +2396,9 @@
       "ses:ApiVersion"
     ],
     "ses:DeleteConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:DeleteContact": [
@@ -2398,10 +2422,28 @@
     "ses:DeleteEmailTemplate": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
     "ses:DeleteMultiRegionEndpoint": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteReceiptFilter": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:DeleteSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteTemplate": [
       "ses:ApiVersion"
     ],
     "ses:DeleteTenant": [
@@ -2410,11 +2452,29 @@
     "ses:DeleteTenantResourceAssociation": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteVerifiedEmailAddress": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeActiveReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:DisassociateEmailIdentityCertificate": [
       "ses:ApiVersion",
       "ses:FromAddress"
     ],
     "ses:GetAccount": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetAccountSendingEnabled": [
       "ses:ApiVersion"
     ],
     "ses:GetBlacklistReports": [
@@ -2474,6 +2534,21 @@
     "ses:GetHealth": [
       "ses:ApiVersion"
     ],
+    "ses:GetIdentityDkimAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityMailFromDomainAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityNotificationAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityPolicies": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityVerificationAttributes": [
+      "ses:ApiVersion"
+    ],
     "ses:GetImportJob": [
       "ses:ApiVersion"
     ],
@@ -2489,7 +2564,16 @@
     "ses:GetReputationEntity": [
       "ses:ApiVersion"
     ],
+    "ses:GetSendQuota": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetSendStatistics": [
+      "ses:ApiVersion"
+    ],
     "ses:GetSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetTemplate": [
       "ses:ApiVersion"
     ],
     "ses:GetTenant": [
@@ -2529,10 +2613,22 @@
       "ses:ApiVersion",
       "ses:ExportSourceType"
     ],
+    "ses:ListIdentities": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListIdentityPolicies": [
+      "ses:ApiVersion"
+    ],
     "ses:ListImportJobs": [
       "ses:ApiVersion"
     ],
     "ses:ListMultiRegionEndpoints": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListReceiptFilters": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListReceiptRuleSets": [
       "ses:ApiVersion"
     ],
     "ses:ListRecommendationEvents": [
@@ -2553,10 +2649,16 @@
     "ses:ListTagsForResource": [
       "ses:ApiVersion"
     ],
+    "ses:ListTemplates": [
+      "ses:ApiVersion"
+    ],
     "ses:ListTenantResources": [
       "ses:ApiVersion"
     ],
     "ses:ListTenants": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListVerifiedEmailAddresses": [
       "ses:ApiVersion"
     ],
     "ses:PutAccountDedicatedIpWarmupAttributes": [
@@ -2628,10 +2730,16 @@
     "ses:PutEmailIdentityMailFromAttributes": [
       "ses:ApiVersion"
     ],
+    "ses:PutIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
     "ses:PutSuppressedDestination": [
       "ses:ApiVersion"
     ],
     "ses:PutTenantSuppressionAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:ReorderReceiptRuleSet": [
       "ses:ApiVersion"
     ],
     "ses:SendBounce": [
@@ -2679,19 +2787,55 @@
       "ses:FromDisplayName",
       "ses:Recipients"
     ],
+    "ses:SetActiveReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityDkimEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityFeedbackForwardingEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityHeadersInNotificationsEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityMailFromDomain": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityNotificationTopic": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetReceiptRulePosition": [
+      "ses:ApiVersion"
+    ],
     "ses:TagResource": [
       "ses:ApiVersion"
     ],
     "ses:TestRenderEmailTemplate": [
       "ses:ApiVersion"
     ],
+    "ses:TestRenderTemplate": [
+      "ses:ApiVersion"
+    ],
     "ses:UntagResource": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateAccountSendingEnabled": [
       "ses:ApiVersion"
     ],
     "ses:UpdateConfigurationSet": [
       "ses:ApiVersion"
     ],
     "ses:UpdateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetReputationMetricsEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetSendingEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:UpdateContact": [
@@ -2713,6 +2857,9 @@
       "ses:MailManagerRuleSetArn",
       "ses:MailManagerTrafficPolicyArn"
     ],
+    "ses:UpdateReceiptRule": [
+      "ses:ApiVersion"
+    ],
     "ses:UpdateRecommendation": [
       "ses:ApiVersion"
     ],
@@ -2720,6 +2867,21 @@
       "ses:ApiVersion"
     ],
     "ses:UpdateReputationEntityPolicy": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyDomainDkim": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyDomainIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyEmailAddress": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyEmailIdentity": [
       "ses:ApiVersion"
     ],
     "signer:RevokeSigningProfile": [
@@ -4024,6 +4186,9 @@
     ],
     "kms:GrantConstraintType": [
       "String"
+    ],
+    "kms:GrantIsForAWSResource": [
+      "Bool"
     ],
     "kms:GrantOperations": [
       "ArrayOfString"
@@ -9320,6 +9485,11 @@
         "ExportSourceType"
       ]
     },
+    "ses:SendBounce": {
+      "ses:FromAddress": [
+        "BounceSender"
+      ]
+    },
     "ses:SendBulkEmail": {
       "ses:MultiRegionEndpointId": [
         "EndpointId"
@@ -9346,13 +9516,16 @@
     },
     "ses:SendEmail": {
       "ses:FeedbackAddress": [
-        "ReturnPath"
+        "ReturnPath",
+        "FeedbackForwardingEmailAddress"
       ],
       "ses:FromAddress": [
-        "Source"
+        "Source",
+        "FromEmailAddress"
       ],
       "ses:FromDisplayName": [
-        "Source"
+        "Source",
+        "FromEmailAddress"
       ],
       "ses:MultiRegionEndpointId": [
         "EndpointId"
@@ -9360,7 +9533,10 @@
       "ses:Recipients": [
         "Destination.ToAddresses.member.*",
         "Destination.CcAddresses.member.*",
-        "Destination.BccAddresses.member.*"
+        "Destination.BccAddresses.member.*",
+        "Destination.ToAddresses.*",
+        "Destination.CcAddresses.*",
+        "Destination.BccAddresses.*"
       ],
       "ses:TenantName": [
         "TenantName"
@@ -11670,6 +11846,9 @@
     "ses:ListExportJobs": {
       "ExportSourceType": "ExportSourceType"
     },
+    "ses:SendBounce": {
+      "BounceSender": "Address"
+    },
     "ses:SendBulkEmail": {
       "EndpointId": "EndpointId",
       "TenantName": "TenantName"
@@ -11682,10 +11861,15 @@
       "Source": "Address"
     },
     "ses:SendEmail": {
+      "Destination.BccAddresses.*": "EmailAddress",
       "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.*": "EmailAddress",
       "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.*": "EmailAddress",
       "Destination.ToAddresses.member.*": "Address",
       "EndpointId": "EndpointId",
+      "FeedbackForwardingEmailAddress": "EmailAddress",
+      "FromEmailAddress": "EmailAddress",
       "ReturnPath": "Address",
       "Source": "Address",
       "TenantName": "TenantName"
@@ -13878,6 +14062,9 @@
     "ses:ListExportJobs": {
       "ExportSourceType": "string"
     },
+    "ses:SendBounce": {
+      "BounceSender": "string"
+    },
     "ses:SendBulkEmail": {
       "EndpointId": "string",
       "TenantName": "string"
@@ -13890,10 +14077,15 @@
       "Source": "string"
     },
     "ses:SendEmail": {
+      "Destination.BccAddresses.*": "string",
       "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.*": "string",
       "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.*": "string",
       "Destination.ToAddresses.member.*": "string",
       "EndpointId": "string",
+      "FeedbackForwardingEmailAddress": "string",
+      "FromEmailAddress": "string",
       "ReturnPath": "string",
       "Source": "string",
       "TenantName": "string"
@@ -14083,16 +14275,31 @@
       ]
     },
     "ses:SendEmail": {
+      "Destination.BccAddresses.*": [
+        "rest-json/2019-09-27"
+      ],
       "Destination.BccAddresses.member.*": [
         "query/2010-12-01"
       ],
+      "Destination.CcAddresses.*": [
+        "rest-json/2019-09-27"
+      ],
       "Destination.CcAddresses.member.*": [
         "query/2010-12-01"
+      ],
+      "Destination.ToAddresses.*": [
+        "rest-json/2019-09-27"
       ],
       "Destination.ToAddresses.member.*": [
         "query/2010-12-01"
       ],
       "EndpointId": [
+        "rest-json/2019-09-27"
+      ],
+      "FeedbackForwardingEmailAddress": [
+        "rest-json/2019-09-27"
+      ],
+      "FromEmailAddress": [
         "rest-json/2019-09-27"
       ],
       "ReturnPath": [
@@ -14599,6 +14806,7 @@
     "ses:CreateIngressPoint": "smithy-rpc-v2-cbor",
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
+    "ses:SendBounce": "query",
     "ses:SendBulkEmail": "rest-json",
     "ses:SendBulkTemplatedEmail": "query",
     "ses:SendEmail": "query",
@@ -14703,628 +14911,1082 @@
   "apiValues": {
     "ses:AssociateEmailIdentityCertificate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:BatchGetMetricData": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CancelExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CloneReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDeliverabilityTestReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDnsSetupUrl": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateImportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptFilter": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateTenantResourceAssociation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteIdentityPolicy": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptFilter": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteTenantResourceAssociation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteVerifiedEmailAddress": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeActiveReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeConfigurationSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DisassociateEmailIdentityCertificate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetAccount": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetAccountSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetBlacklistReports": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetConfigurationSetEventDestinations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIp": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIps": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDeliverabilityDashboardOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDeliverabilityTestReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDomainDeliverabilityCampaign": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDomainStatisticsReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailAddressInsights": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailIdentityPolicies": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetHealth": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityDkimAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityMailFromDomainAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityNotificationAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityPolicies": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityVerificationAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetImportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetMessageInsights": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetRecommendation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetReputationEntity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetSendQuota": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetSendStatistics": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListConfigurationSets": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListContactLists": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListContacts": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListCustomVerificationEmailTemplates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDedicatedIpPools": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDeliverabilityTestReports": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDomainDeliverabilityCampaigns": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailIdentities": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailIdentityCertificates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailTemplates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListExportJobs": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListIdentities": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListIdentityPolicies": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListImportJobs": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListMultiRegionEndpoints": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListReceiptFilters": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListReceiptRuleSets": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListRecommendationEvents": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListRecommendations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListReputationEntities": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListResourceTenants": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListSuppressedDestinations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTagsForResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListTemplates": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTenantResources": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTenants": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListVerifiedEmailAddresses": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDedicatedIpWarmupAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDeliveryAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDetails": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountPricingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountSendingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountSuppressionAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountVdmAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetArchivingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetDeliveryOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetReputationOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetSendingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetSuppressionOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetTrackingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetVdmOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpInPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpPoolScalingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpWarmupAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDeliverabilityDashboardOption": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityConfigurationSetAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityDkimAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityDkimSigningAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityFeedbackAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityMailFromAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutIdentityPolicy": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutTenantSuppressionAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ReorderReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendBulkEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendBulkTemplatedEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendCustomVerificationEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendRawEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendTemplatedEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetActiveReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityDkimEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityFeedbackForwardingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityHeadersInNotificationsEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityMailFromDomain": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityNotificationTopic": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetReceiptRulePosition": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:TagResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:TestRenderEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:TestRenderTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UntagResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateAccountSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetReputationMetricsEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateRecommendation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateReputationEntityCustomerManagedStatus": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateReputationEntityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
+    },
+    "ses:UpdateTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyDomainDkim": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyDomainIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyEmailAddress": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyEmailIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    }
+  },
+  "forwardedValues": {
+    "kms:CreateGrant": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:ListGrants": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:RevokeGrant": {
+      "kms:GrantIsForAWSResource": "true"
     }
   },
   "memberNames": {

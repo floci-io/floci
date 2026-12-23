@@ -285,7 +285,7 @@ public class StorageFactory {
     }
 
     /**
-     * Release the data directory without flushing or stopping any store, as a process that is killed leaves it; see
+     * Release the data directory without a final flush, stopping workers and fencing their file writes; see
      * the core factory.
      */
     public synchronized void releaseDataDirectory() {

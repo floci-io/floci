@@ -167,6 +167,22 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code arn} is the ARN of a resource {@code arnFormats}, ARN formats of {@code namespace}, are of: one of
+     * them describes it, and no format the table gives as lying within that one ({@code narrowerFormats}) does. S3's
+     * bucket format describes the ARN of an object, which is the object's.
+     */
+    public static boolean describesOwn(String namespace, Collection<String> arnFormats, String arn) {
+        if (arnFormats.stream().noneMatch(format -> describes(format, arn))) {
+            return false;
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of());
+        List<String> types = formats.entrySet().stream()
+                .filter(type -> arnFormats.contains(type.getValue().format())).map(Map.Entry::getKey).toList();
+        return !narrowerFormat(arn, types, formats);
+    }
+
+    /**
      * The ARN formats AWS publishes for the resource types an operation acts on, as
      * {@code <namespace>:<Operation>}, with the variables the published formats carry
      * ({@code arn:${Partition}:ssm:${Region}:${Account}:parameter/${FullName}}), each once and in the order the

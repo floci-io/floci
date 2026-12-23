@@ -17,6 +17,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -784,6 +785,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void requestTimeUsesEnglishMonthUnderNonEnglishDefaultLocale() {
         // The formatter is built at class initialisation, so switching the default locale here
         // cannot reach it: pinning its locale is what keeps the month ASCII on any machine.
@@ -799,6 +801,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void v2ProxyEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
         ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildV2ProxyEvent("GET", "/items", "GET /items",
@@ -849,6 +852,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void v2RequestAuthorizerEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
         ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildRequestAuthorizerEventV2("GET", "/items",

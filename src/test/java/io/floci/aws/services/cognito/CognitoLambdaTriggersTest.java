@@ -1536,7 +1536,7 @@ class CognitoLambdaTriggersTest {
         UserPoolClient client = createClient(pool);
         when(lambdaService.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(ok(Map.of()));
 
-        CognitoUser user = service.authenticateManagedLogin(client, "alice", "Perm1234!");
+        CognitoUser user = (CognitoUser) service.authenticateManagedLogin(client, "alice", "Perm1234!").get("User");
 
         assertEquals("alice", user.getUsername());
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre"), any(byte[].class), any());
@@ -1896,7 +1896,7 @@ class CognitoLambdaTriggersTest {
                 .thenReturn(ok(Map.of("userAttributes", Map.of("email", "newcomer@example.com"),
                         "finalUserStatus", "CONFIRMED")));
 
-        CognitoUser user = service.authenticateManagedLogin(client, "newcomer", "MyPassword1!");
+        CognitoUser user = (CognitoUser) service.authenticateManagedLogin(client, "newcomer", "MyPassword1!").get("User");
 
         assertEquals("newcomer", user.getUsername());
         assertEquals("newcomer@example.com", service.adminGetUser(pool.getId(), "newcomer").getAttributes().get("email"));
@@ -1913,7 +1913,7 @@ class CognitoLambdaTriggersTest {
 
         assertThrows(AwsException.class, () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!")));
-        assertEquals("alice", service.authenticateManagedLogin(client, "alice", "Perm1234!").getUsername());
+        assertEquals("alice", ((CognitoUser) service.authenticateManagedLogin(client, "alice", "Perm1234!").get("User")).getUsername());
     }
 
     @Test

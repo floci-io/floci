@@ -121,12 +121,12 @@ AWS::EFS::MountTarget	engine
 AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
 AWS::EMR::Cluster	engine
-AWS::EMR::InstanceFleetConfig	provisioner
-AWS::EMR::InstanceGroupConfig	provisioner
-AWS::EMR::SecurityConfiguration	provisioner
-AWS::EMR::Step	provisioner
+AWS::EMR::InstanceFleetConfig	engine
+AWS::EMR::InstanceGroupConfig	engine
+AWS::EMR::SecurityConfiguration	engine
+AWS::EMR::Step	engine
 AWS::EMR::Studio	engine
-AWS::EMR::StudioSessionMapping	provisioner
+AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
@@ -212,6 +212,8 @@ AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zon
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
 AWS::S3::BucketPolicy	unchecked:not read yet
+AWS::S3Tables::Namespace	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
+AWS::S3Tables::TableBucket	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
 AWS::S3Vectors::Index	engine
 AWS::S3Vectors::VectorBucket	engine
 AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.

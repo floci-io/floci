@@ -55,6 +55,8 @@ public class CognitoOAuthController {
     private static final Logger LOG = Logger.getLogger(CognitoOAuthController.class);
 
     /** The {@code identity_provider} value, and the SupportedIdentityProviders entry, of the pool's own users. */
+    private static final Map<String, String> MFA_LABELS = Map.of(
+            "SMS_MFA", "Text message", "SOFTWARE_TOKEN_MFA", "Authenticator app", "EMAIL_OTP", "Email");
     private static final String COGNITO_PROVIDER = "COGNITO";
     /** AWS's managed login cookie names: the session, and the CSRF token that the sign-in form echoes. */
     private static final String SESSION_COOKIE = "cognito";
@@ -197,6 +199,9 @@ public class CognitoOAuthController {
             return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.FORBIDDEN,
                     "Your sign-in page expired. Sign in again.", username);
         }
+        if (formParams.containsKey("mfa")) {
+            return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+        }
         if (!choiceFactors.isEmpty() && !formParams.containsKey("password")) {
             return continueChoiceBasedSignIn(requestContext, request, check.client(), choiceFactors, username,
                     formParams);
@@ -211,13 +216,66 @@ public class CognitoOAuthController {
                     "This user pool does not allow sign-in with a password.", username);
         }
 
-        String sessionId;
+        return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+    }
+
+    private Response passwordSignIn(ContainerRequestContext context, AuthorizationRequest request,
+                                     UserPoolClient client, boolean choiceBased, String username,
+                                     MultivaluedMap<String, String> form) {
+        String challenge = form.getFirst("mfa");
         try {
-            sessionId = managedLoginService.signIn(check.client(), username, password);
+            Map<String, Object> result;
+            if (!form.containsKey("mfa")) {
+                result = cognitoService.authenticateManagedLogin(client, username, form.getFirst("password"));
+            } else {
+                String session = trimToNull(form.getFirst("session"));
+                String code = trimToNull(form.getFirst("code"));
+                if (trimToNull(username) == null || challenge == null || session == null || code == null) {
+                    return passwordPage(context, request, Response.Status.BAD_REQUEST, "Restart sign-in.", username);
+                }
+                result = cognitoService.answerManagedLoginMfa(client, username, challenge, session, code);
+            }
+            if (result.get("User") instanceof CognitoUser user) {
+                return completeSignIn(context, request, client, choiceBased,
+                        managedLoginService.openSession(client, user), username);
+            }
+            String next = (String) result.get("ChallengeName");
+            if (next != null && result.get("Session") instanceof String nextSession) {
+                List<String> fields = new ArrayList<>();
+                if ("MFA_SETUP".equals(next)) {
+                    Map<String, Object> setup = cognitoService.associateSoftwareToken(null, nextSession);
+                    nextSession = (String) setup.get("Session");
+                    fields.add("<p>Add this setup key to your authenticator app, then enter its six-digit code.</p>");
+                    fields.add("<code id=setup-key>" + CognitoHtml.escape((String) setup.get("SecretCode")) + "</code>");
+                }
+                if ("SELECT_MFA_TYPE".equals(next) && result.get("ChallengeParameters") instanceof Map<?, ?> params) {
+                    fields.add("<p>Choose your verification method</p>");
+                    JsonNode choices = objectMapper.readTree((String) params.get("MFAS_CAN_CHOOSE"));
+                    for (JsonNode choice : choices) {
+                        String factor = choice.asString();
+                        String label = MFA_LABELS.get(factor);
+                        if (label != null) {
+                            fields.add("<button type=submit name=code value=" + factor + ">" + label + "</button>");
+                        }
+                    }
+                } else if (MFA_LABELS.containsKey(next) || "MFA_SETUP".equals(next)) {
+                    String factor = "MFA_SETUP".equals(next) ? "SOFTWARE_TOKEN_MFA" : next;
+                    fields.add("<label for=code>Verification code (" + MFA_LABELS.get(factor) + ")</label>");
+                    fields.add("<input id=code name=code inputmode=numeric autocomplete=one-time-code required maxlength=6>");
+                    fields.add("<button type=submit>Verify</button>");
+                } else {
+                    return passwordPage(context, request, Response.Status.BAD_REQUEST, "Unsupported challenge.", username);
+                }
+                fields.add(hiddenField("username", username));
+                fields.add(hiddenField("mfa", next));
+                fields.add(hiddenField("session", nextSession));
+                return signInPage(context, request, Response.Status.OK, null, fields);
+            }
         } catch (AwsException e) {
-            return passwordPage(requestContext, request, Response.Status.BAD_REQUEST, signInError(e), username);
+            return passwordPage(context, request, Response.Status.BAD_REQUEST,
+                    challenge == null ? signInError(e) : "Verification failed or expired. Sign in again.", username);
         }
-        return completeSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), sessionId, username);
+        return passwordPage(context, request, Response.Status.BAD_REQUEST, "Verification required.", username);
     }
 
     /**

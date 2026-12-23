@@ -1,0 +1,76 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/encryption-at-rest-Amazon-Service-Prometheus.html",
+    "fetcher": "tools/aws/fetch_aps_kms_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "The page's member naming a workspace's customer managed key, AMP's key policy statement, the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, how many grants it creates, and the encryption context its prose names, as they stand, with what each names."
+  },
+  "keyMember": {
+    "resource": "workspace",
+    "member": "KMS Key ARN",
+    "sentence": "When you create a workspace, you can specify the customer managed key by entering a KMS Key ARN, which Amazon Managed Service for Prometheus uses to encrypt the data stored by the workspace."
+  },
+  "keyPolicy": {
+    "sid": "Allow access to Amazon Managed Service for Prometheus principal within your account",
+    "actions": [
+      "kms:DescribeKey",
+      "kms:CreateGrant",
+      "kms:GenerateDataKey",
+      "kms:Decrypt"
+    ],
+    "viaService": "aps.region.amazonaws.com"
+  },
+  "events": [
+    {
+      "eventName": "CreateGrant",
+      "userIdentity": "AssumedRole",
+      "invokedBy": "aps.amazonaws.com",
+      "request": {
+        "retiringPrincipal": "aps.region.amazonaws.com",
+        "operations": [
+          "GenerateDataKey",
+          "Decrypt",
+          "DescribeKey"
+        ],
+        "granteePrincipal": "aps.region.amazonaws.com"
+      }
+    },
+    {
+      "eventName": "GenerateDataKey",
+      "userIdentity": "AWSService",
+      "invokedBy": "aps.amazonaws.com",
+      "request": {
+        "encryptionContext": {
+          "aws:aps:arn": "workspace"
+        },
+        "keySpec": "AES_256"
+      }
+    },
+    {
+      "eventName": "Decrypt",
+      "userIdentity": "AWSService",
+      "invokedBy": "aps.amazonaws.com",
+      "request": {
+        "encryptionContext": {
+          "aws:aps:arn": "workspace"
+        },
+        "encryptionAlgorithm": "SYMMETRIC_DEFAULT"
+      }
+    },
+    {
+      "eventName": "DescribeKey",
+      "userIdentity": "AssumedRole",
+      "invokedBy": "aps.amazonaws.com",
+      "request": {}
+    }
+  ],
+  "grants": {
+    "count": "three",
+    "sentence": "Amazon Managed Service for Prometheus requires three grants to use your customer managed key."
+  },
+  "context": {
+    "key": "aws:amp:arn",
+    "resource": "workspace",
+    "sentence": "Amazon Managed Service for Prometheus uses the same encryption context in all AWS KMS cryptographic operations, where the key is aws:amp:arn and the value is the Amazon Resource Name (ARN) of the workspace."
+  }
+}

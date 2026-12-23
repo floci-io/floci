@@ -79,7 +79,7 @@ class CfnSchemaCoverageTest {
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 48;
+    private static final int PROVISIONER_ROWS = 43;
     private static final int INLINE_ROWS = 20;
     private static final int UNCHECKED_ROWS = 71;
     private static final Path CHANGE_EXEMPT =
@@ -145,9 +145,11 @@ class CfnSchemaCoverageTest {
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
-     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}.
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}. The Amazon MWAA API's
+     * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
+            "CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**

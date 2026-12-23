@@ -124,9 +124,10 @@ public class WafV2Service {
         return require(webAclStore, scope, id, name);
     }
 
-    public String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        checkApplicationConfigUnchanged(existing.getApplicationConfig(), changes.getApplicationConfig());
         existing.setDescription(changes.getDescription());
         existing.setDefaultAction(changes.getDefaultAction());
         existing.setRules(changes.getRules());
@@ -137,11 +138,26 @@ public class WafV2Service {
         existing.setTokenDomains(changes.getTokenDomains());
         existing.setAssociationConfig(changes.getAssociationConfig());
         existing.setDataProtectionConfig(changes.getDataProtectionConfig());
+        existing.setOnSourceDDoSProtectionConfig(changes.getOnSourceDDoSProtectionConfig());
+        if (changes.getApplicationConfig() != null) {
+            existing.setApplicationConfig(changes.getApplicationConfig());
+        }
+        existing.setMonetizationConfig(changes.getMonetizationConfig());
+        existing.setAnalyticsConfig(changes.getAnalyticsConfig());
         existing.setCapacity(computeCapacity(changes.getRules()));
         return rotate(existing, webAclStore);
     }
 
-    public void deleteWebAcl(String scope, String id, String name, String lockToken) {
+    /** UpdateWebACL keeps an omitted ApplicationConfig and refuses one that changes the stored entries. */
+    private void checkApplicationConfigUnchanged(String stored, String requested) {
+        if (stored != null && requested != null
+                && !objectMapper.readTree(stored).equals(objectMapper.readTree(requested))) {
+            throw new AwsException("WAFInvalidParameterException",
+                    "ApplicationConfig entries must match the existing values.", 400);
+        }
+    }
+
+    public synchronized void deleteWebAcl(String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         boolean associated = associationStore.scan(k -> true).stream()

@@ -1627,6 +1627,8 @@ For SQS mappings, a function error returns every delivered message to the queue 
 
 With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Kinesis and DynamoDB Streams mappings are not checked this way.
 
+With IAM enforcement on, a discarded Kinesis or DynamoDB Streams batch is written to an S3 `OnFailure` destination only when the execution role of the function that failed it may do so: `s3:PutObject` on the object, `s3:ListBucket` on the bucket and, for a bucket that encrypts with a customer managed KMS key, `kms:GenerateDataKey` on that key. Otherwise nothing is written: Floci logs the refusal and discards the batch, as for any destination that refuses it. A role IAM does not hold is refused as well. The S3 actions are those the Lambda developer guide lists for an S3 destination, generated into `iam-authorized-actions.json` (`onFailureDestinationRoleActions`). A key KMS does not hold is not checked either, as for the role's own `PutObject`, which Floci's S3 accepts under such a key. SQS and SNS `OnFailure` destinations are not checked against the role.
+
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
 ```bash
@@ -1694,12 +1696,13 @@ Validation mirrors AWS: values outside 2–1000 are rejected with
 source (Kinesis / DynamoDB Streams) is also rejected. Those services
 use `ParallelizationFactor` instead, which is a separate field.
 
-!!! note "Enforcement status"
-    The configured `MaximumConcurrency` is persisted and returned on the
-    wire, but the SQS poller does not yet cap concurrent invocations at
-    this value (the poller today serializes invocations per ESM to one
-    at a time regardless). Real parallel dispatch capped by
-    `MaximumConcurrency` is tracked as a follow-up.
+An SQS mapping runs up to `MaximumConcurrency` invocations at once. On a FIFO queue a message group
+is still delivered one batch at a time, so the number of groups can keep it lower, as on AWS.
+
+!!! note "Differences from AWS"
+    A mapping with no `MaximumConcurrency` invokes one batch at a time, where AWS starts at five
+    concurrent batches and scales up. Each poll interval (`poll-interval-ms`, one second by default)
+    starts at most `MaximumConcurrency` batches.
 
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 

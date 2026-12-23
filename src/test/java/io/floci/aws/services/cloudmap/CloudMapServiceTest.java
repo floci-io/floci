@@ -153,4 +153,65 @@ class CloudMapServiceTest {
         return cloudMapService.createService(name, namespaceId, null, description,
                 dnsConfig, null, null, null, Map.of(), REGION);
     }
+    @Test
+    void regionalUpdatesAndDiscoveryRejectForeignResourcesWithoutChangingThem() {
+        String namespaceId = cloudMapService.createHttpNamespace("regional-" + UUID.randomUUID(), null,
+                "original", Map.of("owner", "original"), REGION).getTargets().get("NAMESPACE");
+        Service service = cloudMapService.createService("api", namespaceId, null, "original", null,
+                null, null, null, Map.of("owner", "original"), REGION);
+        try {
+            assertEquals("NamespaceNotFound", assertThrows(AwsException.class,
+                    () -> cloudMapService.updateNamespace(namespaceId, "foreign", "eu-west-1")).getErrorCode());
+            assertEquals("ServiceNotFound", assertThrows(AwsException.class,
+                    () -> cloudMapService.updateService(service.getId(), "foreign", null, null, "eu-west-1"))
+                    .getErrorCode());
+            assertEquals("ServiceNotFound", assertThrows(AwsException.class,
+                    () -> cloudMapService.filterInstances(service.getId(), "ALL", Map.of(), "eu-west-1"))
+                    .getErrorCode());
+            assertEquals("original", cloudMapService.getNamespace(namespaceId, REGION).getDescription());
+            assertEquals("original", cloudMapService.getService(service.getId(), REGION).getDescription());
+            cloudMapService.updateNamespace(namespaceId, "updated", REGION);
+            cloudMapService.updateService(service.getId(), "updated", null, null, REGION);
+            assertEquals("updated", cloudMapService.getNamespace(namespaceId, REGION).getDescription());
+            assertEquals("updated", cloudMapService.getService(service.getId(), REGION).getDescription());
+        } finally {
+            cloudMapService.deleteService(service.getId(), REGION);
+            cloudMapService.deleteNamespace(namespaceId, REGION);
+        }
+    }
+
+    @Test
+    void deletingALegacyServiceRepairsItsActualNamespaceCount() {
+        String namespaceId = cloudMapService.createHttpNamespace("legacy-" + UUID.randomUUID(), null,
+                null, Map.of(), REGION).getTargets().get("NAMESPACE");
+        Service service = cloudMapService.createService("api", namespaceId, null, null, null,
+                null, null, null, Map.of(), REGION);
+        // Older callers allowed this relationship. Model that persisted state without allowing new cross-Region creates.
+        service.setRegion("eu-west-1");
+        assertEquals(1, cloudMapService.getNamespace(namespaceId, REGION).getServiceCount());
+        cloudMapService.deleteService(service.getId(), "eu-west-1");
+        assertEquals(0, cloudMapService.getNamespace(namespaceId, REGION).getServiceCount());
+        cloudMapService.deleteNamespace(namespaceId, REGION);
+    }
+
+    @Test
+    void legacyRecordsWithoutARegionKeepTheirExistingFallback() {
+        String namespaceId = cloudMapService.createHttpNamespace("legacy-" + UUID.randomUUID(), null,
+                null, Map.of(), REGION).getTargets().get("NAMESPACE");
+        Service service = cloudMapService.createService("api", namespaceId, null, null, null,
+                null, null, null, Map.of(), REGION);
+        cloudMapService.getNamespace(namespaceId, REGION).setRegion(null);
+        service.setRegion(null);
+        try {
+            cloudMapService.updateNamespace(namespaceId, "legacy namespace", "eu-west-1");
+            cloudMapService.updateService(service.getId(), "legacy service", null, null, "eu-west-1");
+            assertEquals("legacy namespace", cloudMapService.getNamespace(namespaceId, REGION).getDescription());
+            assertEquals("legacy service", cloudMapService.getService(service.getId(), REGION).getDescription());
+            assertTrue(cloudMapService.filterInstances(service.getId(), "ALL", Map.of(), "eu-west-1").isEmpty());
+        } finally {
+            cloudMapService.deleteService(service.getId(), "eu-west-1");
+            cloudMapService.deleteNamespace(namespaceId, "eu-west-1");
+        }
+    }
+
 }

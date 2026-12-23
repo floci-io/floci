@@ -140,6 +140,18 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * Told that the grants allowed a caller of {@code account} the request for {@code action} on
+     * {@code resourceArn}, which the resource's policies alone did not allow, so the request rests on them. Nothing
+     * by default, for a service that keeps no grant whose answer can change before the request acts.
+     *
+     * @param resourceArn the resource the request is decided on
+     * @param action      the action the request is decided for
+     * @param account     the account of the caller
+     */
+    default void decidedByGrants(String resourceArn, String action, String account) {
+    }
+
+    /**
      * Whether a setting this service keeps on {@code resourceArn} refuses {@code action} to an IAM principal of
      * {@code account} outright, as an explicit Deny in the resource's policy does, whatever its policies and grants
      * allow: S3's {@code RestrictPublicBuckets} on a bucket whose policy is public, which "blocks all cross-account

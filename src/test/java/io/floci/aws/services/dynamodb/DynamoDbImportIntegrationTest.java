@@ -398,9 +398,11 @@ class DynamoDbImportIntegrationTest {
 
     @Test
     void describeImport_notFound_returnsImportNotFoundException() {
-        describeImport(TABLE_ARN_PREFIX + "T/import/doesnotexist")
+        String importArn = TABLE_ARN_PREFIX + "Unknown/import/01700000000000-0a1b2c3d";
+        describeImport(importArn)
             .statusCode(400)
-            .body("__type", containsString("ImportNotFoundException"));
+            .body("__type", containsString("ImportNotFoundException"))
+            .body("message", equalTo("Import not found: Import with arn: " + importArn + " doesn't exist"));
     }
 
     // --- Helpers ---

@@ -461,6 +461,7 @@ import fetch_resource_explorer_permissions
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
 import fetch_secretsmanager_required_permissions
+import fetch_ses_address_conditions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
 import fetch_sqs_owner_accounts
@@ -9289,9 +9290,11 @@ ADDRESS_MEMBER_RE = re.compile(r"\bpermits you to (?:send for|use) the email add
                                r"(?P<member>\w+) parameter\.")
 ADDRESS_HEADER_RE = re.compile(r"\bpermits you to specify a particular \"(?P<header>[A-Za-z0-9-]+)\" address in "
                                r"the header of the raw email\.")
-# The vendored sources naming a resource by the value of a condition key a request carries (`identity`): the AWS
-# emulator checks an SES send on `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`.
-KEY_RESOURCE_SOURCES = (fetch_ses_sending_conditions,)
+# The vendored sources naming a resource by the value of a condition key a request carries (`identity`), each in the
+# botocore model of its own SDK client (`MODEL`): the AWS emulator checks an SES v1 send on
+# `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`, and a measurement on AWS refuses a
+# v2 SendEmail naming no identity ARN on the identity of its `FromEmailAddress`, which that key is read from.
+KEY_RESOURCE_SOURCES = (fetch_ses_sending_conditions, fetch_ses_address_conditions)
 
 
 def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
@@ -9305,8 +9308,11 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
     line (`^<line>`), the request carrying none of the key's members. SES's v1 sends are checked on the identity of
     their From address, `identity/<ses:FromAddress>`, unless they name a `SourceArn`, "for the email address specified
     in the Source parameter", or, SendRawEmail naming no Source, a `FromArn`, "a particular "From" address in the
-    header of the raw email"; their `ReturnPathArn` covers the ReturnPath, which gives no From address. The reader
-    takes an ARN member's X-header as the member (`headerArns`)."""
+    header of the raw email"; their `ReturnPathArn` covers the ReturnPath, which gives no From address. A v2 SendEmail
+    is checked on the identity of its `FromEmailAddress` unless it names a `FromEmailAddressIdentityArn`, "the email
+    address specified in the FromEmailAddress parameter". A source reads the key in its own client's model: its entries
+    of another client's requests are not its. The reader takes an ARN member's X-header as the member
+    (`headerArns`)."""
     found: dict[str, list[dict]] = {}
     for source in KEY_RESOURCE_SOURCES:
         document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
@@ -9320,7 +9326,9 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
                              f"format has {len(variables)} variables of its own, not one")
         model = load_service_model(data, source.MODEL)
         api = f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}"
-        read = next((entry["request"] for entry in document["keys"] if entry["key"] == named["key"]), None)
+        client = Path(source.MODEL).parts[0]
+        read = next((entry["request"] for entry in document["keys"]
+                     if entry["key"] == named["key"] and entry.get("client", client) == client), None)
         if read is None:
             raise ValueError(f"{source.__name__} names a resource by {named['key']}, which it reads from no request")
         models = load_models(data, set(namespaces.get(namespace, [])))

@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -58,15 +59,17 @@ public class StreamBatchFailures {
     private final SqsService sqsService;
     private final SnsService snsService;
     private final S3Service s3Service;
+    private final FailedBatchBucketAccess bucketAccess;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
 
     @Inject
     public StreamBatchFailures(SqsService sqsService, SnsService snsService, S3Service s3Service,
-                               ObjectMapper objectMapper, EmulatorConfig config) {
+                               FailedBatchBucketAccess bucketAccess, ObjectMapper objectMapper, EmulatorConfig config) {
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.s3Service = s3Service;
+        this.bucketAccess = bucketAccess;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
     }
@@ -139,10 +142,11 @@ public class StreamBatchFailures {
 
     /**
      * Sends the invocation record of a discarded batch to the mapping's OnFailure destination, if it
-     * has one. A refused send is logged and the batch is dropped all the same, as AWS does.
+     * has one. An S3 destination is written with {@code roleArn}, the execution role of the function that failed
+     * the batch. A refused send is logged and the batch is dropped all the same, as AWS does.
      */
-    void sendToOnFailureDestination(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,
-                                    int invokeCount, String condition) {
+    void sendToOnFailureDestination(EventSourceMapping esm, String roleArn, DiscardedBatch batch,
+                                    InvokeResult invokeResult, int invokeCount, String condition) {
         if (esm.getDestinationConfig() == null || esm.getDestinationConfig().getOnFailure() == null) {
             return;
         }
@@ -173,8 +177,12 @@ public class StreamBatchFailures {
                 String key = s3Key(esm.getUuid(), batch.shardId(), Instant.now(), UUID.randomUUID());
                 byte[] body = invocationRecord(esm, batch, invokeResult, invokeCount, condition, true)
                         .getBytes(StandardCharsets.UTF_8);
-                RequestScopes.runAs(esm.getAccountId(), () ->
-                        s3Service.putObject(arn.resource(), key, body, "application/json", Map.of()));
+                RequestScopes.runAs(esm.getAccountId(), () -> {
+                    bucketAccess.writeRefusal(roleArn, destinationArn, key, esm.getRegion()).ifPresent(refusal -> {
+                        throw new AwsException("AccessDenied", refusal, 403);
+                    });
+                    s3Service.putObject(arn.resource(), key, body, "application/json", Map.of());
+                });
             } else {
                 LOG.warnv("ESM {0}: unsupported OnFailure destination {1}, discarding the batch",
                         esm.getUuid(), destinationArn);

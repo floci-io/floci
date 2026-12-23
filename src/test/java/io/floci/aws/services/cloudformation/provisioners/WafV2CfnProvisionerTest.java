@@ -94,6 +94,39 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void webAclPassesEveryConfigurationMemberOnCreateAndUpdate() {
+        ObjectNode props = requiredProps("portal");
+        props.putObject("OnSourceDDoSProtectionConfig").put("ALBLowReputationMode", "ALWAYS_ON");
+        props.putObject("ApplicationConfig").putArray("Attributes").addObject()
+                .put("Name", "category").putArray("Values").add("retail");
+        props.putObject("MonetizationConfig").put("CurrencyMode", "TEST");
+        props.putObject("AnalyticsConfig").put("Mode", "DISABLED");
+        WebAcl stored = acl("portal", "acl-123", "REGIONAL", "lock-1");
+        stored.setArn("arn:portal");
+        stored.setLabelNamespace("awswaf:111122223333:webacl:portal:");
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1"))).thenReturn(stored);
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props, context());
+
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(stored));
+        when(wafV2.getWebAcl("REGIONAL", "acl-123", "portal")).thenReturn(stored);
+        provisioner.provision(resource, props, context());
+
+        ArgumentCaptor<WebAcl> created = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(created.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        ArgumentCaptor<WebAcl> updated = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).updateWebAcl(updated.capture(), eq("REGIONAL"), eq("acl-123"), eq("portal"), eq("lock-1"));
+        for (WebAcl desired : List.of(created.getValue(), updated.getValue())) {
+            assertEquals("{\"ALBLowReputationMode\":\"ALWAYS_ON\"}", desired.getOnSourceDDoSProtectionConfig());
+            assertEquals("{\"Attributes\":[{\"Name\":\"category\",\"Values\":[\"retail\"]}]}",
+                    desired.getApplicationConfig());
+            assertEquals("{\"CurrencyMode\":\"TEST\"}", desired.getMonetizationConfig());
+            assertEquals("{\"Mode\":\"DISABLED\"}", desired.getAnalyticsConfig());
+        }
+    }
+
+    @Test
     void inPlaceUpdateReconcilesTagsReadFromListTagsForResource() {
         WebAcl existing = acl("portal", "acl-123", "REGIONAL", "lock-1");
         WebAcl fetched = acl("portal", "acl-123", "REGIONAL", "lock-2");

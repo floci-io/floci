@@ -49,7 +49,7 @@ public class BedrockRuntimeController {
     private static final String INVOCATION_LATENCY_HEADER = "X-Amzn-Bedrock-Invocation-Latency";
     private static final String GUARDRAIL_IDENTIFIER_HEADER = "X-Amzn-Bedrock-GuardrailIdentifier";
     private static final String GUARDRAIL_VERSION_HEADER = "X-Amzn-Bedrock-GuardrailVersion";
-    private static final String GUARDRAIL_TRACE_HEADER = "X-Amzn-Bedrock-Trace";
+    private static final String TRACE_HEADER = "X-Amzn-Bedrock-Trace";
 
     private final BedrockRuntimeService service;
     private final ObjectMapper objectMapper;
@@ -82,6 +82,7 @@ public class BedrockRuntimeController {
     @Path("/{modelId:.+}/invoke")
     @Consumes(MediaType.WILDCARD)
     public Response invokeModel(@PathParam("modelId") String modelId, @Context HttpHeaders headers, byte[] body) {
+        InvokeModelRequestShapes.checkTrace("InvokeModel", headers.getHeaderString(TRACE_HEADER));
         if (modelId == null || modelId.isBlank()) {
             throw invalid("modelId is required.");
         }
@@ -110,6 +111,7 @@ public class BedrockRuntimeController {
     @Consumes(MediaType.WILDCARD)
     public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
             byte[] body) {
+        InvokeModelRequestShapes.checkTrace("InvokeModelWithResponseStream", headers.getHeaderString(TRACE_HEADER));
         Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body,
                 guardrailHeaders(headers), () -> regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock InvokeModelWithResponseStream: modelId={0}, bodyBytes={1}",
@@ -152,7 +154,7 @@ public class BedrockRuntimeController {
 
     private static InvokeModelGuard.Headers guardrailHeaders(HttpHeaders headers) {
         return new InvokeModelGuard.Headers(headers.getHeaderString(GUARDRAIL_IDENTIFIER_HEADER),
-                headers.getHeaderString(GUARDRAIL_VERSION_HEADER), headers.getHeaderString(GUARDRAIL_TRACE_HEADER));
+                headers.getHeaderString(GUARDRAIL_VERSION_HEADER), headers.getHeaderString(TRACE_HEADER));
     }
 
     private static GenericEntity<StreamingOutput> streaming(Consumer<OutputStream> stream) {

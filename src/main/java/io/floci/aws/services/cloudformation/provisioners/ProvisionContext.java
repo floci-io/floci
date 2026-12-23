@@ -442,6 +442,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /** Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}. */
     public String generatePhysicalName(String logicalId, int maxLength, boolean lowercase) {
+        return generatePhysicalName(stackName, logicalId, maxLength, lowercase);
+    }
+
+    /** {@link #generatePhysicalName(String, int, boolean)} for a resource of the stack {@code stackName}. */
+    static String generatePhysicalName(String stackName, String logicalId, int maxLength, boolean lowercase) {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String base = stackName + "-" + logicalId;
         if (lowercase) {

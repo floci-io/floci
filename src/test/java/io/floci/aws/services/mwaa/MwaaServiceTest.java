@@ -77,6 +77,8 @@ class MwaaServiceTest {
 
     private MwaaService mwaaService;
     private final MwaaEventPublisher events = Mockito.mock(MwaaEventPublisher.class);
+    private final MwaaKmsKey kmsKeys = Mockito.mock(MwaaKmsKey.class);
+    private final MwaaVpcEndpoints vpcEndpoints = Mockito.mock(MwaaVpcEndpoints.class);
     private final List<EnvironmentStatus> sentStatuses = new CopyOnWriteArrayList<>();
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
@@ -108,7 +110,7 @@ class MwaaServiceTest {
         Mockito.doAnswer(call -> sentStatuses.add(call.getArgument(1))).when(events)
                 .statusChanged(any(), any(), any(), any());
         mwaaService = new MwaaService(storageFactory, config, regionResolver, null, null, null, s3Service,
-                Mockito.mock(MwaaLogShipper.class), events, Runnable::run, clock);
+                Mockito.mock(MwaaLogShipper.class), events, kmsKeys, vpcEndpoints, Runnable::run, clock);
     }
 
     @Test
@@ -319,6 +321,88 @@ class MwaaServiceTest {
         return request;
     }
 
+    private CreateEnvironmentRequest customerEndpointsRequest(String webserverAccessMode) {
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setEndpointManagement("CUSTOMER");
+        request.setWebserverAccessMode(webserverAccessMode);
+        return request;
+    }
+
+    @Test
+    void anEnvironmentIsPendingUntilItsCustomerCreatesItsEndpoints() {
+        Environment environment = mwaaService.createEnvironment("endpoints-env", customerEndpointsRequest(null));
+        assertEquals("CUSTOMER", environment.getEndpointManagement());
+        assertNotNull(environment.getDatabaseVpcEndpointService());
+        String url = environment.getWebserverUrl();
+        assertNotNull(url);
+
+        mwaaService.checkReadiness(environment);
+        assertEquals(EnvironmentStatus.PENDING, mwaaService.getEnvironment("endpoints-env").getStatus());
+
+        when(vpcEndpoints.areCreated(environment, "us-east-1")).thenReturn(true);
+        mwaaService.checkReadiness(environment);
+
+        assertEquals(EnvironmentStatus.AVAILABLE, mwaaService.getEnvironment("endpoints-env").getStatus());
+        assertEquals(url, environment.getWebserverUrl());
+        assertEquals(List.of(EnvironmentStatus.CREATING, EnvironmentStatus.PENDING, EnvironmentStatus.CREATING,
+                EnvironmentStatus.AVAILABLE), sentStatuses);
+    }
+
+    @Test
+    void anEnvironmentAmazonMwaaCreatesTheEndpointsOfIsNotPending() {
+        Environment environment = mwaaService.createEnvironment("service-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+        assertEquals("SERVICE", environment.getEndpointManagement());
+        assertNull(environment.getDatabaseVpcEndpointService());
+        assertEquals(EnvironmentStatus.AVAILABLE, environment.getStatus());
+    }
+
+    @Test
+    void anEnvironmentWithoutItsEndpointsFailsAfter72Hours() {
+        when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+        Environment environment = mwaaService.createEnvironment("late-env", customerEndpointsRequest(null));
+
+        clock.advance(Duration.ofHours(71));
+        mwaaService.checkReadiness(environment);
+        assertEquals(EnvironmentStatus.PENDING, environment.getStatus());
+
+        // Created too late, before the poller has looked again.
+        when(vpcEndpoints.areCreated(any(), any())).thenReturn(true);
+        clock.advance(Duration.ofHours(1));
+        mwaaService.checkReadiness(environment);
+        assertEquals(EnvironmentStatus.CREATE_FAILED, mwaaService.getEnvironment("late-env").getStatus());
+        verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
+    }
+
+    @Test
+    void anEnvironmentThatCannotBeCheckedHoldsUpNoOther() {
+        Environment first = mwaaService.createEnvironment("a-first-env", customerEndpointsRequest(null));
+        Environment other = mwaaService.createEnvironment("b-other-env", customerEndpointsRequest(null));
+        Environment last = mwaaService.createEnvironment("c-last-env", customerEndpointsRequest(null));
+        when(vpcEndpoints.areCreated(any(), any())).thenReturn(true);
+        when(vpcEndpoints.areCreated(eq(other), any())).thenThrow(new IllegalStateException("no answer"));
+
+        mwaaService.checkReadinessOfAll();
+
+        assertEquals(EnvironmentStatus.AVAILABLE, first.getStatus());
+        assertEquals(EnvironmentStatus.PENDING, other.getStatus());
+        assertEquals(EnvironmentStatus.AVAILABLE, last.getStatus());
+    }
+
+    @Test
+    void anUpdateToAPrivateWebServerGivesItAnEndpointService() {
+        Environment environment = mwaaService.createEnvironment("private-env", customerEndpointsRequest(null));
+        assertNull(environment.getWebserverVpcEndpointService());
+        UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+        request.setWebserverAccessMode("PRIVATE_ONLY");
+
+        assertNotNull(mwaaService.updateEnvironment("private-env", request).getWebserverVpcEndpointService());
+
+        request.setWebserverAccessMode("PUBLIC_ONLY");
+        assertNull(mwaaService.updateEnvironment("private-env", request).getWebserverVpcEndpointService());
+    }
+
     @Test
     void anUpdateChangesAnEnvironmentsSecurityGroupsButNotItsSubnets() {
         mwaaService.createEnvironment("network-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
@@ -419,7 +503,7 @@ class MwaaServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         S3Service s3Service = Mockito.mock(S3Service.class);
         return new MwaaService(storageFactory, testConfig(supportedVersions), regionResolver, null, null, null,
-                s3Service, Mockito.mock(MwaaLogShipper.class), events);
+                s3Service, Mockito.mock(MwaaLogShipper.class), events, kmsKeys, vpcEndpoints);
     }
 
     @Test
@@ -859,7 +943,7 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
-                    events, queuedInstalls::add, clock);
+                    events, kmsKeys, vpcEndpoints, queuedInstalls::add, clock);
         }
 
         private Environment availableEnvironment(String name) {
@@ -1003,6 +1087,167 @@ class MwaaServiceTest {
             verify(portAllocator).release(8701);
             verify(environmentManager).stopEnvironment(environment);
             verify(proxyManager).stopProxy(mwaaService.environmentIdentity(environment));
+        }
+
+        /** The grants are kept beside the environment while its runtime record is rewritten, and go with it. */
+        @Test
+        void aDeletedEnvironmentTakesTheGrantsItsCreateMade() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1", "grant-2"));
+            Environment environment = availableEnvironment("kms-env");
+            assertEquals(List.of("grant-1", "grant-2"), runtimeStore.getForAccount("000000000000",
+                    "us-east-1/kms-env").orElseThrow().getKmsGrantIds());
+
+            realModeService.deleteEnvironment("kms-env");
+
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1", "grant-2"));
+        }
+
+        @Test
+        void anEnvironmentThatCannotBeCreatedLeavesNoGrants() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            Mockito.doThrow(new IllegalStateException("no database")).when(environmentManager)
+                    .startEnvironment(any(), any(), any(), any(), any());
+
+            Environment environment = realModeService.createEnvironment("failed-kms-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, environment.getStatus());
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
+            assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/failed-kms-env").isEmpty());
+        }
+
+        @Test
+        void anEnvironmentThatFailsAfterItsImagesArePulledLeavesNoGrants() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            when(environmentManager.needsImagePull(any())).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("no image")).when(environmentManager)
+                    .restartEnvironment(any(), any(), any(), any(), any());
+
+            Environment environment = realModeService.createEnvironment("unpulled-kms-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/unpulled-kms-env").isEmpty()));
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("unpulled-kms-env").getStatus());
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
+        }
+
+        @Test
+        void nothingRunsForAPendingEnvironmentUntilItsEndpointsAreCreated() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            Environment environment = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+            assertEquals(EnvironmentStatus.PENDING, stored("endpoints-env").getStatus());
+            String url = environment.getWebserverUrl();
+            assertTrue(url.endsWith(":8701"), url);
+            realModeService.checkReadiness(environment);
+            verify(environmentManager, Mockito.never()).prepareNewEnvironment(any());
+
+            when(vpcEndpoints.areCreated(environment, "us-east-1")).thenReturn(true);
+            realModeService.checkReadiness(environment);
+
+            assertEquals(EnvironmentStatus.CREATING, stored("endpoints-env").getStatus());
+            verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8701), any(), anyInt(), any(), any(),
+                    any(), any());
+            verify(environmentManager).restartEnvironment(eq(environment), eq("2.10.5"), any(), any(), any());
+            verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
+            assertEquals(url, environment.getWebserverUrl());
+            verify(portAllocator).allocateForInProcessListener(8700, 8799);
+            assertEquals(List.of("grant-1"), runtimeStore.getForAccount("000000000000",
+                    "us-east-1/endpoints-env").orElseThrow().getKmsGrantIds());
+        }
+
+        @Test
+        void aPendingEnvironmentStaysPendingWhenFlociStartsAgain() {
+            Environment environment = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+            environment.setProxyPort(0);
+
+            realModeService.restorePersistedRuntime().join();
+
+            assertEquals(EnvironmentStatus.PENDING, stored("endpoints-env").getStatus());
+            assertEquals(8701, stored("endpoints-env").getProxyPort());
+            verify(portAllocator).markReserved(8701);
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void aPendingEnvironmentThatGetsNoPortFails() {
+            when(kmsKeys.attachGrants(any())).thenReturn(List.of("grant-1"));
+            when(portAllocator.allocateForInProcessListener(8700, 8799))
+                    .thenThrow(new IllegalStateException("no free port"));
+
+            Environment environment = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("endpoints-env").getStatus());
+            verify(kmsKeys).retireGrants(environment, List.of("grant-1"));
+        }
+
+        @Test
+        void aPendingEnvironmentThatFailsGivesItsPortBackOnce() {
+            Environment environment = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+            environment.setCreatedAt(Instant.EPOCH);
+
+            realModeService.checkReadiness(environment);
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("endpoints-env").getStatus());
+            realModeService.deleteEnvironment("endpoints-env");
+            verify(portAllocator).release(8701);
+        }
+
+        @Test
+        void aPendingEnvironmentWhoseStartFailsGivesItsPortBack() {
+            Environment unprepared = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+            when(vpcEndpoints.areCreated(any(), any())).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("Docker is gone")).doNothing()
+                    .when(environmentManager).prepareNewEnvironment(any());
+
+            realModeService.checkReadiness(unprepared);
+
+            assertEquals(EnvironmentStatus.CREATE_FAILED, stored("endpoints-env").getStatus());
+            verify(portAllocator).release(8701);
+
+            Environment unstarted = realModeService.createEnvironment("other-env", customerEndpointsRequest(null));
+            Mockito.doThrow(new IllegalStateException("Docker is gone"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any(), any());
+
+            realModeService.checkReadiness(unstarted);
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertEquals(EnvironmentStatus.CREATE_FAILED, stored("other-env").getStatus());
+                verify(portAllocator, Mockito.times(2)).release(8701);
+            });
+        }
+
+        @Test
+        void anEnvironmentDeletedWhileItIsPendingIsNotCreated() {
+            Environment environment = realModeService.createEnvironment("endpoints-env",
+                    customerEndpointsRequest(null));
+            when(vpcEndpoints.areCreated(any(), any())).thenReturn(true);
+            realModeService.deleteEnvironment("endpoints-env");
+            verify(portAllocator).release(8701);
+            // As the poller read it before the delete.
+            environment.setStatus(EnvironmentStatus.PENDING);
+
+            realModeService.checkReadiness(environment);
+
+            assertTrue(environmentStore.getForAccount("000000000000", "us-east-1/endpoints-env").isEmpty());
+            verify(environmentManager, Mockito.never()).prepareNewEnvironment(any());
+        }
+
+        @Test
+        void aPendingEnvironmentTakesNoUpdateThatReplacesItsContainers() {
+            realModeService.createEnvironment("endpoints-env", customerEndpointsRequest(null));
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setAirflowConfigurationOptions(Map.of("core.parallelism", "8"));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> realModeService.updateEnvironment("endpoints-env", request));
+
+            assertEquals("ValidationException", refused.getErrorCode());
         }
 
         private Environment createWithRequirements(String name, byte[] requirements) {
@@ -2502,8 +2747,9 @@ class MwaaServiceTest {
         @EnumSource(EnvironmentStatus.class)
         void theSessionIsRenewedWhileTheEnvironmentHasContainers(EnvironmentStatus status) {
             Environment environment = storedEnvironment("renew-env", status);
-            boolean gone = Set.of(EnvironmentStatus.CREATE_FAILED, EnvironmentStatus.UNAVAILABLE,
-                    EnvironmentStatus.DELETING, EnvironmentStatus.DELETED).contains(status);
+            boolean gone = Set.of(EnvironmentStatus.PENDING, EnvironmentStatus.CREATE_FAILED,
+                    EnvironmentStatus.UNAVAILABLE, EnvironmentStatus.DELETING, EnvironmentStatus.DELETED)
+                    .contains(status);
 
             realModeService.renewExecutionRoleSessions();
 

@@ -439,11 +439,13 @@ class DynamoDbExportIntegrationTest {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeExport")
             .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("{\"ExportArn\": \"arn:aws:dynamodb:us-east-1:000000000000:table/T/export/doesnotexist\"}")
+            .body("{\"ExportArn\": \"arn:aws:dynamodb:us-east-1:000000000000:table/Unknown/export/01700000000000-0a1b2c3d\"}")
             .when().post("/")
             .then()
             .statusCode(400)
-            .body("__type", containsString("ExportNotFoundException"));
+            .body("__type", containsString("ExportNotFoundException"))
+            .body("message", equalTo("Export not found: Export not found: "
+                    + "arn:aws:dynamodb:us-east-1:000000000000:table/Unknown/export/01700000000000-0a1b2c3d"));
     }
 
     @Test

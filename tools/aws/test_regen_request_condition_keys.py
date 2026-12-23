@@ -98,8 +98,72 @@ def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
     page.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType"}]}))
     monkeypatch.setitem(r.CONDITION_SOURCES, "lambda", [{"model": "lambda", "source": page},
                                                         {"model": "lambda-web", "source": page}])
-    with pytest.raises(ValueError, match="given by two vendored pages"):
+    with pytest.raises(ValueError, match="given two members for every operation"):
         r.vendored_service("lambda")
+    # Each on operations of its own, unless both read it from the members of each operation's request.
+    other = tmp_path / "other.json"
+    page.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType",
+                                          "operation": "CreateFunctionUrlConfig"}]}))
+    other.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType",
+                                           "operation": "UpdateFunctionUrlConfig"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "lambda", [{"model": "lambda", "source": page},
+                                                        {"model": "lambda-web", "source": other}])
+    with pytest.raises(ValueError, match="given by two vendored pages \\(keys.json, other.json\\), not each reading "
+                                         "it from members"):
+        r.vendored_service("lambda")
+
+
+def address_page(tmp_path, name: str, entries: list[dict]) -> object:
+    page = tmp_path / name
+    page.write_text(json.dumps({"keys": entries}))
+    return page
+
+
+def test_two_pages_may_give_one_key_each_reading_it_from_another_client_s_members(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    v1 = address_page(tmp_path, "v1.json", [{"key": "ses:FromAddress", "form": "addrSpec", "request": {
+        "SendEmail": {"paths": ["Source"]}, "SendRawEmail": {"paths": ["Source"], "headers": {
+            "in": "RawMessage.Data", "names": ["From"], "instances": "first"}}}}])
+    v2 = address_page(tmp_path, "v2.json", [
+        {"key": "ses:FromAddress", "form": "addrSpec", "client": "sesv2",
+         "request": {"SendEmail": {"paths": ["FromEmailAddress"]}}},
+        {"key": "ses:FromAddress", "form": "addrSpec", "client": "ses",
+         "request": {"SendBounce": {"paths": ["BounceSender"]}}}])
+    monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "ses", "source": v1}, {"model": "sesv2", "source": v2}])
+    service = r.vendored_service("ses")
+    assert service["clients"] == {"ses:FromAddress": ("ses", "sesv2")}
+    assert service["byClient"]["ses"]["request"]["ses:FromAddress"] == {
+        "SendEmail": ("Source",), "SendRawEmail": ("Source",), "SendBounce": ("BounceSender",)}
+    assert service["byClient"]["sesv2"]["request"]["ses:FromAddress"] == {"SendEmail": ("FromEmailAddress",)}
+    assert service["byClient"]["ses"]["headers"]["ses:FromAddress"] == {"SendRawEmail": {
+        "in": "RawMessage.Data", "names": ["From"], "instances": "first"}}
+    assert service["byClient"]["sesv2"]["headers"] == {}
+    # What the namespace's requests carry is each client's together.
+    assert service["request"]["ses:FromAddress"]["SendEmail"] == ("Source", "FromEmailAddress")
+    assert service["operations"]["ses:FromAddress"] == {"SendEmail", "SendRawEmail", "SendBounce"}
+
+
+def test_one_client_s_operation_given_two_readings_of_a_key_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    v1 = address_page(tmp_path, "v1.json", [{"key": "ses:FromAddress", "form": "addrSpec",
+                                             "request": {"SendEmail": {"paths": ["Source"]}}}])
+    again = address_page(tmp_path, "again.json", [{"key": "ses:FromAddress", "form": "addrSpec", "client": "ses",
+                                                   "request": {"SendEmail": {"paths": ["ReturnPath"]}}}])
+    monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "ses", "source": v1},
+                                                     {"model": "sesv2", "source": again}])
+    with pytest.raises(ValueError, match="ses:FromAddress is given two readings for ses's SendEmail"):
+        r.vendored_service("ses")
+
+
+def test_a_key_read_in_two_forms_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    v1 = address_page(tmp_path, "v1.json", [{"key": "ses:FromAddress", "form": "addrSpec",
+                                             "request": {"SendEmail": {"paths": ["Source"]}}}])
+    v2 = address_page(tmp_path, "v2.json", [{"key": "ses:FromAddress", "form": "displayName", "client": "sesv2",
+                                             "request": {"SendEmail": {"paths": ["FromEmailAddress"]}}}])
+    monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "ses", "source": v1}, {"model": "sesv2", "source": v2}])
+    with pytest.raises(ValueError, match="ses:FromAddress is read as addrSpec and as displayName"):
+        r.vendored_service("ses")
 
 
 def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read_from_no_member_of_its_own(
@@ -461,7 +525,7 @@ def test_a_page_s_value_on_each_request_of_one_client_is_taken_by_the_actions_th
     page.write_text(json.dumps({"keys": [{"key": "ses:ApiVersion", "apiValue": "2", "client": "sesv2"}]}))
     monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "sesv2", "source": page}])
     service = r.vendored_service("ses")
-    assert service["apiValues"] == {"ses:ApiVersion": "2"}
+    assert service["apiValues"] == {"ses:ApiVersion": {"sesv2": "2"}}
     assert service["models"] == {"ses:ApiVersion": "sesv2"}
     assert "ses:ApiVersion" not in service["request"]
     monkeypatch.setitem(r.SERVICES, "ses", service)
@@ -489,20 +553,100 @@ def test_a_page_s_value_on_each_request_of_one_client_is_taken_by_the_actions_th
                                                "ses:TagResource": ["ses:ApiVersion"]}
 
 
-def test_the_vendored_table_gives_ses_api_version_2_on_a_request_of_the_v2_api_and_nothing_on_v1_s_alone():
+def test_page_values_of_two_clients_are_each_taken_by_the_actions_that_client_is_authorized_as(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "ses:ApiVersion", "apiValue": "1", "client": "ses"},
+                                         {"key": "ses:ApiVersion", "apiValue": "2", "client": "sesv2"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "ses", [{"model": "sesv2", "source": page}])
+    service = r.vendored_service("ses")
+    assert service["apiValues"] == {"ses:ApiVersion": {"ses": "1", "sesv2": "2"}}
+    monkeypatch.setitem(r.SERVICES, "ses", service)
+    reference = {
+        "Actions": [{"Name": name, "ActionConditionKeys": ["ses:ApiVersion"]}
+                    for name in ("SendEmail", "SendBounce", "GetAccount", "CreateIngressPoint")],
+        "Operations": [
+            {"Name": "SendBounce", "SDK": [{"Name": "ses"}],
+             "AuthorizedActions": [{"Name": "SendBounce", "Service": "ses"}]},
+            {"Name": "GetAccount", "SDK": [{"Name": "sesv2"}],
+             "AuthorizedActions": [{"Name": "GetAccount", "Service": "ses"}]},
+            {"Name": "CreateIngressPoint", "SDK": [{"Name": "mailmanager"}],
+             "AuthorizedActions": [{"Name": "CreateIngressPoint", "Service": "ses"}]}]}
+    # An action either client is authorized as takes the key; one only another client is authorized as, none.
+    assert r.action_keys("ses", reference) == {"ses:SendBounce": ["ses:ApiVersion"],
+                                               "ses:GetAccount": ["ses:ApiVersion"]}
+
+
+def test_the_vendored_table_gives_ses_api_version_1_on_a_request_of_the_v1_api_and_2_on_one_of_v2():
     # The developer guide gives "the SES actions of API version 2" the value 2, and names version 2 by the sesv2
-    # client; a version it gives no value takes none.
+    # client; a published measurement has the ses client's SendEmail alone pass a policy on 1, and both clients'
+    # refused where the key is absent.
     document = json.loads(OUTPUT.read_text())
     values = document["apiValues"]
     for action in ("ses:SendEmail", "ses:SendRawEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail",
-                   "ses:TagResource", "ses:GetAccount", "ses:CreateEmailIdentity"):
-        assert values[action] == {"ses:ApiVersion": {"rest-json/2019-09-27": "2"}}
+                   "ses:TagResource", "ses:CreateEmailIdentity"):
+        assert values[action] == {"ses:ApiVersion": {"query/2010-12-01": "1", "rest-json/2019-09-27": "2"}}
         assert "ses:ApiVersion" in document["actions"][action]
         assert "ses:ApiVersion" not in document["members"].get(action, {})
-    for action in ("ses:SendBounce", "ses:CloneReceiptRuleSet", "ses:GetSendQuota", "ses:CreateIngressPoint"):
+    for action in ("ses:CloneReceiptRuleSet", "ses:GetSendQuota"):
+        assert values[action]["ses:ApiVersion"]["query/2010-12-01"] == "1"
+    # The Service Reference lists the key on neither SendBounce nor Mail Manager's actions.
+    for action in ("ses:SendBounce", "ses:CreateIngressPoint"):
         assert action not in values
         assert "ses:ApiVersion" not in document["actions"].get(action, [])
     assert {key for read in values.values() for key in read} == {"ses:ApiVersion"}
+
+
+def test_a_key_a_page_gives_only_on_a_call_a_service_makes_holds_its_value_on_that_call_alone(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [], "forwarded": [
+        {"key": "kms:GrantIsForAWSResource", "conditionType": "Boolean", "operations": ["CreateGrant", "ListGrants"],
+         "value": "true"},
+        {"key": "kms:ViaService", "conditionType": "String", "operations": []}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["forwarded"] == {"kms:GrantIsForAWSResource": {"value": "true",
+                                                                  "operations": frozenset({"CreateGrant",
+                                                                                           "ListGrants"})}}
+    assert service["forwardedOnly"] == frozenset({"kms:ViaService"})
+    # No member carries it, and no request of the principal's own gives it a value.
+    assert "kms:GrantIsForAWSResource" not in service["request"]
+    assert "kms:GrantIsForAWSResource" not in service["defaults"]
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    assert r.page_reads("kms", "kms:GrantIsForAWSResource", "ListGrants")
+    assert not r.page_reads("kms", "kms:GrantIsForAWSResource", "RetireGrant")
+    reference = {"Actions": [{"Name": "CreateGrant", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]},
+                             {"Name": "ListGrants", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]},
+                             {"Name": "RetireGrant", "ActionConditionKeys": ["kms:GrantIsForAWSResource"]}]}
+    actions = r.action_keys("kms", reference)
+    assert actions == {"kms:CreateGrant": ["kms:GrantIsForAWSResource"],
+                       "kms:ListGrants": ["kms:GrantIsForAWSResource"]}
+    authorized = tmp_path / "authorized.json"
+    authorized.write_text(json.dumps({"forwarded": {"aps": {"CreateWorkspace": [
+        {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps"}]}}}))
+    monkeypatch.setattr(r, "AUTHORIZED_ACTIONS", authorized)
+    monkeypatch.setattr(r, "SERVICES", {"kms": service})
+    assert r.forwarded_values(actions) == {"kms:CreateGrant": {"kms:GrantIsForAWSResource": "true"},
+                                           "kms:ListGrants": {"kms:GrantIsForAWSResource": "true"}}
+    # An operation whose action the reference lists the key on none of is refused, not read without it.
+    with pytest.raises(ValueError, match=r"for \['ListGrants'\], whose actions the Service Reference lists"):
+        r.forwarded_values({"kms:CreateGrant": ["kms:GrantIsForAWSResource"]})
+    # A key with no value is the endpoint a forwarded request comes from, or it is refused.
+    authorized.write_text(json.dumps({"forwarded": {"aps": {"CreateWorkspace": [
+        {"action": "kms:CreateGrant", "type": "key", "endpoint": "aps"}]}}}))
+    with pytest.raises(ValueError, match=r"\['kms:ViaService'\] only on a call a service makes"):
+        r.forwarded_values(actions)
+
+
+def test_the_vendored_table_gives_kms_grant_is_for_aws_resource_true_on_a_call_a_service_makes_alone():
+    document = json.loads(OUTPUT.read_text())
+    for operation in ("CreateGrant", "ListGrants", "RevokeGrant"):
+        action = f"kms:{operation}"
+        assert document["forwardedValues"][action] == {"kms:GrantIsForAWSResource": "true"}
+        assert "kms:GrantIsForAWSResource" in document["actions"][action]
+        assert "kms:GrantIsForAWSResource" not in document["members"].get(action, {})
+        assert "kms:GrantIsForAWSResource" not in document["memberDefaults"].get(action, {})
 
 
 def inventory_model(protocol: str) -> dict:
@@ -2530,15 +2674,40 @@ def test_the_vendored_ses_sends_botocore_and_the_generated_table_agree():
             action = f"ses:{operation}"
             shape = model["operations"][operation]["input"]["shape"]
             spelled = [r.flat_carried(model, shape, path, "query")[0] for path in read.get("paths", [])]
-            assert table["members"][action].get(entry["key"], []) == spelled
-            for path in spelled:
-                assert table["memberApis"].get(action, {}).get(path, ["query/2010-12-01"]) == ["query/2010-12-01"]
+            v1 = [path for path in table["members"][action].get(entry["key"], [])
+                  if table["memberApis"].get(action, {}).get(path, ["query/2010-12-01"]) == ["query/2010-12-01"]]
+            assert v1 == spelled
             if "headers" in read:
                 assert table["memberHeaders"][action][entry["key"]] == read["headers"]
             else:
                 assert entry["key"] not in table["memberHeaders"].get(action, {})
     # v2's SendEmail is read for v2 alone, in its own body.
     assert table["memberApis"]["ses:SendEmail"]["TenantName"] == ["rest-json/2019-09-27"]
+
+
+def test_the_vendored_ses_addresses_botocore_and_the_generated_table_agree():
+    # Each key is read from the members the API reference gives, in the model of the client it is read on, for that
+    # client's API alone.
+    import regen_request_condition_keys as r
+    from regen_partitions import resolve_botocore_data
+    vendored = json.loads((r.REPO_ROOT / "tools/aws/sources/ses-address-condition-keys.json").read_text())
+    table = json.loads(OUTPUT.read_text())
+    data = resolve_botocore_data(None)[0]
+    for entry in vendored["keys"]:
+        model = r._model(data, entry["client"])
+        metadata = model["metadata"]
+        api = f"{metadata['protocol']}/{metadata['apiVersion']}"
+        assert table["addressForms"][entry["key"]] == entry["form"]
+        for operation, read in entry["request"].items():
+            action = f"ses:{operation}"
+            shape = model["operations"][operation]["input"]["shape"]
+            spelled = [r.named_carried(model, shape, path)[0] for path in read["paths"]]
+            own = [path for path in table["members"][action][entry["key"]]
+                   if table["memberApis"].get(action, {}).get(path, [api]) == [api]]
+            assert own == spelled
+    assert table["members"]["ses:SendEmail"]["ses:Recipients"][-3:] == [
+        "Destination.ToAddresses.*", "Destination.CcAddresses.*", "Destination.BccAddresses.*"]
+    assert table["members"]["ses:SendBounce"] == {"ses:FromAddress": ["BounceSender"]}
 
 
 UPLOAD_MODEL = {"operations": {"CreateMultipartUpload": {}, "UploadPart": {}, "CompleteMultipartUpload": {}},

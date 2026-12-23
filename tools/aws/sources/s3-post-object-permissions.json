@@ -3,11 +3,12 @@
     "pages": [
       "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
-      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
     "retrieved": "2026-12-23",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only."
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only, with the action the DeleteObject page says deleting an object needs, for the deletions the grant allows the bucket and object owners of existing objects."
   },
   "postObject": {
     "permission": "WRITE",
@@ -77,6 +78,12 @@
   "newObjectsOnly": {
     "permission": "WRITE",
     "on": "bucket",
-    "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also allows deletions and overwrites of those objects"
+    "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also allows deletions and overwrites of those objects",
+    "deletions": {
+      "sentence": "To delete an object from a bucket, you must always have the s3:DeleteObject permission.",
+      "actions": [
+        "s3:DeleteObject"
+      ]
+    }
   }
 }

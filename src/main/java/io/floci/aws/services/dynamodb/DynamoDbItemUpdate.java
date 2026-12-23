@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.Action;
 import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.Call;
+import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.Equality;
 import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.Group;
 import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.Operand;
 import io.floci.aws.services.dynamodb.DynamoDbUpdateExpressionSyntax.PathOperand;
@@ -201,8 +202,21 @@ final class DynamoDbItemUpdate {
             }
             case Group group -> evaluate(group.inner());
             case Sum sum -> sum(sum);
+            case Equality equality -> equality(equality);
             case Call call -> call(call);
         };
+    }
+
+    // A comparison with an attribute the item lacks is false, even with another such attribute.
+    private JsonNode equality(Equality equality) {
+        JsonNode left = compared(equality.left());
+        JsonNode right = compared(equality.right());
+        return JsonNodeFactory.instance.objectNode().put("BOOL",
+                left != null && right != null && ExpressionEvaluator.attributeValuesEqual(left, right));
+    }
+
+    private JsonNode compared(Operand operand) {
+        return operand instanceof PathOperand path ? valueAt(item, path(path)) : evaluate(operand);
     }
 
     private JsonNode typed(Operand operand, String type) {

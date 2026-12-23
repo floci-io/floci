@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.PostgresProtocolHandler;
@@ -71,6 +72,7 @@ public class RedshiftAuthProxy {
 
     private volatile boolean running;
     private ServerSocket serverSocket;
+    private Thread acceptThread;
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
                              String masterUsername, String masterPassword, String dbName,
@@ -173,7 +175,8 @@ public class RedshiftAuthProxy {
     public void start(int proxyPort) throws IOException {
         serverSocket = bindListener(proxyPort);
         running = true;
-        Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(this::acceptLoop);
+        acceptThread = Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).unstarted(this::acceptLoop);
+        acceptThread.start();
         LOG.infov("Redshift proxy started for cluster {0} on port {1} -> {2}:{3}",
                 clusterKey, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -181,10 +184,8 @@ public class RedshiftAuthProxy {
     /**
      * Bind the listener, retrying briefly on {@link BindException}. A reboot keeps the
      * cluster's proxy port fixed so the advertised endpoint is stable, which means the
-     * old listener is closed and the same port rebound milliseconds later; under load
-     * the kernel may not have released it yet and {@code SO_REUSEADDR} does not help
-     * while the previous accept loop is still tearing down. ~1s of retry absorbs that
-     * window; any other {@link IOException} propagates immediately.
+     * same port must be rebound. Retry transient bind conflicts for up to a second.
+     * Any other {@link IOException} propagates immediately.
      */
     private ServerSocket bindListener(int proxyPort) throws IOException {
         BindException lastFailure = null;
@@ -248,6 +249,8 @@ public class RedshiftAuthProxy {
             LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
             throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, e);
         }
+        ProxyAcceptLoop.awaitExit(acceptThread, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                "Redshift proxy", "cluster " + clusterKey);
     }
 
     private void acceptLoop() {
