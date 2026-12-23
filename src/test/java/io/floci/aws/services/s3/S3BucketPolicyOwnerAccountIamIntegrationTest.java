@@ -234,6 +234,43 @@ class S3BucketPolicyOwnerAccountIamIntegrationTest {
     }
 
     /**
+     * The user guide's example of a bucket policy holding both public and non-public grants: with a statement granting
+     * another account and one granting the public, {@code RestrictPublicBuckets} "disables access by" that account,
+     * "even though the policy delegates access to a specific account", and "any denial resulting from the
+     * RestrictPublicBuckets setting is explicit". The account is outside the owner's organization, so the refusal
+     * is the generic {@code Access Denied}. Without the public statement the policy "doesn't qualify as public" and
+     * the account "regains access to the bucket, even if you leave RestrictPublicBuckets enabled".
+     */
+    @Test
+    void restrictPublicBucketsRefusesAnAccountAPublicPolicyDelegatesTo() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "policy-restricted-" + suffix;
+        createBucketWithAcls(bucket);
+        removeObjectAfter(bucket, "shared.txt", OWNER_ACCOUNT);
+        String owner = auth(OWNER_ACCOUNT, "s3");
+        given().header("Authorization", owner).body("shared").put("/" + bucket + "/shared.txt").then().statusCode(200);
+        String delegated = """
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:GetObject",
+                   "Resource":"arn:aws:s3:::%s/*"}""".formatted(OTHER_ACCOUNT, bucket);
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,
+                  {"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}
+                ]}""".formatted(delegated, bucket), OWNER_ACCOUNT);
+        given().header("Authorization", owner)
+                .body("<PublicAccessBlockConfiguration><RestrictPublicBuckets>true</RestrictPublicBuckets>"
+                        + "</PublicAccessBlockConfiguration>")
+                .put("/" + bucket + "?publicAccessBlock").then().statusCode(200);
+        String other = auth(OTHER_ACCOUNT, "s3");
+
+        given().header("Authorization", other).get("/" + bucket + "/shared.txt").then().statusCode(403);
+        given().header("Authorization", owner).get("/" + bucket + "/shared.txt").then().statusCode(200);
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(delegated), OWNER_ACCOUNT);
+        given().header("Authorization", other).get("/" + bucket + "/shared.txt").then().statusCode(200);
+    }
+
+    /**
      * A bucket ACL granting another account's canonical user READ and WRITE lets that account's root list the bucket
      * and create objects in it, and overwrite the one it created, but not the owner's: the ACL overview lets WRITE
      * delete or overwrite only "for the bucket and object owners of existing objects".

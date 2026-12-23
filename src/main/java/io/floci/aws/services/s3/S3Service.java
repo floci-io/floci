@@ -2583,6 +2583,31 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
+     * Whether the bucket {@code bucketName} refuses the account {@code accountId} because {@code RestrictPublicBuckets}
+     * restricts its public policy ({@link #restrictsPublicPolicy}) to the account that owns it: the setting "blocks all
+     * cross-account access" to such a bucket, the delegation a statement naming another account would grant included.
+     * The owner's account, and a bucket this instance does not hold, are not refused.
+     */
+    public boolean restrictsAccount(String bucketName, String accountId) {
+        return resolveBucketEntry(bucketName).map(owned -> restrictsAccount(owned, accountId)).orElse(false);
+    }
+
+    /**
+     * As {@link #restrictsAccount(String, String)}, for the bucket a control-plane tagging ARN names in the account
+     * {@code bucketAccountId}, whose policy {@link #findBucketPolicyInfoForAccount} reads.
+     */
+    public boolean restrictsAccount(String bucketAccountId, String bucketName, String accountId) {
+        return resolveBucketEntryForAccount(bucketAccountId, bucketName)
+                .map(owned -> restrictsAccount(owned, accountId))
+                .orElse(false);
+    }
+
+    private boolean restrictsAccount(AccountAwareStorageBackend.OwnedEntry<Bucket> owned, String accountId) {
+        return !owned.account().equals(accountId)
+                && restrictsPublicPolicy(blockPublicAccessFor(owned.value(), owned.account()), owned.value());
+    }
+
+    /**
      * Whether the ACL of the bucket {@code bucketName} names, or of the object version {@code key} and
      * {@code versionId} name (its current version for a null {@code versionId}), grants the account {@code accountId}
      * a permission the S3 user guide's ACL overview maps to {@code action}
@@ -7099,13 +7124,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * bucket namespace.
      */
     public Optional<BucketPolicyInfo> findBucketPolicyInfoForAccount(String accountId, String bucketName) {
+        return resolveBucketEntryForAccount(accountId, bucketName)
+                .map(entry -> new BucketPolicyInfo(entry.value().getPolicy(), entry.account()));
+    }
+
+    /** The bucket {@link #findBucketPolicyInfoForAccount} reads the policy of. */
+    private Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> resolveBucketEntryForAccount(
+            String accountId, String bucketName) {
         String account = namedAccount(accountId);
         AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
         if (account.equals(ownerId()) || aware == null) {
-            return findBucketPolicyInfo(bucketName);
+            return resolveBucketEntry(bucketName);
         }
         return aware.getForAccount(account, bucketName)
-                .map(bucket -> new BucketPolicyInfo(bucket.getPolicy(), account));
+                .map(bucket -> new AccountAwareStorageBackend.OwnedEntry<>(account, bucket));
     }
 
     public Optional<String> findBucketPolicy(String bucketName) {
