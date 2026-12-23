@@ -215,7 +215,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Cluster cluster = null;
         if (network.isObject()) {
             String clusterArn = network.path("clusterArn").asString();
-            cluster = cluster(accountId, region, clusterArn).orElse(null);
+            cluster = cluster(eks, accountId, region, clusterArn).orElse(null);
             if (cluster == null) {
                 return Optional.of("The Amazon EKS cluster " + clusterArn + " does not exist.");
             }
@@ -712,7 +712,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return lifecycleManager.isDockerReachable();
         }
         String clusterArn = eksSource.path("clusterArn").asString();
-        return cluster(accountId, region, clusterArn).map(cluster -> cluster.getContainerId() != null).orElse(false);
+        return cluster(eks, accountId, region, clusterArn).map(cluster -> cluster.getContainerId() != null)
+                .orElse(false);
     }
 
     @Override
@@ -878,8 +879,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
     // ── Helpers ──
 
-    /** The cluster {@code clusterArn} names, when it is the scraper's account's in the scraper's Region. */
-    private Optional<Cluster> cluster(String accountId, String region, String clusterArn) {
+    /** The cluster of {@code eks} that {@code clusterArn} names, when it is {@code accountId}'s in {@code region}. */
+    static Optional<Cluster> cluster(EksService eks, String accountId, String region, String clusterArn) {
         AwsArnUtils.Arn arn;
         try {
             arn = AwsArnUtils.parse(clusterArn);
