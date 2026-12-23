@@ -95,6 +95,23 @@ class TargetDispatcherTest {
         verifyNoDeadLetter();
     }
 
+    // Catches: a retry of a managed rule's delivery made as a customer rule's, which asks its target for a role.
+    @Test
+    void aManagedRulesDeliveryStaysManagedOnItsRetry() {
+        EventBridgeInvoker managedInvoker = mock(EventBridgeInvoker.class);
+        doThrow(unavailable()).doNothing().when(managedInvoker)
+                .invokeManagedTarget(any(), anyString(), anyString(), anyString());
+        TargetDispatcher managed = new TargetDispatcher(managedInvoker, sqsService, BASE_URL, clock, null);
+        Target target = sqsTarget(null, DLQ_ARN);
+
+        managed.dispatchManaged(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        clockNow.set(T0.plusSeconds(1));
+        managed.tick();
+
+        verify(managedInvoker, times(2)).invokeManagedTarget(target, EVENT, REGION, RULE_ARN);
+        verify(managedInvoker, never()).invokeTarget(any(), any(), any(), any());
+    }
+
     @Test
     void activeStatementsExceededIsRetriedAfterBackoffUntilAccepted() {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))

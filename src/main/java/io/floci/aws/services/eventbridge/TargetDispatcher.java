@@ -92,8 +92,23 @@ public class TargetDispatcher implements Resettable {
 
     public void dispatch(String ruleArn, Target target, String eventJson, String region,
                          Supplier<List<Target>> currentTargets) {
+        dispatch(ruleArn, false, target, eventJson, region, currentTargets);
+    }
+
+    /**
+     * Dispatches to a target of a rule an AWS service manages, its {@code ManagedBy}: the service sets the rule's
+     * targets, and the account cannot (botocore's ManagedRuleException: "You cannot modify these managed rules by
+     * using ... PutTargets"), so no role the account sets on a target is asked of it.
+     */
+    public void dispatchManaged(String ruleArn, Target target, String eventJson, String region,
+                                Supplier<List<Target>> currentTargets) {
+        dispatch(ruleArn, true, target, eventJson, region, currentTargets);
+    }
+
+    private void dispatch(String ruleArn, boolean managed, Target target, String eventJson, String region,
+                          Supplier<List<Target>> currentTargets) {
         Instant now = clock.instant();
-        Delivery delivery = new Delivery(ruleArn, target.getId(), eventJson, region, currentTargets,
+        Delivery delivery = new Delivery(ruleArn, managed, target.getId(), eventJson, region, currentTargets,
                 generation.get(), now, 0, null, null, now);
         try {
             if (AwsArnUtils.isArn(ruleArn)) {
@@ -183,7 +198,11 @@ public class TargetDispatcher implements Resettable {
 
     private void attempt(Delivery delivery, Target target, Instant now) {
         try {
-            invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            if (delivery.managed()) {
+                invoker.invokeManagedTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            } else {
+                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            }
         } catch (Exception e) {
             handleFailure(delivery, target, now, e);
         }
@@ -293,18 +312,18 @@ public class TargetDispatcher implements Resettable {
         return new MessageAttributeValue(value, "String");
     }
 
-    private record Delivery(String ruleArn, String targetId, String eventJson, String region,
+    private record Delivery(String ruleArn, boolean managed, String targetId, String eventJson, String region,
                             Supplier<List<Target>> currentTargets, long generation, Instant firstAttemptAt,
                             int retryAttempts, String errorCode, String errorMessage, Instant nextAttemptAt) {
 
         Delivery failed(String code, String message, Instant retryAt) {
-            return new Delivery(ruleArn, targetId, eventJson, region, currentTargets, generation, firstAttemptAt,
-                    retryAttempts, code, message, retryAt);
+            return new Delivery(ruleArn, managed, targetId, eventJson, region, currentTargets, generation,
+                    firstAttemptAt, retryAttempts, code, message, retryAt);
         }
 
         Delivery nextRetry() {
-            return new Delivery(ruleArn, targetId, eventJson, region, currentTargets, generation, firstAttemptAt,
-                    retryAttempts + 1, errorCode, errorMessage, nextAttemptAt);
+            return new Delivery(ruleArn, managed, targetId, eventJson, region, currentTargets, generation,
+                    firstAttemptAt, retryAttempts + 1, errorCode, errorMessage, nextAttemptAt);
         }
     }
 }
