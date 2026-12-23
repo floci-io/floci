@@ -529,9 +529,12 @@ public class CloudControlService {
         }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
-        model.put(primaryIdentifierField(typeName),
-                "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
-                        ? physicalId.substring(separator + 1) : physicalId);
+        // A namespace is identified by two of its own properties, which the desired state already names.
+        if (!"AWS::S3Tables::Namespace".equals(typeName)) {
+            model.put(primaryIdentifierField(typeName),
+                    "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
+                            ? physicalId.substring(separator + 1) : physicalId);
+        }
         return propertiesString(model);
     }
 
@@ -569,6 +572,7 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
+            case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
             default -> "Id";
         };
     }

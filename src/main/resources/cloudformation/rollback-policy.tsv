@@ -212,8 +212,8 @@ AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	unchecked:replaying the previous properties is not checked yet
-AWS::S3Tables::Namespace	unchecked:replaying the previous properties is not checked yet
-AWS::S3Tables::TableBucket	unchecked:replaying the previous properties is not checked yet
+AWS::S3Tables::Namespace	own
+AWS::S3Tables::TableBucket	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::SES::ConfigurationSet	own

@@ -18,7 +18,9 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -44,13 +46,22 @@ class S3TablesCfnProvisionerTest {
     private final S3TablesCfnProvisioner provisioner = new S3TablesCfnProvisioner(service);
 
     private static ProvisionContext context(String prior) {
+        return new ProvisionContext(engine(), REGION, "000000000000", "MyStack", prior);
+    }
+
+    private static ProvisionContext update(String priorProperties) throws Exception {
+        return new ProvisionContext(engine(), REGION, "000000000000", "MyStack", BUCKET_ARN, event -> {},
+                props(priorProperties));
+    }
+
+    private static CloudFormationTemplateEngine engine() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
             return node == null || node.isNull() || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        return new ProvisionContext(engine, REGION, "000000000000", "MyStack", prior);
+        return engine;
     }
 
     private static StackResource resource(String type) {
@@ -136,9 +147,42 @@ class S3TablesCfnProvisionerTest {
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
 
         provisioner.provision(resource("TableBucket"), props("{\"TableBucketName\":\"analytics\"}"),
-                context(BUCKET_ARN));
+                update("""
+                        {"TableBucketName":"analytics","EncryptionConfiguration":{"SSEAlgorithm":"aws:kms"}}
+                        """));
 
         verify(service).deleteTableBucketEncryption(BUCKET_ARN, REGION);
+    }
+
+    @Test
+    void bucketUpdateLeavesSettingsTheStackNeverDeclared() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucket("analytics",
+                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), Map.of("owner", "ops")));
+
+        provisioner.provision(resource("TableBucket"), props("{\"TableBucketName\":\"analytics\"}"),
+                update("{\"TableBucketName\":\"analytics\"}"));
+
+        verify(service, never()).deleteTableBucketEncryption(anyString(), anyString());
+        verify(service, never()).untagResource(anyString(), anyList(), anyString());
+    }
+
+    @Test
+    void bucketRollbackRestoresTheTagsAndEncryptionTheUpdateStartedFrom() throws Exception {
+        Map<String, String> tags = new LinkedHashMap<>(Map.of("stack", "v1"));
+        TableBucket existing = bucket("analytics", null, tags);
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
+        StackResource resource = resource("TableBucket");
+        provisioner.provision(resource, props("""
+                {"TableBucketName":"analytics","Tags":[{"Key":"stack","Value":"v2"}]}
+                """), context(BUCKET_ARN));
+        tags.put("stack", "v2");
+        existing.setEncryptionConfiguration(Map.of("sseAlgorithm", "AES256"));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).deleteTableBucketEncryption(BUCKET_ARN, REGION);
+        verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v1"), REGION);
+        assertFalse(resource.getAttributes().containsKey(S3TablesCfnProvisioner.SNAPSHOT_ATTR));
     }
 
     @Test
@@ -153,17 +197,15 @@ class S3TablesCfnProvisionerTest {
     }
 
     @Test
-    void bucketUpdateRecreatesABucketThatIsGone() throws Exception {
+    void bucketUpdateFailsForABucketThatIsGone() throws Exception {
         when(service.getTableBucket(BUCKET_ARN, REGION))
                 .thenThrow(new AwsException("NotFoundException", "The table bucket does not exist.", 404));
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
-                .thenReturn(bucket("analytics", null, Map.of()));
 
-        StackResource resource = resource("TableBucket");
-        provisioner.provision(resource, props("{\"TableBucketName\":\"analytics\"}"), context(BUCKET_ARN));
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("TableBucket"), props("{\"TableBucketName\":\"analytics\"}"), context(BUCKET_ARN)));
 
-        verify(service).createTableBucket("analytics", null, null, Map.of(), REGION);
-        assertEquals(BUCKET_ARN, resource.getPhysicalId());
+        assertEquals("NotFoundException", error.getErrorCode());
+        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
     }
 
     @Test
@@ -226,6 +268,13 @@ class S3TablesCfnProvisionerTest {
         provisioner.delete("AWS::S3Tables::Namespace", NAMESPACE_ID, REGION);
 
         verify(service).deleteNamespace(BUCKET_ARN, "raw", REGION);
+    }
+
+    @Test
+    void deleteKeepsAPipeInTheNamespaceName() {
+        provisioner.delete("AWS::S3Tables::Namespace", BUCKET_ARN + "|raw|archive", REGION);
+
+        verify(service).deleteNamespace(BUCKET_ARN, "raw|archive", REGION);
     }
 
     @Test

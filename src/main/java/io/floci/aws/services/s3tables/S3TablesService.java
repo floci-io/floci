@@ -66,6 +66,9 @@ public class S3TablesService {
     public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
                                          Object storageClassConfiguration, Map<String, String> tags, String region) {
         validateBucketName(name);
+        if (encryptionConfiguration != null) {
+            validateEncryption(encryptionConfiguration);
+        }
         validateCreateTags(tags);
         String key = storageKey(region, name);
         String arn = bucketArn(region, name);

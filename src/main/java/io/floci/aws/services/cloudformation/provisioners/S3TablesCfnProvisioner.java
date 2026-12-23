@@ -1,12 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,7 +26,7 @@ import java.util.Set;
  * no attribute, and its {@code Ref} is the schema's composite primary identifier, the bucket ARN and
  * the namespace name joined by {@code |}. Both types are createOnly in every property that names
  * them, so a changed name is refused as a replacement. A table bucket's tags and encryption
- * configuration update in place.
+ * configuration update in place and are restored when the update rolls back.
  *
  * <p>UnreferencedFileRemoval, MetricsConfiguration, StorageClassConfiguration,
  * ReplicationConfiguration and LoggingConfiguration are accepted without effect: the API has
@@ -35,6 +39,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     private static final String NAMESPACE_TYPE = "AWS::S3Tables::Namespace";
     private static final String NOT_FOUND = "NotFoundException";
     private static final char NAMESPACE_SEPARATOR = '|';
+    static final String SNAPSHOT_ATTR = "__FlociS3TablesBucketUpdateSnapshot";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final S3TablesService service;
 
@@ -50,6 +56,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(SNAPSHOT_ATTR);
         switch (r.getResourceType()) {
             case BUCKET_TYPE -> provisionBucket(r, props, ctx);
             case NAMESPACE_TYPE -> provisionNamespace(r, props, ctx);
@@ -62,19 +69,35 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, String> encryption = encryption(props, ctx);
 
-        if (ctx.isUpdate()) {
-            TableBucket existing = findBucket(ctx.priorPhysicalId(), ctx.region());
-            if (existing != null) {
-                if (!existing.getName().equals(name)) {
-                    throw replacementNotSupported("TableBucketName");
-                }
-                reconcileEncryption(existing, encryption, ctx.region());
-                reconcileTags(existing, tags, ctx.region());
-                recordBucket(r, existing);
-                return;
-            }
+        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())) {
+            updateBucketInPlace(r, props, ctx, name, tags, encryption);
+            return;
         }
         recordBucket(r, service.createTableBucket(name, encryption, null, tags, ctx.region()));
+    }
+
+    /**
+     * Updates the bucket's encryption and tags, having snapshotted both so that a failure here or in a
+     * later resource puts them back. A bucket removed outside the stack fails the update. A property
+     * that neither this template nor the previous one declares is left as it is.
+     */
+    private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String name,
+                                     Map<String, String> tags, Map<String, String> encryption) {
+        TableBucket bucket = service.getTableBucket(ctx.priorPhysicalId(), ctx.region());
+        if (!bucket.getName().equals(name)) {
+            throw replacementNotSupported("TableBucketName");
+        }
+        recordBucket(r, bucket);
+        ObjectNode snapshot = snapshot(bucket, ctx.region());
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+            if (encryption != null || ctx.previouslyDeclared("EncryptionConfiguration")) {
+                reconcileEncryption(bucket.getArn(), encryption, ctx.region());
+            }
+            if (props.has("Tags") || ctx.previouslyDeclared("Tags")) {
+                reconcileTags(bucket.getArn(), tags, ctx.region());
+            }
+        });
     }
 
     private void provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -82,40 +105,15 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         String namespace = required(ctx.resolveOptional(props, "Namespace"), "Namespace", NAMESPACE_TYPE);
         String id = bucketArn + NAMESPACE_SEPARATOR + namespace;
 
-        if (ctx.isUpdate()) {
+        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())) {
             if (!ctx.reusesPriorEntity(id)) {
                 throw replacementNotSupported("Namespace and TableBucketARN");
             }
-            if (namespaceExists(bucketArn, namespace, ctx.region())) {
-                r.setPhysicalId(id);
-                return;
-            }
+            service.getNamespace(bucketArn, namespace, ctx.region());
+        } else {
+            service.createNamespace(bucketArn, List.of(namespace), ctx.region());
         }
-        service.createNamespace(bucketArn, List.of(namespace), ctx.region());
         r.setPhysicalId(id);
-    }
-
-    private TableBucket findBucket(String arn, String region) {
-        try {
-            return service.getTableBucket(arn, region);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            return null;
-        }
-    }
-
-    private boolean namespaceExists(String bucketArn, String namespace, String region) {
-        try {
-            service.getNamespace(bucketArn, namespace, region);
-            return true;
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            return false;
-        }
     }
 
     /**
@@ -123,49 +121,108 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
      * or null when the template has none. The service validates the algorithm and the key.
      */
     private static Map<String, String> encryption(JsonNode props, ProvisionContext ctx) {
-        JsonNode config = props.path("EncryptionConfiguration");
+        if (!props.has("EncryptionConfiguration")) {
+            return null;
+        }
+        JsonNode config = ctx.engine().resolveNode(props.get("EncryptionConfiguration"));
         if (!config.isObject()) {
             return null;
         }
         Map<String, String> encryption = new LinkedHashMap<>();
         String algorithm = ctx.resolveOptional(config, "SSEAlgorithm");
         String keyArn = ctx.resolveOptional(config, "KMSKeyArn");
-        if (algorithm != null) {
+        if (algorithm != null && !algorithm.isEmpty()) {
             encryption.put("sseAlgorithm", algorithm);
         }
-        if (keyArn != null) {
+        if (keyArn != null && !keyArn.isEmpty()) {
             encryption.put("kmsKeyArn", keyArn);
         }
         return encryption;
     }
 
-    private void reconcileEncryption(TableBucket bucket, Map<String, String> desired, String region) {
-        Object current = bucket.getEncryptionConfiguration();
+    private void reconcileEncryption(String arn, Map<String, String> desired, String region) {
+        Object current = service.getTableBucket(arn, region).getEncryptionConfiguration();
         if (Objects.equals(current, desired)) {
             return;
         }
         if (desired == null) {
-            service.deleteTableBucketEncryption(bucket.getArn(), region);
+            service.deleteTableBucketEncryption(arn, region);
         } else {
-            service.putTableBucketEncryption(bucket.getArn(), desired, region);
+            service.putTableBucketEncryption(arn, desired, region);
         }
     }
 
     /**
-     * Drives the bucket's tags to the template's set. TagResource only adds, so a key the template
-     * dropped has to be untagged explicitly.
+     * Drives the bucket's tags to {@code desired}. TagResource only adds, so a key that is to go has to
+     * be untagged explicitly.
      */
-    private void reconcileTags(TableBucket bucket, Map<String, String> desired, String region) {
-        Map<String, String> current = bucket.getTags() == null ? Map.of() : bucket.getTags();
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            service.untagResource(bucket.getArn(), stale, region);
+    private void reconcileTags(String arn, Map<String, String> desired, String region) {
+        Map<String, String> current = tagsOf(service.getTableBucket(arn, region));
+        CfnRollback.reconcileTags(current.keySet(), desired,
+                dropped -> service.untagResource(arn, dropped, region),
+                added -> service.tagResource(arn, added, region));
+    }
+
+    private static Map<String, String> tagsOf(TableBucket bucket) {
+        return bucket.getTags() == null ? Map.of() : new LinkedHashMap<>(bucket.getTags());
+    }
+
+    private static ObjectNode snapshot(TableBucket bucket, String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("arn", bucket.getArn());
+        snapshot.put("region", region);
+        snapshot.set("tags", MAPPER.valueToTree(tagsOf(bucket)));
+        snapshot.set("encryption", MAPPER.valueToTree(bucket.getEncryptionConfiguration()));
+        return snapshot;
+    }
+
+    private void restore(JsonNode snapshot) {
+        String arn = JsonNodes.asText(snapshot.path("arn"));
+        String region = JsonNodes.asText(snapshot.path("region"));
+        reconcileEncryption(arn, stringMap(snapshot.path("encryption")), region);
+        Map<String, String> tags = stringMap(snapshot.path("tags"));
+        reconcileTags(arn, tags == null ? Map.of() : tags, region);
+    }
+
+    private static Map<String, String> stringMap(JsonNode node) {
+        if (!node.isObject()) {
+            return null;
         }
-        boolean changed = desired.entrySet().stream()
-                .anyMatch(e -> !Objects.equals(current.get(e.getKey()), e.getValue()));
-        if (changed) {
-            service.tagResource(bucket.getArn(), desired, region);
+        Map<String, String> map = new LinkedHashMap<>();
+        node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return map;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Puts back the bucket settings the update started from. Nothing is written without a snapshot, and
+     * an update never writes to a namespace, so without one there is nothing to restore. The snapshot is
+     * spent only once the restore succeeded.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot != null) {
+            restore(snapshot);
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
         }
+        return true;
     }
 
     private static void recordBucket(StackResource r, TableBucket bucket) {
@@ -200,7 +257,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
                     () -> service.deleteTableBucket(physicalId, region), NOT_FOUND);
             return;
         }
-        int separator = physicalId.lastIndexOf(NAMESPACE_SEPARATOR);
+        int separator = physicalId.indexOf(NAMESPACE_SEPARATOR);
         if (separator < 0) {
             return;
         }
