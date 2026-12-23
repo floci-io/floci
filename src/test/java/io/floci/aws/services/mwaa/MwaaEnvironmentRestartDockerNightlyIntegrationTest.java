@@ -18,6 +18,7 @@ import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,7 +43,9 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -62,7 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(MwaaEnvironmentRestartDockerNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits, for each version: the Airflow image's pull, then the environment starting twice.
+// Bounded waits, for each test: the Airflow images' pull, then the environment starting up to six times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
@@ -211,6 +214,70 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         }
     }
 
+    /**
+     * An environment moves to Airflow 3 and back with what its metadata database holds. The first move back fails, as
+     * its startup script does, once the database is at the older version's schema, so it only comes back up from the
+     * copy the update made.
+     */
+    @Test
+    void anEnvironmentKeepsItsMetadataAcrossVersionChangesAndAFailedOne() throws Exception {
+        String name = "update-" + UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/" + name).then().statusCode(200);
+        given().body("exit 1\n").when().put("/" + name + "/broken.sh").then().statusCode(200);
+        given().contentType(JSON)
+                .body("""
+                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                         "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
+                         "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags", "AirflowVersion": "2.11.2"}
+                        """.formatted(name))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            String webserverUrl = awaitAvailable(name);
+            CliResult set = cli(name, "variables set " + VARIABLE + " kept");
+            assertEquals(200, set.status(), set.toString());
+
+            update(name, "{\"AirflowVersion\": \"3.3.1\", \"AirflowConfigurationOptions\": {\"core.parallelism\": \"8\"}}");
+            assertEquals(webserverUrl, awaitAvailable(name));
+            assertVersionWithTheVariable(name, "3.3.1");
+
+            update(name, "{\"AirflowVersion\": \"2.11.2\", \"StartupScriptS3Path\": \"broken.sh\"}");
+            awaitStatus(name, "UPDATE_FAILED");
+            given().when().get("/environments/" + name).then().statusCode(200)
+                    .body("Environment.LastUpdate.Status", equalTo("FAILED"))
+                    .body("Environment.LastUpdate.Error.ErrorCode", equalTo("AIRFLOW_COMPONENT_FAILURE"))
+                    .body("Environment.StartupScriptS3Path", nullValue());
+            assertVersionWithTheVariable(name, "3.3.1");
+
+            // The sign-in tables go back to 3.0.6's version too, without which 3.0.6 cannot take the database further.
+            update(name, "{\"AirflowVersion\": \"3.0.6\"}");
+            awaitAvailable(name);
+            assertVersionWithTheVariable(name, "3.0.6");
+
+            update(name, "{\"AirflowVersion\": \"2.11.2\"}");
+            awaitAvailable(name);
+            assertVersionWithTheVariable(name, "2.11.2");
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
+    private static void update(String name, String body) {
+        given().contentType(JSON).body(body).when().patch("/environments/" + name).then().statusCode(200);
+        given().when().get("/environments/" + name).then().statusCode(200)
+                .body("Environment.Status", not(equalTo("AVAILABLE")))
+                .body("Environment.LastUpdate.Status", equalTo("PENDING"));
+    }
+
+    private void assertVersionWithTheVariable(String name, String airflowVersion) throws Exception {
+        given().when().get("/environments/" + name).then().statusCode(200)
+                .body("Environment.AirflowVersion", equalTo(airflowVersion));
+        CliResult version = cli(name, "version");
+        assertTrue(version.stdout().contains(airflowVersion), version.toString());
+        CliResult get = cli(name, "variables get " + VARIABLE);
+        assertTrue(get.stdout().contains("kept"), get.toString());
+    }
+
     /** A module DAGs import, and a program they run. */
     private static byte[] pluginsZip() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -340,16 +407,21 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 .when().post("/restapi/" + name);
     }
 
-    /** Waits for the environment to be AVAILABLE and returns its webserver URL. */
-    private static String awaitAvailable(String name) {
-        await("environment " + name + " available").atMost(ENVIRONMENT_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+    private static void awaitStatus(String name, String expected) {
+        await("environment " + name + " " + expected).atMost(ENVIRONMENT_TIMEOUT).pollInterval(Duration.ofSeconds(3))
                 .until(() -> given().when().get("/environments/" + name)
                         .then().statusCode(200).extract().<String>path("Environment.Status"), status -> {
-                            if ("CREATE_FAILED".equals(status) || "UNAVAILABLE".equals(status)) {
+                            if (!expected.equals(status)
+                                    && List.of("CREATE_FAILED", "UPDATE_FAILED", "UNAVAILABLE").contains(status)) {
                                 throw new AssertionError("environment " + name + " is " + status);
                             }
-                            return "AVAILABLE".equals(status);
+                            return expected.equals(status);
                         });
+    }
+
+    /** Waits for the environment to be AVAILABLE and returns its webserver URL. */
+    private static String awaitAvailable(String name) {
+        awaitStatus(name, "AVAILABLE");
         return given().when().get("/environments/" + name)
                 .then().statusCode(200).extract().path("Environment.WebserverUrl");
     }

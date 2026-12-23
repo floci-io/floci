@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Provisions {@code AWS::MWAA::Environment} through a stack and reads the environment back through Amazon MWAA:
- * {@code Ref} and {@code Fn::GetAtt} name it, an update changes it in place, a later resource's failure and an update
- * Floci's UpdateEnvironment does not take put it back, a new {@code Name} replaces it, and deleting the stack deletes
+ * {@code Ref} and {@code Fn::GetAtt} name it, an update changes it in place, a later resource's failure and a version
+ * change Amazon MWAA does not support put it back, a new {@code Name} replaces it, and deleting the stack deletes
  * it.
  */
 @QuarkusTest
@@ -58,9 +58,14 @@ class MwaaEnvironmentCfnIntegrationTest {
         stack.update(template(name, 9, "v3", "2.10.3", true), "UPDATE_ROLLBACK_COMPLETE");
         assertEnvironment(name, 8, "v2");
 
-        stack.update(template(name, 9, "v3", "2.10.1", false), "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(name), containsString("AirflowVersion"));
+        stack.update(template(name, 9, "v3", "3.0.6", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(name), containsString("does not support updates"));
         assertEnvironment(name, 8, "v2");
+
+        stack.update(template(name, 8, "v2", "2.10.1", true), "UPDATE_ROLLBACK_COMPLETE");
+        getEnvironment(name).statusCode(200).body("Environment.AirflowVersion", equalTo("2.10.3"));
+        stack.update(template(name, 8, "v2", "2.10.1", false), "UPDATE_COMPLETE");
+        getEnvironment(name).statusCode(200).body("Environment.AirflowVersion", equalTo("2.10.1"));
 
         String renamed = name + "-b";
         Stack replaced = stack.update(template(renamed, 8, "v2", "2.10.3", false), "UPDATE_COMPLETE");

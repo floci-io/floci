@@ -58,7 +58,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             "RequirementsS3ObjectVersion", "StartupScriptS3Path", "StartupScriptS3ObjectVersion",
             "AirflowConfigurationOptions", "EnvironmentClass", "MaxWorkers", "MinWorkers", "MaxWebservers",
             "MinWebservers", "Schedulers", "NetworkConfiguration", "LoggingConfiguration",
-            "WeeklyMaintenanceWindowStart", "WebserverAccessMode");
+            "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy");
     /** The schema's read-only properties, which a user cannot set. */
     private static final List<String> READ_ONLY = List.of("Arn", "WebserverUrl", "CeleryExecutorQueue",
             "DatabaseVpcEndpointService", "WebserverVpcEndpointService");
@@ -66,6 +66,9 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration TIMEOUT = Duration.ofMinutes(180);
     private static final Duration UPDATE_TIMEOUT = Duration.ofMinutes(900);
     private static final int NAME_MAX_LENGTH = 80;
+    /** The states an environment takes no update in, and leaves by itself. */
+    private static final Set<EnvironmentStatus> BUSY = Set.of(EnvironmentStatus.UPDATING,
+            EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.ROLLING_BACK, EnvironmentStatus.MAINTENANCE);
 
     private final MwaaService mwaaService;
 
@@ -182,7 +185,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         // UpdateEnvironment takes no tags, so their limits are checked before anything changes.
         checkedTemplate(template);
         Map<String, String> tags = strings(template.path("Tags"));
-        UpdateEnvironmentRequest request = updateRequest(name, template, live);
+        UpdateEnvironmentRequest request = updateRequest(name, template);
         ArrayNode managed = managedTags(r);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
         publish(r, live);
@@ -195,20 +198,11 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
-    /**
-     * Every setting of the template. The options are left out when they are the environment's own: UpdateEnvironment
-     * refuses them in Floci even unchanged.
-     */
-    private static UpdateEnvironmentRequest updateRequest(String name, JsonNode template, Environment live) {
+    /** Every setting of the template. */
+    private static UpdateEnvironmentRequest updateRequest(String name, JsonNode template) {
         ObjectNode request = settings(template);
         if (request.has(OPTIONS)) {
-            Map<String, String> options = strings(request.get(OPTIONS));
-            Map<String, String> held = live.getAirflowConfigurationOptions();
-            if (options.equals(held == null ? Map.of() : held)) {
-                request.remove(OPTIONS);
-            } else {
-                request.set(OPTIONS, MAPPER.valueToTree(options));
-            }
+            request.set(OPTIONS, MAPPER.valueToTree(strings(request.get(OPTIONS))));
         }
         // UpdateEnvironment takes the security groups alone, and requires them where the template need not have any.
         if (!request.path(NETWORK).has("SecurityGroupIds")) {
@@ -222,8 +216,6 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     /** The settings, and of the tags only those the update may change: the ones the stack manages or now takes over. */
     private static ObjectNode snapshot(Environment live, ArrayNode managedTags, Set<String> newTags) {
         ObjectNode settings = settings(MAPPER.valueToTree(live));
-        // No update changes them, and UpdateEnvironment refuses them.
-        settings.remove(OPTIONS);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", live.getName());
         snapshot.put("arn", live.getArn());
@@ -240,16 +232,19 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back what the snapshot holds. A setting the environment did not have stays as the update left it, as on
      * AWS, whose rollback is an update that sends null for it. As that update does, it fails when the environment is
-     * not available afterwards, and the snapshot is then kept.
+     * not available afterwards, and the snapshot is then kept. The update it undoes may have failed on something else, such
+     * as a tag, while the environment is still updating: that is waited for first.
      */
     private void restore(StackResource r, JsonNode snapshot) {
         String arn = JsonNodes.asText(snapshot.path("arn"));
-        mwaaService.updateEnvironment(JsonNodes.asText(snapshot.path("name")),
+        String name = JsonNodes.asText(snapshot.path("name"));
+        awaitNotBusy(name);
+        mwaaService.updateEnvironment(name,
                 MAPPER.convertValue(snapshot.path("settings"), UpdateEnvironmentRequest.class));
         reconcileTags(AwsArnUtils.parse(arn).region(), arn,
                 texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));
-        publish(r, awaitUpdated(JsonNodes.asText(snapshot.path("name"))));
+        publish(r, awaitUpdated(name));
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
@@ -338,6 +333,15 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         return awaitAvailable(name, UPDATE_TIMEOUT, Map.of(EnvironmentStatus.UPDATE_FAILED, "Update failed.",
                 EnvironmentStatus.CREATE_FAILED, "Update failed.",
                 EnvironmentStatus.UNAVAILABLE, "Update failed, Environment unavailable."));
+    }
+
+    private void awaitNotBusy(String name) {
+        Instant deadline = Instant.now().plus(UPDATE_TIMEOUT);
+        EnvironmentStatus status = mwaaService.getEnvironment(name).getStatus();
+        while (BUSY.contains(status)) {
+            pause(name, status, deadline);
+            status = mwaaService.getEnvironment(name).getStatus();
+        }
     }
 
     /** The environment once it is available; one that reaches a status of {@code failures} fails with its message. */

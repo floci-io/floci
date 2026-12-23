@@ -135,8 +135,8 @@ OPENSEARCH_IMAGE="$(opensearch_default_image)"
 starts ContainerBindDirectoryDockerIntegrationTest OpenSearchDomainRestartNightlyIntegrationTest \
     ApsScraperDockerNightlyIntegrationTest && [ -n "$OPENSEARCH_IMAGE" ] && pull "$OPENSEARCH_IMAGE"
 # MwaaEnvironmentRestartDockerNightlyIntegrationTest runs an environment on the default Airflow version, whose image
-# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and one on
-# the latest Airflow 2.
+# pairs it with the Python release MwaaEnvironmentManager.pythonTagFor names, beside its Postgres database, and ones on
+# the latest Airflow 2 and on 3.0.6, which one test updates to.
 if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     MWAA_CONFIG="$(sed -n '/^    mwaa:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null)"
     MWAA_VERSION="$(printf '%s\n' "$MWAA_CONFIG" | grep -oE 'default-version: "[0-9.]+"' | cut -d '"' -f 2)"
@@ -148,6 +148,7 @@ if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
     if [ -n "$MWAA_VERSION" ] && [ -n "$MWAA_POSTGRES_IMAGE" ]; then
         pull "apache/airflow:$MWAA_VERSION-$MWAA_PYTHON"
         pull "apache/airflow:2.11.2-python3.12"
+        pull "apache/airflow:3.0.6-python3.12"
         pull "$MWAA_POSTGRES_IMAGE"
     else
         echo "$(date -u +%H:%M:%S) prefetch skipped: MWAA default images not readable" >> "$PREFETCH_LOG"
