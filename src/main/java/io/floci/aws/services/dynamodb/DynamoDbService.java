@@ -4797,6 +4797,17 @@ public class DynamoDbService {
         }
     }
 
+    public void validateUpdateExpression(String updateExpression, JsonNode exprAttrNames, JsonNode exprAttrValues) {
+        if (updateExpression == null || updateExpression.isEmpty()) {
+            return;
+        }
+        try {
+            DynamoDbUpdateExpressionSyntax.check(updateExpression, exprAttrNames, exprAttrValues);
+        } catch (AwsException e) {
+            throw SmithyValidationErrors.inEnvelope(e);
+        }
+    }
+
     public void validateFilterExpression(String filterExpression, JsonNode exprAttrNames, JsonNode exprAttrValues) {
         validateExpression(filterExpression, "FilterExpression", exprAttrNames, exprAttrValues);
     }
