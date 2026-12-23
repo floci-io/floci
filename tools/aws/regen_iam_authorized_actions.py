@@ -1190,6 +1190,22 @@ def post_object_fields(documents: list[dict], source: dict | None) -> str | None
     return f"s3:{operation}"
 
 
+def post_object_tagging_field(source: dict | None) -> str | None:
+    """The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
+    of its own holding a `Tagging` document ("To add tags, use the following encoding scheme"), not as a header
+    parameter of PutObject; None where the vendored file gives none."""
+    tagging = (source or {}).get("postObject", {}).get("tagging")
+    return tagging["field"] if tagging else None
+
+
+def post_object_tagging_header(source: dict | None) -> str | None:
+    """The request header of PutObject the form field of a browser POST upload's tags stands for, which the S3 user
+    guide's object tagging page gives by saying PUT Object takes the tags in that header and POST Object in its body;
+    None where the vendored file gives none."""
+    tagging = (source or {}).get("postObject", {}).get("tagging")
+    return tagging.get("header") if tagging else None
+
+
 def _acl_grants_well_formed(grants) -> bool:
     """Whether `grants` is each ACL permission's actions on a bucket and on an object, and a non-empty list of actions
     that create new objects only, every action one of the permissions maps to."""
@@ -5268,6 +5284,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_object_permissions = load_s3_post_object_permissions()
     post = post_object(documents, post_object_permissions)
     post_fields = post_object_fields(documents, post_object_permissions)
+    post_tagging_field = post_object_tagging_field(post_object_permissions)
+    post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
     return {
         "_source": {
@@ -5303,6 +5321,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
+        **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
+        **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
         **({"aclGrants": grants} if grants else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
@@ -5622,6 +5642,15 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
                                         and post_fields.startswith("s3:")):
         problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
+    post_tagging = document.get("postObjectTaggingField")
+    if post_tagging is not None and not (isinstance(post_tagging, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",
+                                                                                         post_tagging)):
+        problems.append("postObjectTaggingField is not the form field a browser POST upload gives the object's tags in")
+    post_header = document.get("postObjectTaggingHeader")
+    if post_header is not None and not (isinstance(post_header, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*",
+                                                                                       post_header)):
+        problems.append("postObjectTaggingHeader is not the request header the form field of the object's tags "
+                        "stands for")
     grants = document.get("aclGrants")
     if grants is not None and not _acl_grants_well_formed(grants):
         problems.append("aclGrants is not the actions each ACL permission admits on a bucket and on an object, and "
@@ -6550,6 +6579,8 @@ def main(argv: list[str] | None = None) -> int:
         post = post_object(documents, post_object_permissions)
         try:
             post_fields = post_object_fields(documents, post_object_permissions)
+            post_tagging_field = post_object_tagging_field(post_object_permissions)
+            post_tagging_header = post_object_tagging_header(post_object_permissions)
         except ValueError as e:
             # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
             print(f"error: {e}", file=sys.stderr)
@@ -6580,6 +6611,8 @@ def main(argv: list[str] | None = None) -> int:
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
+                    **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
+                    **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
                     **({"aclGrants": grants} if grants else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
