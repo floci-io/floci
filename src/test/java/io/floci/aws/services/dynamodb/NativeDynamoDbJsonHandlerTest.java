@@ -2286,8 +2286,52 @@ class NativeDynamoDbJsonHandlerTest {
                     "ExpressionAttributeNames": {"#s": "status"}
                 }
                 """));
-        assertEquals("ExpressionAttributeNames can only be specified when using expressions: "
-                + "UpdateExpression is null, ConditionExpression is null", ex.getMessage());
+        assertEquals("1 validation error detected: ExpressionAttributeNames can only be specified when using "
+                + "expressions", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeNames":{} | 1 validation error detected: ExpressionAttributeNames must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeValues":{} | 1 validation error detected: ExpressionAttributeValues must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","Expected":{"q":{"Exists":false}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {UpdateExpression}
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"S":"x"}},"ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            GetItem    | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"#n":"p"} | ExpressionAttributeNames can only be specified when using expressions
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Query      | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Scan       | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            """)
+    void checksThePlaceholdersBeforeTheExpressionAndTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":"a,,b",NAMES}}}
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],NAMES}}}
+            TransactGetItems   | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b",NAMES}},{"Get":{"TableName":"Users","Key":{"userId":{}}}}]}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =",NAMES}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET",NAMES}}]}
+            """)
+    void checksThePlaceholdersOfEachBatchOrTransactionMember(String action, String request) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException(action,
+                json(request.replace("NAMES", "\"ExpressionAttributeNames\":{\"n\":\"p\"}")));
+
+        assertEquals("ExpressionAttributeNames contains invalid key: Syntax error; key: \"n\"", e.getMessage());
     }
 
     @Test
@@ -2819,7 +2863,7 @@ class NativeDynamoDbJsonHandlerTest {
 
     // Defines each placeholder the expression uses: :v and :s a string, :n a number, :l a list,
     // :ss a string set and :m a map.
-    private ObjectNode valuesFor(String expression) {
+    private void addValuesFor(ObjectNode request, String expression) {
         ObjectNode values = mapper.createObjectNode();
         Matcher placeholder = Pattern.compile(":[a-z]+").matcher(expression);
         while (placeholder.find()) {
@@ -2832,7 +2876,9 @@ class NativeDynamoDbJsonHandlerTest {
                 default -> { }
             }
         }
-        return values;
+        if (!values.isEmpty()) {
+            request.set("ExpressionAttributeValues", values);
+        }
     }
 
     @Test
@@ -2910,7 +2956,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3007,7 +3053,7 @@ class NativeDynamoDbJsonHandlerTest {
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
         if (expression.contains(":")) {
-            request.set("ExpressionAttributeValues", valuesFor(expression));
+            addValuesFor(request, expression);
         }
 
         AwsException ex = assertThrows(AwsException.class,
@@ -3088,7 +3134,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3120,7 +3166,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3136,7 +3182,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3155,7 +3201,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", item("userId", "u1"));
         update.put("UpdateExpression", expression);
-        update.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(update, expression);
         ObjectNode request = transactWrite("Update", update);
         update.put("TableName", "Missing");
 
@@ -3286,7 +3332,7 @@ class NativeDynamoDbJsonHandlerTest {
     private ObjectNode overlapRequest(String expression) {
         ObjectNode request = updateUserRequest();
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
         Map<String, String> aliases = Map.of("#m", "parent", "#k", "child", "#d", "parent.child");
         ObjectNode names = mapper.createObjectNode();
         aliases.forEach((alias, name) -> {
@@ -3362,7 +3408,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", key);
         update.put("UpdateExpression", "SET parent = :m, parent.child = :v");
-        update.set("ExpressionAttributeValues", valuesFor("SET parent = :m, parent.child = :v"));
+        addValuesFor(update, "SET parent = :m, parent.child = :v");
 
         AwsException ex = expectValidationException("TransactWriteItems", transactWrite("Update", update));
         assertEquals(400, ex.getHttpStatus());
