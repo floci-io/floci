@@ -54,17 +54,33 @@ def discovery_memberships(samples: list[str]) -> dict[str, set[str]]:
     return memberships
 
 
-def dimension_memberships(groups: str, dimensions: str, api: str, policy: str) -> dict[str, list[str]]:
+def dimension_memberships(reference: str, groups: str, dimensions: str, api: str,
+                          policy: str) -> dict[str, list[str]]:
     sample = re.search(r"(?ms)^#### Sample Response.*?^```[^\n]*\n(.*?)^```", api)
     guide_samples = re.findall(r"(?ms)^// Response[ \t]*\n(.*?)^```", policy)
     if sample is None or not guide_samples:
         raise ValueError("the API reference and IAM guide must both show dimension discovery responses")
     memberships = discovery_memberships([sample[1], *guide_samples])
-    sampled = bool(memberships)
+    if not memberships:
+        raise ValueError("dimension discovery responses have no members")
+
+    introduction = reference.split("\n## ", 1)[0]
+    examples = re.findall(
+        r"the `([\w.]+)` dimension group consists of the following dimensions:[ \t]*\n((?:\+[^\n]+\n)+)",
+        introduction,
+    )
+    if not examples:
+        raise ValueError("the DimensionGroup introduction no longer lists a group's members")
+    for group, items in examples:
+        members = code_items(items)
+        if not members:
+            raise ValueError(f"the DimensionGroup introduction has no identifiers for {group}")
+        memberships.setdefault(group, set()).update(members)
+
     for member, group in re.findall(r"Amazon RDS returns `([\w.]+)` from the `([\w.]+)` dimension group", dimensions):
         memberships.setdefault(group, set()).add(member)
-    if not sampled or not memberships.keys() <= set(code_items(groups)):
-        raise ValueError("dimension discovery evidence has no members or names an unknown group")
+    if not memberships.keys() <= set(code_items(groups)):
+        raise ValueError("dimension membership evidence names an unknown group")
     return {group: sorted(members) for group, members in sorted(memberships.items())}
 
 
@@ -82,7 +98,8 @@ def group_paths(pages: dict[str, str], page: str, path: tuple[str, ...] = ()) ->
 
 
 def read_pages(pages: dict[str, str]) -> dict:
-    group_fields = fields(pages["DimensionGroup"])
+    reference = pages["DimensionGroup"]
+    group_fields = fields(reference)
     group, groups = field(group_fields, r"(?m)^The name of the dimension group")
     select, dimensions = field(group_fields, r"signifies that all of the dimensions in the group")
     detail_fields = fields(pages["GetDimensionKeyDetails"])
@@ -120,7 +137,7 @@ def read_pages(pages: dict[str, str]) -> dict:
     paths = {name: group_paths(pages, name) for name in ("DescribeDimensionKeys", "GetResourceMetrics")}
     if not all({entry["type"] for entry in rows} == {"group", "keys"} for rows in paths.values()):
         raise ValueError("the API reference no longer documents grouping and filtering for each read")
-    members_by_group = dimension_memberships(groups, dimensions, pages[discovery_page], policy)
+    members_by_group = dimension_memberships(reference, groups, dimensions, pages[discovery_page], policy)
     return {
         "condition": key[1],
         "arnExample": {"arn": arn[1], "request": example_members},

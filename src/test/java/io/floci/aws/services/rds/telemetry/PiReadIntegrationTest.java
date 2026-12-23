@@ -227,8 +227,17 @@ class PiReadIntegrationTest {
         describe.put("StartTime", from.getEpochSecond());
         describe.put("EndTime", Instant.now().getEpochSecond());
         describe.put("Metric", "db.load.avg");
-        describe.put("GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
-        pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        List<Map<String, Object>> sqlTextGroups = List.of(Map.of("Group", "db.sql"),
+                Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
+        for (Map<String, Object> group : sqlTextGroups) {
+            describe.put("GroupBy", group);
+            pi(reader, resource, "DescribeDimensionKeys", describe)
+                    .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            pi(reader, resource, "GetResourceMetrics", Map.of("StartTime", from.getEpochSecond(),
+                    "EndTime", Instant.now().getEpochSecond(), "MetricQueries", List.of(Map.of("Metric", "db.load.avg",
+                            "GroupBy", group))))
+                    .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
         describe.put("GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.id")));
         String sqlId = pi(reader, resource, "DescribeDimensionKeys", describe)
                 .statusCode(200).extract().path("Keys[0].Dimensions.'db.sql.id'");
@@ -239,8 +248,11 @@ class PiReadIntegrationTest {
                     "RequestedDimensions", List.of(dimension)))
                     .statusCode(400).body("__type", equalTo("AccessDeniedException"));
         }
-        describe.put("PartitionBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
-        pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        for (Map<String, Object> group : sqlTextGroups) {
+            describe.put("PartitionBy", group);
+            pi(reader, resource, "DescribeDimensionKeys", describe)
+                    .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
         describe.remove("PartitionBy");
         describe.put("Filter", Map.of("db.sql.statement", LOCK_SQL.substring(0, 500)));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
@@ -255,10 +267,6 @@ class PiReadIntegrationTest {
                 Map.of("Metrics", List.of("db.load"), "AuthorizedActions", List.of("GetDimensionKeyDetails")))
                 .statusCode(200).body("MetricDimensions[0].Groups.Group", equalTo(List.of("db.sql")))
                 .body("MetricDimensions[0].Groups[0].Dimensions.Identifier", equalTo(List.of("db.sql.statement")));
-        pi(reader, resource, "GetResourceMetrics", Map.of("StartTime", from.getEpochSecond(),
-                "EndTime", Instant.now().getEpochSecond(), "MetricQueries", List.of(Map.of("Metric", "db.load.avg",
-                        "GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement"))))))
-                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
 
         // The list action alone can discover all dimensions, including ones the caller cannot query.
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "pi-access", """

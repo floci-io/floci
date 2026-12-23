@@ -12,7 +12,15 @@ def api_fields(page, **members):
 
 def pages():
     return {
-        "DimensionGroup": api_fields(
+        "DimensionGroup": (
+            "A logical grouping of Performance Insights metrics for a related subject area. "
+            "For example, the `db.sql` dimension group consists of the following dimensions:\n"
+            "+ `db.sql.id` - The SQL statement ID.\n"
+            "+ `db.sql.db_id` - The native database ID.\n"
+            "+ `db.sql.statement` - The full text.\n"
+            "+ `db.sql_tokenized.id` - The SQL digest ID.\n\n"
+            "## Contents\n"
+        ) + api_fields(
             "Type-DimensionGroup",
             Group="The name of the dimension group.\n+ `db.application`\n+ `db.query_tokenized`\n"
                   "+ `db.sql`\n+ `db.user`",
@@ -93,7 +101,7 @@ def test_uses_only_explicit_memberships_from_the_discovery_examples_and_api_pros
     documented = pi.read_pages(pages())
     assert documented["dimensions"]["membersByGroup"] == {
         "db.application": ["db.application.name"],
-        "db.sql": ["db.sql.tokenized_id"],
+        "db.sql": ["db.sql.db_id", "db.sql.id", "db.sql.statement", "db.sql.tokenized_id", "db.sql_tokenized.id"],
         "db.user": ["db.user.id", "db.user.name"],
     }
 

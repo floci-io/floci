@@ -27,7 +27,11 @@
         "db.application.name"
       ],
       "db.sql": [
-        "db.sql.tokenized_id"
+        "db.sql.db_id",
+        "db.sql.id",
+        "db.sql.statement",
+        "db.sql.tokenized_id",
+        "db.sql_tokenized.id"
       ],
       "db.sql_tokenized": [
         "db.sql_tokenized.db_id",
