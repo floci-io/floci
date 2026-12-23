@@ -322,9 +322,9 @@ the account that created it, since these requests carry no AWS credential: a `cl
 another pool is refused with `invalid_client`, and an access token issued by another pool with
 `invalid_token`. Domain names are unique across all accounts, as on AWS. The pool's `openid-configuration` advertises the custom-domain
 URLs when one exists. Prefix domains (`<prefix>.auth.<region>.amazoncognito.com`) are stored but not
-routed, since that hostname never reaches Floci. `/login`, `/logout` and `/confirmUser` are served at
-the root only on a custom-domain host; on Floci's own host they are `/cognito-idp/login`,
-`/cognito-idp/logout` and `/cognito-idp/confirmUser`.
+routed, since that hostname never reaches Floci. The paths `/login`, `/signup`, `/confirm`, `/logout` and
+`/confirmUser` are served at the root only on a custom-domain host. On Floci’s own host,
+prefix these paths with `/cognito-idp`.
 On a custom-domain host, any other path under `/oauth2/` is answered with AWS's JSON 404, and a
 served path called with a method it does not serve with an empty 405 whose `Allow` header lists
 the methods it does serve. HEAD is answered as GET, as on AWS, except on `/logout`, which AWS
@@ -846,6 +846,8 @@ plain, so branding is stored and returned rather than rendered. Two divergences 
 | `GET /cognito-idp/oauth2/authorize`                  | Authorization-code start endpoint, for managed login and OIDC    |
 | `GET /cognito-idp/oauth2/idpresponse`                | OIDC provider callback endpoint                                  |
 | `GET`, `POST /cognito-idp/login`                     | Managed login sign-in form                                       |
+| `GET`, `POST /cognito-idp/signup`                    | Register with email and password                                 |
+| `GET`, `POST /cognito-idp/confirm`                   | Confirm registration or resend the email code                    |
 | `GET /cognito-idp/logout`                            | Managed login sign-out                                           |
 | `GET /cognito-idp/confirmUser`                       | Confirms a sign-up from a `CONFIRM_WITH_LINK` email              |
 | `POST /cognito-idp/oauth2/token`                     | OAuth code, refresh-token and client-credentials token endpoint  |
@@ -985,6 +987,13 @@ their session is already spent. A password posted to a pool whose policy leaves 
 refused. Without choice-based sign-in, the page is the username and password form above, whatever
 the policy says.
 
+For self-service pools with email as the sole username attribute and automatic email
+verification by code, both sign-in forms link to `/signup`. It accepts the same authorization
+parameters as `/oauth2/authorize`. The form collects email, password and name, requiring
+name when the pool does. Pools requiring other fields or confirmation by link are excluded.
+The `/confirm` page accepts the email code and offers resend. Both pages link back to
+sign-in with the original OAuth request. Confirmation alone opens no browser session.
+
 Password sign-in uses the pool's MFA policy, including optional enrolled
 factors, SMS, email, authenticator setup by manual key and factor selection.
 A failed challenge returns to sign-in. No browser session is opened before
@@ -1000,7 +1009,7 @@ recommends. A failed PKCE check spends the code; a request naming the wrong clie
 Differences from AWS:
 
 - **Limited challenge pages.** A user who must change or reset their password, or who is not
-  confirmed, sees an error on the form instead. Sign-up, forgot-password, and passkey
+  confirmed, sees an error on the form instead. Forgot-password and passkey
   pages are not served, choice-based sign-in offers no `SMS_OTP` or `WEB_AUTHN` factor, and
   `prompt`, `lang` and `idp_identifier` are ignored.
 - **Errors are JSON.** An authorization request error returns `400` with an OAuth error body,
