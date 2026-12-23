@@ -1175,9 +1175,6 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("InvalidParameterException",
                     challenge + " is not an available challenge for this user", 400);
         }
-        if (!isOneTimePassword(challenge)) {
-            requireSignInEligible(user);
-        }
         List<String> advertised = advertiseAvailable ? available : null;
         return switch (challenge) {
             case "PASSWORD" -> params.containsKey("PASSWORD")
@@ -1566,10 +1563,14 @@ final class CognitoAuthFlowHandler {
     private List<String> signInChallenges(UserPool pool, CognitoUser user) {
         requirePasswordlessEligible(user);
         List<String> available = allowedUserAuthChallenges(pool, user);
-        if (available.stream().noneMatch(CognitoAuthFlowHandler::isOneTimePassword)) {
+        if (!"UNCONFIRMED".equals(user.getUserStatus())) {
+            return available;
+        }
+        List<String> oneTimePasswords = available.stream().filter(CognitoAuthFlowHandler::isOneTimePassword).toList();
+        if (oneTimePasswords.isEmpty()) {
             requireSignInEligible(user);
         }
-        return available;
+        return oneTimePasswords;
     }
 
     private static boolean isOneTimePassword(String challenge) {

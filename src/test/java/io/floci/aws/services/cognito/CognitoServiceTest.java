@@ -4418,18 +4418,18 @@ class CognitoServiceTest {
     }
 
     @Test
-    void userAuthPasswordStillRefusesAnUnconfirmedUserWhoCouldUseACode() {
+    void userAuthOffersAnUnconfirmedUserOnlyOneTimePasswords() {
         CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
         UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
         UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
         serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
                 Map.of("email", "alice@example.com"), Map.of(), Map.of());
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
-                        Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "PASSWORD")));
+        Map<String, Object> result = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "PASSWORD"));
 
-        assertEquals("UserNotConfirmedException", ex.getErrorCode());
+        assertEquals("SELECT_CHALLENGE", result.get("ChallengeName"));
+        assertEquals(List.of("EMAIL_OTP"), result.get("AvailableChallenges"));
     }
 
     @Test
@@ -4607,6 +4607,32 @@ class CognitoServiceTest {
         AwsException replayed = assertThrows(AwsException.class,
                 () -> serviceWithVerification.completeManagedLoginEmailOtp(client, session, "654321"));
         assertEquals("NotAuthorizedException", replayed.getErrorCode(), "a session that signed in is spent");
+    }
+
+    @Test
+    void managedLoginEmailOtpConfirmsAnUnconfirmedUserOnlyWithTheRightCode() {
+        VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
+        when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("654321");
+        when(verificationCodeService.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), eq("654321")))
+                .thenReturn("alice@example.com");
+        doThrow(new VerificationCodeException(VerificationCodeException.Kind.MISMATCH, "nope"))
+                .when(verificationCodeService).consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP),
+                        eq("000000"));
+        CognitoService serviceWithVerification = serviceWithVerification(verificationCodeService);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        String session = serviceWithVerification.startManagedLoginEmailOtp(client, "alice");
+        assertThrows(AwsException.class,
+                () -> serviceWithVerification.completeManagedLoginEmailOtp(client, session, "000000"));
+        assertEquals("UNCONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        serviceWithVerification.completeManagedLoginEmailOtp(client, session, "654321");
+
+        assertEquals("CONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "alice").getUserStatus());
     }
 
     /**
