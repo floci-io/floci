@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -8,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -46,11 +48,14 @@ final class RequestConditionKeys {
      * The name the table gives a request's members under: its operation's, {@code <namespace>:<Operation>}, where the
      * table gives an operation AWS authorizes under another action's name apart, with the keys its own request carries,
      * none included (Bedrock's Converse, authorized as {@code bedrock:InvokeModel}, carries its guardrail and its tier
-     * in its body, not InvokeModel's headers, and StartAsyncInvoke no tier at all); else its action's.
+     * in its body, not InvokeModel's headers, and StartAsyncInvoke no tier at all); else its action's. A version
+     * action's ({@link IamAuthorizedActions#isVersionedAction}) is its own, which the table reads from the requests of
+     * the operations checked as it when they name a version: {@code s3:PutObjectVersionAcl}'s, PutObjectAcl's request
+     * with its {@code s3:versionid}.
      */
     static String entry(String action, String operation) {
         return operation != null && !operation.equals(action) && TABLE.path("actions").has(operation)
-                ? operation : action;
+                && !IamAuthorizedActions.isVersionedAction(action) ? operation : action;
     }
 
     /**
@@ -70,10 +75,19 @@ final class RequestConditionKeys {
         return members;
     }
 
-    /** The keys a request for {@code action} carries in its own members; empty when none. */
+    /**
+     * The keys a request for {@code action} carries in its own members, or in the lines of a raw message one holds
+     * ({@link #memberHeaders}: SendRawEmail's {@code ses:FeedbackAddress}, its message's {@code Return-Path}); empty
+     * when none.
+     */
     static List<String> requestKeys(String action) {
         List<String> keys = new ArrayList<>();
         TABLE.path("members").path(action).properties().forEach(key -> keys.add(key.getKey()));
+        TABLE.path("memberHeaders").path(action).properties().forEach(key -> {
+            if (!keys.contains(key.getKey())) {
+                keys.add(key.getKey());
+            }
+        });
         return keys;
     }
 
@@ -198,12 +212,106 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys a request for {@code operation}, as {@code <namespace>:<Operation>}, checked as {@code action}, takes
+     * from what its upload recorded when it was created rather than from its own request: {@code s3:UploadPart}'s and
+     * {@code s3:CompleteMultipartUpload}'s encryption keys for {@code s3:PutObject}, as measured on AWS. Empty for an
+     * operation or an action taking none, or a null one.
+     */
+    static List<String> uploadKeys(String operation, String action) {
+        List<String> keys = new ArrayList<>();
+        JsonNode entry = operation == null ? null : TABLE.path("uploadKeys").path(operation);
+        if (entry != null && entry.path("action").isString() && JsonNodes.asText(entry.path("action")).equals(action)) {
+            entry.path("keys").forEach(key -> keys.add(JsonNodes.asText(key)));
+        }
+        return keys;
+    }
+
+    /**
+     * The operation entry, as {@code <namespace>:<Operation>}, that created the upload whose recorded keys a request
+     * for {@code operation} takes ({@link #uploadKeys}): {@code s3:CreateMultipartUpload} for a part and a completion,
+     * whose request's keys the table reads. Null for an operation taking none, and for a null operation.
+     */
+    static String upload(String operation) {
+        JsonNode upload = operation == null ? null : TABLE.path("uploadKeys").path(operation).path("upload");
+        return upload != null && upload.isString() ? JsonNodes.asText(upload) : null;
+    }
+
+    /**
+     * The error AWS answers a request for {@code operation} naming an upload it does not hold before any policy reads
+     * the upload's keys ({@link #uploadKeys}): {@code NoSuchUpload} for {@code s3:UploadPart}, as measured. Null where
+     * none was measured, and for a null operation.
+     */
+    static String uploadNotHeld(String operation) {
+        JsonNode error = operation == null ? null : TABLE.path("uploadKeys").path(operation).path("notHeld");
+        return error != null && error.isString() ? JsonNodes.asText(error) : null;
+    }
+
+    /**
      * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
      * members ({@code rest-xml}); null without one.
      */
     static String protocol(String action) {
         JsonNode protocol = TABLE.path("protocols").path(action);
         return protocol.isString() ? JsonNodes.asText(protocol) : null;
+    }
+
+    /**
+     * The protocol a request for {@code action} of an API {@code reads} accepts ({@link RequestResources.Api#reads})
+     * is read in: that of the API the table reads some of the action's members for alone ({@link #memberApis}),
+     * where the request is of it (SES's SendEmail, v1's Query form and v2's JSON body); else {@link #protocol}.
+     */
+    static String protocol(String action, Predicate<String> reads) {
+        for (Map.Entry<String, JsonNode> member : TABLE.path("memberApis").path(action).properties()) {
+            for (JsonNode api : member.getValue()) {
+                String text = JsonNodes.asText(api);
+                int slash = text.indexOf('/');
+                if (slash > 0 && reads.test(text)) {
+                    return text.substring(0, slash);
+                }
+            }
+        }
+        return protocol(action);
+    }
+
+    /**
+     * How each value of {@code key} is read where a vendored source reads it as an address: {@code addrSpec}, the bare
+     * address a value names ({@code me@example.com} of {@code "Me" <me@example.com>}), or {@code displayName}, the
+     * display name in front of it ({@code Me}); null for a key read as its members give it.
+     */
+    static String addressForm(String key) {
+        JsonNode form = TABLE.path("addressForms").path(key);
+        return form.isString() ? JsonNodes.asText(form) : null;
+    }
+
+    /**
+     * The header lines of a raw message {@code action}'s {@code key} is read from where none of its members is in the
+     * request, as a vendored source reads them (SES's SendRawEmail, its {@code From} where the request names no
+     * {@code Source}); null for a key read from its members alone.
+     *
+     * @param in    the member carrying the message, as the request carries it ({@code RawMessage.Data})
+     * @param names the lines, in the order they are read
+     * @param every whether every instance of each line is read, each an address list; else the first instance of the
+     *              first line the message has
+     */
+    record MemberHeaders(String in, List<String> names, boolean every) {
+    }
+
+    static MemberHeaders memberHeaders(String action, String key) {
+        JsonNode read = TABLE.path("memberHeaders").path(action).path(key);
+        if (!read.isObject()) {
+            return null;
+        }
+        List<String> names = new ArrayList<>();
+        read.path("names").forEach(name -> names.add(JsonNodes.asText(name)));
+        return new MemberHeaders(JsonNodes.asText(read.path("in")), List.copyOf(names),
+                "every".equals(JsonNodes.asText(read.path("instances"))));
+    }
+
+    /** The members holding the raw message a key of {@code action} is read from ({@link #memberHeaders}). */
+    static Set<String> headerMembers(String action) {
+        Set<String> members = new HashSet<>();
+        TABLE.path("memberHeaders").path(action).forEach(read -> members.add(JsonNodes.asText(read.path("in"))));
+        return members;
     }
 
     /**
@@ -223,6 +331,13 @@ final class RequestConditionKeys {
      * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
      * serves too. Empty for a member of every API serving it.
      */
+    /** Every API the table reads some member of {@code entry} for alone ({@link #memberApis}). */
+    static Set<String> entryApis(String entry) {
+        Set<String> apis = new HashSet<>();
+        TABLE.path("memberApis").path(entry).forEach(member -> member.forEach(api -> apis.add(JsonNodes.asText(api))));
+        return apis;
+    }
+
     static List<String> memberApis(String entry, String member) {
         List<String> apis = new ArrayList<>();
         TABLE.path("memberApis").path(entry).path(member).forEach(api -> apis.add(JsonNodes.asText(api)));

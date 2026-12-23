@@ -1559,6 +1559,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /**
+     * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
+     * {@code accountId}'s {@code cluster}, read again under the lock a delete removes entries under, as the node role's
+     * is: a cluster being deleted, or gone, gets none, so no entry outlives its cluster.
+     */
+    public void ensureServiceLinkedRoleEntry(String accountId, Cluster cluster, String roleArn) {
+        if (accessEntries == null) {
+            return;
+        }
+        synchronized (clustersBeingDeleted) {
+            findClusterForAccount(accountId, clusterKey(cluster))
+                    .filter(current -> !isClusterDeleting(accountId, current))
+                    .ifPresent(current -> accessEntries.ensureServiceLinkedRoleEntry(current, roleArn));
+        }
+    }
+
     private void makeAutoModeNodeEntry(Cluster cluster) {
         ComputeConfig compute = cluster.getComputeConfig();
         if (accessEntries != null && compute != null && Boolean.TRUE.equals(compute.enabled())) {

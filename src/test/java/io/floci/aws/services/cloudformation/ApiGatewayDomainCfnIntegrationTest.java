@@ -369,6 +369,35 @@ class ApiGatewayDomainCfnIntegrationTest {
         }
     }
 
+    @Test
+    void stageOnTheGeneratedSamDeploymentIsCreatedOnIt() throws Exception {
+        String stack = "sam-deployment-ref-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(SAM_API_TEMPLATE.formatted(domain));
+        ObjectNode resources = template.withObject("/Resources");
+        resources.remove("Mapping");
+        ObjectNode canary = resources.putObject("Canary").put("Type", "AWS::ApiGateway::Stage")
+                .putObject("Properties");
+        canary.putObject("RestApiId").put("Ref", "SamApi");
+        canary.put("StageName", "canary");
+        canary.putObject("DeploymentId").put("Ref", "SamApi.Deployment");
+        template.withObject("/Outputs").putObject("DeploymentId").putObject("Value").put("Ref", "SamApi.Deployment");
+
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
+             ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "000000000000", Region.US_EAST_1);
+             AutoCloseable cleanup = createSamStack(cfn, stack, template.toString())) {
+            CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE");
+            String apiId = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApi"))
+                    .stackResourceDetail().physicalResourceId();
+            String deploymentId = gateway.getStage(r -> r.restApiId(apiId).stageName("staging")).deploymentId();
+
+            assertEquals(deploymentId, gateway.getStage(r -> r.restApiId(apiId).stageName("canary")).deploymentId());
+            assertEquals(deploymentId, cfn.describeStacks(r -> r.stackName(stack)).stacks().getFirst().outputs()
+                    .stream().filter(output -> "DeploymentId".equals(output.outputKey())).findFirst().orElseThrow()
+                    .outputValue());
+        }
+    }
+
     private static ObjectNode samApiWithStageParameter(String templateBody) {
         ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(templateBody);
         template.putObject("Parameters").putObject("StageParam").put("Type", "String").put("Default", "staging");

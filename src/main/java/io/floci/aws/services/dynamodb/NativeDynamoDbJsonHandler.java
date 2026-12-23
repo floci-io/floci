@@ -97,6 +97,7 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final DynamoDbBulkOperationService bulkOperations;
     private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
+    private final DynamoDbGlobalTableSettings globalTableSettings;
     private final Object importLock = new Object();
 
     @Inject
@@ -120,6 +121,7 @@ public class NativeDynamoDbJsonHandler {
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
         this.replicaAutoScaling = replicaAutoScaling;
+        this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
     }
 
     /** Package-private constructor for testing. */
@@ -188,6 +190,8 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
+            case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
+            case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
             case "DescribeTableReplicaAutoScaling" ->
                     Response.ok(replicaAutoScaling.describe(request, region)).build();
             case "UpdateTableReplicaAutoScaling" ->
@@ -238,7 +242,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
                 new DynamoDbResourcePolicies.Target(tableName, null), region);
         Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(createTableViolations(request));
         requireMember(request, "KeySchema", "keySchema");
         requireMember(request, "AttributeDefinitions", "attributeDefinitions");
@@ -480,6 +484,38 @@ public class NativeDynamoDbJsonHandler {
                 JsonNodes.asText(node.path("DistanceFunction"), null));
     }
 
+    private static void requireValidNewIndexKeys(String indexName, List<KeySchemaElement> keySchema,
+                                                 boolean definitionsGiven, List<AttributeDefinition> definitions) {
+        if (!definitionsGiven) {
+            throw invalidParameterValues("AttributeDefinitions is not specified for index: " + indexName);
+        }
+        if (keySchema.size() > definitions.size()) {
+            throw new AwsException("ValidationException",
+                    "Invalid KeySchema: Some index key attribute have no definition", 400);
+        }
+        List<String> keyNames = keySchema.stream().map(KeySchemaElement::getAttributeName).toList();
+        if (new HashSet<>(keyNames).size() < keyNames.size()) {
+            throw new AwsException("ValidationException",
+                    "Both the Hash Key and the Range Key element in the KeySchema have the same name", 400);
+        }
+        Set<String> definedNames = new LinkedHashSet<>();
+        for (AttributeDefinition definition : definitions) {
+            if (!definedNames.add(definition.getAttributeName())) {
+                throw new AwsException("ValidationException",
+                        "Attribute Name is duplicated: " + definition.getAttributeName(), 400);
+            }
+        }
+        if (!definedNames.containsAll(keyNames)) {
+            throw invalidParameterValues("Some index key attributes are not defined in AttributeDefinitions. Keys: ["
+                    + String.join(", ", keyNames) + "], AttributeDefinitions: ["
+                    + String.join(", ", definedNames) + "]");
+        }
+        if (!keySchema.isEmpty() && !"HASH".equals(keySchema.get(0).getKeyType())) {
+            throw new AwsException("ValidationException",
+                    "Invalid KeySchema: The first KeySchemaElement is not a HASH key type", 400);
+        }
+    }
+
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
     private static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes.isEmpty()) {
@@ -556,6 +592,41 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTableDescription", globalTableDescription(table, name));
         return Response.ok(root).build();
+    }
+
+    private Response handleDescribeGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+        return Response.ok(globalTableSettings.describe(name, table)).build();
+    }
+
+    /**
+     * Everything is checked before anything is written: the replicas and indexes named, then the auto scaling
+     * changes, then the table's own changes, which go through UpdateTable and are refused by its rules.
+     */
+    private Response handleUpdateGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition updated;
+        Runnable autoScalingChanges;
+        // Held across the read, UpdateTable and the replica values, so no other change lands between them.
+        synchronized (dynamoDbService.tableControlLock(name, region)) {
+            TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+            globalTableSettings.validate(request, table);
+            ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
+            autoScalingChanges = autoScaling == null ? null : replicaAutoScaling.plan(autoScaling, region);
+            ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
+            if (tableUpdate != null) {
+                dynamoDbService.updateReplicaSettings(name, region,
+                        stored -> globalTableSettings.seedReplicaValues(request, stored));
+                handleUpdateTable(tableUpdate, region);
+            }
+            updated = dynamoDbService.updateReplicaSettings(name, region,
+                    stored -> globalTableSettings.keepReplicaValues(request, stored));
+        }
+        if (autoScalingChanges != null) {
+            autoScalingChanges.run();
+        }
+        return Response.ok(globalTableSettings.describe(name, updated)).build();
     }
 
     private Response handleListGlobalTables(JsonNode request, String region) {
@@ -1965,6 +2036,7 @@ public class NativeDynamoDbJsonHandler {
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
+        dynamoDbService.requireOneAccount(requestItems.propertyNames(), region);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2196,7 +2268,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleUpdateTable(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
-        requireKnownTableClass(request);
+        requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
@@ -2239,6 +2311,16 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        List<AttributeDefinition> newAttrDefs = new ArrayList<>();
+        JsonNode attrDefsNode = request.path("AttributeDefinitions");
+        if (!attrDefsNode.isMissingNode() && attrDefsNode.isArray()) {
+            for (JsonNode ad : attrDefsNode) {
+                newAttrDefs.add(new AttributeDefinition(
+                        JsonNodes.asText(ad.path("AttributeName")),
+                        JsonNodes.asText(ad.path("AttributeType"))));
+            }
+        }
+
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
@@ -2267,8 +2349,11 @@ public class NativeDynamoDbJsonHandler {
                     }
                     rejectEmptyNonKeyAttributes(nonKeyAttrArray,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                    requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
+                            newAttrDefs);
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
+                    newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
                     if (!newGsiPt.isMissingNode()) {
                         newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
@@ -2383,16 +2468,6 @@ public class NativeDynamoDbJsonHandler {
                 if (deleteNode.isObject()) {
                     vectorDeletes.add(JsonNodes.asText(deleteNode.path("IndexName"), null));
                 }
-            }
-        }
-
-        List<AttributeDefinition> newAttrDefs = new ArrayList<>();
-        JsonNode attrDefsNode = request.path("AttributeDefinitions");
-        if (!attrDefsNode.isMissingNode() && attrDefsNode.isArray()) {
-            for (JsonNode ad : attrDefsNode) {
-                newAttrDefs.add(new AttributeDefinition(
-                        JsonNodes.asText(ad.path("AttributeName")),
-                        JsonNodes.asText(ad.path("AttributeType"))));
             }
         }
 
@@ -2871,8 +2946,7 @@ public class NativeDynamoDbJsonHandler {
         return violations;
     }
 
-    private static void requireKnownTableClass(JsonNode request) {
-        String tableClass = textOrNull(request, "TableClass");
+    static void requireKnownTableClass(String tableClass) {
         if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
             throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
                     + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
@@ -4994,7 +5068,8 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode s = stmts.get(i);
                 List<JsonNode> parameters = toPartiQLParams(s.path("Parameters"));
                 statements.add(inTransactStatement(i,
-                        () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true)));
+                        () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true,
+                                DynamoDbPartiQLHandler::requireValidNames)));
             }
             long reads = statements.stream().filter(DynamoDbPartiQLParser.Stmt.Select.class::isInstance).count();
             if (reads > 0 && reads < statements.size()) {
@@ -5227,7 +5302,10 @@ public class NativeDynamoDbJsonHandler {
     private DynamoDbPartiQLParser.Stmt parsePartiQLStatement(String statement, List<JsonNode> parameters,
                                                              String region) {
         return DynamoDbPartiQLParser.parse(statement, parameters, false,
-                parsed -> partiQLHandler.requireReadableIndex(parsed, region));
+                parsed -> {
+                    DynamoDbPartiQLHandler.requireValidNames(parsed);
+                    partiQLHandler.requireReadableIndex(parsed, region);
+                });
     }
 
     private List<JsonNode> toPartiQLParams(JsonNode node) {

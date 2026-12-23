@@ -1,0 +1,170 @@
+{
+  "_source": {
+    "repository": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-ses-simpleemailservice",
+    "files": [
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-ses-simpleemailservice/src/service/authorization.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-ses-simpleemailservice/src/state.rs",
+      "https://api.github.com/repos/aws/aws-emulator/contents/services/service-com-amazonaws-ses-simpleemailservice/src/ops"
+    ],
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/ses",
+    "fetcher": "tools/aws/fetch_ses_sending_conditions.py",
+    "botocore": "botocore 1.45.5 (installed package)",
+    "retrieved": "2026-12-22",
+    "license": "CC0-1.0",
+    "note": "AWS's emulator of SES: each condition key its authorization of a send reads, how it reads the key (addrSpec: the bare address of each value; displayName: the display name in front of it), and, for each operation passing a send to it, the members of the request (botocore's paths) and the header lines of the raw message in 'in' (at the first instance, or at every one, an address list) it reads the key from, a header line where the members hold no value; the resource a send is judged on, the identity named by a key's value; and the evaluation suite's check recording the same on real AWS."
+  },
+  "keys": [
+    {
+      "key": "ses:FeedbackAddress",
+      "form": "addrSpec",
+      "request": {
+        "SendBulkTemplatedEmail": {
+          "paths": [
+            "ReturnPath"
+          ]
+        },
+        "SendEmail": {
+          "paths": [
+            "ReturnPath"
+          ]
+        },
+        "SendRawEmail": {
+          "headers": {
+            "in": "RawMessage.Data",
+            "names": [
+              "Return-Path"
+            ],
+            "instances": "first"
+          }
+        },
+        "SendTemplatedEmail": {
+          "paths": [
+            "ReturnPath"
+          ]
+        }
+      }
+    },
+    {
+      "key": "ses:FromAddress",
+      "form": "addrSpec",
+      "request": {
+        "SendBulkTemplatedEmail": {
+          "paths": [
+            "Source"
+          ]
+        },
+        "SendEmail": {
+          "paths": [
+            "Source"
+          ]
+        },
+        "SendRawEmail": {
+          "paths": [
+            "Source"
+          ],
+          "headers": {
+            "in": "RawMessage.Data",
+            "names": [
+              "From"
+            ],
+            "instances": "first"
+          }
+        },
+        "SendTemplatedEmail": {
+          "paths": [
+            "Source"
+          ]
+        }
+      }
+    },
+    {
+      "key": "ses:FromDisplayName",
+      "form": "displayName",
+      "request": {
+        "SendBulkTemplatedEmail": {
+          "paths": [
+            "Source"
+          ]
+        },
+        "SendEmail": {
+          "paths": [
+            "Source"
+          ]
+        },
+        "SendRawEmail": {
+          "paths": [
+            "Source"
+          ],
+          "headers": {
+            "in": "RawMessage.Data",
+            "names": [
+              "From"
+            ],
+            "instances": "first"
+          }
+        },
+        "SendTemplatedEmail": {
+          "paths": [
+            "Source"
+          ]
+        }
+      }
+    },
+    {
+      "key": "ses:Recipients",
+      "form": "addrSpec",
+      "request": {
+        "SendBulkTemplatedEmail": {
+          "paths": [
+            "Destinations.*.Destination.ToAddresses",
+            "Destinations.*.Destination.CcAddresses",
+            "Destinations.*.Destination.BccAddresses"
+          ]
+        },
+        "SendEmail": {
+          "paths": [
+            "Destination.ToAddresses",
+            "Destination.CcAddresses",
+            "Destination.BccAddresses"
+          ]
+        },
+        "SendRawEmail": {
+          "paths": [
+            "Destinations"
+          ],
+          "headers": {
+            "in": "RawMessage.Data",
+            "names": [
+              "To",
+              "Cc",
+              "Bcc"
+            ],
+            "instances": "every"
+          }
+        },
+        "SendTemplatedEmail": {
+          "paths": [
+            "Destination.ToAddresses",
+            "Destination.CcAddresses",
+            "Destination.BccAddresses"
+          ]
+        }
+      }
+    }
+  ],
+  "identity": {
+    "type": "identity",
+    "key": "ses:FromAddress"
+  },
+  "measured": {
+    "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/ses/check_iam_from_address_condition_gates_a_real_signed_send.py",
+    "sentence": "A From address outside the caller's `ses:FromAddress` condition gets AccessDenied",
+    "key": "ses:FromAddress",
+    "method": "send_email",
+    "member": "Source",
+    "action": "ses:SendEmail",
+    "type": "identity",
+    "refusal": "User '{user_arn}' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:{ctx.region}:{account}:identity/{denied}'",
+    "operation": "SendEmail"
+  }
+}

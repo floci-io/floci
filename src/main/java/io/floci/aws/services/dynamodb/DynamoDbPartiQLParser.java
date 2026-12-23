@@ -331,10 +331,12 @@ public class DynamoDbPartiQLParser {
         }
     }
 
-    sealed interface Operand permits Operand.Value, Operand.Attribute, Operand.ListAppend {
+    sealed interface Operand permits Operand.Value, Operand.Attribute, Operand.ListAppend,
+            Operand.IfNotExists {
         record Value(PVal val)      implements Operand {}
         record Attribute(Path path) implements Operand {}
         record ListAppend(Operand first, Operand second) implements Operand {}
+        record IfNotExists(Path path, Operand fallback) implements Operand {}
     }
 
     sealed interface SetClause permits Assign, SetAdd, SetDelete {
@@ -1075,7 +1077,9 @@ public class DynamoDbPartiQLParser {
 
     private String expectTableName() {
         String table = expectIdent();
-        requireNonEmptyPathComponent(table);
+        if (table.isEmpty()) {
+            fromClauseError = INVALID_TABLE_NAME;
+        }
         return table;
     }
 
@@ -1166,13 +1170,10 @@ public class DynamoDbPartiQLParser {
             "where", "with", "work", "write", "zone"
     );
 
-    private static final String EMPTY_PATH_COMPONENT = "Path component cannot be an empty string";
+    static final String INVALID_TABLE_NAME = "Table name should be within the length [3, 255] and only contain "
+            + "'a-z', 'A-Z', '0-9', '-', '_', '.'.";
 
-    private static void requireNonEmptyPathComponent(String component) {
-        if (component.isEmpty()) {
-            throw validationEx(EMPTY_PATH_COMPONENT);
-        }
-    }
+    private static final String EMPTY_PATH_COMPONENT = "Path component cannot be an empty string";
 
     private Returning parseReturning() {
         if (peek().type() != TType.RETURNING) {
@@ -1538,7 +1539,9 @@ public class DynamoDbPartiQLParser {
     private static final Map<String, Integer> CONDITION_FUNCTION_OPERANDS = Map.of("attribute_exists", 1,
             "attribute_not_exists", 1, "size", 1, "attribute_type", 2, "begins_with", 2, "contains", 2);
 
-    private static final int LIST_APPEND_OPERANDS = 2;
+    private static final Set<String> UPDATE_FUNCTIONS = Set.of("list_append", "if_not_exists");
+
+    private static final int UPDATE_FUNCTION_OPERANDS = 2;
 
     private static final Set<String> TYPES_WITHOUT_SIZE = Set.of("N", "BOOL", "NULL");
 
@@ -1551,7 +1554,7 @@ public class DynamoDbPartiQLParser {
     // Stands in for a term of a statement DynamoDB refuses, so the statement can be read to its end.
     private static final Path PATH_STAND_IN = new Path(List.of(new Seg.Name("call")));
 
-    // A path has no type. A call has a type, and only list_append has an operand Floci can read.
+    // A path has no type, nor does if_not_exists until the item is read. Only the update functions have an operand.
     private record Argument(Token start, Operand operand, String type) {
         Path path() {
             return operand instanceof Operand.Attribute attribute ? attribute.path() : null;
@@ -1645,7 +1648,7 @@ public class DynamoDbPartiQLParser {
     }
 
     private void checkOperands(String function, List<Argument> operands) {
-        if (operands.size() != CONDITION_FUNCTION_OPERANDS.getOrDefault(function, LIST_APPEND_OPERANDS)) {
+        if (operands.size() != CONDITION_FUNCTION_OPERANDS.getOrDefault(function, UPDATE_FUNCTION_OPERANDS)) {
             deferExpression(incorrectOperandCount(function, operands.size()));
             return;
         }
@@ -1663,6 +1666,12 @@ public class DynamoDbPartiQLParser {
                 }
             }
             case "list_append" -> operands.forEach(operand -> requireOperandType(function, LIST_TYPE, operand));
+            case "if_not_exists" -> {
+                if (first.path() == null) {
+                    deferExpression(documentPathRequired(function));
+                }
+                requireDistinct(function, first.path(), last.path());
+            }
             default -> {
                 requireDistinct(function, first.path(), last.path());
                 if ("begins_with".equals(function)) {
@@ -1695,7 +1704,7 @@ public class DynamoDbPartiQLParser {
 
     private static boolean isFunctionOf(boolean update, String function) {
         return update
-                ? "list_append".equals(function)
+                ? UPDATE_FUNCTIONS.contains(function)
                 : CONDITION_FUNCTION_OPERANDS.containsKey(function);
     }
 
@@ -1737,6 +1746,7 @@ public class DynamoDbPartiQLParser {
             return switch (start.value().toLowerCase(Locale.ROOT)) {
                 case "size" -> new Argument(start, null, "N");
                 case "list_append" -> new Argument(start, listAppend(arguments), "L");
+                case "if_not_exists" -> new Argument(start, ifNotExists(arguments), null);
                 default -> new Argument(start, null, "BOOL");
             };
         }
@@ -2116,8 +2126,13 @@ public class DynamoDbPartiQLParser {
     }
 
     private static Operand listAppend(List<Argument> arguments) {
-        return arguments.size() == LIST_APPEND_OPERANDS
+        return arguments.size() == UPDATE_FUNCTION_OPERANDS
                 ? new Operand.ListAppend(arguments.getFirst().operand(), arguments.getLast().operand()) : null;
+    }
+
+    private static Operand ifNotExists(List<Argument> arguments) {
+        return arguments.size() == UPDATE_FUNCTION_OPERANDS
+                ? new Operand.IfNotExists(arguments.getFirst().path(), arguments.getLast().operand()) : null;
     }
 
     private Path parseSimplePath() {

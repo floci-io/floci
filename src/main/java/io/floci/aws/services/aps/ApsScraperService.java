@@ -1,6 +1,8 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -14,6 +16,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.ScraperLoggingConfiguration;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.quarkus.runtime.ShutdownEvent;
@@ -78,7 +81,8 @@ public class ApsScraperService {
 
     private static final Logger LOG = Logger.getLogger(ApsScraperService.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
+    /** The principal AMP's scrapers act as. */
+    static final String SCRAPER_SERVICE = ServicePrincipals.of("scraper.aps");
     private static final String SCRAPER_PREFIX = "s-";
     /** The characters of a scraper's UUID its role's name carries, as the user guide's example role name does. */
     private static final int ROLE_SUFFIX_LENGTH = 15;
@@ -94,6 +98,7 @@ public class ApsScraperService {
     private final RegionResolver regionResolver;
     private final IamService iam;
     private final ScraperCollectors collectors;
+    private final ScraperAccessEntries accessEntries;
     private final BiPredicate<String, String> logGroups;
     /** An account's MSK cluster by its ARN. */
     private final BiFunction<String, String, Optional<MskCluster>> mskClusters;
@@ -103,21 +108,22 @@ public class ApsScraperService {
 
     @Inject
     public ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam,
-                             ScraperCollectorManager collectors, CloudWatchLogsService logsService, MskService msk,
-                             EmulatorConfig config) {
-        this(store, regionResolver, iam, collectors, logsService::logGroupExists, msk::getClusterForAccount,
-                newLifecycleThread(), config.services().aps().enabled());
+                             ScraperCollectorManager collectors, ScraperAccessEntries accessEntries,
+                             CloudWatchLogsService logsService, MskService msk, EmulatorConfig config) {
+        this(store, regionResolver, iam, collectors, accessEntries, logsService::logGroupExists,
+                msk::getClusterForAccount, newLifecycleThread(), config.services().aps().enabled());
     }
 
     /** With {@code lifecycle} running the collectors' changes; the tests' runs each at once. */
     ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam, ScraperCollectors collectors,
-                      BiPredicate<String, String> logGroups,
+                      ScraperAccessEntries accessEntries, BiPredicate<String, String> logGroups,
                       BiFunction<String, String, Optional<MskCluster>> mskClusters, Executor lifecycle,
                       boolean enabled) {
         this.store = store;
         this.regionResolver = regionResolver;
         this.iam = iam;
         this.collectors = collectors;
+        this.accessEntries = accessEntries;
         this.logGroups = logGroups;
         this.mskClusters = mskClusters;
         this.lifecycle = lifecycle;
@@ -184,9 +190,10 @@ public class ApsScraperService {
             scraper.setScraperId(scraperId);
             scraper.setArn(regionResolver.buildArn("aps", region, ApsScraperStore.SCRAPER_PREFIX + scraperId));
             scraper.setAlias(text(request, "alias"));
-            scraper.setRoleArn(iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
-                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH),
-                    null).getArn());
+            IamRole role = iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
+                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH), null);
+            scraper.setRoleArn(role.getArn());
+            scraper.setRoleId(role.getRoleId());
             scraper.setStatus(CREATING);
             scraper.setCreatedAt(now);
             scraper.setLastModifiedAt(now);
@@ -421,7 +428,9 @@ public class ApsScraperService {
      * Starts the collector of a scraper that is CREATING or UPDATING, and stores what came of it: ACTIVE, or
      * {@code failed} with the reason. A scraper that cannot run keeps no collector, not even the one it ran before an
      * update. A scraper deleted meanwhile is left to its delete, which runs next; a start a reset or the shutdown
-     * stopped settles nothing, so the next tick, after a restart too, starts it again.
+     * stopped settles nothing, so the next tick, after a restart too, starts it again. A scraper turns ACTIVE with the
+     * access entry AMP makes on the EKS cluster it scrapes, one a failed creation missed included; an entry not made
+     * settles nothing either.
      */
     private void settle(String accountId, String region, String scraperId, String failed) {
         Scraper scraper;
@@ -450,6 +459,16 @@ public class ApsScraperService {
                     // Deleted meanwhile: its delete stops the collector.
                     return;
                 }
+                if (failure.isEmpty()) {
+                    // Under the lock a delete takes, so the delete's revoke comes after the entry is made.
+                    try {
+                        accessEntries.grant(accountId, region, scraper);
+                    } catch (RuntimeException e) {
+                        LOG.warnv(e, "Could not give AMP scraper {0} its access entry on its EKS cluster; the next "
+                                + "tick settles it again", scraperId);
+                        return;
+                    }
+                }
                 current.setStatus(failure.isEmpty() ? ACTIVE : failed);
                 current.setStatusReason(failure.map(ApsScraperService::statusReason).orElse(null));
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
@@ -462,15 +481,14 @@ public class ApsScraperService {
             stopOrphan(accountId, region, scraper);
             return;
         }
-        if (failure.isPresent()) {
-            LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, failure.get());
-        }
+        failure.ifPresent(reason -> LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, reason));
     }
 
     /**
-     * Stops the scraper's collector, then deletes the scraper, its logging configuration and the receipts of its
-     * updates and logging requests. The receipts of the create and delete outlive it, as CreateWorkspace's do. A
-     * collector Docker did not remove keeps the scraper DELETING, and the next tick tries again.
+     * Stops the scraper's collector, then deletes the access entry of its role on its EKS cluster, its service-linked
+     * role, the scraper, its logging configuration and the receipts of its updates and logging requests. The
+     * receipts of the create and delete outlive it, as CreateWorkspace's do. A collector Docker did not remove, or an
+     * access entry or role not deleted, keeps the scraper DELETING, and the next tick tries again.
      */
     private void remove(String accountId, String region, String scraperId) {
         Scraper scraper = store.scraperIn(accountId, region, scraperId).orElse(null);
@@ -481,6 +499,21 @@ public class ApsScraperService {
             collectors.stop(accountId, region, copy(scraper));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the collector of AMP scraper {0}; its delete is tried again", scraperId);
+            return;
+        }
+        try {
+            accessEntries.revoke(accountId, region, scraper);
+            // "Amazon Managed Service for Prometheus cleans up the resources and deletes the service-linked role for
+            // you" once every collector of the role is deleted, and each scraper has its own. Only the role its create
+            // got is deleted: a role the account deleted already, or one made since under the same name, is left as
+            // it is, as is the role of a scraper stored before its role's id was kept.
+            if (scraper.getRoleId() != null && AwsArnUtils.isArn(scraper.getRoleArn())) {
+                AwsArnShapes.roleName(AwsArnUtils.parse(scraper.getRoleArn()))
+                        .ifPresent(name -> iam.deleteServiceLinkedRoleIfPresent(name, scraper.getRoleId()));
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not delete the access entry or the service-linked role of AMP scraper {0}; its delete "
+                    + "is tried again", scraperId);
             return;
         }
         synchronized (store.lock()) {
@@ -740,6 +773,7 @@ public class ApsScraperService {
         copy.setArn(source.getArn());
         copy.setAlias(source.getAlias());
         copy.setRoleArn(source.getRoleArn());
+        copy.setRoleId(source.getRoleId());
         copy.setStatus(source.getStatus());
         copy.setStatusReason(source.getStatusReason());
         copy.setCreatedAt(source.getCreatedAt());

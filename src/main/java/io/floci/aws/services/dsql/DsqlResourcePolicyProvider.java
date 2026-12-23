@@ -10,7 +10,8 @@ import java.util.List;
 /**
  * Supplies a DSQL cluster's resource-based policy, when it has one, to IAM policy evaluation, with
  * the account that owns the cluster: the cluster endpoint evaluates it on connect, as DSQL does
- * (measured).
+ * (measured). A cluster with no policy is still given with its owner, so another account's request on it is judged
+ * across accounts.
  */
 @ApplicationScoped
 public class DsqlResourcePolicyProvider implements ResourcePolicyProvider {
@@ -25,7 +26,6 @@ public class DsqlResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
         return dsqlService.clusterOfArn(resourceArn)
-                .filter(cluster -> cluster.getPolicy() != null)
                 .map(cluster -> List.of(new ResourcePolicy(cluster.getPolicy(),
                         AwsArnUtils.parse(resourceArn).accountId())))
                 .orElse(List.of());

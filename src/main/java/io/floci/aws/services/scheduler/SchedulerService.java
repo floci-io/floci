@@ -2,7 +2,6 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,11 +16,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectReader;
 
 import java.time.Clock;
 import java.time.DateTimeException;
@@ -48,12 +43,6 @@ public class SchedulerService implements StoredResourceArns {
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
-    // FAIL_ON_TRAILING_TOKENS matters here: without it an Input of "{} garbage" parses as the
-    // leading object and the rest is silently dropped, so a value AWS rejects would be stored.
-    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .build()
-            .readerFor(JsonNode.class);
 
     private final StorageBackend<String, ScheduleGroup> groupStore;
     private final StorageBackend<String, Schedule> scheduleStore;
@@ -474,12 +463,6 @@ public class SchedulerService implements StoredResourceArns {
                     "Value '" + req.getScheduleExpression()
                             + "' at 'scheduleExpression' failed to satisfy constraint: Member must have length less than or equal to 256");
         }
-        try {
-            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
-        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
-            throw new AwsException("ValidationException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
-        }
         if (req.getFlexibleTimeWindow() == null) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("flexibleTimeWindow"));
@@ -493,16 +476,6 @@ public class SchedulerService implements StoredResourceArns {
         if (!"OFF".equals(flexibleTimeWindowMode) && !"FLEXIBLE".equals(flexibleTimeWindowMode)) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + flexibleTimeWindowMode + "' at 'flexibleTimeWindow.mode' failed to satisfy constraint: Member must satisfy enum value set: [OFF, FLEXIBLE]");
-        }
-        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("flexibleTimeWindow.maximumWindowInMinutes"));
-        }
-        if ("OFF".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
-            throw SmithyValidationErrors.validationException(
-                    "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
         }
         if (req.getTarget() == null) {
             throw SmithyValidationErrors.validationException(
@@ -534,36 +507,31 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         String input = req.getTarget().getInput();
-        if (input != null && requiresJsonInput(req.getTarget().getArn()) && !isWellFormedJson(input)) {
+        if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
-                    "Value at 'target.input' failed to satisfy constraint: Member must be well-formed JSON for Lambda, Step Functions, and EventBridge targets");
+                    SmithyValidationErrors.lengthTooShort("target.input", input, 1));
         }
-    }
-
-    /**
-     * Templated Lambda, Step Functions and EventBridge targets require well-formed JSON
-     * {@code Input} (API reference, {@code Target.Input}); other templated targets accept any
-     * text, and universal ({@code aws-sdk}) targets are only checked when invoked.
-     */
-    private static boolean requiresJsonInput(String targetArn) {
-        return AwsArnUtils.isArnFor(targetArn, "lambda")
-                || AwsArnUtils.isArnFor(targetArn, "states")
-                || AwsArnUtils.isArnFor(targetArn, "events");
-    }
-
-    /**
-     * A blank value is rejected up front: {@code Input} has a minimum length of 1, and
-     * {@code readTree} returns a missing node for it instead of failing.
-     */
-    private static boolean isWellFormedJson(String value) {
-        if (value.isBlank()) {
-            return false;
+        String targetArn = req.getTarget().getArn();
+        if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
+            UniversalTargetInput.requireValid(targetArn, input);
+        } else {
+            TemplatedTargetInput.requireValid(targetArn, input);
         }
         try {
-            JSON.readTree(value);
-            return true;
-        } catch (JacksonException e) {
-            return false;
+            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
+        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
+            throw new AwsException("ValidationException",
+                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
+        }
+        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("flexibleTimeWindow.maximumWindowInMinutes"));
+        }
+        if ("OFF".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
+            throw SmithyValidationErrors.validationException(
+                    "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
         }
     }
 

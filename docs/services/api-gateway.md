@@ -684,7 +684,10 @@ is implemented separately and is not counted as management-plane operations. A d
 API is also available at `http://{apiId}.execute-api.localhost.floci.io:4566/{stage}/{path}`
 (or with the region label, `{apiId}.execute-api.{region}.localhost.floci.io`)
 and `/execute-api/{apiId}/{stage}/{path}`. All three forms use the same method authorization
-and mappings. It supports these integration types; others return an error:
+and mappings, and each dispatches the verb the caller used: a `HEAD` matches the resource's `HEAD`
+method, or its `ANY` one where `HEAD` is not declared, is signed and authorized as `HEAD`, and is
+what a proxy integration is called with. The answer carries the integration's status without a body,
+as a `HEAD` response does. It supports these integration types; others return an error:
 
 | Type | Support |
 | --- | --- |
@@ -1215,6 +1218,9 @@ a longer literal prefix such as `GET /pets/dogs/{proxy+}` wins over
 `GET /pets/{proxy+}`. For equally specific paths, a method-specific route
 wins over `ANY`; `$default` handles requests no other route matches. Route
 selection determines which route's authorizer and integration handle the request.
+A `HEAD` is one of the verbs a route key may name and is matched as itself, so
+`HEAD /pets/dog` answers it where that route exists and `GET /pets/dog` does not;
+a `HEAD` an `ANY` or `$default` route handles is forwarded as `HEAD` too.
 
 HTTP API Lambda REQUEST authorizers resolve header, query string, context, and
 stage variable sources once, in configured order. Format `2.0` carries the values

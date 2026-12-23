@@ -561,10 +561,6 @@ class SchedulerServiceTest {
         assertEquals("ValidationException", e.getErrorCode());
     }
 
-    // Target.Input in the Scheduler API reference: templated Lambda, Step Functions and EventBridge
-    // targets require well-formed JSON; other target types accept any text, and universal
-    // (aws-sdk) target input is only checked when the schedule is invoked.
-
     @Test
     void createScheduleRejectsNonJsonInputForLambdaTarget() {
         AwsException e = assertThrows(AwsException.class, () ->
@@ -608,36 +604,6 @@ class SchedulerServiceTest {
     }
 
     @Test
-    void createScheduleRejectsInputWithTrailingTokensForLambdaTarget() {
-        // Without FAIL_ON_TRAILING_TOKENS, "{} garbage" parses as the leading object and the
-        // rest is silently dropped.
-        AwsException e = assertThrows(AwsException.class, () ->
-                service.createSchedule(
-                        newRequest("s", null, "rate(1 hour)",
-                                new FlexibleTimeWindow("OFF", null),
-                                new Target("arn:aws:lambda:us-east-1:000000000000:function:my-func",
-                                        "arn:aws:iam::000000000000:role/my-role", "{} garbage", null)),
-                        REGION));
-        assertEquals("ValidationException", e.getErrorCode());
-    }
-
-    @Test
-    void createScheduleRejectsBlankInputForStepFunctionsTarget() {
-        // Target.Input has a minimum length of 1, and readTree returns a missing node for a
-        // blank value rather than failing.
-        for (String blank : List.of("", " ")) {
-            AwsException e = assertThrows(AwsException.class, () ->
-                    service.createSchedule(
-                            newRequest("s", null, "rate(1 hour)",
-                                    new FlexibleTimeWindow("OFF", null),
-                                    new Target("arn:aws:states:us-east-1:000000000000:stateMachine:my-workflow",
-                                            "arn:aws:iam::000000000000:role/my-role", blank, null)),
-                            REGION));
-            assertEquals("ValidationException", e.getErrorCode());
-        }
-    }
-
-    @Test
     void createScheduleAcceptsTextInputForSqsTarget() {
         Schedule s = service.createSchedule(
                 newRequest("sqs-text", null, "rate(1 hour)",
@@ -649,14 +615,29 @@ class SchedulerServiceTest {
     }
 
     @Test
-    void createScheduleAcceptsAnyInputForUniversalTarget() {
-        Schedule s = service.createSchedule(
-                newRequest("universal", null, "rate(1 hour)",
-                        new FlexibleTimeWindow("OFF", null),
-                        new Target("arn:aws:scheduler:::aws-sdk:lambda:invoke",
-                                "arn:aws:iam::000000000000:role/my-role", "not json", null)),
-                REGION);
-        assertEquals("not json", s.getTarget().getInput());
+    void universalInputIsCheckedBeforeTheExpressionTheGroupAndTheSchedule() {
+        Target target = new Target("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                "arn:aws:iam::000000000000:role/my-role", "not json", null);
+        ScheduleRequest request = newRequest("universal", "no-such-group", "nope",
+                new FlexibleTimeWindow("FLEXIBLE", null), target);
+        String message = "Invalid RequestJson provided. Reason The request json provided is invalid.";
+
+        assertEquals(message, assertThrows(AwsException.class,
+                () -> service.createSchedule(request, REGION)).getMessage());
+        assertEquals(message, assertThrows(AwsException.class,
+                () -> service.updateSchedule(request, REGION)).getMessage());
+    }
+
+    @Test
+    void anEmptyInputIsTooShortForEveryTarget() {
+        for (String arn : List.of("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                "arn:aws:sqs:us-east-1:000000000000:q", "arn:aws:lambda:us-east-1:000000000000:function:f")) {
+            ScheduleRequest request = newRequest("empty", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                    new Target(arn, "arn:aws:iam::000000000000:role/my-role", "", null));
+            assertEquals("1 validation error detected: Value '' at 'target.input' failed to satisfy constraint: "
+                    + "Member must have length greater than or equal to 1", assertThrows(AwsException.class,
+                    () -> service.createSchedule(request, REGION)).getMessage());
+        }
     }
 
     @Test

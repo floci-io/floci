@@ -14,10 +14,12 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -207,6 +209,245 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
+     * A v1 send is checked with the address its Source sends from as {@code ses:FromAddress}, its display name aside,
+     * as the AWS emulator's check of a real signed send gates it: a statement scoped to one address reaches a send from
+     * it and from no other, an address in a comment after the mailbox being no address it sends from.
+     */
+    @Test
+    void aV1SendIsCheckedWithTheAddressItSendsFrom() {
+        String allowed = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FromAddress":"%s"}}}]}""".formatted(allowed));
+
+        sendV1(accessKeyId, allowed, "to@example.com", null).then().statusCode(200);
+        sendV1(accessKeyId, "\"Allowed\" <" + allowed + ">", "to@example.com", null).then().statusCode(200);
+        assertDeniedV1(sendV1(accessKeyId, other, "to@example.com", null));
+        assertDeniedV1(sendV1(accessKeyId, "Other <" + other + "> (note <" + allowed + ">)", "to@example.com", null));
+    }
+
+    /**
+     * A v1 send naming no identity ARN is checked on the identity of the address it sends from, as the AWS emulator
+     * checks one: a statement scoped to that identity reaches a send from it and from no other, a raw send's From line
+     * standing in for the Source it leaves out; one whose SourceArn names that identity is checked on it.
+     */
+    @Test
+    void aV1SendNamingNoIdentityIsCheckedOnTheIdentityItSendsFrom() {
+        String allowed = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],
+                  "Resource":"%s"}]}""".formatted(identityArn(allowed)));
+
+        sendV1(accessKeyId, "Allowed <" + allowed + ">", "to@example.com", null).then().statusCode(200);
+        assertDeniedV1(sendV1(accessKeyId, other, "to@example.com", null));
+        rawSendV1(accessKeyId, raw(allowed, "X-Note: n"), null).then().statusCode(200);
+        assertDeniedV1(rawSendV1(accessKeyId, raw(other, "X-Note: n"), null));
+        rawSendV1(accessKeyId, raw(allowed, "X-Note: n"), identityArn(allowed)).then().statusCode(200);
+    }
+
+    /**
+     * A deny on the identity of a From address holds whatever the send's SourceArn gives: one naming no identity names
+     * none, so the send is still checked on its From address's. A FromArn covers the message's From line alone, so a
+     * send from a Source is checked on the Source's identity whatever identity its FromArn names. A blank Source is
+     * left out, and a From line listing several mailboxes is sent from its first, as the send reads both.
+     */
+    @Test
+    void aDenyOnTheFromIdentityHoldsWhateverTheSourceArnGives() {
+        String denied = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendRawEmail","Resource":"*"},
+                 {"Effect":"Deny","Action":"ses:SendRawEmail","Resource":"%s"}]}""".formatted(identityArn(denied)));
+
+        assertDeniedV1(rawSendV1(accessKeyId, raw(denied, "X-Note: n"), null));
+        assertDeniedV1(rawSendV1(accessKeyId, raw(denied, "X-Note: n"), "not-an-identity-arn"));
+        assertDeniedV1(rawSendV1(accessKeyId, raw(denied, "X-Note: n"), identityArn(denied)));
+        String other = identity();
+        assertDeniedV1(given()
+            .formParam("Action", "SendRawEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", denied)
+            .formParam("RawMessage.Data", raw(other, "X-SES-FROM-ARN: " + identityArn(other)))
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/"));
+        assertDeniedV1(given()
+            .formParam("Action", "SendRawEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", "")
+            .formParam("RawMessage.Data", raw(denied, "X-Note: n"))
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/"));
+        assertDeniedV1(rawSendV1(accessKeyId, raw(denied + ", " + other, "X-Note: n"), null));
+    }
+
+    /**
+     * {@code ses:FromDisplayName} is the display name in front of the Source's address, {@code ses:Recipients} every
+     * address the send's destinations name, and {@code ses:FeedbackAddress} its ReturnPath's address.
+     */
+    @Test
+    void aV1SendIsCheckedWithItsDisplayNameRecipientsAndFeedbackAddress() {
+        String from = identity();
+        String bounce = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FromDisplayName":"Team"},
+                               "ForAllValues:StringLike":{"ses:Recipients":"*@example.com"}}},
+                 {"Effect":"Deny","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FeedbackAddress":"%s"}}}]}""".formatted(bounce));
+
+        sendV1(accessKeyId, "Team <" + from + ">", "to@example.com", null).then().statusCode(200);
+        assertDeniedV1(sendV1(accessKeyId, "Other <" + from + ">", "to@example.com", null));
+        assertDeniedV1(sendV1(accessKeyId, from, "to@example.com", null));
+        assertDeniedV1(sendV1(accessKeyId, "Team <" + from + ">", "to@example.com", "x@elsewhere.test"));
+        assertDeniedV1(sendV1(accessKeyId, "Team <" + from + ">", "to@example.com", null, bounce));
+    }
+
+    /**
+     * A v1 send declaring another Version, or none, is sent as v1's, so it is read as one and a deny on its From
+     * address holds.
+     */
+    @Test
+    void aV1SendDeclaringAnotherVersionIsReadAsV1s() {
+        String denied = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":"*"},
+                 {"Effect":"Deny","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FromAddress":"%s"}}}]}""".formatted(denied));
+
+        for (String version : new String[] {null, "2011-01-01"}) {
+            sendV1Declaring(accessKeyId, other, version).then().statusCode(200);
+            assertDeniedV1(sendV1Declaring(accessKeyId, denied, version));
+        }
+    }
+
+    private static Response sendV1Declaring(String accessKeyId, String source, String version) {
+        RequestSpecification request = given()
+            .formParam("Action", "SendEmail").formParam("Source", source)
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .formParam("Message.Subject.Data", "s").formParam("Message.Body.Text.Data", "b")
+            .header("Authorization", auth(accessKeyId, "ses"));
+        if (version != null) {
+            request.formParam("Version", version);
+        }
+        return request.when().post("/");
+    }
+
+    /** A bulk send's recipients are every destination's addresses. */
+    @Test
+    void aBulkSendIsCheckedWithEveryDestinationsRecipients() {
+        String from = identity();
+        createTemplateV1("bulk-recipients");
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendBulkTemplatedEmail",
+                  "Resource":"*","Condition":{"ForAllValues:StringLike":{"ses:Recipients":"*@example.com"}}}]}""");
+
+        bulkSendV1(accessKeyId, from, "a@example.com", "b@example.com").then().statusCode(200);
+        assertDeniedV1(bulkSendV1(accessKeyId, from, "a@example.com", "b@elsewhere.test"));
+    }
+
+    /**
+     * A bulk send is checked with the destinations it sends to: one numbered 0 is refused rather than passed over, and
+     * one numbered bare is sent to, so a recipient the policy weighed is never left out of the send.
+     */
+    @Test
+    void aBulkSendIsCheckedWithTheDestinationsItSendsTo() {
+        String from = identity();
+        createTemplateV1("bulk-recipients");
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendBulkTemplatedEmail",
+                  "Resource":"*","Condition":{"ForAnyValue:StringEquals":{"ses:Recipients":"allowed@example.com"}}}]}""");
+
+        given()
+            .formParam("Action", "SendBulkTemplatedEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", from).formParam("Template", "bulk-recipients").formParam("DefaultTemplateData", "{}")
+            .formParam("Destinations.member.0.Destination.ToAddresses.member.1", "allowed@example.com")
+            .formParam("Destinations.member.1.Destination.ToAddresses.member.1", "blocked@elsewhere.test")
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/")
+        .then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("MalformedInput"));
+        given()
+            .formParam("Action", "SendBulkTemplatedEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", from).formParam("Template", "bulk-recipients").formParam("DefaultTemplateData", "{}")
+            .formParam("Destinations.1.Destination.ToAddresses.member.1", "allowed@example.com")
+            .formParam("Destinations.member.2.Destination.ToAddresses.member.1", "blocked@elsewhere.test")
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/")
+        .then().statusCode(200)
+            .body("SendBulkTemplatedEmailResponse.SendBulkTemplatedEmailResult.Status.member.size()", equalTo(2));
+    }
+
+    /**
+     * A sending-authorization ARN is read as written, as the send is checked on it: one whose identity's name holds a
+     * comment, a display name or padding beside the address names no identity covering the address, so a send from a
+     * denied identity cannot leave the deny behind by spelling its ARN another way.
+     */
+    @Test
+    void anIdentityArnIsReadAsWrittenSoADenyOnTheIdentityItNamesHolds() {
+        String denied = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendRawEmail","Resource":"*"},
+                 {"Effect":"Deny","Action":"ses:SendRawEmail","Resource":"%s"}]}""".formatted(identityArn(denied)));
+
+        for (String spelled : List.of(identityArn(denied) + "(note)", identityArn("Me <" + denied + ">"),
+                identityArn(denied) + " ")) {
+            rawSendV1(accessKeyId, raw(denied, "X-Note: n"), spelled).then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+                .body("ErrorResponse.Error.Message", equalTo("The address '" + denied
+                        + "' does not align with the given ARN '" + spelled + "'."));
+        }
+    }
+
+    /**
+     * A raw send naming no Source is checked with its message's From line, and one naming no Destinations with every
+     * address its To, Cc and Bcc lines list.
+     */
+    @Test
+    void aRawSendNamingNoSourceIsCheckedWithItsMessagesLines() {
+        String allowed = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendRawEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FromAddress":"%s"},
+                               "ForAllValues:StringLike":{"ses:Recipients":"*@example.com"}}}]}""".formatted(allowed));
+
+        rawSendV1(accessKeyId, raw(allowed, "X-Note: n"), null).then().statusCode(200);
+        assertDeniedV1(rawSendV1(accessKeyId, raw(other, "X-Note: n"), null));
+        assertDeniedV1(rawSendV1(accessKeyId, raw(allowed, "Cc: x@elsewhere.test"), null));
+        assertDeniedV1(rawSendV1(accessKeyId, raw(allowed, "Bcc: x@elsewhere.test"), null));
+        assertDeniedV1(rawSendV1(accessKeyId, Base64.getEncoder().encodeToString(("From: " + allowed
+                + "\r\nTo: x@elsewhere.test\r\nSubject: s\r\n\r\nbody").getBytes(StandardCharsets.UTF_8)), null));
+    }
+
+    /**
+     * {@code ses:TenantName} is read from a v2 send's body, and not from a TenantName parameter a v1 send's form adds:
+     * each request is read in its own API's protocol.
+     */
+    @Test
+    void theTenantNameIsReadFromAV2SendAlone() {
+        String from = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":"*"},
+                 {"Effect":"Deny","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:TenantName":"blocked"}}}]}""");
+
+        assertAccessDenied(given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("""
+                {"FromEmailAddress":"%s","Destination":{"ToAddresses":["to@example.com"]},"TenantName":"blocked",
+                  "Content":{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}}""".formatted(from))
+        .when().post("/v2/email/outbound-emails"));
+        sendV1(accessKeyId, from, "to@example.com", null).then().statusCode(200);
+        given()
+            .formParam("Action", "SendEmail").formParam("Version", "2010-12-01").formParam("Source", from)
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .formParam("Message.Subject.Data", "s").formParam("Message.Body.Text.Data", "b")
+            .formParam("TenantName", "blocked")
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/").then().statusCode(200);
+    }
+
+    /**
      * A v2 templated send is checked on the template its {@code Content.Template} names, by name or by ARN: a grant on
      * one template reaches a send with that template and no other.
      */
@@ -259,6 +500,61 @@ class SesV2IamEnforcementIntegrationTest {
         assertAccessDenied(bulkSend(accessKeyId, sender, "\"TemplateName\":\"" + other + "\""));
     }
 
+    /**
+     * A send carrying a tracking override is also authorized as {@code ses:ApplyTrackingConfigurationOverrides}, on
+     * {@code *}, with each tracking setting it gives as its key, as the SES developer guide says ("A request that
+     * contains a Tracking override requires both of the following", "Each key carries the value that the request
+     * supplied"): a Deny on {@code ses:ClickTrackingEnabled} {@code ENABLED} refuses such a send or bulk send outright,
+     * while one with no override, click tracking {@code DISABLED} or open tracking alone sends, and a caller allowed to
+     * send but not the override's action sends only without one.
+     */
+    @Test
+    void aSendCarryingATrackingOverrideIsAuthorizedAsTheOverridesAction() {
+        String sender = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["ses:SendEmail","ses:SendBulkEmail"],"Resource":"%s"},
+                  {"Effect":"Allow","Action":"ses:ApplyTrackingConfigurationOverrides","Resource":"*"},
+                  {"Effect":"Deny","Action":"ses:ApplyTrackingConfigurationOverrides","Resource":"*",
+                    "Condition":{"StringEquals":{"ses:ClickTrackingEnabled":"ENABLED"}}}]}"""
+                .formatted(identityArn(sender)));
+        String sendOnly = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Action":["ses:SendEmail","ses:SendBulkEmail"],"Resource":"%s"}]}""".formatted(identityArn(sender)));
+
+        for (boolean bulk : new boolean[] {false, true}) {
+            trackingSend(accessKeyId, sender, null, bulk).then().statusCode(200);
+            trackingSend(accessKeyId, sender, "{\"ClickTrackingEnabled\":\"DISABLED\"}", bulk).then().statusCode(200);
+            trackingSend(accessKeyId, sender, "{\"OpenTrackingEnabled\":\"ENABLED\"}", bulk).then().statusCode(200);
+            Response refused = trackingSend(accessKeyId, sender, "{\"ClickTrackingEnabled\":\"ENABLED\"}", bulk);
+            assertAccessDenied(refused);
+            refused.then().body("message", containsString("ses:ApplyTrackingConfigurationOverrides on resource: *"));
+
+            trackingSend(sendOnly, sender, null, bulk).then().statusCode(200);
+            assertAccessDenied(trackingSend(sendOnly, sender, "{\"OpenTrackingEnabled\":\"DISABLED\"}", bulk));
+        }
+    }
+
+    /**
+     * A v2 send, or bulk send, from {@code from}, naming its identity, with the tracking override {@code tracking},
+     * none for null.
+     */
+    private static Response trackingSend(String accessKeyId, String from, String tracking, boolean bulk) {
+        String overrides = tracking == null ? "" : ",\"ConfigurationOverrides\":{\"Tracking\":" + tracking + "}";
+        String content = bulk
+                ? "\"DefaultContent\":{\"Template\":{\"TemplateContent\":{\"Subject\":\"s\",\"Text\":\"b\"},"
+                + "\"TemplateData\":\"{}\"}},\"BulkEmailEntries\":[{\"Destination\":{\"ToAddresses\":"
+                + "[\"to@example.com\"]}}]"
+                : "\"Destination\":{\"ToAddresses\":[\"to@example.com\"]},\"Content\":{\"Simple\":{\"Subject\":"
+                + "{\"Data\":\"s\"},\"Body\":{\"Text\":{\"Data\":\"b\"}}}}";
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("{\"FromEmailAddress\":\"" + from + "\",\"FromEmailAddressIdentityArn\":\"" + identityArn(from)
+                    + "\"," + content + overrides + "}")
+        .when().post(bulk ? "/v2/email/outbound-bulk-emails" : "/v2/email/outbound-emails");
+    }
+
     private static Response bulkSend(String accessKeyId, String from, String selector) {
         return given()
             .contentType("application/json")
@@ -267,6 +563,44 @@ class SesV2IamEnforcementIntegrationTest {
                 {"FromEmailAddress":"%s","DefaultContent":{"Template":{%s,"TemplateData":"{}"}},
                   "BulkEmailEntries":[{"Destination":{"ToAddresses":["to@example.com"]}}]}""".formatted(from, selector))
         .when().post("/v2/email/outbound-bulk-emails");
+    }
+
+    private static Response sendV1(String accessKeyId, String source, String to, String cc) {
+        return sendV1(accessKeyId, source, to, cc, null);
+    }
+
+    private static Response sendV1(String accessKeyId, String source, String to, String cc, String returnPath) {
+        RequestSpecification request = given()
+            .formParam("Action", "SendEmail").formParam("Version", "2010-12-01").formParam("Source", source)
+            .formParam("Destination.ToAddresses.member.1", to)
+            .formParam("Message.Subject.Data", "s").formParam("Message.Body.Text.Data", "b")
+            .header("Authorization", auth(accessKeyId, "ses"));
+        if (cc != null) {
+            request.formParam("Destination.CcAddresses.member.1", cc);
+        }
+        if (returnPath != null) {
+            request.formParam("ReturnPath", returnPath);
+        }
+        return request.when().post("/");
+    }
+
+    private static void createTemplateV1(String name) {
+        given()
+            .formParam("Action", "CreateTemplate").formParam("Version", "2010-12-01")
+            .formParam("Template.TemplateName", name).formParam("Template.SubjectPart", "s")
+            .formParam("Template.TextPart", "b")
+            .header("Authorization", auth(ACCOUNT, "ses"))
+        .when().post("/");
+    }
+
+    private static Response bulkSendV1(String accessKeyId, String from, String first, String second) {
+        return given()
+            .formParam("Action", "SendBulkTemplatedEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", from).formParam("Template", "bulk-recipients").formParam("DefaultTemplateData", "{}")
+            .formParam("Destinations.member.1.Destination.ToAddresses.member.1", first)
+            .formParam("Destinations.member.2.Destination.ToAddresses.member.1", second)
+            .header("Authorization", auth(accessKeyId, "ses"))
+        .when().post("/");
     }
 
     private static String identityArn(String identity) {
@@ -346,6 +680,10 @@ class SesV2IamEnforcementIntegrationTest {
     /** SES v2 API Reference, common errors: {@code AccessDeniedException}, HTTP 403. */
     private static void assertAccessDenied(Response response) {
         response.then().statusCode(403).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    private static void assertDeniedV1(Response response) {
+        response.then().statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
     }
 
     private static Response getAccount(String accessKeyId) {

@@ -78,5 +78,15 @@ public sealed interface EmailContent {
         public boolean readsReturnPathArnHeader() {
             return !fromHeaderAsFallback;
         }
+
+        /**
+         * Whether the sending-authorization ARN the request gives its From address overrides the
+         * message's X-SES-SOURCE-ARN and X-SES-FROM-ARN as one: on v2, whose SendEmail says "the
+         * FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN
+         * headers", and not on v1, whose SendRawEmail gives each header a member of its own.
+         */
+        public boolean oneArnOverridesHeaders() {
+            return fromHeaderAsFallback;
+        }
     }
 }

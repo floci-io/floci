@@ -953,6 +953,44 @@ class EksServiceTest {
         verify(accessEntries, never()).ensureAutoModeNodeEntry(any(), any());
     }
 
+    /**
+     * A service's own service-linked role gets its entry on the cluster read again under the lock a delete removes
+     * entries under: one being deleted, gone, or of another account gets none.
+     */
+    @Test
+    void aServiceLinkedRoleEntryIsMadeOnlyOnAClusterThatIsThereAndNotBeingDeleted() {
+        StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
+        Cluster cluster = new Cluster();
+        cluster.setName("metrics");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/metrics");
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        cluster.setAccessConfig(new AccessConfig("API", false));
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "metrics"), cluster);
+        Cluster gone = new Cluster();
+        gone.setName("gone");
+        gone.setArn("arn:aws:eks:us-east-1:000000000000:cluster/gone");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                mock(EksAddonService.class));
+        String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
+                + "AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7";
+
+        service.ensureServiceLinkedRoleEntry("000000000000", gone, role);
+        service.ensureServiceLinkedRoleEntry("111111111111", cluster, role);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role);
+        // A delete's first step marks the cluster DELETING.
+        cluster.setStatus(ClusterStatus.DELETING);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role);
+
+        verify(accessEntries).ensureServiceLinkedRoleEntry(any(), any());
+        verify(accessEntries).ensureServiceLinkedRoleEntry(cluster, role);
+    }
+
     @Test
     void initRestoresPersistedClustersAfterARestart() {
         // A cluster restored from eks-clusters.json after a Floci/Docker restart (#2609) has no

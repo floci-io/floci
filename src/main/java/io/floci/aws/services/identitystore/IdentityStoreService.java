@@ -30,6 +30,9 @@ import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class IdentityStoreService implements Resettable {
+    static final String USER_STATUS = "UserStatus";
+    static final String USER_ENABLED = "ENABLED";
+    static final String USER_DISABLED = "DISABLED";
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final Pattern STORE_ID = Pattern.compile(
             "d-[0-9a-f]{10}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");

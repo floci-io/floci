@@ -161,6 +161,18 @@ AWS-shaped `/oauth2/authorize` and `/oauth2/idpresponse` endpoints to the config
 OIDC provider, exchanges the returned code, provisions or reconciles the federated user,
 and issues a Cognito authorization code for the registered callback.
 
+A user's first sign-in through a provider runs the pool's pre sign-up trigger with triggerSource
+`PreSignUp_ExternalProvider` before the user is created, with the attributes mapped from the provider as
+`userAttributes` and the app client as `callerContext.clientId`. `autoVerifyEmail` and `autoVerifyPhone`
+mark the new user's email and phone number verified, and the user is `EXTERNAL_PROVIDER` whatever
+`autoConfirmUser` says. When the pool uses that email or phone number as an alias and another user holds it
+verified, the alias moves to the new user and the other user's attribute is marked unverified, as on AWS. The function can link the identity to an existing user with
+`AdminLinkProviderForUser`, and the sign-in then lands on that user without creating one. A function error
+refuses the sign-in and creates no user: the browser goes back to the callback URL with `error_description`
+`PreSignUp failed with error <errorMessage>.` and `error` `invalid_request`. Later sign-ins don't run the
+trigger, and a sign-in that overlaps the identity's first one waits for it and then signs in to the user it
+created or linked.
+
 This flow supports `ProviderType=OIDC`, `ProviderType=Google` and `ProviderType=SAML` (see
 [SAML sign-in](#saml-sign-in)). Facebook, Login with Amazon and SignInWithApple are not
 implemented. The pool's own users sign in through managed login instead (see
@@ -674,7 +686,15 @@ the stored or returned value. A client that signs in with `USER_PASSWORD_AUTH`, 
 With the app client's `PreventUserExistenceErrors` set to `ENABLED`, password authentication
 (`USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH` and the legacy `ADMIN_NO_SRP_AUTH`) returns
 `NotAuthorizedException` with `Incorrect username or password.` for both an unknown username and
-an incorrect password. With `LEGACY`, or when the setting is omitted, an unknown username returns
+an incorrect password. `USER_SRP_AUTH`, through `InitiateAuth` or `AdminInitiateAuth`, answers an
+unknown username with a simulated `PASSWORD_VERIFIER` challenge whose `SALT` is the same on every
+call for that username until Floci restarts, and the password proof then fails with the same
+`NotAuthorizedException`.
+`ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
+an email address or a `+`-prefixed phone number picks its own medium, and any other username the
+pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
+unknown username with `CodeMismatchException`, as a wrong code. With `LEGACY`, or when the setting is
+omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
 ## Custom Message Trigger

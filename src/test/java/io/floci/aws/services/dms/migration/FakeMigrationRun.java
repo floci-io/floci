@@ -6,7 +6,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** A run that selects every table, stages to {@code stage-bucket} and records what the worker reports. */
@@ -22,7 +24,18 @@ final class FakeMigrationRun implements DmsMigrationRun {
     final List<Long> completedRows = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> failed = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> cancelled = Collections.synchronizedList(new ArrayList<>());
+    final List<String> changes = Collections.synchronizedList(new ArrayList<>());
+    final Map<TableName, String> countedThrough = new HashMap<>();
+    final List<String> checkpoints = Collections.synchronizedList(new ArrayList<>());
     volatile boolean stop;
+    boolean resumed;
+    Set<TableName> errored = Set.of();
+    String recoveryCheckpoint;
+    ObjectNode sourceEndpoint = MAPPER.createObjectNode();
+    String cdcStartPosition;
+    Double cdcStartTime;
+    String cdcStopPosition;
+    String migrationType = "full-load";
 
     FakeMigrationRun(TaskSettings settings, Set<TableName> completedBefore) {
         this(settings, completedBefore, TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\","
@@ -53,12 +66,12 @@ final class FakeMigrationRun implements DmsMigrationRun {
 
     @Override
     public String migrationType() {
-        return "full-load";
+        return migrationType;
     }
 
     @Override
     public ObjectNode sourceEndpoint() {
-        return MAPPER.createObjectNode();
+        return sourceEndpoint;
     }
 
     @Override
@@ -123,5 +136,51 @@ final class FakeMigrationRun implements DmsMigrationRun {
     @Override
     public void tableCancelled(TableName table) {
         cancelled.add(table);
+    }
+
+    @Override
+    public Set<TableName> erroredTables() {
+        return errored;
+    }
+
+    @Override
+    public String recoveryCheckpoint() {
+        return recoveryCheckpoint;
+    }
+
+    @Override
+    public boolean resumed() {
+        return resumed;
+    }
+
+    @Override
+    public String cdcStartPosition() {
+        return cdcStartPosition;
+    }
+
+    @Override
+    public Double cdcStartTime() {
+        return cdcStartTime;
+    }
+
+    @Override
+    public String cdcStopPosition() {
+        return cdcStopPosition;
+    }
+
+    @Override
+    public void tableChanges(TableName table, long inserts, long updates, long deletes, String through) {
+        changes.add(table.schema() + "." + table.table() + " +" + inserts + " ~" + updates + " -" + deletes);
+        countedThrough.put(table, through);
+    }
+
+    @Override
+    public String changesCountedThrough(TableName table) {
+        return countedThrough.get(table);
+    }
+
+    @Override
+    public void checkpoint(String checkpoint) {
+        checkpoints.add(checkpoint);
     }
 }

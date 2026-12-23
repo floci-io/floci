@@ -891,6 +891,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
+    monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1048,6 +1049,46 @@ def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_t
     write_models(tmp_path / "two", {"svc": api})
     with pytest.raises(ValueError, match="2 members of its request hold, not one"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path / "two", "botocore test")
+
+
+def test_a_resource_a_source_names_by_a_keys_value_stands_unless_an_arn_member_names_the_address_instead(isolated,
+                                                                                                        tmp_path):
+    # The AWS emulator checks a send on the identity of its From address, read from Source or the raw message's From
+    # line; botocore's SourceArn covers "the email address specified in the Source parameter" and FromArn "a particular
+    # "From" address in the header of the raw email", the line read only where the request names no Source, while
+    # ReturnPathArn covers the ReturnPath, no From address.
+    formats = {"thing": FORMATS["thing"]}
+    api = model({"SendThing": {"Source": "String", "SourceArn": "String", "ReturnPathArn": "String"},
+                 "SendRaw": {"Source": "String", "FromArn": "String"}}, protocol="query")
+    covers = "<p>It is the ARN of the identity that is associated with the sending authorization policy that {0}</p>"
+    members = api["shapes"]
+    members["SendThingIn"]["members"]["SourceArn"]["documentation"] = covers.format(
+        "permits you to send for the email address specified in the <code>Source</code> parameter.")
+    members["SendThingIn"]["members"]["ReturnPathArn"]["documentation"] = covers.format(
+        "permits you to use the email address specified in the <code>ReturnPath</code> parameter.")
+    members["SendRawIn"]["members"]["FromArn"]["documentation"] = covers.format(
+        "permits you to specify a particular \"From\" address in the header of the raw email.")
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {
+            "SendThing": {"paths": ["Source"]},
+            "SendRaw": {"paths": ["Source"], "headers": {"in": "RawMessage.Data", "names": ["From"],
+                                                         "instances": "first"}}}}]}))
+    source = SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
+    document = r.build([reference("svc", {"SendThing": ["thing"], "SendRaw": ["thing"]}, formats)], "test",
+                       tmp_path, "botocore test")
+    spec = {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress", "apis": ["query/2020-01-01"]}
+    assert document["keyResources"] == {
+        "svc:SendRaw": [{**spec, "unless": [{"member": "FromArn", "covers": "^From"}]}],
+        "svc:SendThing": [{**spec, "unless": [{"member": "SourceArn", "covers": "Source"}]}]}
+    assert r.derive(document, tmp_path) == []
+    document["keyResources"] = {}
+    assert any("keyResources differ" in problem for problem in r.derive(document, tmp_path))
+    for unless in ({"member": "ThingArn", "covers": "Source"}, "SourceArn", {"member": "SourceArn"}):
+        document["keyResources"] = {"svc:SendThing": [{**spec, "unless": [unless]}]}
+        assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), unless
 
 
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
@@ -4740,7 +4781,7 @@ def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_li
 
 def test_a_key_in_a_tag_key_format_needs_the_format_and_the_format_its_namespace():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
-    keys = "resourceTagKeys is not stored-tag prefixes for supported resource types"
+    keys = "resourceTagKeys is not stored-tag prefixes for supported resource types, a vendored tagging key held by one"
     written = ("tagKeyFormats is not the part of a key for a resource's tag before and after its resource type, and "
                "the word naming a request's tags there, of supported namespaces")
     assert table["resourceTagKeys"]["dms"]["ReplicationInstance"] == ["aws:ResourceTag/", "dms:rep-tag/"]
@@ -4764,10 +4805,11 @@ def test_a_key_in_a_tag_key_format_needs_the_format_and_the_format_its_namespace
         assert written in r.validate(changed), wrong
 
 
-def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
-    # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
-    # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
-    # and in no bucket's; a key of another namespace, or naming no type, is not read.
+def test_a_vendored_tagging_key_holds_the_tags_of_the_type_the_others_it_is_listed_on_lie_in(monkeypatch):
+    # The guide says `s3:BucketTag/` grants "permissions to specific data in buckets using tags": listed on the bucket
+    # and on its objects, whose paths continue the bucket's, it holds the bucket's tags on both. An access point's object
+    # lies in its access point's path, and in no bucket's; a key no vendored page gives is not read.
+    monkeypatch.setattr(r, "typed_tag_prefixes", lambda: {"s3": ("s3:BucketTag/", "s3:AccessPointTag/")})
     formats = {"s3": {
         "bucket": "arn:${Partition}:s3:::${BucketName}",
         "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
@@ -4775,11 +4817,11 @@ def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lie
         "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
                              "${ObjectName}"}}
     tagged = ["aws:ResourceTag/${TagKey}", "s3:BucketTag/${TagKey}"]
-    documents = [{"Name": "s3", "Resources": [
-        {"Name": "bucket", "ConditionKeys": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"]},
-        {"Name": "object", "ConditionKeys": tagged},
-        {"Name": "accesspoint", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"]},
-        {"Name": "accesspointobject", "ConditionKeys": tagged + ["s3:AccessPointTag/${TagKey}"]}]}]
+    keys = {"bucket": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"], "object": tagged,
+            "accesspoint": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"],
+            "accesspointobject": tagged + ["s3:AccessPointTag/${TagKey}"]}
+    documents = [{"Name": "s3", "Resources": [{"Name": kind, "ARNFormats": [formats["s3"][kind]],
+                                               "ConditionKeys": keys[kind]} for kind in keys]}]
     assert r.resource_tag_keys(documents, formats) == {"s3": {
         "accesspoint": ["aws:ResourceTag/", "s3:AccessPointTag/"], "accesspointobject": ["aws:ResourceTag/"],
         "bucket": ["aws:ResourceTag/", "s3:BucketTag/"], "object": ["aws:ResourceTag/"]}}
@@ -4787,6 +4829,23 @@ def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lie
         "accesspointobject": {"s3:AccessPointTag/": {
             "type": "accesspoint", "arn": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}},
         "object": {"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}}}
+    # Listed on one type alone, it holds that type's tags; on types none of which another lies in, it is refused.
+    alone = [{"Name": "s3", "Resources": [{"Name": "bucket", "ARNFormats": [formats["s3"]["bucket"]],
+                                           "ConditionKeys": tagged}]}]
+    assert r.held_tag_keys(alone[0]) == {"s3:buckettag/": "bucket"}
+    apart = [{"Name": "s3", "Resources": [{"Name": kind, "ARNFormats": [formats["s3"][kind]], "ConditionKeys": tagged}
+                                          for kind in ("bucket", "accesspoint")]}]
+    with pytest.raises(ValueError, match="lists s3:BucketTag/ on .*not one whose tags it holds"):
+        r.held_tag_keys(apart[0])
+
+
+def test_the_vendored_tagging_pages_give_the_keys_the_table_reads():
+    import fetch_s3_typed_tag_keys
+    vendored = json.loads(fetch_s3_typed_tag_keys.OUTPUT.read_text(encoding="utf-8"))
+    assert [entry["prefix"] for entry in vendored["keys"]] == [
+        "s3:AccessPointTag/", "s3:BucketTag/", "s3express:AccessPointTag/", "s3express:BucketTag/",
+        "s3tables:TableBucketTag/", "s3vectors:VectorBucketTag/"]
+    assert r.typed_tag_prefixes()["s3tables"] == ("s3tables:TableBucketTag/",)
 
 
 def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vectors():
@@ -4800,14 +4859,32 @@ def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vec
 
 def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
-    refused = "containerTagKeys is not the prefixes of keys naming a type a supported type lies in"
+    refused = ("containerTagKeys is not the prefixes of vendored tagging keys of a type a supported type lies in, each "
+               "among that type's resourceTagKeys")
     assert refused not in r.validate(table)
+    # The last pairs a vendored key with a type whose path the object's continues but whose tags it does not hold:
+    # resourceTagKeys gives the bucket `s3:BucketTag/`, not `s3:AccessPointTag/`.
     for wrong in ({"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::other"}},
                   {"s3:ObjectTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}},
-                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}}):
+                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}},
+                  {"s3:AccessPointTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}):
         changed = json.loads(json.dumps(table))
         changed["containerTagKeys"]["s3"]["object"] = wrong
-        assert refused in r.validate(changed)
+        assert refused in r.validate(changed), wrong
+
+
+def test_a_type_s_own_tagging_key_is_one_a_vendored_page_gives_and_one_type_holds():
+    # A key named after its type is not read by its name: `s3:ObjectTag/` no vendored page gives is refused, and so is
+    # `s3:BucketTag/`, which the bucket holds, given to an access point as well.
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = ("resourceTagKeys is not stored-tag prefixes for supported resource types, a vendored tagging key held "
+               "by one")
+    assert refused not in r.validate(table)
+    for kind, keys in (("object", ["aws:ResourceTag/", "s3:ObjectTag/"]),
+                       ("accesspoint", ["aws:ResourceTag/", "s3:AccessPointTag/", "s3:BucketTag/"])):
+        changed = json.loads(json.dumps(table))
+        changed["resourceTagKeys"]["s3"][kind] = keys
+        assert refused in r.validate(changed), kind
 
 
 def test_distinct_qualified_parameter_groups_do_not_collapse_to_one_ambiguous_member():
@@ -7135,18 +7212,25 @@ def test_the_types_under_a_parent_the_source_names_inherit_its_tags(tmp_path, mo
         r.tag_parents(formats, {})
 
 
-def test_an_s3_object_is_under_the_bucket_the_s3_source_names(tmp_path, monkeypatch):
-    """The S3 source names the bucket, and an object's path continues its bucket's, so the object has its bucket as
-    its tag parent; no other type is under it."""
+def test_an_s3_object_is_under_the_bucket_its_example_s_object_lies_in(tmp_path, monkeypatch):
+    """The S3 source names no type: its example's `arn:aws:s3:::aws-s3-demo/*` fits a bucket's format and an
+    object's, is an object, the narrower, and lies in a bucket, the parent; an object's path continues its bucket's,
+    so the object has its bucket as its tag parent, and no other type is under it."""
     source = tmp_path / "s3-tag-inheritance.json"
-    source.write_text(json.dumps({"_source": {"fetcher": "tools/aws/fetch_s3_tag_inheritance.py"},
-                                  "parents": [{"type": "bucket"}]}), encoding="utf-8")
+    written = {"_source": {"fetcher": "tools/aws/fetch_s3_tag_inheritance.py"}, "parents": [{"sentence": "x"}],
+               "objectExample": {"resource": "arn:aws:s3:::aws-s3-demo/*"}}
+    source.write_text(json.dumps(written), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
     formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
                       "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
                       "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
     assert r.tag_parents(formats, {}) == {"s3": {"object": {"type": "bucket",
                                                             "arn": "arn:${Partition}:s3:::${BucketName}"}}}
+    # An example whose resource is a bucket lies in no type; one fitting no type gives none.
+    for resource in ("arn:aws:s3:::aws-s3-demo", "arn:aws:sqs:us-east-1:1:queue"):
+        source.write_text(json.dumps(dict(written, objectExample={"resource": resource})), encoding="utf-8")
+        with pytest.raises(ValueError, match="gives no type and its example's resource"):
+            r.tag_parents(formats, {})
 
 
 def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):

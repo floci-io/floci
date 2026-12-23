@@ -1073,6 +1073,21 @@ class ScheduleInvokerTest {
         assertEquals("{\"hello\":\"world\"}", entry.get("Detail"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "{} {}", "[1]"})
+    @SuppressWarnings("unchecked")
+    void eventBusTargetSendsAnyJsonInputAsItsDetail(String input) {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+        target.setInput(input);
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        assertEquals(input, captor.getValue().get(0).get("Detail"));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void eventBusTargetWithoutParametersFallsBackToDefaults() {

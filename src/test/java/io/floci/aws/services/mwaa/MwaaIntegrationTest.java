@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -10,12 +11,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -118,7 +122,8 @@ class MwaaIntegrationTest {
     @Order(4)
     void aRequestThatBreaksTheModelsConstraintsIsRefused() {
         String[] invalid = {"", "{}", "[]", createBody("\"WebserverAccessMode\":\"PUBLIC\""),
-                createBody("\"MaxWorkers\":\"ten\"")};
+                createBody("\"MaxWorkers\":\"ten\""),
+                createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"WARN\"}}")};
         for (String body : invalid) {
             given().contentType(JSON).body(body)
                     .when().put("/environments/mwaa-it-invalid")
@@ -190,11 +195,37 @@ class MwaaIntegrationTest {
 
     @Test
     @Order(6)
-    void updateEnvironmentRejectsAirflowVersionChange() {
+    void updateEnvironmentChangesTheVersionAndOptions() {
+        given().contentType(JSON)
+                .body("{\"AirflowVersion\":\"3.0.6\",\"AirflowConfigurationOptions\":{\"core.parallelism\":\"8\"},"
+                        + "\"WorkerReplacementStrategy\":\"GRACEFUL\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(200);
+
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.AirflowVersion", equalTo("3.0.6"))
+                .body("Environment.AirflowConfigurationOptions.'core.parallelism'", equalTo("8"))
+                .body("Environment.LastUpdate.Status", equalTo("SUCCESS"))
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"))
+                .body("Environment.LastUpdate", not(hasKey("Error")));
+
         given().contentType(JSON)
                 .body("{\"AirflowVersion\":\"2.9.3\"}")
                 .when().patch("/environments/" + ENV)
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", equalTo("Airflow version 3.0.6 does not support updates to version 2.9.3"));
+
+        given().contentType(JSON)
+                .body("{\"WorkerReplacementStrategy\":\"SOMETIMES\"}")
+                .when().patch("/environments/" + ENV)
+                .then().statusCode(400)
+                .body("message", containsString("enum value set: [FORCED, GRACEFUL]"));
+        given().contentType(JSON)
+                .when().get("/environments/" + ENV)
+                .then().statusCode(200)
+                .body("Environment.LastUpdate.WorkerReplacementStrategy", equalTo("GRACEFUL"));
     }
 
     @Test
@@ -311,6 +342,41 @@ class MwaaIntegrationTest {
                 .then().statusCode(404)
                 .body("__type", equalTo("ResourceNotFoundException"))
                 .body("message", containsString("mock mode"));
+    }
+
+    @Test
+    @Order(12)
+    void anEnabledLogTypeHasALogGroupThatOutlivesTheEnvironment() {
+        String name = "mwaa-it-logs-" + UUID.randomUUID().toString().substring(0, 8);
+        String taskGroup = "airflow-" + name + "-Task";
+        given().contentType(JSON)
+                .body(createBody("\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"INFO\"},"
+                        + "\"WorkerLogs\":{\"Enabled\":false,\"LogLevel\":\"INFO\"}}"))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            given().contentType(JSON).when().get("/environments/" + name)
+                    .then().statusCode(200)
+                    .body("Environment.LoggingConfiguration.TaskLogs.CloudWatchLogGroupArn",
+                            equalTo("arn:aws:logs:us-east-1:000000000000:log-group:" + taskGroup + ":*"))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.Enabled", equalTo(false))
+                    .body("Environment.LoggingConfiguration.WorkerLogs.CloudWatchLogGroupArn", nullValue());
+            assertEquals(List.of(taskGroup), logGroups(name));
+
+            given().contentType(JSON)
+                    .body("{\"LoggingConfiguration\":{\"SchedulerLogs\":{\"Enabled\":true,\"LogLevel\":\"ERROR\"}}}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(200);
+        } finally {
+            given().when().delete("/environments/" + name).then().statusCode(200);
+        }
+
+        assertEquals(List.of("airflow-" + name + "-Scheduler", taskGroup), logGroups(name));
+    }
+
+    private static List<String> logGroups(String environment) {
+        return LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + environment + "-\"}")
+                .then().statusCode(200).extract().jsonPath().getList("logGroups.logGroupName");
     }
 
     @Test

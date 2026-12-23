@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Supplies a KMS key's key policy to IAM policy evaluation, together with the account that owns the key: the one in
@@ -53,15 +54,16 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
      */
     @Override
     public List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
-                                 JsonNode request) {
+                                 Supplier<JsonNode> request) {
         if (action == null || !action.regionMatches(true, 0, NAMESPACE, 0, NAMESPACE.length())) {
             return List.of();
         }
+        JsonNode body = request == null ? null : request.get();
         if (RETIRE_GRANT.equalsIgnoreCase(action)) {
-            return retiredGrant(resourceArn, context, request).map(KmsGrantAuthorization::retirers).orElse(List.of());
+            return retiredGrant(resourceArn, context, body).map(KmsGrantAuthorization::retirers).orElse(List.of());
         }
         return kms.findKeyGrants(resourceArn).stream()
-                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, request))
+                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))
                 .map(KmsGrant::getGranteePrincipal)
                 .toList();
     }

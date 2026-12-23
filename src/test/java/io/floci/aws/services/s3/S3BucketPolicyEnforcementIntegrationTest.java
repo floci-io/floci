@@ -169,6 +169,154 @@ class S3BucketPolicyEnforcementIntegrationTest {
                 .then().statusCode(404).body(containsString("NoSuchBucketPolicy"));
     }
 
+    /**
+     * The S3 user guide's bucket policies enforcing conditional writes tell an object's creation from a part of one by
+     * {@code s3:ObjectCreationOperation}, which the guide gives true on PutObject, CopyObject and
+     * CompleteMultipartUpload and false on CreateMultipartUpload, UploadPart and UploadPartCopy: a Deny on true refuses
+     * a creation or a copy sending no If-Match header and lets the parts run, copied ones too, and an Allow on false
+     * lets the parts run while a creation or a copy needs its If-None-Match.
+     */
+    @Test
+    void theGuidesConditionalWritePoliciesTellACreationFromAPartOfOne() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userName = "conditional-writer-" + suffix;
+        String bucket = "conditional-writes-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                userName));
+        Credentials alice = createUserWithCredentials(userName);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        putObject(bucket, "source.txt", "source");
+        String source = "/" + bucket + "/source.txt";
+        String objects = "arn:aws:s3:::" + bucket + "/*";
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:GetObject","Resource":"%2$s"},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s"},
+                  {"Effect":"Deny","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Null":{"s3:if-match":"true"},"Bool":{"s3:ObjectCreationOperation":"true"}}}]}
+                """.formatted(alice.userArn(), objects));
+
+        given().filter(alice.signer()).body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("x-amz-copy-source", source).put("/" + bucket + "/copy.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        String uploadId = given().filter(alice.signer()).queryParam("uploads", "").post("/" + bucket + "/big.bin")
+                .then().statusCode(200).extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String part = given().filter(alice.signer()).queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+                .body("part").put("/" + bucket + "/big.bin").then().statusCode(200).extract().header("ETag");
+        copyPart(bucket, uploadId, source, alice.signer()).then().statusCode(200);
+        complete(bucket, uploadId, part, alice.signer(), null)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:GetObject","Resource":"%2$s"},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Null":{"s3:if-none-match":"false"}}},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Bool":{"s3:ObjectCreationOperation":"false"}}}]}
+                """.formatted(alice.userArn(), objects));
+
+        given().filter(alice.signer()).body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("If-None-Match", "*").body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(200);
+        given().filter(alice.signer()).header("x-amz-copy-source", source).put("/" + bucket + "/copy.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("x-amz-copy-source", source).header("If-None-Match", "*")
+                .put("/" + bucket + "/copy.txt").then().statusCode(200);
+        given().filter(alice.signer()).queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+                .body("part").put("/" + bucket + "/big.bin").then().statusCode(200);
+        copyPart(bucket, uploadId, source, alice.signer()).then().statusCode(200);
+        complete(bucket, uploadId, part, alice.signer(), null)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        complete(bucket, uploadId, part, alice.signer(), "*").then().statusCode(200);
+    }
+
+    /** An UploadPartCopy of {@code source} into part 2, which the completions leave out. */
+    private static Response copyPart(String bucket, String uploadId, String source, S3RequestSigner signer) {
+        return given().filter(signer).header("x-amz-copy-source", source).queryParam("partNumber", 2)
+                .queryParam("uploadId", uploadId).put("/" + bucket + "/big.bin");
+    }
+
+    private static Response complete(String bucket, String uploadId, String partEtag, S3RequestSigner signer,
+                                     String ifNoneMatch) {
+        RequestSpecification request = given().filter(signer);
+        if (ifNoneMatch != null) {
+            request = request.header("If-None-Match", ifNoneMatch);
+        }
+        return request.queryParam("uploadId", uploadId).contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + partEtag
+                        + "</ETag></Part></CompleteMultipartUpload>")
+                .post("/" + bucket + "/big.bin");
+    }
+
+    /**
+     * The S3 user guide's example bucket policies on {@code s3:InventoryAccessibleOptionalFields}, the optional fields
+     * an inventory configuration lists: a ForAllValues Allow admits a configuration listing only the fields it names, a
+     * ForAnyValue Deny refuses one listing any field it names and leaves the deletion alone, and, as the page warns, a
+     * ForAllValues Deny blocks the deletion, which lists no fields.
+     */
+    @Test
+    void theGuidesInventoryPoliciesReadTheOptionalFieldsAConfigurationLists() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userName = "inventory-ana-" + suffix;
+        String bucket = "inventory-fields-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                userName));
+        Credentials ana = createUserWithCredentials(userName);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        String allow = """
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s"%s}""";
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(allow.formatted(ana.userArn(), bucket, """
+                ,"Condition":{"ForAllValues:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["Size","StorageClass"]}}""")));
+        putInventory(bucket, "sized", ana.signer(), "Size", "StorageClass").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        String deny = """
+                {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s","Condition":{"%s:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["ObjectOwner","ObjectAccessControlList"]}}}""";
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAnyValue")));
+        putInventory(bucket, "versioned", ana.signer(), "Size", "ETag").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "ObjectAccessControlList")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=versioned").then().statusCode(204);
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAllValues")));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=sized")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    private static Response putInventory(String bucket, String id, S3RequestSigner signer, String... fields) {
+        StringBuilder optional = new StringBuilder("<OptionalFields>");
+        for (String field : fields) {
+            optional.append("<Field>").append(field).append("</Field>");
+        }
+        optional.append("</OptionalFields>");
+        return given().filter(signer).contentType("application/xml")
+                .body("<InventoryConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>" + id
+                        + "</Id><IsEnabled>true</IsEnabled><Destination><S3BucketDestination><Format>CSV</Format>"
+                        + "<Bucket>arn:aws:s3:::" + bucket + "</Bucket></S3BucketDestination></Destination>"
+                        + "<Schedule><Frequency>Daily</Frequency></Schedule>"
+                        + "<IncludedObjectVersions>All</IncludedObjectVersions>" + optional
+                        + "</InventoryConfiguration>")
+                .put("/" + bucket + "?inventory&id=" + id);
+    }
+
     /** S3 offers {@code aws:ResourceAccount}, the bucket owner's account, to the bucket policy it evaluates. */
     @Test
     void aCrossAccountGrantConditionedOnTheResourceAccountMatches() {

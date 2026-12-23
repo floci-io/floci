@@ -11,6 +11,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class TaskSettingsTest {
 
     @Test
+    void readsTheControlSchemaAndTakesNoneWhenItIsAbsentOrEmpty() {
+        assertEquals("dms_control", TaskSettings.parse(
+                "{\"ControlTablesSettings\":{\"ControlSchema\":\"dms_control\"}}").controlSchema());
+        assertNull(TaskSettings.parse("{\"ControlTablesSettings\":{\"ControlSchema\":\"\"}}").controlSchema());
+        assertNull(TaskSettings.parse(null).controlSchema());
+    }
+
+    @Test
     void absentSettingsTakeTheDocumentedDefaults() {
         TaskSettings settings = TaskSettings.parse(null);
 

@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Collects what the registered {@link ResourcePolicyProvider}s supply for one resource. Shared by the
@@ -125,12 +126,14 @@ public final class ResourcePolicyProviders {
      * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
      * the resource's own account, which allows it past its permissions boundary, as a grant does not.
      *
-     * @param request the request's JSON body, or null when it is not known
+     * @param request reads the request's JSON body, which a provider asks for only when a grant needs it; null when it
+     *                is not known
      */
     public static ResourcePolicyDecision withGrants(Instance<ResourcePolicyProvider> providers,
                                                     IamPolicyEvaluator evaluator, ResourcePolicyDecision decision,
                                                     RequestPrincipal principal, String action, String resourceArn,
-                                                    Map<String, List<String>> context, JsonNode request) {
+                                                    Map<String, List<String>> context,
+                                                    Supplier<JsonNode> request) {
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY || providers == null || providers.isUnsatisfied()
                 || !(ResourcePolicyRequirements.grantsAllow(resourceArn)
                         || ANY_RESOURCE.equals(resourceArn) && ResourcePolicyRequirements.grantsAllowIn(action))) {
