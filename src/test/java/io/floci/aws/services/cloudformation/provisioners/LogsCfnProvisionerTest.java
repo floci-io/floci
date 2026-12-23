@@ -149,6 +149,40 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
+    void theDeclaredKmsKeyReachesTheService() {
+        provision("""
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false),
+                eq("arn:aws:kms:us-east-1:000000000000:key/abc"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void anUpdateAssociatesTheDeclaredKmsKeyInPlace() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """, "g", Map.of());
+
+        verify(logs).associateKmsKey("g", "arn:aws:kms:us-east-1:000000000000:key/abc", REGION);
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateDisassociatesTheKmsKeyTheTemplateDrops() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g"}
+                """, "g", Map.of());
+
+        verify(logs).disassociateKmsKey("g", REGION);
+        verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void aBlankLogGroupClassIsRejected() {
         AwsException e = assertThrows(AwsException.class, () -> provision("""
                 {"LogGroupName": "g", "LogGroupClass": ""}
