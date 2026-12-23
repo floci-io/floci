@@ -37,6 +37,7 @@ import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.refreshG
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
+import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.latestSms;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -51,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1403,6 +1405,140 @@ class CognitoManagedLoginIntegrationTest {
     /** A successful trigger invocation returning {@code response} as the Lambda's payload. */
     private static InvokeResult triggerResponse(Map<String, Object> response) throws Exception {
         return new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of("response", response)), null, "req-id");
+    }
+
+    @Test
+    void requiredTotpSetupAndOptionalEnrolledLoginGateTheSession() throws Exception {
+        Pool pool = newPool();
+        String config = """
+                {"UserPoolId":"%s","MfaConfiguration":"%s","SoftwareTokenMfaConfiguration":{"Enabled":true}}
+                """;
+        cognitoAction("SetUserPoolMfaConfig", config.formatted(pool.poolId(), "ON")).then().statusCode(200);
+        Response setup = signIn(null, pool, authorizeRequest(pool.clientId()));
+        setup.then().statusCode(200);
+        assertNull(setup.getCookie("cognito"));
+        assertEquals("MFA_SETUP", hiddenFields(setup.asString()).get("mfa"));
+        Matcher key = Pattern.compile("<code id=setup-key>([^<]+)</code>").matcher(setup.asString());
+        assertTrue(key.find());
+        String secret = key.group(1);
+        String pin = CognitoTotp.code(secret, clock.instant());
+        post(null, setup, Map.of("code", pin, "username", "other")).then().statusCode(400);
+        assertNotNull(code(post(null, setup, Map.of("code", pin))));
+        post(null, setup, Map.of("code", pin)).then().statusCode(400);
+        cognitoAction("SetUserPoolMfaConfig", config.formatted(pool.poolId(), "OPTIONAL")).then().statusCode(200);
+        clock.advance(Duration.ofSeconds(30));
+        Response challenge = signIn(null, pool, authorizeRequest(pool.clientId()));
+        assertEquals("SOFTWARE_TOKEN_MFA", hiddenFields(challenge.asString()).get("mfa"));
+        assertNull(challenge.getCookie("cognito"));
+        assertFalse(challenge.asString().contains(secret));
+        assertNotNull(code(post(null, challenge, Map.of("code", CognitoTotp.code(secret, clock.instant())))));
+    }
+
+    @Test
+    void smsChallengeIsBoundToManagedLoginAndConsumedOnce() throws Exception {
+        Pool pool = newPool();
+        String phone = addVerifiedPhone(pool);
+        configureMessageMfa(pool, true);
+        Response challenge = signIn(null, pool, authorizeRequest(pool.clientId()));
+        Map<String, String> fields = hiddenFields(challenge.asString());
+        assertEquals("SMS_MFA", fields.get("mfa"));
+        assertNull(challenge.getCookie("cognito"));
+        String pin = CognitoCodes.sixDigitCode(latestSms(phone));
+        cognitoAction("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"SMS_MFA","Session":"%s",
+                 "ChallengeResponses":{"USERNAME":"%s","SMS_MFA_CODE":"%s"}}
+                """.formatted(pool.clientId(), fields.get("session"), pool.username(), pin)).then().statusCode(400);
+        Response wrong = post(null, challenge, Map.of("code", differentCode(pin)));
+        wrong.then().statusCode(400);
+        assertNull(wrong.getCookie("cognito"));
+        assertNotNull(code(post(null, challenge, Map.of("code", pin))));
+        post(null, challenge, Map.of("code", pin)).then().statusCode(400);
+    }
+
+    @Test
+    void optionalMfaOnlyPromptsAfterEnrollmentAndAllowsEmailSelection() throws Exception {
+        Pool pool = newPool();
+        configureMessageMfa(pool, false);
+        assertNotNull(code(signIn(null, pool, authorizeRequest(pool.clientId()))));
+        addVerifiedPhone(pool);
+        cognitoAction("AdminSetUserMFAPreference", """
+                {"UserPoolId":"%s","Username":"%s","SMSMfaSettings":{"Enabled":true},
+                 "EmailMfaSettings":{"Enabled":true}}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+        Response choice = signIn(null, pool, authorizeRequest(pool.clientId()));
+        assertEquals("SELECT_MFA_TYPE", hiddenFields(choice.asString()).get("mfa"));
+        assertNull(choice.getCookie("cognito"));
+        Response challenge = post(null, choice, Map.of("code", "EMAIL_OTP"));
+        assertEquals("EMAIL_OTP", hiddenFields(challenge.asString()).get("mfa"));
+        assertNull(challenge.getCookie("cognito"));
+        JsonNode messages = emailsTo(pool.username() + "@example.com");
+        String pin = CognitoCodes.sixDigitCode(messages.get(messages.size() - 1).path("Body").path("text_part").asString());
+        assertNotNull(code(post(null, challenge, Map.of("code", pin))));
+    }
+
+    @Test
+    void requiredSmsWithoutAPhoneCannotOpenASession() throws Exception {
+        Pool pool = newPool();
+        configureMessageMfa(pool, true);
+        Response denied = signIn(null, pool, authorizeRequest(pool.clientId()));
+        denied.then().statusCode(400);
+        assertNull(denied.getCookie("cognito"));
+        assertNull(denied.getHeader("Location"));
+    }
+
+    @Test
+    void passwordMfaFiresPostAuthenticationOnceBeforeCodeExchangeAndFailsClosed() throws Exception {
+        String poolId = cognitoJson("CreateUserPool", """
+                {"PoolName":"MfaTriggers","LambdaConfig":{"PostAuthentication":"%s","PreTokenGeneration":"%s"}}
+                """.formatted(POST_AUTHENTICATION_ARN, PRE_TOKEN_GENERATION_ARN)).path("UserPool").path("Id").asString();
+        Pool pool = withUser(poolId, codeClient(poolId), "user-" + System.nanoTime());
+        String phone = addVerifiedPhone(pool);
+        configureMessageMfa(pool, true);
+        when(lambdaService.invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any()))
+                .thenReturn(triggerResponse(Map.of()), new InvokeResult(200, "Unhandled",
+                        MAPPER.writeValueAsBytes(Map.of("errorMessage", "audit unavailable")), null, "req-id"));
+        when(lambdaService.invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any()))
+                .thenReturn(triggerResponse(Map.of()));
+
+        Response challenge = signIn(null, pool, authorizeRequest(pool.clientId()));
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any());
+        String pin = CognitoCodes.sixDigitCode(latestSms(phone));
+        post(null, challenge, Map.of("code", differentCode(pin))).then().statusCode(400);
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any());
+
+        String grant = code(post(null, challenge, Map.of("code", pin)));
+        verify(lambdaService).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        verify(lambdaService, never()).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        redeem(null, pool.clientId(), grant, VERIFIER).then().statusCode(200);
+        verify(lambdaService).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        verify(lambdaService).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+
+        Response retry = signIn(null, pool, authorizeRequest(pool.clientId()));
+        Response denied = post(null, retry, Map.of("code", CognitoCodes.sixDigitCode(latestSms(phone))));
+        denied.then().statusCode(400);
+        assertNull(denied.getCookie("cognito"));
+        assertNull(denied.getHeader("Location"));
+        verify(lambdaService, times(2)).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+    }
+
+    private static String addVerifiedPhone(Pool pool) {
+        String phone = "+1202" + String.format("%07d", System.nanoTime() % 10000000);
+        cognitoAction("AdminUpdateUserAttributes", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributes":[
+                 {"Name":"phone_number","Value":"%s"},{"Name":"phone_number_verified","Value":"true"},
+                 {"Name":"email_verified","Value":"true"}]}
+                """.formatted(pool.poolId(), pool.username(), phone)).then().statusCode(200);
+        return phone;
+    }
+
+    private static void configureMessageMfa(Pool pool, boolean required) {
+        String email = required ? "" : """
+                ,"EmailMfaConfiguration":{"Message":"Your code is {####}","Subject":"Verification"}
+                """;
+        cognitoAction("SetUserPoolMfaConfig", """
+                {"UserPoolId":"%s","MfaConfiguration":"%s",
+                 "SmsMfaConfiguration":{"SmsAuthenticationMessage":"Your code is {####}"}%s}
+                """.formatted(pool.poolId(), required ? "ON" : "OPTIONAL", email)).then().statusCode(200);
     }
 
     private static String codeClient(String poolId) throws Exception {
