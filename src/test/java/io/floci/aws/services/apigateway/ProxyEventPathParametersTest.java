@@ -174,9 +174,7 @@ class ProxyEventPathParametersTest {
             throws Exception {
         when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1" + received));
 
-        JsonNode pp = MAPPER.readTree(controller.buildProxyEvent(
-                "us-east-1", "api1", "GET", "/files/a/b/c", "/files/{kind}/{rest+}", "res1", "v1", null,
-                headers, uriInfo, null, "req-1", null, null, null, null)).get("pathParameters");
+        JsonNode pp = pathParametersFor("/files/a/b/c", "/files/{kind}/{rest+}");
 
         assertEquals(kind, pp.path("kind").asString());
         assertEquals(rest, pp.path("rest").asString());
