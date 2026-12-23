@@ -114,6 +114,7 @@ With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true`, a Converse or Con
 - The input is checked first. Once a message holds a `guardContent` text block, only those blocks are checked; otherwise the text of every message is. Tool results are not checked. The system prompt is checked only through its own `guardContent` blocks.
 - When the guardrail blocks the input, the model is not called. The answer is the guardrail's `blockedInputMessaging`, `stopReason` is `guardrail_intervened`, and the usage is zero.
 - When it masks the input, the model reads the masked text.
+- The model reads the request without `guardrailConfig`, and each `guardContent` text block as a plain text block, as on AWS, where the guardrail is applied around the model.
 - The model's text is checked next. When the guardrail blocks it, the whole answer, tool calls included, is replaced by `blockedOutputsMessaging`. When it masks it, each text block holds its masked text and the rest of the answer is the model's. Either way `stopReason` is `guardrail_intervened`.
 - With `trace` `enabled` or `enabled_full`, `trace.guardrail` holds `inputAssessment` and `outputAssessments` keyed by guardrail id.
 - ConverseStream holds the backend's events until the answer is checked. The trace is on the `metadata` event. A stream that fails sends only its exception.
@@ -219,7 +220,7 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
 }
 ```
 
-`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged; for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
+`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged unless Floci applies a guardrail, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream); for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
 
 When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the id of each foundation model in the profile's `models`, in the same order, so the command can tell which model the profile stands for. A profile copied from a cross-Region system profile lists one model per Region, so the same id can appear more than once:
 

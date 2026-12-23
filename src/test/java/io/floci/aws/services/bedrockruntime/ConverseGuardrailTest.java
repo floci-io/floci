@@ -232,6 +232,18 @@ class ConverseGuardrailTest {
     }
 
     @Test
+    void theModelsRequestLeavesOutTheGuardrailConfig() {
+        ObjectNode request = request("enabled", "Hi.");
+
+        converse(request);
+        converseStream(request, "Hello.");
+
+        assertEquals(2, modelRequests.size());
+        modelRequests.forEach(sent -> assertFalse(sent.has("guardrailConfig")));
+        assertTrue(request.has("guardrailConfig"));
+    }
+
+    @Test
     void aMaskedStreamInputReachesTheModelMasked() {
         List<AwsEventStreamDecoder.Message> messages = converseStream(request(null, "Summarize " + MASKED_TERM + "."),
                 "Done.");
