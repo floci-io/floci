@@ -3452,6 +3452,104 @@ def test_the_vendored_grants_give_a_receipt_rule_s3_action_what_its_bucket_and_k
     assert found["ses"]["S3Action"]["kms"] == ["kms:GenerateDataKey"]
 
 
+IMPORT = "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html"
+LISTS = "https://docs.aws.amazon.com/ses/latest/dg/sending-email-list-management.html"
+OPERATION_DOCUMENTS = [
+    {"Name": "ses", "Actions": [{"Name": "CreateImportJob"}], "Operations": [{"Name": "CreateImportJob"}]},
+    {"Name": "s3", "Actions": [{"Name": "GetObject"}, {"Name": "GetObjectVersion"}], "Operations": []},
+    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "Encrypt"}], "Operations": []}]
+
+
+def operation_grant(page: str, actions: list[str], conditions: dict | None = None,
+                    operation: str = "CreateImportJob") -> dict:
+    return {"page": page, "service": "ses", "actions": actions, "resources": ["*"], "operation": operation,
+            "conditions": conditions or {}}
+
+
+REFERER = {"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}
+# The SES developer guide spells AWSACCOUNTID in the account field of an ARN, on another page of the guide.
+ACCOUNT_FIELDS = [{"page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html",
+                   "value": "AWSACCOUNTID", "arn": "arn:aws:kms:REGION:AWSACCOUNTID:"}]
+OPERATION_GRANTS = {"accountFields": ACCOUNT_FIELDS, "operationGrants": [
+    operation_grant(IMPORT, ["s3:GetObject"], REFERER), operation_grant(IMPORT, ["kms:Decrypt"]),
+    operation_grant(LISTS, ["s3:GetObject"], REFERER), operation_grant(LISTS, ["kms:Decrypt"])]}
+
+
+def test_what_an_operation_needs_a_resource_policy_to_allow_is_what_its_guides_procedures_give():
+    # SES's import steps let ses.amazonaws.com s3:GetObject the object under aws:Referer AWSACCOUNTID, the account
+    # the import runs in, and kms:Decrypt the key.
+    found = r.service_operation_grants(OPERATION_DOCUMENTS, OPERATION_GRANTS)
+    assert found == {"ses": {"CreateImportJob": {
+        "kms": {"actions": ["kms:Decrypt"]},
+        "s3": {"actions": ["s3:GetObject"], "context": {"aws:Referer": "account"}}}}}
+    document = anchored()
+    document["serviceOperationGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ({"ses": {"CreateImportJob": {"s3": {"actions": []}}}},
+                   {"ses": {"CreateImportJob": {"s3": {"actions": ["kms:Decrypt"]}}}},
+                   {"ses": {"CreateImportJob": {"s3": {"actions": ["s3:GetObject"], "context": {"aws:Referer": "x"}}}}},
+                   {"ses": {"CreateImportJob": {"kms": {"actions": ["kms:Decrypt"], "customerManagedKey": True}}}},
+                   {"ses": {"CreateImportJob": {"kms": {"actions": ["kms:Decrypt"], "other": 1}}}}):
+        document["serviceOperationGrants"] = broken
+        assert any("serviceOperationGrants" in problem for problem in r.validate(document, []))
+
+
+def test_statements_of_one_namespace_need_what_they_all_allow():
+    grants = {"accountFields": ACCOUNT_FIELDS,
+              "operationGrants": [operation_grant(IMPORT, ["s3:GetObject", "s3:GetObjectVersion"], REFERER),
+                                  operation_grant(LISTS, ["s3:GetObject*"], REFERER)]}
+    assert r.service_operation_grants(OPERATION_DOCUMENTS, grants)["ses"]["CreateImportJob"]["s3"]["actions"] == [
+        "s3:GetObject", "s3:GetObjectVersion"]
+    grants["operationGrants"].append(operation_grant(LISTS, ["s3:GetObjectVersion"], REFERER))
+    assert r.service_operation_grants(OPERATION_DOCUMENTS, grants)["ses"]["CreateImportJob"]["s3"]["actions"] == [
+        "s3:GetObjectVersion"]
+
+
+@pytest.mark.parametrize("grants, refusal", [
+    ([operation_grant(IMPORT, ["s3:GetObject"], {"StringLike": {"aws:Referer": "AWSACCOUNTID"}})],
+     "conditioned on StringLike aws:Referer 'AWSACCOUNTID', which its guide"),
+    ([operation_grant(IMPORT, ["s3:GetObject"], {"StringEquals": {"aws:SourceArn": "arn:aws:ses:*"}})],
+     "conditioned on StringEquals aws:SourceArn 'arn:aws:ses:\\*', which its guide spells in the account field of "
+     "no ARN"),
+    # A value spelled in an account field by another guide's page says nothing of this guide's.
+    ([operation_grant("https://docs.aws.amazon.com/prometheus/latest/userguide/imports.html", ["s3:GetObject"],
+                      REFERER)], "conditioned on StringEquals aws:Referer 'AWSACCOUNTID', which its guide spells"),
+    ([operation_grant(IMPORT, ["s3:GetObject"], REFERER), operation_grant(LISTS, ["s3:GetObject"])],
+     "statements in s3 conditioned differently"),
+    ([operation_grant(IMPORT, ["s3:GetObject"], REFERER, operation="ImportEverything")],
+     "the guide prepares ses:ImportEverything, which the reference does not list"),
+])
+def test_an_operation_grant_conditioned_on_what_the_service_does_not_send_is_refused(grants, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        r.service_operation_grants(OPERATION_DOCUMENTS, {"accountFields": ACCOUNT_FIELDS, "operationGrants": grants})
+
+
+def test_a_condition_value_stands_for_the_account_only_as_its_guide_spells_it_in_an_arn():
+    with pytest.raises(ValueError, match="which its guide spells in the account field of no ARN"):
+        r.service_operation_grants(OPERATION_DOCUMENTS, {"accountFields": [],
+                                                         "operationGrants": OPERATION_GRANTS["operationGrants"]})
+
+
+@pytest.mark.parametrize("missing", ["operationGrants", "accountFields"])
+def test_a_vendored_file_without_the_grants_or_the_account_fields_fails_the_generation(missing):
+    with pytest.raises(KeyError, match=missing):
+        r.service_operation_grants(OPERATION_DOCUMENTS, {key: value for key, value in OPERATION_GRANTS.items()
+                                                         if key != missing})
+
+
+def test_an_operation_of_a_service_the_reference_lacks_or_no_grants_give_nothing():
+    assert r.service_operation_grants(OPERATION_DOCUMENTS[1:], OPERATION_GRANTS) == {}
+    assert r.service_operation_grants(OPERATION_DOCUMENTS, {}) == {}
+    assert r.service_operation_grants(OPERATION_DOCUMENTS, None) == {}
+
+
+def test_the_vendored_grants_give_an_import_job_what_its_object_and_key_must_allow():
+    found = r.service_operation_grants(OPERATION_DOCUMENTS, r.load_service_principal_grants())
+    assert found["ses"]["CreateImportJob"] == {
+        "kms": {"actions": ["kms:Decrypt"]},
+        "s3": {"actions": ["s3:GetObject"], "context": {"aws:Referer": "account"}}}
+
+
 TOPIC_KEYS = {
     "grants": [{"page": "ses-sns-page", "service": "ses", "actions": ["kms:GenerateDataKey", "kms:Decrypt"],
                 "resources": ["*"]}],

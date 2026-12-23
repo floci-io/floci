@@ -2391,7 +2391,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return account.matches("\\d{12}") ? account : null;
     }
 
-    private static AwsException accessDeniedException(String bucketName, String key) {
+    /** The AccessDenied S3 answers a read or write of {@code key} in {@code bucketName}, or of the bucket for null. */
+    public static AwsException accessDeniedException(String bucketName, String key) {
         String resourcePath = key != null ? "/" + bucketName + "/" + key : "/" + bucketName;
         return new AwsException("AccessDenied", "Access Denied", 403, Map.of("Resource", resourcePath));
     }

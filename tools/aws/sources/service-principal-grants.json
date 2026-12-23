@@ -9,11 +9,12 @@
       "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
-      "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+      "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-22",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists."
+    "retrieved": "2026-12-23",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it."
   },
   "grants": [
     {
@@ -1150,5 +1151,169 @@
         "page": "https://docs.aws.amazon.com/incident-manager/latest/userguide/chat.html"
       }
     ]
-  }
+  },
+  "operationGrants": [
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-list-management.html",
+      "service": "ses",
+      "actions": [
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::BUCKET-NAME/OBJECT-NAME"
+      ],
+      "operation": "CreateImportJob",
+      "conditions": {
+        "StringEquals": {
+          "aws:Referer": "AWSACCOUNTID"
+        }
+      },
+      "archived": "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/sending-email-list-management.md"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-list-management.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "operation": "CreateImportJob",
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "operation": "CreateImportJob",
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html",
+      "service": "ses",
+      "actions": [
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::BUCKET-NAME/OBJECT-NAME"
+      ],
+      "operation": "CreateImportJob",
+      "conditions": {
+        "StringEquals": {
+          "aws:Referer": "AWSACCOUNTID"
+        }
+      },
+      "archived": "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/sending-email-suppression-list.md"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "operation": "CreateImportJob",
+      "conditions": {}
+    }
+  ],
+  "accountFields": [
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "value": "account_id",
+      "arn": "arn:aws:sns:region:account_id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html",
+      "value": "$ACCOUNT_ID",
+      "arn": "arn:aws:ses:$AWS_REGION:$ACCOUNT_ID:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/tenants.html",
+      "value": "aws",
+      "arn": "arn:aws:ses:us-east-1:aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/vdm-health-permissions.html",
+      "value": "account-id",
+      "arn": "arn:aws:ses:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-lambda.html",
+      "value": "account-id",
+      "arn": "arn:aws:lambda:us-east-1:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html",
+      "value": "AWSACCOUNTID",
+      "arn": "arn:aws:kms:REGION:AWSACCOUNTID:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-workmail.html",
+      "value": "account_ID",
+      "arn": "arn:aws:workmail:region:account_ID:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-onboard-query-grafana-7.3.html",
+      "value": "account-id",
+      "arn": "arn:aws:iam::account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-config.html",
+      "value": "accountid",
+      "arn": "arn:aws:sns:us-east-2:accountid:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/integrating-ack.html",
+      "value": "account",
+      "arn": "arn:aws:iam::account:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/set-up-irsa.html",
+      "value": "${AWS_ACCOUNT_ID}",
+      "arn": "arn:aws:iam::${AWS_ACCOUNT_ID}:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account-id",
+      "arn": "arn:aws:aps:us-west-2:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account_id_source",
+      "arn": "arn:aws:iam::account_id_source:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account_id_target",
+      "arn": "arn:aws:iam::account_id_target:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account-id_source",
+      "arn": "arn:aws:eks:us-west-2:account-id_source:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account-id_target",
+      "arn": "arn:aws:aps:us-west-2:account-id_target:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html",
+      "value": "account_id",
+      "arn": "arn:aws:iam::account_id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "value": "account_id",
+      "arn": "arn:aws:sns:region:account_id:"
+    }
+  ]
 }
