@@ -99,6 +99,10 @@ final class PiPagination {
         snapshots.clear();
     }
 
+    synchronized void purgeAccount(String accountId) {
+        snapshots.values().removeIf(snapshot -> accountId.equals(snapshot.scope().account()));
+    }
+
     private synchronized String save(Scope scope, String fingerprint, List<String> order) {
         long now = System.nanoTime();
         snapshots.values().removeIf(snapshot -> now - snapshot.createdAt() >= SNAPSHOT_TTL_NANOS);

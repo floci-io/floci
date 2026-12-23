@@ -48,8 +48,11 @@ class PostgresTelemetryCollectorTest {
         PostgresTelemetryTarget target = new PostgresTelemetryTarget("000000000000", "us-east-1", "db-1", "db",
                 "backend", "postgres", "testadmin", "test", new PerformanceInsightsSettings(true, 7, "standard"),
                 null, null);
-        when(backend.getHost()).thenReturn("localhost");
-        when(backend.getPort()).thenReturn(5432);
+        String host = "postgres.example.test";
+        int port = 5432;
+        String url = JdbcConnections.postgresUrl(host, port, target.database(), "sslmode=disable");
+        when(backend.getHost()).thenReturn(host);
+        when(backend.getPort()).thenReturn(port);
         when(containers.postgresTelemetryBackend(target.runtimeId())).thenReturn(backend);
         doAnswer(call -> {
             Consumer<PostgresTelemetryTarget> publish = call.getArgument(1);
@@ -69,8 +72,7 @@ class PostgresTelemetryCollectorTest {
         try (MockedStatic<JdbcConnections> jdbc = mockStatic(JdbcConnections.class, inline);
              MockedStatic<PostgresActivity> activity = mockStatic(PostgresActivity.class, inline);
              MockedStatic<PostgresPlans> plans = mockStatic(PostgresPlans.class, inline)) {
-            String url = "jdbc:postgresql://localhost:5432/postgres";
-            jdbc.when(() -> JdbcConnections.postgresUrl("localhost", 5432, "postgres", "sslmode=disable"))
+            jdbc.when(() -> JdbcConnections.postgresUrl(host, port, target.database(), "sslmode=disable"))
                     .thenReturn(url);
             jdbc.when(() -> JdbcConnections.open(eq(url), any(Properties.class))).thenReturn(connection);
             activity.when(() -> PostgresActivity.sample(connection)).thenReturn(first, second, third);

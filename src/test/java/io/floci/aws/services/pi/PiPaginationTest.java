@@ -62,4 +62,25 @@ class PiPaginationTest {
         assertThrows(AwsException.class,
                 () -> pagination.rankedRequest("Keys", request, SCOPE));
     }
+
+    @Test
+    void purgingAnAccountInvalidatesOnlyItsTokens() {
+        List<Item> items = List.of(new Item(new Key(0, 2, "first"), () -> "first"),
+                new Item(new Key(0, 1, "second"), () -> "second"));
+        Scope otherAccount = new Scope("111111111111", SCOPE.region(), SCOPE.resource());
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("MaxResults", 1);
+        Map<String, Object> page = new LinkedHashMap<>();
+        Map<String, Object> otherPage = new LinkedHashMap<>();
+        pagination.rankedPage(page, items, pagination.rankedRequest("Keys", request, SCOPE));
+        pagination.rankedPage(otherPage, items, pagination.rankedRequest("Keys", request, otherAccount));
+
+        pagination.purgeAccount(SCOPE.account());
+
+        request.put("NextToken", (String) page.get("NextToken"));
+        assertThrows(AwsException.class, () -> pagination.rankedRequest("Keys", request, SCOPE));
+        request.put("NextToken", (String) otherPage.get("NextToken"));
+        Map<String, Object> next = new LinkedHashMap<>();
+        pagination.rankedPage(next, items, pagination.rankedRequest("Keys", request, otherAccount));
+        assertEquals(List.of("second"), next.get("Keys"));
+    }
 }
