@@ -500,6 +500,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_redshift_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
+	$(PYTHON) tools/aws/regen_wafv2_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
 	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
@@ -624,6 +625,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_resource_groups_shapes.py --check || { \
 		echo "error: Resource Groups request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_wafv2_shapes.py --check || { \
+		echo "error: WAFv2 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_logs_delivery_shapes.py --check || { \

@@ -59,6 +59,7 @@ public class WafV2Handler {
             if ("CLOUDFRONT".equals(text(request, "Scope"))) {
                 service.requireCloudFrontScope(region);
             }
+            WafV2RequestShapes.check(action, request);
             return switch (action) {
                 case "CreateWebACL" -> handleCreateWebAcl(request, region);
                 case "GetWebACL" -> handleGetWebAcl(request);
