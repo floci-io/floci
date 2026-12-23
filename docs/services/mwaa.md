@@ -143,6 +143,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 | `FLOCI_SERVICES_MWAA_DOCKER_NETWORK` | *(unset)* | Docker network for the Postgres/Airflow containers (falls back to the global `FLOCI_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_MWAA_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave Postgres/Airflow containers running after Floci stops |
 | `FLOCI_SERVICES_MWAA_DAG_SYNC_INTERVAL_SECONDS` | `30` | How often to poll S3 for DAG and `requirements.txt` changes |
+| `FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AmazonMWAA` and `AWS/MWAA` metrics of running environments once a minute |
 | `FLOCI_SERVICES_MWAA_INSTALL_REQUIREMENTS` | `true` | Install `RequirementsS3Path` (via `pip install -r`) before Airflow starts, and again when it changes |
 
 ## DAG and requirements sync
@@ -172,6 +173,24 @@ Each time an environment's status changes, Floci sends an `MWAA Environment Stat
 ```
 
 AWS publishes the source and the type, but no example of the event. Floci's `detail` is the environment as `GetEnvironment` returns it, its members in lower camel case (`name`, `status`, `networkConfiguration.subnetIds`), which is how the Lambda function in the Amazon MWAA user guide reads it. `AirflowConfigurationOptions` is left out, as the API marks it sensitive. An environment that Floci deletes ends with `DELETED`.
+
+## CloudWatch metrics
+
+Once a minute Floci publishes the metrics of every running environment in both of Amazon MWAA's namespaces, so dashboards and alarms on them work with no `PutMetricData`. Mock mode publishes none.
+
+`AmazonMWAA` holds Airflow's own metrics, such as `RunningTasks`, `SchedulerHeartbeat` and `TaskInstanceDuration`, under the names, units and dimensions of the user guide's tables plus `Environment`. Which ones there are depends on the Airflow version. Airflow sends them to a collector in its container, and each is stamped with the minute it was sent in. `metrics.metrics_allow_list`, `metrics.metrics_block_list` and `metrics.statsd_on` choose the ones that reach CloudWatch; other `metrics.*` options have no effect, as on AWS. In the metrics of a task, a DAG ID with a dot in it is split at the first one, since Airflow joins the DAG and the task with a dot too.
+
+`AWS/MWAA` holds what Floci measures:
+
+| Metric | Dimensions besides `Environment` | Source |
+|---|---|---|
+| `CPUUtilization`, `MemoryUtilization`, `NetworkRxBytes`, `NetworkTxBytes` | `Cluster`: `Scheduler`, `BaseWorker`, `WebServer` | The Airflow container |
+| `CPUUtilization`, `FreeableMemory`, `NetworkReceiveThroughput`, `NetworkTransmitThroughput`, `DatabaseConnections` | `DatabaseRole`: `WRITER` | The metadata database |
+| `RunningTasks`, `QueuedTasks`, `ApproximateAgeOfOldestTask` | none | Airflow's task instances |
+
+One container runs all of Airflow, so its three clusters show the same values, and there are none for additional workers or web servers. CPU is the share of the whole machine's.
+
+An environment that an older Floci started, and that kept running, has no Airflow metrics until its containers are started again.
 
 ## Restarts
 
@@ -287,4 +306,4 @@ The following are current, known gaps:
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
 - The web login always signs in as an Airflow Admin.
-- No CloudWatch metrics.
+- `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

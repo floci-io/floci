@@ -436,6 +436,17 @@ class MwaaEnvironmentManagerTest {
                 Map.of("core.executor", "CeleryExecutor"), "2.10.5"));
     }
 
+    /** They choose the metrics that reach CloudWatch; Airflow sends all of them, as on Amazon MWAA. */
+    @Test
+    void metricsOptionsDoNotReachAirflow() {
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
+                Map.of("metrics.metrics_block_list", "scheduler", "metrics.statsd_host", "elsewhere"), "2.10.5"));
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false);
+        assertTrue(script.contains("export AIRFLOW__METRICS__STATSD_HOST=\"$_FLOCI_ORIG_AIRFLOW__METRICS__STATSD_HOST\""),
+                script);
+        assertTrue(script.contains(MwaaStatsdCollector.serveCommand()), script);
+    }
+
     @Test
     void airflowConfigurationOptionsEnvHandlesANullOrEmptyMap() {
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(null, "2.10.5"));

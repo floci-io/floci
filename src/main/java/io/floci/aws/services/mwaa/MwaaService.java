@@ -1230,6 +1230,23 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         runInBackground(restoring);
     }
 
+    /** An environment whose metrics are due, with the account and Region they are published in. */
+    record MetricTarget(Environment environment, String accountId, String region) {
+    }
+
+    /** Every account's environments with a running Airflow, none in mock mode. */
+    List<MetricTarget> metricTargets() {
+        if (config.services().mwaa().mock()) {
+            return List.of();
+        }
+        return allEnvironments().stream()
+                .filter(environment -> isUp(environment) && environment.getAirflowContainerId() != null
+                        && environment.getDbContainerId() != null)
+                .map(environment -> new MetricTarget(environment, environmentAccount(environment),
+                        environmentRegion(environment)))
+                .toList();
+    }
+
     private static boolean isUp(Environment environment) {
         return environment.getStatus() == EnvironmentStatus.AVAILABLE
                 || environment.getStatus() == EnvironmentStatus.UPDATE_FAILED;
