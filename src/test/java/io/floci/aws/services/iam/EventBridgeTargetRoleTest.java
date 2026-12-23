@@ -174,7 +174,7 @@ class EventBridgeTargetRoleTest {
         AwsException refusal = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(target, roleArn), EVENT, "us-east-1", RULE));
 
-        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        assertEquals("FailedToAssumeRole", refusal.getErrorCode());
         assertEquals(List.of(), delivered());
     }
 

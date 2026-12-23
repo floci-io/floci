@@ -361,8 +361,9 @@ of the target can do what EventBridge does with it:
   target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply.
-A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
-and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
+A delivery the role does not allow fails with `AccessDeniedException`, which the dispatcher records as
+`NO_PERMISSIONS`; one whose role is missing or cannot be assumed is recorded as `FAILED_TO_ASSUME_ROLE`.
+Both go to the dead-letter queue without retrying. The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
@@ -391,8 +392,8 @@ functions, SNS topics, SQS queues, CloudWatch Logs and API Gateway. Every other 
 machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and
 so on) is delivered to only when its `RoleArn` names a role of the rule's account that
 trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
-`aws:SourceAccount` matched against the rule. A delivery without such a role fails with
-`AccessDeniedException`. [AppSync targets](#appsync-targets) and
+`aws:SourceAccount` matched against the rule. A delivery without such a role goes to the
+dead-letter queue with the `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`. [AppSync targets](#appsync-targets) and
 [Redshift Data API targets](#redshift-data-api-targets) also check the role's
 permissions; for the other targets only its existence and trust are checked. A role on a
 target reached through its resource-based policy is stored but not assumed. A rule an

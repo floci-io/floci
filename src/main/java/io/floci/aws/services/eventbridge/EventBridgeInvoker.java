@@ -505,7 +505,8 @@ public class EventBridgeInvoker {
                 : regionResolver.getAccountId();
         serviceRoles.refusal(target.getRoleArn(), ruleAccount, targets.principal(), ruleArn, List.of())
                 .ifPresent(reason -> {
-                    throw new AwsException("AccessDeniedException", reason, 403);
+                    throw new AwsException(TargetDispatcher.FAILED_TO_ASSUME_ROLE,
+                            targets.principal() + " could not perform sts:AssumeRole: " + reason, 403);
                 });
     }
 

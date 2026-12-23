@@ -45,6 +45,8 @@ public class TargetDispatcher implements Resettable {
     private static final long MAXIMUM_BACKOFF_SECONDS = 300;
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
+    /** The error code of a delivery whose target has no role that EventBridge can assume. */
+    static final String FAILED_TO_ASSUME_ROLE = "FailedToAssumeRole";
     private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("THROTTLING", "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
@@ -242,6 +244,9 @@ public class TargetDispatcher implements Resettable {
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
+        }
+        if (FAILED_TO_ASSUME_ROLE.equals(code)) {
+            return "FAILED_TO_ASSUME_ROLE";
         }
         if (aws.getHttpStatus() == 403 || code.startsWith("AccessDenied")) {
             return "NO_PERMISSIONS";
