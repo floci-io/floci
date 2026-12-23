@@ -111,18 +111,7 @@ public class RegionResolver {
      * pseudo-region is the one exception, see {@link #withoutPseudoRegion}.
      */
     public String resolveRegionFromAuth(String authorizationHeader) {
-        if (authorizationHeader == null || authorizationHeader.isEmpty()) {
-            return defaultRegion;
-        }
-        if (!SigV4CredentialScope.hasCredential(authorizationHeader)) {
-            return defaultRegion;
-        }
-        String region = SigV4CredentialScope.segment(authorizationHeader, SigV4CredentialScope.Segment.THIRD);
-        if (region != null) {
-            return withoutPseudoRegion(region);
-        }
-        Matcher matcher = CREDENTIAL_REGION_PATTERN.matcher(authorizationHeader);
-        return matcher.find() ? withoutPseudoRegion(matcher.group(1)) : defaultRegion;
+        return regionOrDefault(credentialScopeRegion(authorizationHeader), defaultRegion);
     }
 
     /**
@@ -204,6 +193,10 @@ public class RegionResolver {
      * default region.
      */
     public String resolveRegionFromAuthOrNull(String authorizationHeader) {
+        return credentialScopeRegion(authorizationHeader);
+    }
+
+    private static String credentialScopeRegion(String authorizationHeader) {
         if (authorizationHeader == null || authorizationHeader.isEmpty()) {
             return null;
         }
