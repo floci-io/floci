@@ -479,5 +479,16 @@ class TransferServiceTest {
         assertEquals(200, handler.handle("CreateUser", createNoKey, "us-east-1").getStatus());
         assertEquals(0, service.getUser(server.getServerId(), "nokeyuser")
                 .getSshPublicKeys().size());
+
+        // A blank key is rejected before anything is persisted, so the
+        // username stays free for a corrected retry.
+        ObjectNode createBlankKey = mapper.createObjectNode()
+                .put("ServerId", server.getServerId())
+                .put("UserName", "blankkeyuser")
+                .put("Role", "arn:aws:iam::111111111111:role/transfer-role")
+                .put("SshPublicKeyBody", "  ");
+        assertEquals(400, handler.handle("CreateUser", createBlankKey, "us-east-1").getStatus());
+        assertThrows(AwsException.class,
+                () -> service.getUser(server.getServerId(), "blankkeyuser"));
     }
 }

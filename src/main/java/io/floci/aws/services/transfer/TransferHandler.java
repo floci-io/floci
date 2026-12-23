@@ -161,14 +161,17 @@ public class TransferHandler {
             throw new AwsException("InvalidRequestException", "Role is required.", 400);
         }
 
-        User user = service.createUser(serverId, region, userName, role, homeDirectory,
-                homeDirectoryType, mappings, tags);
+        if (sshPublicKeyBody != null && sshPublicKeyBody.isBlank()) {
+            throw new AwsException("InvalidRequestException",
+                    "SshPublicKeyBody must not be blank.", 400);
+        }
 
         // AWS stores the key given at creation; without this the 200 response
-        // silently drops it and DescribeUser reports no keys (#11966).
-        if (sshPublicKeyBody != null && !sshPublicKeyBody.isBlank()) {
-            service.importSshPublicKey(serverId, userName, sshPublicKeyBody);
-        }
+        // silently drops it and DescribeUser reports no keys (#11966). The
+        // service attaches it before the first write, so a failed creation
+        // cannot leave a keyless user blocking a retry.
+        User user = service.createUser(serverId, region, userName, role, homeDirectory,
+                homeDirectoryType, mappings, tags, sshPublicKeyBody);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);

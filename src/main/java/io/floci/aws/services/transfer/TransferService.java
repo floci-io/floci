@@ -362,6 +362,14 @@ public class TransferService {
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
                            Map<String, String> tags) {
+        return createUser(serverId, region, userName, role, homeDirectory,
+                homeDirectoryType, homeDirectoryMappings, tags, null);
+    }
+
+    public User createUser(String serverId, String region, String userName, String role,
+                           String homeDirectory, String homeDirectoryType,
+                           List<HomeDirectoryMapping> homeDirectoryMappings,
+                           Map<String, String> tags, String sshPublicKeyBody) {
         getServer(serverId);
         String key = userKey(serverId, userName);
         if (findUser(serverId, userName).isPresent()) {
@@ -378,7 +386,12 @@ public class TransferService {
         user.setHomeDirectory(homeDirectory != null ? homeDirectory : "/");
         user.setHomeDirectoryType(homeDirectoryType != null ? homeDirectoryType : "PATH");
         user.setHomeDirectoryMappings(homeDirectoryMappings != null ? homeDirectoryMappings : List.of());
-        user.setSshPublicKeys(new ArrayList<>());
+        List<SshPublicKey> keys = new ArrayList<>();
+        if (sshPublicKeyBody != null && !sshPublicKeyBody.isBlank()) {
+            String keyId = "key-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
+            keys.add(new SshPublicKey(keyId, sshPublicKeyBody, Instant.now()));
+        }
+        user.setSshPublicKeys(keys);
         user.setTags(tags != null ? tags : new HashMap<>());
 
         putUser(user);
