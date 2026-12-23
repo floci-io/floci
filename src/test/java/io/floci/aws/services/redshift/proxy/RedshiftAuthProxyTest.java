@@ -10,6 +10,7 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -27,13 +28,14 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -313,9 +315,11 @@ class RedshiftAuthProxyTest {
         FutureTask<Void> stopped = new FutureTask<>(proxy::stop, null);
         try {
             assertTrue(accepting.await(5, TimeUnit.SECONDS), "accept loop never entered accept");
-            Thread.ofVirtual().start(stopped);
+            Thread stopping = Thread.ofVirtual().start(stopped);
             assertTrue(closed.await(5, TimeUnit.SECONDS), "stop never closed the listener");
-            assertThrows(TimeoutException.class, () -> stopped.get(100, TimeUnit.MILLISECONDS));
+            assertEquals(Thread.State.TIMED_WAITING, ThreadStates.awaitState(stopping,
+                    Set.of(Thread.State.TIMED_WAITING, Thread.State.TERMINATED), Duration.ofSeconds(5),
+                    "stop waiting for the accept loop to exit"));
         } finally {
             releaseAccept.countDown();
         }

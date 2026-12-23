@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.PostgresProtocolHandler;
@@ -23,7 +24,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
@@ -40,7 +40,6 @@ import java.util.function.BooleanSupplier;
 public class RedshiftAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(RedshiftAuthProxy.class);
-    private static final Duration ACCEPT_RETIREMENT_TIMEOUT = Duration.ofSeconds(5);
 
     private final String clusterKey;
     private final String backendHost;
@@ -250,18 +249,8 @@ public class RedshiftAuthProxy {
             LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
             throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, e);
         }
-        // A listener closed during accept can retain its descriptor until the accept thread exits.
-        Thread accepting = acceptThread;
-        if (accepting != null && accepting != Thread.currentThread() && accepting.isAlive()) {
-            try {
-                if (!accepting.join(ACCEPT_RETIREMENT_TIMEOUT)) {
-                    throw new IllegalStateException("Redshift proxy accept loop did not stop for cluster " + clusterKey);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while stopping Redshift proxy for cluster " + clusterKey, e);
-            }
-        }
+        ProxyAcceptLoop.awaitExit(acceptThread, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                "Redshift proxy", "cluster " + clusterKey);
     }
 
     private void acceptLoop() {
