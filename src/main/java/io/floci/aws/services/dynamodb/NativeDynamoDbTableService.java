@@ -242,12 +242,19 @@ public class NativeDynamoDbTableService {
                 source.getOnDemandMaxReadRequestUnits(), source.getOnDemandMaxWriteRequestUnits());
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
-        dynamoDbService.requireRestoreTarget(targetTableName, region);
-        dynamoDbService.requireBackupNotRestoring(restore.sourceBackupArn());
-        TableDefinition table = createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        CreateTableRequest request = new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
-                null), "CREATING", region);
-        return dynamoDbService.startRestore(table, restore, region);
+                null);
+        String backupArn = restore.sourceBackupArn();
+        if (backupArn == null) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
+        synchronized (dynamoDbService.backupLock(backupArn)) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            dynamoDbService.requireRestorableBackup(backupArn);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,

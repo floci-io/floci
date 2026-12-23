@@ -24,6 +24,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -33,6 +37,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.oneOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -789,6 +794,41 @@ class DynamoDbTableStateWindowTest {
         timer.endWindows();
         call("RestoreTableFromBackup", restoreRequest("Other", backupArn));
         call("DeleteTable", named("Restored"));
+    }
+
+    @Test
+    void restoreTableFromBackup_concurrentRestoresAndDeletes_letsOneUseTheBackup() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            useWindows(WINDOW_MS, 0, 0);
+            String backupArn = backupOfSource();
+            CountDownLatch startGate = new CountDownLatch(1);
+            List<Future<Boolean>> answers = new ArrayList<>();
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                for (int i = 0; i < 4; i++) {
+                    String restore = restoreRequest("Restored" + i, backupArn);
+                    answers.add(pool.submit(() -> succeeds(startGate, "RestoreTableFromBackup", restore)));
+                    answers.add(pool.submit(() -> succeeds(startGate, "DeleteBackup",
+                            "{\"BackupArn\": \"" + backupArn + "\"}")));
+                }
+                startGate.countDown();
+            }
+            int succeeded = 0;
+            for (Future<Boolean> answer : answers) {
+                succeeded += answer.get() ? 1 : 0;
+            }
+            assertEquals(1, succeeded);
+        }
+    }
+
+    private boolean succeeds(CountDownLatch startGate, String action, String request) throws Exception {
+        startGate.await();
+        try {
+            call(action, request);
+            return true;
+        } catch (AwsException e) {
+            assertThat(e.getErrorCode(), is(oneOf("BackupInUseException", "BackupNotFoundException")));
+            return false;
+        }
     }
 
     @Test

@@ -127,6 +127,7 @@ public class DynamoDbService {
     private final StorageBackend<String, TableDefinition> tableStore;
     private final StripedLocks tableControlLocks = new StripedLocks(256);
     private final StripedLocks exportTokenLocks = new StripedLocks(256);
+    private final StripedLocks backupLocks = new StripedLocks(256);
     private final StorageBackend<String, Map<String, JsonNode>> itemStore;
     private final StorageBackend<String, ExportDescription> exportStore;
     private final StorageBackend<String, ImportTableDescription> importStore;
@@ -1230,6 +1231,11 @@ public class DynamoDbService {
     /** Serializes the ClientToken lookup and the export start for the same account, Region and token. */
     Object exportTokenLock(String clientToken, String region) {
         return exportTokenLocks.lockFor(scopedItemsKey(regionKey(region, clientToken)));
+    }
+
+    /** Held while a restore claims the backup and while the backup is deleted. Taken before any table lock. */
+    Object backupLock(String backupArn) {
+        return backupLocks.lockFor(backupArn);
     }
 
     public void deleteTable(String tableName, String region) {
@@ -6368,8 +6374,11 @@ public class DynamoDbService {
         return backupStore.get(backupArn)
                 .filter(backup -> backup.getRegion().equals(region))
                 .filter(this::isUnexpired)
-                .orElseThrow(() -> new AwsException("BackupNotFoundException",
-                        "Backup not found: " + backupArn, 400));
+                .orElseThrow(() -> backupNotFound(backupArn));
+    }
+
+    private static AwsException backupNotFound(String backupArn) {
+        return new AwsException("BackupNotFoundException", "Backup not found: " + backupArn, 400);
     }
 
     private boolean isValid(DynamoDbBackupArns.BackupArn arn) {
@@ -6388,6 +6397,13 @@ public class DynamoDbService {
     }
 
     public TableBackup deleteBackup(String backupArn, String region) {
+        requireOwnBackupArn(backupArn);
+        synchronized (backupLock(backupArn)) {
+            return deleteBackupLocked(backupArn, region);
+        }
+    }
+
+    private TableBackup deleteBackupLocked(String backupArn, String region) {
         TableBackup backup = describeBackup(backupArn, region);
         if ("SYSTEM".equals(backup.getBackupType())) {
             throw new AwsException("ValidationException", "Invalid Request: User is not allowed to delete the "
@@ -6447,9 +6463,12 @@ public class DynamoDbService {
         });
     }
 
-    void requireBackupNotRestoring(String backupArn) {
-        if (backupArn != null && isRestoring(backupArn)) {
+    void requireRestorableBackup(String backupArn) {
+        if (isRestoring(backupArn)) {
             throw backupInUse("Backup is being used to restore another table: " + backupArn);
+        }
+        if (backupStore.get(backupArn).isEmpty()) {
+            throw backupNotFound(backupArn);
         }
     }
 
