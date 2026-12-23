@@ -898,6 +898,12 @@
     "FilterName",
     "LogGroupName"
   ],
+  "AWS::MWAA::Environment": [
+    "Name",
+    "KmsKey",
+    "NetworkConfiguration/SubnetIds",
+    "EndpointManagement"
+  ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
   ],

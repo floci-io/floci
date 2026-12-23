@@ -228,6 +228,12 @@ mwaa.tagResource(r -> r
 mwaa.deleteEnvironment(r -> r.name("my-environment"));
 ```
 
+## CloudFormation
+
+`AWS::MWAA::Environment` creates, updates and deletes a real environment through the same code as the API. The stack waits until the environment is `AVAILABLE`, and fails if it ends `CREATE_FAILED`. `Ref` returns the environment's name, and `Fn::GetAtt` gives `Arn` and `WebserverUrl`.
+
+A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that changes a setting `UpdateEnvironment` does not take (see below) fails and rolls back.
+
 ## Not Implemented
 
 The following are current, known gaps:
@@ -239,4 +245,4 @@ The following are current, known gaps:
 - `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
 - DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
-- No CloudWatch metrics and no EventBridge status change events, and `AWS::MWAA::Environment` in CloudFormation does not create an environment.
+- No CloudWatch metrics and no EventBridge status change events.

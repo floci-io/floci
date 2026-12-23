@@ -61,6 +61,7 @@ RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTe
                   "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
                   "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
                   "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
+                  "AWS::MWAA::Environment",
                   "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
                   "AWS::SQS::QueuePolicy"]
 
