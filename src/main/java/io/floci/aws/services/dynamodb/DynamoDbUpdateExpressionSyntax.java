@@ -28,7 +28,7 @@ final class DynamoDbUpdateExpressionSyntax {
     private static final Map<String, String> ADD_OR_DELETE_OPERAND_TYPE_NAMES = Map.of(
             "S", "STRING", "N", "NUMBER", "B", "Binary", "BOOL", "BOOL", "NULL", "NULL", "L", "LIST", "M", "MAP");
 
-    sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
+    sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Equality, Group {}
 
     record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
 
@@ -37,6 +37,9 @@ final class DynamoDbUpdateExpressionSyntax {
     record Call(Token function, List<Operand> arguments) implements Operand {}
 
     record Sum(Operand left, Token sign, Operand right) implements Operand {}
+
+    /** Only a PartiQL statement compares two operands. */
+    record Equality(Operand left, Operand right) implements Operand {}
 
     record Group(Operand inner) implements Operand {}
 
@@ -47,6 +50,7 @@ final class DynamoDbUpdateExpressionSyntax {
     private final List<Action> actions = new ArrayList<>();
     private final Set<String> sectionsSeen = new HashSet<>();
     private boolean repeatedSection;
+    private boolean fromStatement = true;
     private final JsonNode names;
     private final JsonNode values;
     private int pos;
@@ -60,6 +64,7 @@ final class DynamoDbUpdateExpressionSyntax {
 
     static void check(String expression, JsonNode names, JsonNode values) {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+        syntax.fromStatement = false;
         syntax.readSections();
         syntax.checkActions();
     }
@@ -118,6 +123,7 @@ final class DynamoDbUpdateExpressionSyntax {
             case Call call when "list_append".equals(call.function().value()) ->
                     new KnownAssignment(attribute, "L", "L", null);
             case Sum ignored -> new KnownAssignment(attribute, "N", "{N,HD,DOUBLE,FLOAT}", null);
+            case Equality ignored -> new KnownAssignment(attribute, "BOOL", "BOOL", null);
             default -> null;
         };
     }
@@ -137,6 +143,8 @@ final class DynamoDbUpdateExpressionSyntax {
             }
             case Sum sum -> DynamoDbTransactionFingerprint.array("sum",
                     JsonNodeFactory.instance.textNode(sum.sign().value()), resolved(sum.left()), resolved(sum.right()));
+            case Equality equality -> DynamoDbTransactionFingerprint.array("equality",
+                    resolved(equality.left()), resolved(equality.right()));
             case Group group -> resolved(group.inner());
         };
     }
@@ -206,14 +214,17 @@ final class DynamoDbUpdateExpressionSyntax {
     // DynamoDB allows a sum (a + b or a - b) only as the whole value, alone or in parentheses.
     private Operand readValue() {
         Operand first = readOperand(true);
+        if (fromStatement && accept(TokenType.EQ)) {
+            return new Equality(first, readOperand(true));
+        }
         if (!isSign(peek())) {
             return first;
         }
-        if (first instanceof Group group && group.inner() instanceof Sum) {
+        if (!fromStatement && first instanceof Group group && group.inner() instanceof Sum) {
             throw syntaxError();
         }
         Token sign = tokens.get(pos++);
-        return new Sum(first, sign, readOperand(false));
+        return new Sum(first, sign, readOperand(fromStatement));
     }
 
     // DynamoDB refuses redundant parentheses as soon as it closes them, before any later syntax error.
@@ -238,7 +249,7 @@ final class DynamoDbUpdateExpressionSyntax {
             pos += 2;
             List<Operand> arguments = new ArrayList<>();
             do {
-                arguments.add(readOperand(false));
+                arguments.add(readOperand(fromStatement));
             } while (accept(TokenType.COMMA));
             expect(TokenType.RPAREN);
             return new Call(token, arguments);
@@ -315,6 +326,10 @@ final class DynamoDbUpdateExpressionSyntax {
                 checkOperand(sum.left(), true);
                 checkOperand(sum.right(), true);
                 requireOperandTypes(sum.sign().value(), "N", sum.left(), sum.right());
+            }
+            case Equality equality -> {
+                checkOperand(equality.left(), true);
+                checkOperand(equality.right(), true);
             }
             case Call call -> {
                 for (Operand argument : call.arguments()) {
