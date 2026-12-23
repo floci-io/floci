@@ -16,6 +16,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
+import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
@@ -23,6 +24,7 @@ import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
+import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
@@ -55,6 +57,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -155,8 +158,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     /** CreateWebLoginToken tokens and the instant each one expires, per environment. In-memory only. */
     private final Map<String, Map<String, Instant>> webTokensByEnvironment = new ConcurrentHashMap<>();
 
-    /** Last-synced DAG file state (S3 key relative to DagS3Path -> ETag), per environment. */
-    private final Map<String, Map<String, String>> dagSyncState = new ConcurrentHashMap<>();
+    /** The ETag each DAG file was last synced with, per environment. */
+    private final Map<String, Map<DagFile, String>> dagSyncState = new ConcurrentHashMap<>();
 
     /** Last-installed requirements.txt ETag, per environment. */
     private final Map<String, String> requirementsEtagByEnvironment = new ConcurrentHashMap<>();
@@ -810,6 +813,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 ? request.getWebserverAccessMode() : "PUBLIC_ONLY");
         environment.setIdentityCenterConfiguration(request.getIdentityCenterConfiguration());
         MwaaIdentityCenter.check(environment);
+        environment.setTeams(request.getTeams() != null ? new TreeMap<>(request.getTeams()) : null);
+        MwaaTeams.check(environment);
         environment.setMaxWorkers(request.getMaxWorkers() != null ? request.getMaxWorkers() : 10);
         environment.setMinWorkers(request.getMinWorkers() != null ? request.getMinWorkers() : 1);
         serverCounts.setOn(environment);
@@ -1022,7 +1027,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /**
      * Changes the settings the request names. A change to what the containers start with (the Airflow version, its
-     * options, its IAM Identity Center, or one of the files read from S3) answers at once and replaces them in the
+     * options, its IAM Identity Center, which teams it has, or one of the files read from S3) answers at once and replaces them in the
      * background: the environment is {@code UPDATING} until Airflow runs with it, or goes back to the settings before
      * and is {@code UPDATE_FAILED}. Any other change is in place when this returns.
      */
@@ -1083,13 +1088,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 + environment.getStatus() + " status and cannot be updated.", 400);
     }
 
-    /** Whether containers started with either settings run the same Airflow, options, log level, role, login, files. */
+    /** Whether containers started with either settings are alike, down to the role, the login and the teams. */
     private static boolean startsAlike(Environment left, Environment right) {
         return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
                 && optionsOf(left).equals(optionsOf(right))
                 && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
                 && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
                 && Objects.equals(left.getIdentityCenterConfiguration(), right.getIdentityCenterConfiguration())
+                && MwaaTeams.of(left).keySet().equals(MwaaTeams.of(right).keySet())
                 && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
                         .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
                 && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
@@ -1224,6 +1230,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                     : held.with(request.getIdentityCenterConfiguration()));
         }
         MwaaIdentityCenter.check(environment);
+        if (request.getTeams() != null) {
+            environment.setTeams(MwaaTeams.with(MwaaTeams.of(environment), request.getTeams()));
+        }
+        MwaaTeams.check(environment);
     }
 
     /** Starts the environment's containers again off the caller's thread. */
@@ -1966,30 +1976,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (environment.getSourceBucketArn() == null || environment.getDagS3Path() == null) {
             return;
         }
-        String bucket = bucketNameFromArn(environment.getSourceBucketArn());
-        String prefix = environment.getDagS3Path().endsWith("/")
-                ? environment.getDagS3Path() : environment.getDagS3Path() + "/";
-
-        List<S3Object> objects = listDagObjects(bucket, prefix);
-        Map<String, String> currentByKey = new HashMap<>();
-        for (S3Object obj : objects) {
-            String relative = obj.getKey().substring(prefix.length());
-            if (relative.isBlank()) {
-                continue;
-            }
-            currentByKey.put(relative, obj.getETag());
-        }
-
         String environmentIdentity = environmentIdentity(environment);
-        Map<String, String> previous = dagSyncState.get(environmentIdentity);
+        Map<DagFile, String> previous = dagSyncState.get(environmentIdentity);
         if (previous == null) {
             // The first pass since the environment's containers started, or came back after a restart on a DAG volume
             // that may hold files the S3 prefix no longer has, which no earlier pass of this Floci recorded. Each file
             // there counts as synced with an ETag S3 never gives, so one S3 still has is copied again and one it has
             // not is removed.
             previous = new HashMap<>();
-            for (String relative : environmentManager.listDagFiles(environment)) {
-                previous.put(relative, "");
+            for (DagFile file : environmentManager.listDagFiles(environment)) {
+                previous.put(file, "");
             }
             synchronized (storedEnvironmentLock(environmentAccount(environment),
                     environmentKey(environmentRegion(environment), environment.getName()))) {
@@ -2001,28 +1997,51 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 dagSyncState.put(environmentIdentity, previous);
             }
         }
-        for (Map.Entry<String, String> entry : currentByKey.entrySet()) {
-            String relative = entry.getKey();
-            String etag = entry.getValue();
-            if (!etag.equals(previous.get(relative))) {
-                try {
-                    S3Object obj = s3Service.getObject(bucket, prefix + relative);
-                    environmentManager.copyDagFile(environment, relative, obj.getData());
-                } catch (Exception e) {
-                    LOG.warnv("Skipping unsyncable DAG {0} for environment {1}: {2}",
-                            relative, environment.getName(), e.getMessage());
-                }
+        for (Map.Entry<String, TeamConfig> team : MwaaTeams.of(environment).entrySet()) {
+            try {
+                syncDagFolder(environment, team.getKey(), team.getValue().sourceBucketArn(),
+                        team.getValue().dagS3Path(), previous);
+            } catch (AwsException e) {
+                // A team's bucket that is gone holds up neither the other teams' DAGs nor the shared ones.
+                LOG.warnv("DAG sync failed for team {0} of MWAA environment {1}: {2}", team.getKey(),
+                        environment.getName(), e.getMessage());
             }
         }
-        for (String relative : new HashSet<>(previous.keySet())) {
-            if (!currentByKey.containsKey(relative)) {
-                environmentManager.removeDagFile(environment, relative);
-            }
-        }
-        previous.clear();
-        previous.putAll(currentByKey);
+        syncDagFolder(environment, null, environment.getSourceBucketArn(), environment.getDagS3Path(), previous);
 
         syncRequirementsIfNeeded(environment);
+    }
+
+    /** Brings one DAG folder of the environment, a team's or the shared one, to what its S3 prefix holds. */
+    private void syncDagFolder(Environment environment, String team, String bucketArn, String path,
+                               Map<DagFile, String> synced) {
+        String bucket = bucketNameFromArn(bucketArn);
+        String prefix = path.endsWith("/") ? path : path + "/";
+        Map<DagFile, String> current = new HashMap<>();
+        for (S3Object obj : listDagObjects(bucket, prefix)) {
+            String relative = obj.getKey().substring(prefix.length());
+            if (!relative.isBlank()) {
+                current.put(new DagFile(team, relative), obj.getETag());
+            }
+        }
+        current.forEach((file, etag) -> {
+            if (!etag.equals(synced.get(file))) {
+                try {
+                    environmentManager.copyDagFile(environment, file,
+                            s3Service.getObject(bucket, prefix + file.path()).getData());
+                } catch (Exception e) {
+                    LOG.warnv("Skipping unsyncable DAG {0} for environment {1}: {2}",
+                            file, environment.getName(), e.getMessage());
+                }
+            }
+        });
+        for (DagFile file : List.copyOf(synced.keySet())) {
+            if (Objects.equals(team, file.team()) && !current.containsKey(file)) {
+                environmentManager.removeDagFile(environment, file);
+                synced.remove(file);
+            }
+        }
+        synced.putAll(current);
     }
 
     /**
@@ -2163,7 +2182,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return version == null ? s3Service.getObject(bucket, path) : s3Service.getObject(bucket, path, version);
     }
 
-    private static String bucketNameFromArn(String sourceBucketArn) {
+    static String bucketNameFromArn(String sourceBucketArn) {
         int idx = sourceBucketArn.lastIndexOf(':');
         return idx >= 0 ? sourceBucketArn.substring(idx + 1) : sourceBucketArn;
     }

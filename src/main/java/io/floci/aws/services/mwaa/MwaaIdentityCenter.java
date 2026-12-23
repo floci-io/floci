@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn;
@@ -26,6 +27,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * The IAM Identity Center integration of an environment with an {@code IdentityCenterConfiguration}: what Amazon MWAA
@@ -87,7 +91,8 @@ public class MwaaIdentityCenter {
     /** The sign-in to {@code environment} with the configuration it has now. */
     IdentityCenterSignIn signInTo(Environment environment, String region) {
         return new SignIn(environment.getIdentityCenterConfiguration(),
-                MwaaEnvironmentManager.environmentAccount(environment), region, sessionOption(environment));
+                MwaaEnvironmentManager.environmentAccount(environment), region, sessionOption(environment),
+                MwaaTeams.of(environment).keySet());
     }
 
     private static Duration sessionOption(Environment environment) {
@@ -112,14 +117,16 @@ public class MwaaIdentityCenter {
         private final String accountId;
         private final String region;
         private final Duration longestSession;
+        private final Set<String> teams;
         private RegisteredClient client;
 
         private SignIn(IdentityCenterConfiguration configuration, String accountId, String region,
-                       Duration longestSession) {
+                       Duration longestSession, Set<String> teams) {
             this.configuration = configuration;
             this.accountId = accountId;
             this.region = region;
             this.longestSession = longestSession;
+            this.teams = teams;
         }
 
         @Override
@@ -139,7 +146,7 @@ public class MwaaIdentityCenter {
         }
 
         @Override
-        public Optional<List<Role>> roles(DeviceCode code) {
+        public Optional<User> user(DeviceCode code) {
             String userId;
             try {
                 // Asked first, as a token request for a code that waits makes the next one too early.
@@ -157,13 +164,13 @@ public class MwaaIdentityCenter {
             }
             SsoInstance instance = instance();
             // IAM Identity Center's assignments are kept in the account of its instance.
-            List<Role> roles = RequestScopes.callAsService(instance.ownerAccountId(), region,
-                    () -> rolesOf(userId, instance));
-            if (roles.isEmpty()) {
+            User user = RequestScopes.callAsService(instance.ownerAccountId(), region,
+                    () -> new User(rolesOf(userId, instance), teamsOf(userId, instance)));
+            if (user.roles().isEmpty()) {
                 throw new SignInException(403, "Your account does not have access to this Airflow environment. "
                         + "Contact your administrator.");
             }
-            return Optional.of(roles);
+            return Optional.of(user);
         }
 
         private List<Role> rolesOf(String userId, SsoInstance instance) {
@@ -184,6 +191,16 @@ public class MwaaIdentityCenter {
                 LOG.warnv(e, "Could not look up an IAM Identity Center user: {0}", e.getMessage());
                 throw unknownUser();
             }
+        }
+
+        /** The environment's teams with the display name of one of the user's groups. */
+        private Set<String> teamsOf(String userId, SsoInstance instance) {
+            return identityStore.groupIdsForUser(instance.identityStoreId(), userId).stream()
+                    .map(groupId -> identityStore.findGroup(instance.identityStoreId(), groupId))
+                    .flatMap(Optional::stream)
+                    .map(Group::displayName)
+                    .filter(name -> name != null && teams.contains(name))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
 
         private Duration sessionOf(PermissionSet permissionSet) {

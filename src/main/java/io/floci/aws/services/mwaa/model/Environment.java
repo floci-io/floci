@@ -83,6 +83,9 @@ public class Environment {
     @JsonProperty("IdentityCenterConfiguration")
     private IdentityCenterConfiguration identityCenterConfiguration;
 
+    @JsonProperty("Teams")
+    private Map<String, TeamConfig> teams;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -261,6 +264,9 @@ public class Environment {
         this.identityCenterConfiguration = identityCenterConfiguration;
     }
 
+    public Map<String, TeamConfig> getTeams() { return teams; }
+    public void setTeams(Map<String, TeamConfig> teams) { this.teams = teams; }
+
     public String getWebserverUrl() { return webserverUrl; }
     public void setWebserverUrl(String webserverUrl) { this.webserverUrl = webserverUrl; }
 
@@ -351,6 +357,7 @@ public class Environment {
         environmentClass = other.environmentClass;
         webserverAccessMode = other.webserverAccessMode;
         identityCenterConfiguration = other.identityCenterConfiguration;
+        teams = other.teams;
         webserverVpcEndpointService = other.webserverVpcEndpointService;
         maxWorkers = other.maxWorkers;
         minWorkers = other.minWorkers;

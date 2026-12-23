@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
+import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
@@ -17,7 +18,9 @@ import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
+import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.model.UpdateTeamsInput;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
@@ -48,6 +51,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -351,6 +355,70 @@ class MwaaServiceTest {
         service.createEnvironment("sso-later", identityCenterRequest("3.10.0", "PUBLIC_AND_PRIVATE"));
         assertEquals("d-1234567890",
                 service.getEnvironment("sso-later").getIdentityCenterConfiguration().identityStoreId());
+    }
+
+    private CreateEnvironmentRequest teamsRequest(Map<String, TeamConfig> teams) {
+        CreateEnvironmentRequest request = identityCenterRequest("3.3.1", null);
+        request.setTeams(teams);
+        return request;
+    }
+
+    private static UpdateEnvironmentRequest teamsUpdate(Map<String, TeamConfig> addOrUpdate, List<String> remove) {
+        UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+        request.setTeams(new UpdateTeamsInput(addOrUpdate, remove));
+        return request;
+    }
+
+    @Test
+    void teamsNeedIdentityCenterAndFoldersThatDoNotOverlap() {
+        MwaaService service = serviceSupporting(List.of("3.3.1"));
+        CreateEnvironmentRequest withoutIdentityCenter = teamsRequest(
+                Map.of("team-a", new TeamConfig("arn:aws:s3:::my-bucket", "teams/team-a/")));
+        withoutIdentityCenter.setIdentityCenterConfiguration(null);
+        assertEquals("Teams require Identity Center to be configured.", assertThrows(AwsException.class,
+                () -> service.createEnvironment("teams-env", withoutIdentityCenter)).getMessage());
+
+        // The environment's own folder is "dags", whose prefix the trailing slash of the guide's example would end.
+        for (String path : List.of("dags/team-a/", "dags", "dags-team-a/", "", "teams/team-b/a/", "teams/")) {
+            CreateEnvironmentRequest overlapping = teamsRequest(Map.of(
+                    "team-a", new TeamConfig("arn:aws:s3:::my-bucket", path),
+                    "team-b", new TeamConfig("arn:aws:s3:::my-bucket", "teams/team-b/")));
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> service.createEnvironment("teams-env", overlapping), path).getErrorCode());
+        }
+        assertTrue(service.listEnvironments().isEmpty());
+
+        CreateEnvironmentRequest apart = teamsRequest(Map.of(
+                "team-a", new TeamConfig("arn:aws:s3:::my-bucket", "dags-team-a/"),
+                "team-b", new TeamConfig("arn:aws:s3:::other-bucket", "dags/")));
+        apart.setDagS3Path("dags/");
+        assertEquals(2, service.createEnvironment("teams-env", apart).getTeams().size());
+    }
+
+    @Test
+    void anUpdateAddsChangesAndRemovesTheTeamsItNames() {
+        MwaaService service = serviceSupporting(List.of("3.3.1"));
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::my-bucket", "teams/a/");
+        TeamConfig other = new TeamConfig("arn:aws:s3:::my-bucket", "teams/b/");
+        service.createEnvironment("teams-env", teamsRequest(Map.of("kept", folder, "gone", other)));
+
+        service.updateEnvironment("teams-env", teamsUpdate(Map.of("new", other), List.of("gone")));
+        assertEquals(Map.of("kept", folder, "new", other), service.getEnvironment("teams-env").getTeams());
+
+        assertThrows(AwsException.class, () -> service.updateEnvironment("teams-env",
+                teamsUpdate(Map.of("kept", folder), List.of("kept"))));
+        UpdateEnvironmentRequest intoATeam = new UpdateEnvironmentRequest();
+        intoATeam.setDagS3Path("teams/a/shared/");
+        assertThrows(AwsException.class, () -> service.updateEnvironment("teams-env", intoATeam));
+        Map<String, TeamConfig> nineteen = new HashMap<>();
+        for (int i = 10; i < 29; i++) {
+            nineteen.put("team-" + i, new TeamConfig("arn:aws:s3:::my-bucket", "more/" + i + "/"));
+        }
+        assertThrows(AwsException.class, () -> service.updateEnvironment("teams-env", teamsUpdate(nineteen, null)));
+        assertEquals(Map.of("kept", folder, "new", other), service.getEnvironment("teams-env").getTeams());
+
+        service.updateEnvironment("teams-env", teamsUpdate(null, List.of("kept", "new")));
+        assertNull(service.getEnvironment("teams-env").getTeams());
     }
 
     @Test
@@ -1123,6 +1191,21 @@ class MwaaServiceTest {
         }
 
         @Test
+        void anotherTeamReplacesTheContainersAndAnotherFolderOfOneDoesNot() {
+            Environment environment = realModeService.createEnvironment("teams-env", teamsRequest(
+                    Map.of("ml-ops", new TeamConfig("arn:aws:s3:::my-bucket", "teams/ml-ops/"))));
+            environment.setStatus(EnvironmentStatus.AVAILABLE);
+            realModeService.putEnvironment(environment);
+
+            assertEquals("SUCCESS", realModeService.updateEnvironment("teams-env", teamsUpdate(Map.of("ml-ops",
+                    new TeamConfig("arn:aws:s3:::my-bucket", "ml/")), null)).getLastUpdate().getStatus());
+            assertEquals("PENDING", realModeService.updateEnvironment("teams-env",
+                    teamsUpdate(null, List.of("ml-ops"))).getLastUpdate().getStatus());
+            verify(environmentManager, Mockito.timeout(10_000)).restartEnvironment(any(), eq("3.3.1"), any(), any(),
+                    any());
+        }
+
+        @Test
         void theProxySignsWebLoginsInAsTheEnvironmentsAdminAfterCheckingTheToken() {
             Mockito.doAnswer(invocation -> {
                 invocation.getArgument(0, Environment.class).setAirflowAdminPassword("generated-pw");
@@ -1723,7 +1806,7 @@ class MwaaServiceTest {
                     any(), any(), any());
             await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
                 realModeService.syncDags(stored);
-                verify(environmentManager).copyDagFile(stored, "dag.py", content);
+                verify(environmentManager).copyDagFile(stored, new DagFile(null, "dag.py"), content);
             });
         }
 
@@ -1998,15 +2081,16 @@ class MwaaServiceTest {
             when(s3Service.listObjectsWithPrefixes("my-bucket", "dags/", null, 1000, null, null))
                     .thenReturn(new S3Service.ListObjectsResult(List.of(keptDag), List.of(), false, null));
             when(s3Service.getObject("my-bucket", "dags/kept.py")).thenReturn(keptDag);
-            when(environmentManager.listDagFiles(stored)).thenReturn(List.of("kept.py", "deleted.py"));
+            when(environmentManager.listDagFiles(stored)).thenReturn(
+                    List.of(new DagFile(null, "kept.py"), new DagFile(null, "deleted.py")));
             realModeService.restorePersistedRuntime().join();
             stored.setStatus(EnvironmentStatus.AVAILABLE);
 
             realModeService.syncDags(stored);
             realModeService.syncDags(stored);
 
-            verify(environmentManager).removeDagFile(stored, "deleted.py");
-            verify(environmentManager).copyDagFile(stored, "kept.py", kept);
+            verify(environmentManager).removeDagFile(stored, new DagFile(null, "deleted.py"));
+            verify(environmentManager).copyDagFile(stored, new DagFile(null, "kept.py"), kept);
             verify(environmentManager).listDagFiles(stored);
         }
 
@@ -2023,12 +2107,44 @@ class MwaaServiceTest {
                     .thenReturn(new S3Service.ListObjectsResult(List.of(second), List.of(), false, null));
             when(s3Service.getObject("my-bucket", "dags/a.py")).thenReturn(first);
             when(s3Service.getObject("my-bucket", "dags/b.py")).thenReturn(second);
-            when(environmentManager.listDagFiles(environment)).thenReturn(List.of("a.py", "b.py"));
+            when(environmentManager.listDagFiles(environment)).thenReturn(
+                    List.of(new DagFile(null, "a.py"), new DagFile(null, "b.py")));
 
             realModeService.syncDags(environment);
 
             verify(environmentManager, Mockito.never()).removeDagFile(any(), any());
-            verify(environmentManager).copyDagFile(environment, "b.py", second.getData());
+            verify(environmentManager).copyDagFile(environment, new DagFile(null, "b.py"), second.getData());
+        }
+
+        @Test
+        void eachTeamsDagsAreSyncedFromItsOwnFolderAndOneWhoseBucketFailsHoldsUpNoOther() {
+            Environment environment = realModeService.createEnvironment("teams-env", teamsRequest(Map.of(
+                    "analytics", new TeamConfig("arn:aws:s3:::gone-bucket", "dags/"),
+                    "ml-ops", new TeamConfig("arn:aws:s3:::ml-bucket", "dags"))));
+            environment.setStatus(EnvironmentStatus.AVAILABLE);
+            byte[] content = "dag".getBytes(StandardCharsets.UTF_8);
+            S3Object shared = new S3Object("my-bucket", "dags/dag.py", content, "text/plain");
+            S3Object ofTeam = new S3Object("ml-bucket", "dags/dag.py", content, "text/plain");
+            when(s3Service.listObjectsWithPrefixes("my-bucket", "dags/", null, 1000, null, null))
+                    .thenReturn(new S3Service.ListObjectsResult(List.of(shared), List.of(), false, null));
+            when(s3Service.listObjectsWithPrefixes("ml-bucket", "dags/", null, 1000, null, null))
+                    .thenReturn(new S3Service.ListObjectsResult(List.of(ofTeam), List.of(), false, null))
+                    .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
+            when(s3Service.listObjectsWithPrefixes("gone-bucket", "dags/", null, 1000, null, null))
+                    .thenThrow(new AwsException("NoSuchBucket", "gone", 404));
+            when(s3Service.getObject("my-bucket", "dags/dag.py")).thenReturn(shared);
+            when(s3Service.getObject("ml-bucket", "dags/dag.py")).thenReturn(ofTeam);
+            when(environmentManager.listDagFiles(environment)).thenReturn(List.of(new DagFile("analytics", "a.py")));
+
+            realModeService.syncDags(environment);
+            verify(environmentManager).copyDagFile(environment, new DagFile(null, "dag.py"), content);
+            verify(environmentManager).copyDagFile(environment, new DagFile("ml-ops", "dag.py"), content);
+            verify(environmentManager, Mockito.never()).removeDagFile(any(), any());
+
+            realModeService.syncDags(environment);
+            verify(environmentManager).removeDagFile(environment, new DagFile("ml-ops", "dag.py"));
+            verify(environmentManager, Mockito.times(1)).removeDagFile(any(), any());
+            verify(environmentManager, Mockito.times(2)).copyDagFile(any(), any(), any());
         }
 
         @Test

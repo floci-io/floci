@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -21,17 +22,22 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +53,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -77,6 +84,7 @@ public class MwaaEnvironmentManager {
     private static final int STATS_TIMEOUT_SECONDS = 20;
 
     private static final Logger LOG = Logger.getLogger(MwaaEnvironmentManager.class);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private static final int POSTGRES_PORT = 5432;
     private static final int AIRFLOW_WEBSERVER_PORT = 8080;
@@ -84,6 +92,8 @@ public class MwaaEnvironmentManager {
     /** Where the apache/airflow image keeps Airflow's folders, owned by the user it runs as. */
     private static final String IMAGE_AIRFLOW_HOME = "/opt/airflow";
     private static final String DAGS_MOUNT = IMAGE_AIRFLOW_HOME + "/dags";
+    /** Where each team's DAG folder is, under its name: beside the shared one, whose files Airflow reads as shared. */
+    private static final String TEAMS_FOLDER = IMAGE_AIRFLOW_HOME + "/teams";
     private static final String LOGS_MOUNT = IMAGE_AIRFLOW_HOME + "/logs";
     /** Airflow's home on Amazon MWAA, {@code /usr/local/airflow}, a link to the image's. */
     private static final String AIRFLOW_HOME_PARENT = "/usr/local";
@@ -189,6 +199,14 @@ public class MwaaEnvironmentManager {
     private static final int REQUIREMENTS_INSTALL_TIMEOUT_SECONDS = 900;
     private static final String FAB_AUTH_MANAGER =
             "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager";
+    /** The one of an environment with IAM Identity Center, which also keeps what belongs to a team to its members. */
+    private static final String TEAM_AUTH_MANAGER = "mwaa_auth_manager.MwaaAuthManager";
+    private static final String TEAM_AUTH_MANAGER_RESOURCE = "/mwaa/mwaa_auth_manager.py";
+    /** Where it is copied, relative to Airflow's home: a folder Airflow imports from. */
+    private static final String TEAM_AUTH_MANAGER_FILE = "config/mwaa_auth_manager.py";
+    private static final String MULTI_TEAM = "AIRFLOW__CORE__MULTI_TEAM";
+    private static final String DAG_BUNDLES = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST";
+    private static final String LOCAL_DAG_BUNDLE = "airflow.dag_processing.bundles.local.LocalDagBundle";
     private static final long WEB_SESSION_SECONDS = Duration.ofHours(12).toSeconds();
     /** The Airflow web UI admin Floci creates, and the identity a web login token signs in as. */
     static final String AIRFLOW_ADMIN_USER = "admin";
@@ -868,8 +886,15 @@ public class MwaaEnvironmentManager {
                 "AIRFLOW_HOME=" + AIRFLOW_HOME,
                 "_AIRFLOW_WWW_USER_USERNAME=" + AIRFLOW_ADMIN_USER,
                 "_AIRFLOW_WWW_USER_PASSWORD=" + adminPassword));
-        env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
+        boolean identityCenter = MwaaIdentityCenter.isEnabled(environment);
+        Set<String> teams = MwaaTeams.of(environment).keySet();
+        env.addAll(webserverEnv(airflowVersion, environment.getAirflowConfigurationOptions(), identityCenter));
         env.addAll(airflowConfigurationOptionsEnv(environment.getAirflowConfigurationOptions(), airflowVersion));
+        if (!teams.isEmpty() && env.removeIf(entry -> entry.startsWith(DAG_BUNDLES + "="))) {
+            LOG.warnv("Ignoring dag_processor.dag_bundle_config_list of MWAA environment {0}: its DAG bundles are the "
+                    + "folders of its teams", name);
+        }
+        env.addAll(teamsEnv(teams));
         env.addAll(signInRateLimitEnv(airflowVersion, environment.getAirflowConfigurationOptions()));
         env.addAll(loggingEnv(environment));
         MwaaStatsdCollector.AIRFLOW_ENV.forEach((variable, value) -> env.add(variable + "=" + value));
@@ -885,7 +910,7 @@ public class MwaaEnvironmentManager {
                 // API server) as PID 1 so container signals reach it directly.
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of(airflowBootstrapScript(airflowVersion,
-                        isTriggererEnabled(environment.getAirflowConfigurationOptions()), session.isPresent())))
+                        isTriggererEnabled(environment.getAirflowConfigurationOptions()), session.isPresent(), teams)))
                 .withNamedVolume(dagsVolume, DAGS_MOUNT)
                 .withNamedVolume(logsVolume, LOGS_MOUNT)
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
@@ -924,6 +949,10 @@ public class MwaaEnvironmentManager {
             if (session.isPresent()) {
                 requireInjected(copyRoleSession(containerId, session.get()), "execution role's session", containerId,
                         environment);
+            }
+            if (identityCenter) {
+                requireInjected(copyFileIntoContainer(containerId, IMAGE_AIRFLOW_HOME, TEAM_AUTH_MANAGER_FILE,
+                        teamAuthManager()), "auth manager", containerId, environment);
             }
             if (startupScriptContent != null && startupScriptContent.length > 0) {
                 // Unlike the sudoers grant (best-effort infra) or DAG-file sync (a bad DAG must never
@@ -1267,21 +1296,26 @@ public class MwaaEnvironmentManager {
         vpcLeases.releaseIfGone(containerId);
     }
 
-    /** Writes {@code content} to {@code DAGS_MOUNT/relativePath} inside the Airflow container. */
-    public void copyDagFile(Environment environment, String relativePath, byte[] content) {
-        copyFileIntoContainer(environment.getAirflowContainerId(), DAGS_MOUNT, relativePath, content);
+    /** Writes {@code content} to {@code file} inside the Airflow container. */
+    public void copyDagFile(Environment environment, DagFile file, byte[] content) {
+        copyFileIntoContainer(environment.getAirflowContainerId(), folderOf(file.team()), file.path(), content);
+    }
+
+    private static String folderOf(String team) {
+        return team == null ? DAGS_MOUNT : TEAMS_FOLDER + "/" + team;
     }
 
     /**
-     * The files under {@code DAGS_MOUNT} in the Airflow container, relative to it, leaving out the {@code __pycache__}
-     * Python writes there: what the DAG volume holds, which after a restart may include DAGs removed from S3 while
+     * The files of the DAG folders in the Airflow container, leaving out the {@code __pycache__} Python writes there:
+     * what the DAG volume holds, which after a restart may include DAGs removed from S3 while
      * Floci was stopped. A listing that fails throws, rather than reading as an empty folder.
      */
-    public List<String> listDagFiles(Environment environment) {
+    public List<DagFile> listDagFiles(Environment environment) {
         ContainerExec.Result result;
         try {
             result = execInContainer(environment.getAirflowContainerId(),
-                    new String[]{"find", DAGS_MOUNT, "-type", "f"});
+                    MwaaTeams.of(environment).isEmpty() ? new String[]{"find", DAGS_MOUNT, "-type", "f"}
+                            : new String[]{"find", DAGS_MOUNT, TEAMS_FOLDER, "-type", "f"});
         } catch (Exception e) {
             throw new IllegalStateException("Could not list the DAGs of MWAA environment " + environment.getName(), e);
         }
@@ -1290,19 +1324,32 @@ public class MwaaEnvironmentManager {
                     + ": " + result.stderr());
         }
         return result.stdout().lines()
-                .filter(line -> line.startsWith(DAGS_MOUNT + "/"))
-                .map(line -> line.substring(DAGS_MOUNT.length() + 1))
-                .filter(relative -> !relative.contains("__pycache__/"))
+                .filter(line -> !line.contains("__pycache__/"))
+                .map(MwaaEnvironmentManager::dagFile)
+                .filter(Objects::nonNull)
                 .toList();
     }
 
-    /** Removes {@code DAGS_MOUNT/relativePath} from the Airflow container (best-effort). */
-    public void removeDagFile(Environment environment, String relativePath) {
+    /** The DAG file at {@code path} in the container, or {@code null} for a path in none of the DAG folders. */
+    private static DagFile dagFile(String path) {
+        if (path.startsWith(DAGS_MOUNT + "/")) {
+            return new DagFile(null, path.substring(DAGS_MOUNT.length() + 1));
+        }
+        if (!path.startsWith(TEAMS_FOLDER + "/")) {
+            return null;
+        }
+        String[] teamAndFile = path.substring(TEAMS_FOLDER.length() + 1).split("/", 2);
+        return teamAndFile.length == 2 ? new DagFile(teamAndFile[0], teamAndFile[1]) : null;
+    }
+
+    /** Removes {@code file} from the Airflow container (best-effort). */
+    public void removeDagFile(Environment environment, DagFile file) {
         try {
-            execInContainer(environment.getAirflowContainerId(), new String[]{"rm", "-f", DAGS_MOUNT + "/" + relativePath});
+            execInContainer(environment.getAirflowContainerId(),
+                    new String[]{"rm", "-f", folderOf(file.team()) + "/" + file.path()});
         } catch (Exception e) {
             LOG.warnv("Could not remove DAG {0} from environment {1}: {2}",
-                    relativePath, environment.getName(), e.getMessage());
+                    file, environment.getName(), e.getMessage());
         }
     }
 
@@ -1522,19 +1569,48 @@ public class MwaaEnvironmentManager {
      * manager, Airflow 2's only one, is no longer the default there and is what holds the admin account. A web
      * session lasts 12 hours, as Amazon MWAA's REST API guide says, unless an option sets it.
      */
-    static List<String> webserverEnv(String airflowVersion, Map<String, String> options) {
+    static List<String> webserverEnv(String airflowVersion, Map<String, String> options, boolean identityCenter) {
         if (!isAirflow3(airflowVersion)) {
             return List.of("AIRFLOW__WEBSERVER__SECRET_KEY=" + generateSecret(32));
         }
         List<String> env = new ArrayList<>(List.of(
                 "AIRFLOW__API__SECRET_KEY=" + generateSecret(32),
                 "AIRFLOW__API_AUTH__JWT_SECRET=" + generateSecret(64),
-                "AIRFLOW__CORE__AUTH_MANAGER=" + FAB_AUTH_MANAGER,
+                "AIRFLOW__CORE__AUTH_MANAGER=" + (identityCenter ? TEAM_AUTH_MANAGER : FAB_AUTH_MANAGER),
                 "AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://localhost:" + AIRFLOW_WEBSERVER_PORT + "/execution/"));
         if (options == null || !options.containsKey("api_auth.jwt_expiration_time")) {
             env.add("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=" + WEB_SESSION_SECONDS);
         }
         return env;
+    }
+
+    /**
+     * Airflow's multi-team mode, with the shared DAG folder as the bundle Airflow has without teams and one more for
+     * each team's; nothing without teams.
+     */
+    static List<String> teamsEnv(Set<String> teams) {
+        if (teams.isEmpty()) {
+            return List.of();
+        }
+        ArrayNode bundles = JSON.createArrayNode();
+        bundles.addObject().put("name", "dags-folder").put("classpath", LOCAL_DAG_BUNDLE).putObject("kwargs");
+        for (String team : teams) {
+            ObjectNode bundle = bundles.addObject().put("name", "team-" + team).put("classpath", LOCAL_DAG_BUNDLE)
+                    .put("team_name", team);
+            bundle.putObject("kwargs").put("path", folderOf(team));
+        }
+        return List.of(MULTI_TEAM + "=True", DAG_BUNDLES + "=" + bundles);
+    }
+
+    private static byte[] teamAuthManager() {
+        try (InputStream in = MwaaEnvironmentManager.class.getResourceAsStream(TEAM_AUTH_MANAGER_RESOURCE)) {
+            if (in == null) {
+                throw new IllegalStateException("Missing resource " + TEAM_AUTH_MANAGER_RESOURCE);
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read " + TEAM_AUTH_MANAGER_RESOURCE, e);
+        }
     }
 
     public static boolean isAirflow3(String airflowVersion) {
@@ -1664,8 +1740,12 @@ public class MwaaEnvironmentManager {
      * <p>The admin's password is joined to its option with {@code =}: Airflow would read one that starts with
      * {@code -}, as a generated one can, as an option of its own and create no user.
      */
-    static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled, boolean servesRole) {
+    static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled, boolean servesRole,
+                                         Set<String> teams) {
         List<String> protectedVars = new ArrayList<>(protectedEnvVars(airflowVersion));
+        if (!teams.isEmpty()) {
+            protectedVars.addAll(List.of(MULTI_TEAM, DAG_BUNDLES));
+        }
         if (servesRole) {
             // No keys to restore: ones the startup script exports are its own to use, as on AWS.
             protectedVars.removeAll(KEY_VARS);
@@ -1700,7 +1780,11 @@ public class MwaaEnvironmentManager {
                 + "if [ -f " + REQUIREMENTS_PATH + " ]; then sh " + INSTALL_SCRIPT_PATH
                 + " || echo 'pip install -r requirements.txt failed' >&2; fi\n"
                 + MwaaLogOutput.step(MwaaLogOutput.BOOTSTRAP)
+                // Airflow takes no team it has no record of, nor a DAG folder that is not there.
+                + (teams.isEmpty() ? "" : "mkdir -p " + teams.stream().map(MwaaEnvironmentManager::folderOf)
+                        .collect(Collectors.joining(" ")) + "\n")
                 + "airflow db migrate && "
+                + (teams.isEmpty() ? "" : "airflow teams sync && ")
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
                 + "--password=\"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
