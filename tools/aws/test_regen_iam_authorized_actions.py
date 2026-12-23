@@ -2232,6 +2232,73 @@ def test_malformed_mapping_role_actions_are_rejected(roles):
 
 
 # --------------------------------------------------------------------------- #
+# on_failure_destination_role_actions: what sending a discarded batch's record needs on its destination
+# --------------------------------------------------------------------------- #
+DESTINATION_SERVICES = [
+    acting_on(service("sqs", {}, ["SendMessage"]), ["SendMessage"], "queue"),
+    acting_on(service("sns", {}, ["Publish"]), ["Publish"], "topic"),
+    acting_on(acting_on(service("s3", {}, ["PutObject", "ListBucket", "ListAllMyBuckets"]), ["PutObject"], "object"),
+              ["ListBucket"], "bucket"),
+    acting_on(service("kafka-cluster", {}, ["WriteData"]), ["WriteData"], "topic")]
+QUEUE_SEND = [{"action": "sqs:SendMessage", "types": ["queue"]}]
+BUCKET_WRITE = [{"action": "s3:PutObject", "types": ["object"]}, {"action": "s3:ListBucket", "types": ["bucket"]}]
+
+
+def destination_permissions(**actions: list[str]) -> dict:
+    return {"destinations": [{"destination": destination, "actions": needed}
+                             for destination, needed in actions.items()]}
+
+
+def test_a_destination_needs_the_guides_actions_in_its_order_by_namespace():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, destination_permissions(
+        SQS=["sqs:SendMessage"], S3=["s3:PutObject", "s3:ListBucket"])) == {
+        "s3": BUCKET_WRITE, "sqs": QUEUE_SEND}
+
+
+def test_no_guide_gives_no_destination_role_actions():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, None) == {}
+
+
+def test_a_destination_of_a_service_the_reference_does_not_hold_is_left_out():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES[:1], destination_permissions(
+        SQS=["sqs:SendMessage"], S3=["s3:PutObject"])) == {"sqs": QUEUE_SEND}
+
+
+@pytest.mark.parametrize(("permissions", "message"), [
+    (destination_permissions(S3=["s3:PutObject", "s3:WriteBucket"]),
+     "gives \\['s3:WriteBucket'\\] on an S3 destination, which the reference puts on no resource"),
+    (destination_permissions(S3=["s3:ListAllMyBuckets"]), "which the reference puts on no resource"),
+    (destination_permissions(S3=["s3:PutObject", "sns:Publish"]), "actions of \\['s3', 'sns'\\] on an S3 destination"),
+    (destination_permissions(S3=["s3:PutObject"], Bucket=["s3:ListBucket"]), "not of one namespace of its own"),
+])
+def test_destination_sources_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
+    with pytest.raises(ValueError, match=message):
+        r.on_failure_destination_role_actions(DESTINATION_SERVICES, permissions)
+
+
+def test_the_vendored_destinations_give_the_guides_actions():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, r.load_sqs_mapping_permissions()) == {
+        "kafka-cluster": [{"action": "kafka-cluster:WriteData", "types": ["topic"]}], "s3": BUCKET_WRITE,
+        "sns": [{"action": "sns:Publish", "types": ["topic"]}], "sqs": QUEUE_SEND}
+
+
+@pytest.mark.parametrize("roles", [
+    None,
+    {},
+    {"s3": []},
+    {"s3": ["s3:PutObject"]},
+    {"s3": QUEUE_SEND},
+    {"s3": BUCKET_WRITE + BUCKET_WRITE},
+    {"s3": [{"action": "s3:PutObject", "types": []}]},
+    {"s3": [{"action": "s3:PutObject"}]},
+])
+def test_malformed_destination_role_actions_are_rejected(roles):
+    document = anchored()
+    document["onFailureDestinationRoleActions"] = roles
+    assert any(problem.startswith("onFailureDestinationRoleActions") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,

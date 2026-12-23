@@ -1309,10 +1309,24 @@ class IamAuthorizedActionsTest {
             + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", " + CONNECTIONS
             + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
 
-    /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
-    private static final String MAPPING_ROLE = """
+    /** What a mapping's execution role needs on its OnFailure destination as the file gives it. */
+    private static final String DESTINATION_ROLE = """
+            "onFailureDestinationRoleActions": {"s3": [
+                {"action": "s3:PutObject", "types": ["accesspointobject", "object"]},
+                {"action": "s3:ListBucket", "types": ["accesspoint", "bucket"]}]}""";
+
+    /** What {@link #DESTINATION_ROLE} is read as. */
+    private static final List<IamAuthorizedActions.DestinationAction> BUCKET_WRITES = List.of(
+            new IamAuthorizedActions.DestinationAction("s3:PutObject", List.of("accesspointobject", "object")),
+            new IamAuthorizedActions.DestinationAction("s3:ListBucket", List.of("accesspoint", "bucket")));
+
+    /** What a mapping's execution role needs on its queue as the file gives it. */
+    private static final String QUEUE_ROLE = """
             "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
                                                       "sqs:GetQueueAttributes"]}""";
+
+    /** What a mapping's execution role needs as the file gives it, for a fixture that needs it. */
+    private static final String MAPPING_ROLE = QUEUE_ROLE + "," + DESTINATION_ROLE;
 
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
@@ -1473,12 +1487,15 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
                 + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
-        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
-        assertThrows(IllegalStateException.class,
-                () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
+        for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
+                QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
+        }
+        IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"));
         assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
-                IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"))
-                        .eventSourceMappingRoleActions());
+                table.eventSourceMappingRoleActions());
+        assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
     }
 
     @Test
@@ -1494,6 +1511,32 @@ class IamAuthorizedActionsTest {
         }
         assertEquals(Map.of(),
                 IamAuthorizedActions.parse(json(actions.formatted("{}"))).eventSourceMappingRoleActions());
+    }
+
+    @Test
+    void anOnFailureDestinationNeedsActionsOfItsOwnNamespaceEachOnceWithItsTypes() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "onFailureDestinationRoleActions": %s}""";
+        String put = "{\"action\": \"s3:PutObject\", \"types\": [\"object\"]}";
+        for (String malformed : List.of("[" + put + "]", "{\"s3\": []}", "{\"s3\": [\"s3:PutObject\"]}",
+                "{\"sqs\": [" + put + "]}", "{\"s3\": [" + put + ", " + put + "]}",
+                "{\"s3\": [{\"action\": \"s3:PutObject\"}]}",
+                "{\"s3\": [{\"action\": \"s3:PutObject\", \"types\": []}]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(),
+                IamAuthorizedActions.parse(json(actions.formatted("{}"))).onFailureDestinationRoleActions());
+    }
+
+    /** The Lambda guide's list: "For an S3 destination: s3:PutObject and s3:ListBucket". */
+    @Test
+    void theShippedFileGivesWhatEachOnFailureDestinationNeeds() {
+        assertEquals(BUCKET_WRITES, IamAuthorizedActions.onFailureDestinationRoleActions("s3"));
+        assertEquals(List.of(new IamAuthorizedActions.DestinationAction("sqs:SendMessage", List.of("queue"))),
+                IamAuthorizedActions.onFailureDestinationRoleActions("sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
     /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */

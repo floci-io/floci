@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-22",
+    "retrieved": "2026-12-23",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -5907,6 +5907,48 @@
       "sqs:ReceiveMessage",
       "sqs:DeleteMessage",
       "sqs:GetQueueAttributes"
+    ]
+  },
+  "onFailureDestinationRoleActions": {
+    "kafka-cluster": [
+      {
+        "action": "kafka-cluster:WriteData",
+        "types": [
+          "topic"
+        ]
+      }
+    ],
+    "s3": [
+      {
+        "action": "s3:PutObject",
+        "types": [
+          "accesspointobject",
+          "object"
+        ]
+      },
+      {
+        "action": "s3:ListBucket",
+        "types": [
+          "accesspoint",
+          "bucket"
+        ]
+      }
+    ],
+    "sns": [
+      {
+        "action": "sns:Publish",
+        "types": [
+          "topic"
+        ]
+      }
+    ],
+    "sqs": [
+      {
+        "action": "sqs:SendMessage",
+        "types": [
+          "queue"
+        ]
+      }
     ]
   },
   "authTokens": {

@@ -163,7 +163,9 @@ that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes
 read from your Amazon SQS queue"), copied unchanged into tools/aws/sources/lambda-sqs-mapping-permissions.json by
 tools/aws/fetch_lambda_sqs_mapping_permissions.py (`eventSourceMappingRoleActions`): the actions of the policy's
 document in the managed policy catalog that the reference lists on the resource type the sentence reads, in the
-document's order.
+document's order. The record of a batch the mapping discards is sent to its OnFailure destination as the same role, and
+the guide's pages on Kinesis and DynamoDB streams list what that needs ("For an S3 destination: s3:PutObject and
+s3:ListBucket"), which the same script copies into the same file (`onFailureDestinationRoleActions`).
 
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
@@ -293,8 +295,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
   `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
-  its namespace; and `eventSourceMappingRoleActions` gives each namespace its own actions, each once; and
-  `authTokens` gives
+  its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
+  each namespace its own actions, each once, the latter's with their resource types; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -306,7 +308,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
   and the reference give, `eventSourceMappingRoleActions` what the Lambda developer guide, the managed policy catalog
-  and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
+  and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
@@ -426,7 +428,8 @@ FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-pe
 # authorizer returns, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 # The AWS Lambda developer guide's sentence naming the managed policy an SQS event source mapping's execution role
-# needs, as tools/aws/fetch_lambda_sqs_mapping_permissions.py copies it, and the managed policy catalog's documents.
+# needs and its list of what that role needs on each OnFailure destination, as
+# tools/aws/fetch_lambda_sqs_mapping_permissions.py copies them, and the managed policy catalog's documents.
 SQS_MAPPING_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-sqs-mapping-permissions.json"
 MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
@@ -1750,8 +1753,8 @@ def web_socket_route(document: dict, action: str, written: str) -> str:
 
 
 def load_sqs_mapping_permissions(source: Path = SQS_MAPPING_PERMISSIONS) -> dict | None:
-    """The vendored Lambda developer guide's sentence on an SQS event source mapping's execution role, none when the
-    file is missing."""
+    """The vendored Lambda developer guide's sentence on an SQS event source mapping's execution role and its list of
+    what that role needs on each OnFailure destination, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
@@ -1796,6 +1799,38 @@ def event_source_mapping_role_actions(documents: list[dict], source: dict | None
         raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
                          f"one namespace")
     return {next(iter(namespaces)): actions}
+
+
+def on_failure_destination_role_actions(documents: list[dict], source: dict | None) -> dict:
+    """The actions a function's execution role must be allowed on the OnFailure destination of an event source mapping,
+    by the namespace of the destination, from the Lambda developer guide (`source`, `load_sqs_mapping_permissions`), in
+    the guide's order ("For an S3 destination: s3:PutObject and s3:ListBucket"), each with the resource types the
+    reference puts it on, which tell s3:ListBucket's bucket from s3:PutObject's object. None where the source is missing,
+    and no destination whose service `documents` do not hold; an action its service's reference puts on no resource, or a
+    destination whose actions are of several namespaces or of another destination's, fails the generation: the sources
+    no longer say one thing."""
+    if not source:
+        return {}
+    types = {reference.get("Name"): {f"{reference.get('Name')}:{action.get('Name')}":
+                                     sorted(each["Name"] for each in action.get("Resources") or [])
+                                     for action in reference.get("Actions") or []} for reference in documents}
+    found = {}
+    for destination in source["destinations"]:
+        actions = destination["actions"]
+        namespaces = {action.split(":", 1)[0] for action in actions}
+        if len(namespaces) != 1 or namespaces & found.keys():
+            raise ValueError(f"the Lambda developer guide gives actions of {sorted(namespaces)} on an "
+                             f"{destination['destination']} destination, not of one namespace of its own")
+        namespace = next(iter(namespaces))
+        found[namespace] = []
+        if namespace not in types:
+            continue
+        unlisted = [action for action in actions if not types[namespace].get(action)]
+        if unlisted:
+            raise ValueError(f"the Lambda developer guide gives {unlisted} on an {destination['destination']} "
+                             f"destination, which the reference puts on no resource")
+        found[namespace] = [{"action": action, "types": types[namespace][action]} for action in actions]
+    return {namespace: actions for namespace, actions in sorted(found.items()) if actions}
 
 
 def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
@@ -5116,6 +5151,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "executeApiInvocation": execute_api_invocation(documents, load_execute_api_permissions()),
         "eventSourceMappingRoleActions": event_source_mapping_role_actions(
             documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
+        "onFailureDestinationRoleActions": on_failure_destination_role_actions(
+            documents, load_sqs_mapping_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -5541,6 +5578,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _event_source_mapping_role_actions_hold(document.get("eventSourceMappingRoleActions")):
         problems.append("eventSourceMappingRoleActions is not a map from each namespace an event source mapping reads "
                         "to the actions of its own the function's execution role needs, each once")
+    if not _destination_role_actions_hold(document.get("onFailureDestinationRoleActions")):
+        problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
+                        "to the actions of its own the function's execution role needs, each once with its resource "
+                        "types")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -5673,6 +5714,18 @@ def _event_source_mapping_role_actions_hold(roles: object) -> bool:
         and all(isinstance(action, str) and re.match(r"^[a-z0-9-]+:[A-Za-z]+$", action)
                 and action.split(":", 1)[0] == namespace for action in actions)
         for namespace, actions in roles.items())
+
+
+def _destination_role_actions_hold(roles: object) -> bool:
+    """Whether the OnFailure destination section gives each namespace its own actions, each once with the resource types
+    it is on, as `_event_source_mapping_role_actions_hold` reads the actions."""
+    return isinstance(roles, dict) and all(
+        isinstance(entries, list) and all(
+            isinstance(entry, dict) and set(entry) == {"action", "types"} and isinstance(entry["action"], str)
+            and isinstance(entry["types"], list) and entry["types"]
+            and all(isinstance(kind, str) and kind for kind in entry["types"]) for entry in entries)
+        for entries in roles.values()) and _event_source_mapping_role_actions_hold(
+        {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -6366,6 +6419,8 @@ def main(argv: list[str] | None = None) -> int:
                     "executeApiInvocation": execute_api_invocation(documents, execute_api_permissions),
                     "eventSourceMappingRoleActions": event_source_mapping_role_actions(
                         documents, sqs_mapping_permissions, load_managed_policy_documents()),
+                    "onFailureDestinationRoleActions": on_failure_destination_role_actions(
+                        documents, sqs_mapping_permissions),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

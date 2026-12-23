@@ -32,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * With IAM enforcement on, a discarded stream batch reaches its S3 OnFailure destination only when the function's
- * execution role may write it there: {@code s3:PutObject} on the object, and {@code kms:GenerateDataKey} on the
- * customer managed key the bucket encrypts with. The function, mapping, bucket and stream are made with the AWS SDK;
+ * execution role may write it there: {@code s3:PutObject} on the object, {@code s3:ListBucket} on the bucket, and
+ * {@code kms:GenerateDataKey} on the customer managed key the bucket encrypts with. The function, mapping, bucket and stream are made with the AWS SDK;
  * the discarded batch is handed to the delivery directly, so no function has to run.
  */
 @QuarkusTest
@@ -86,7 +86,18 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
 
     @Test
     void aRoleWithoutPutObjectWritesNothing() {
-        assertEquals(0, recordsWrittenWith(statement("Allow", "logs:CreateLogGroup", "*")));
+        assertEquals(0, recordsWrittenWith(statement("Allow", "s3:ListBucket", "arn:aws:s3:::" + name)));
+    }
+
+    @Test
+    void aRoleWithoutListBucketWritesNothing() {
+        assertEquals(0, recordsWrittenWith(statement("Allow", "s3:PutObject", "arn:aws:s3:::" + name + "/*")));
+    }
+
+    @Test
+    void aRoleAllowedPutObjectOnTheObjectAndListBucketOnTheBucketWritesTheRecord() {
+        assertEquals(1, recordsWrittenWith(statement("Allow", "s3:PutObject", "arn:aws:s3:::" + name + "/*") + ","
+                + statement("Allow", "s3:ListBucket", "arn:aws:s3:::" + name)));
     }
 
     @Test
