@@ -658,7 +658,9 @@ client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it
 `Session` in `InitiateAuth` or `AdminInitiateAuth` with `AuthFlow=USER_AUTH`. The session identifies
 the user and factor and expires according to the client's `AuthSessionValidity`. It can be used
 once, with the original pool and client. Floci checks the user, verified contact and current
-sign-in policy again before authentication. Clients with a secret still require `SECRET_HASH`.
+sign-in policy again before authentication. If supplied, `USERNAME` must identify the confirmed user.
+Clients with a secret calculate `SECRET_HASH` with the exact login name supplied, or the stored
+username when omitted. A missing or invalid hash leaves the session available for retry until expiry.
 
 Any other `AuthFlow` value is rejected with `InvalidParameterException` and no tokens are issued.
 
