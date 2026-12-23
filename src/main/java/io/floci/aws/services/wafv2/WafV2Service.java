@@ -124,7 +124,7 @@ public class WafV2Service {
         return require(webAclStore, scope, id, name);
     }
 
-    public String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         checkApplicationConfigUnchanged(existing.getApplicationConfig(), changes.getApplicationConfig());
@@ -157,7 +157,7 @@ public class WafV2Service {
         }
     }
 
-    public void deleteWebAcl(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteWebAcl(String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         boolean associated = associationStore.scan(k -> true).stream()
