@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -113,8 +114,8 @@ class Ec2CreateVolumeClientTokenTest {
     void aRetryWithoutASizeMatchesAVolumeStoredWhenItsSizeWasSentAs8() {
         String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
         String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
-        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, snapshot, List.of(),
-                TOKEN).getVolumeId();
+        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, null, null, snapshot,
+                List.of(), TOKEN).getVolumeId();
 
         assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
                 "VolumeType", "gp3", "SnapshotId", snapshot, "ClientToken", TOKEN)));
@@ -155,6 +156,7 @@ class Ec2CreateVolumeClientTokenTest {
         if (volumeType != null) {
             params.addAll(List.of("VolumeType", volumeType));
         }
+        withIopsIfRequired(params, volumeType);
         if (fromSnapshot) {
             // A snapshot the Region does not hold: the size is checked before the snapshot is looked up.
             params.addAll(List.of("SnapshotId", "snap-0123456789abcdef0"));
@@ -216,8 +218,10 @@ class Ec2CreateVolumeClientTokenTest {
             "st1, 125", "st1, 16384", "sc1, 125", "sc1, 16384", "standard, 1", "standard, 1024",
             "gp3a, 1", "gp3a, 65536", "io2a, 4", "io2a, 65536", "GP3A, 1"})
     void aVolumeTypesSmallestAndLargestSizeAreAccepted(String volumeType, String size) {
-        Response answer = send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", volumeType,
-                "Size", size, "DryRun", "true");
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "VolumeType", volumeType,
+                "Size", size, "DryRun", "true"));
+        withIopsIfRequired(params, volumeType);
+        Response answer = send(handler, "CreateVolume", params.toArray(String[]::new));
 
         String body = String.valueOf(answer.getEntity());
         assertEquals(412, answer.getStatus(), body);
@@ -362,6 +366,16 @@ class Ec2CreateVolumeClientTokenTest {
             params.addAll(List.of("ClientToken", token));
         }
         return send(handler, "CreateVolume", params.toArray(String[]::new));
+    }
+
+    /**
+     * Adds the fewest IOPS to a request for a type CreateVolume refuses without them (io1, io2 and io2a), so it gets
+     * to the size check: without them AWS refuses it for the missing Iops first (measured).
+     */
+    private static void withIopsIfRequired(List<String> params, String volumeType) {
+        if (volumeType != null && Set.of("io1", "io2", "io2a").contains(volumeType.toLowerCase(Locale.ROOT))) {
+            params.addAll(List.of("Iops", "100"));
+        }
     }
 
     private List<String> describedVolumeIds() {
