@@ -46,13 +46,19 @@ ACL = """<h3 id="acl-access-policy-permission-mapping">Mapping of ACL permission
 </tr>
 </table>"""
 
-PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL}
+TAGGING = """<ul><li><p>PUT Object and Initiate Multipart Upload &#8211; You can specify tags when you create objects. You
+specify tags using the <code class="code">x-amz-tagging</code> request header.</p></li>
+<li><p>POST Object &#8211; You can specify tags in your POST request. If the tags you specify exceed the header size
+limit, you can use this POST method in which you include the tags in the body.</p></li></ul>"""
+
+PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING}
 
 
 def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
     document = f.build(PAGES.__getitem__)
     assert document["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
-                                      "tagging": {"field": "tagging", "document": "Tagging"}}
+                                      "tagging": {"field": "tagging", "document": "Tagging",
+                                                  "header": "x-amz-tagging"}}
     assert document["aclPermissions"] == {
         "READ": {"bucket": ["s3:ListBucket", "s3:ListBucketVersions"],
                  "object": ["s3:GetObject", "s3:GetObjectVersion"]},
@@ -87,6 +93,14 @@ def test_reads_the_form_field_an_objects_tags_are_given_in():
         f.read_tagging(POST.replace("The specified set of tags", "The tags"))
 
 
+def test_reads_the_header_a_put_sends_the_tags_in_where_the_page_says_a_post_sends_them_in_the_body():
+    assert f.read_tagging_header(TAGGING) == "x-amz-tagging"
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_tagging_header(TAGGING.replace("You can specify tags in your POST request.", "POST takes no tags."))
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_tagging_header(TAGGING.replace("You specify tags using", "You send tags in"))
+
+
 def test_refuses_an_acl_page_without_the_mapping_table():
     with pytest.raises(ValueError, match="layout changed"):
         f.read_acl_permissions(ACL.replace("Mapping of ACL permissions", "ACL permissions"))
@@ -105,5 +119,6 @@ def test_refuses_an_access_the_acl_page_maps_to_nothing():
 def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_checked_as():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
-                                      "tagging": {"field": "tagging", "document": "Tagging"}}
+                                      "tagging": {"field": "tagging", "document": "Tagging",
+                                                  "header": "x-amz-tagging"}}
     assert vendored["aclPermissions"]["WRITE"]["bucket"] == ["s3:PutObject"]

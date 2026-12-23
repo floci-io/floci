@@ -206,6 +206,45 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     @Test
+    void presignedPostIsAllowedWhenIdentityPolicyAllowsPutObjectOnlyForItsTags() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tagallow-" + suffix;
+        String userName = "presigned-post-tagallow-user-" + suffix;
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "BlueTeamOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:RequestObjectTag/team":"blue"}}},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "blue.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "blue.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .multiPart("key", "red.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "red.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
     void presignedPostTagsAreCheckedWithTheAuthTypeOfTheForm() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "presigned-post-iam-authtype-" + suffix;

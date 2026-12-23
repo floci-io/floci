@@ -4485,6 +4485,7 @@
   ],
   "postObjectFields": "s3:PutObject",
   "postObjectTaggingField": "tagging",
+  "postObjectTaggingHeader": "x-amz-tagging",
   "serviceGrants": {
     "aps": {
       "kms": [

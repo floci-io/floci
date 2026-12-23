@@ -518,6 +518,11 @@ class IamAuthorizedActionsTest {
         assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());
     }
 
+    @Test
+    void theFileGivesTheRequestHeaderTheFormFieldOfTheObjectsTagsStandsFor() {
+        assertEquals("x-amz-tagging", IamAuthorizedActions.postObjectTaggingHeader());
+    }
+
     /**
      * A browser POST upload is served as the operation whose request headers the POST Object page says its form fields
      * are, so the KMS use S3 makes for a PutObject is checked for it too.

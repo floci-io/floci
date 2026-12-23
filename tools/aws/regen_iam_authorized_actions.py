@@ -1191,6 +1191,14 @@ def post_object_tagging_field(source: dict | None) -> str | None:
     return tagging["field"] if tagging else None
 
 
+def post_object_tagging_header(source: dict | None) -> str | None:
+    """The request header of PutObject the form field of a browser POST upload's tags stands for, which the S3 user
+    guide's object tagging page gives by saying PUT Object takes the tags in that header and POST Object in its body;
+    None where the vendored file gives none."""
+    tagging = (source or {}).get("postObject", {}).get("tagging")
+    return tagging.get("header") if tagging else None
+
+
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
     """The vendored statements letting a service act on a resource, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -5075,6 +5083,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post = post_object(documents, post_object_permissions)
     post_fields = post_object_fields(documents, post_object_permissions)
     post_tagging_field = post_object_tagging_field(post_object_permissions)
+    post_tagging_header = post_object_tagging_header(post_object_permissions)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -5110,6 +5119,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
         **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
+        **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -5423,6 +5433,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post_tagging is not None and not (isinstance(post_tagging, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",
                                                                                          post_tagging)):
         problems.append("postObjectTaggingField is not the form field a browser POST upload gives the object's tags in")
+    post_header = document.get("postObjectTaggingHeader")
+    if post_header is not None and not (isinstance(post_header, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*",
+                                                                                       post_header)):
+        problems.append("postObjectTaggingHeader is not the request header the form field of the object's tags "
+                        "stands for")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \
@@ -6335,6 +6350,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             post_fields = post_object_fields(documents, post_object_permissions)
             post_tagging_field = post_object_tagging_field(post_object_permissions)
+            post_tagging_header = post_object_tagging_header(post_object_permissions)
         except ValueError as e:
             # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
             print(f"error: {e}", file=sys.stderr)
@@ -6365,6 +6381,7 @@ def main(argv: list[str] | None = None) -> int:
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
                     **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
+                    **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),

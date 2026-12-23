@@ -137,6 +137,7 @@ public final class IamAuthorizedActions {
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, String postObjectTaggingField,
+                 String postObjectTaggingHeader,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
@@ -968,6 +969,19 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The request header of PutObject the form field of {@link #postObjectTaggingField()} stands for: the S3 user
+     * guide's object tagging page says PUT Object takes an object's tags in it and POST Object in the body.
+     */
+    public static String postObjectTaggingHeader() {
+        String header = Holder.TABLE.postObjectTaggingHeader();
+        if (header == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no request header the form field of a browser "
+                    + "POST upload's tags stands for");
+        }
+        return header;
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -1536,6 +1550,7 @@ public final class IamAuthorizedActions {
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
                 postObjectTaggingField(document.path("postObjectTaggingField")),
+                postObjectTaggingHeader(document.path("postObjectTaggingHeader")),
                 serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
@@ -1635,6 +1650,18 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectTaggingHeader(JsonNode header) {
+        if (header.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(header, "");
+        if (found.isBlank()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no name as the request header the form field of a "
+                    + "browser POST upload's tags stands for");
         }
         return found;
     }

@@ -3148,6 +3148,22 @@ def test_the_vendored_post_object_source_gives_the_tagging_field():
     assert r.post_object_tagging_field(r.load_s3_post_object_permissions()) == "tagging"
 
 
+def test_a_browser_posts_tags_stand_for_the_header_the_source_names():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "tagging": {"field": "tagging", "document": "Tagging",
+                                                               "header": "x-amz-tagging"}}}
+    found = r.post_object_tagging_header(source)
+    assert found == "x-amz-tagging"
+    assert r.post_object_tagging_header(POST_OBJECT_SOURCE) is None
+    assert r.post_object_tagging_header(None) is None
+    document = anchored()
+    document["postObjectTaggingHeader"] = found
+    assert r.validate(document, []) == []
+    document["postObjectTaggingHeader"] = "not a header"
+    assert any("postObjectTaggingHeader" in problem for problem in r.validate(document, []))
+    assert r.post_object_tagging_header(r.load_s3_post_object_permissions()) == "x-amz-tagging"
+
+
 def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     source = r.load_s3_post_object_permissions()
     documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}]}]

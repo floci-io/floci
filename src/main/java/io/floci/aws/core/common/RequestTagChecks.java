@@ -41,19 +41,13 @@ public record RequestTagChecks(List<Map<String, List<String>>> own, List<Tagging
     }
 
     /**
-     * The checks for {@code operation} when its tags arrive as a {@code tags} map rather than in the header the table
-     * gives them (a browser POST's {@code tagging} form field): the map is served as that header's query string, so
-     * the tags are read as the operation's own request reads them. Empty when the table names no such header.
+     * The checks for {@code operation} when its tags arrive as a {@code tags} map rather than in {@code header} (a
+     * browser POST's {@code tagging} form field, which stands for the header of PutObject): the map is served as that
+     * header's query string, so the tags are read as the operation's own request reads them. Empty when the table
+     * gives the operation no tags in that header.
      */
-    public static Optional<RequestTagChecks> ofTagSet(String operation, Map<String, String> tags) {
-        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        List<String> headers = entry == null ? List.of() : entry.members().stream()
-                .filter(member -> member.header() != null && member.when() == null)
-                .map(TagOnCreateMembers.Member::header).toList();
-        if (headers.size() != 1) {
-            return Optional.empty();
-        }
+    public static Optional<RequestTagChecks> ofTagSet(String operation, String header, Map<String, String> tags) {
         String encoded = UrlEncodedTags.encode(tags);
-        return of(operation, name -> headers.getFirst().equals(name) ? encoded : null, Map.of(), null);
+        return of(operation, name -> header.equals(name) ? encoded : null, Map.of(), null);
     }
 }

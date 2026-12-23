@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html",
-      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
-    "retrieved": "2026-12-22",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field of an object's tags, and each ACL permission with the access policy permissions it maps to on a bucket and on an object."
+    "retrieved": "2026-12-23",
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, the form field and request header of an object's tags, and each ACL permission with the access policy permissions it maps to on a bucket and on an object."
   },
   "postObject": {
     "permission": "WRITE",
@@ -14,7 +15,8 @@
     "fields": "PutObject",
     "tagging": {
       "field": "tagging",
-      "document": "Tagging"
+      "document": "Tagging",
+      "header": "x-amz-tagging"
     }
   },
   "aclPermissions": {
