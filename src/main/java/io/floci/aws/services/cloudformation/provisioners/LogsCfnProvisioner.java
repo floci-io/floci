@@ -96,10 +96,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 // leave unset
             }
         }
-        String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
+        String kmsKeyId = ctx.resolveOptionalWritten(props, "KmsKeyId");
         if (kmsKeyId != null && kmsKeyId.isBlank()) {
-            kmsKeyId = null;
+            throw new AwsException("ValidationError", "Property KmsKeyId of AWS::Logs::LogGroup must not be blank.", 400);
         }
+        boolean dropKmsKey = kmsKeyId == null && ctx.changes(r.getResourceType(), props).dropped().contains("KmsKeyId");
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
         if (tagsNode != null && tagsNode.isArray()) {
@@ -121,7 +122,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
             requireUnchangedClass(name, logGroupClass, ctx.region());
-            reconcileLogGroup(name, retentionInDays, kmsKeyId, tags, ctx.region());
+            reconcileLogGroup(name, retentionInDays, kmsKeyId, dropKmsKey, tags, ctx.region());
         } else {
             logsService.createLogGroup(name, retentionInDays, tags, false, kmsKeyId, logGroupClass, ctx.region());
         }
@@ -154,7 +155,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void reconcileLogGroup(String name, Integer retentionInDays, String kmsKeyId,
-                                   Map<String, String> tags, String region) {
+                                   boolean dropKmsKey, Map<String, String> tags, String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
@@ -162,7 +163,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (kmsKeyId != null) {
             logsService.associateKmsKey(name, kmsKeyId, region);
-        } else {
+        } else if (dropKmsKey) {
             logsService.disassociateKmsKey(name, region);
         }
         Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);

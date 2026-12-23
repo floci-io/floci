@@ -176,10 +176,36 @@ class LogsCfnProvisionerTest {
 
         provision("""
                 {"LogGroupName": "g"}
-                """, "g", Map.of());
+                """, "g", Map.of(), """
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """);
 
         verify(logs).disassociateKmsKey("g", REGION);
         verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateKeepsAKmsKeyTheStackNeverDeclared() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g", "RetentionInDays": 7}
+                """, "g", Map.of(), """
+                {"LogGroupName": "g"}
+                """);
+
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+        verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aBlankKmsKeyIdIsRejected() {
+        AwsException e = assertThrows(AwsException.class, () -> provision("""
+                {"LogGroupName": "g", "KmsKeyId": ""}
+                """, null, Map.of()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(logs, never()).createLogGroup(anyString(), any(), any(), anyBoolean(), any(), any(), anyString());
     }
 
     @Test

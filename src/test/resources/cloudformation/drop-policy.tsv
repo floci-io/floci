@@ -203,6 +203,11 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
+AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
+AWS::Logs::LogGroup	LogGroupName	default:generated name
+AWS::Logs::LogGroup	RetentionInDays	clear	the retention policy is deleted, so events never expire
+AWS::Logs::LogGroup	Tags	clear	the tags the template no longer lists are removed
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
 AWS::SES::ConfigurationSet	Name	create-only
