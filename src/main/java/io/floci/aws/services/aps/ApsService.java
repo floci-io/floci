@@ -1550,10 +1550,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
-     * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
-     * the Region the ARN names, in the request's account, where the handlers read: an ARN of another account names
-     * none. A tag change stores a whole new map in a volatile field, so the read, which takes no lock, is of one
-     * whole set.
+     * The tags of the workspace, rule groups namespace, scraper or anomaly detector whose ARN is {@code arn}, read in
+     * place under its key in the Region the ARN names, in the request's account, where the handlers read: an ARN of
+     * another account names none. A tag change stores a whole new map in a volatile field, so the read, which takes no
+     * lock, is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -1566,26 +1566,35 @@ public class ApsService implements TagHandler, StoredResourceArns {
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
             return scrapers.scraperIn(parsed.accountId(), parsed.region(), parsed.resourceId())
-                    .filter(scraper -> arn.equals(scraper.getArn()) && scraper.getTags() != null)
-                    .<Map<String, String>>map(scraper -> new LinkedHashMap<>(scraper.getTags()))
-                    .orElse(Map.of());
+                    .map(scraper -> tagsOf(arn, scraper.getArn(), scraper.getTags())).orElse(Map.of());
+        }
+        if (ApsAnomalyDetectorStore.DETECTOR_TYPE.equals(parsed.resourceType())) {
+            // anomalydetector/<workspaceId>/<anomalyDetectorId>
+            String[] detector = parsed.resource().split("/", -1);
+            return detector.length != 3 ? Map.of() : detectors.detectorIn(parsed.accountId(),
+                            ApsAnomalyDetectorStore.key(parsed.region(), detector[1], detector[2]))
+                    .map(stored -> tagsOf(arn, stored.getArn(), stored.getTags())).orElse(Map.of());
         }
         List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {
             return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
                             key(parsed.region(), ids.get(0)))
-                    .filter(workspace -> arn.equals(workspace.getArn()))
-                    .<Map<String, String>>map(workspace -> new LinkedHashMap<>(workspace.getTags()))
-                    .orElse(Map.of());
+                    .map(workspace -> tagsOf(arn, workspace.getArn(), workspace.getTags())).orElse(Map.of());
         }
         if (ids.size() != 2) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(namespaceStorage, parsed.accountId(),
                         namespaceKey(parsed.region(), ids.get(0), ids.get(1)))
-                .filter(namespace -> arn.equals(namespace.getArn()))
-                .<Map<String, String>>map(namespace -> new LinkedHashMap<>(namespace.getTags()))
-                .orElse(Map.of());
+                .map(namespace -> tagsOf(arn, namespace.getArn(), namespace.getTags())).orElse(Map.of());
+    }
+
+    /**
+     * A copy of a stored resource's tags, when its ARN, {@code storedArn}, is the one {@code arn} names: none for a
+     * resource stored under the key with another ARN, or with no tags.
+     */
+    private static Map<String, String> tagsOf(String arn, String storedArn, Map<String, String> tags) {
+        return arn.equals(storedArn) && tags != null ? new LinkedHashMap<>(tags) : Map.of();
     }
 
     /**
