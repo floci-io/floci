@@ -16,9 +16,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,7 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** Two updates holding one lock token must not both succeed. */
-class WafV2WebAclUpdateConcurrencyTest {
+class WafV2WebAclUpdateConcurrencyServiceTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
@@ -58,10 +60,14 @@ class WafV2WebAclUpdateConcurrencyTest {
         CompletableFuture<String> winner = CompletableFuture.supplyAsync(() ->
                 service.updateWebAcl(first, "REGIONAL", acl.getId(), "acl", lockToken), threads);
         assertTrue(writing.await(10, TimeUnit.SECONDS));
-        CompletableFuture<String> loser = CompletableFuture.supplyAsync(() ->
-                service.updateWebAcl(new WebAcl(), "REGIONAL", acl.getId(), "acl", lockToken), threads);
+        AtomicReference<Thread> second = new AtomicReference<>();
+        CompletableFuture<String> loser = CompletableFuture.supplyAsync(() -> {
+            second.set(Thread.currentThread());
+            return service.updateWebAcl(new WebAcl(), "REGIONAL", acl.getId(), "acl", lockToken);
+        }, threads);
 
-        assertThrows(TimeoutException.class, () -> loser.get(500, TimeUnit.MILLISECONDS));
+        awaitBlockedOrDone(second, loser);
+        assertFalse(loser.isDone());
         finish.countDown();
         winner.get(10, TimeUnit.SECONDS);
         ExecutionException refused = assertThrows(ExecutionException.class, () -> loser.get(10, TimeUnit.SECONDS));
