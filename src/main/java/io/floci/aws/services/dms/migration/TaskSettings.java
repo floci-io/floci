@@ -16,9 +16,11 @@ import java.util.Set;
  * @param targetSchema the schema tables are created in, or {@code null} to keep each table's source schema
  * @param lobMaxSizeKb {@code TargetMetadata.LobMaxSize}, the largest LOB a column holds in kilobytes, 32 by default
  *                     and at most 102400; 0 sets no limit of its own
+ * @param controlSchema {@code ControlTablesSettings.ControlSchema}, the schema DMS keeps its own tables in on the
+ *                      target, or {@code null} for the target's default schema
  */
 public record TaskSettings(String targetTablePrepMode, String targetSchema, int maxFullLoadSubTasks,
-                           int commitRate, int lobMaxSizeKb) {
+                           int commitRate, int lobMaxSizeKb, String controlSchema) {
 
     public static final String DROP_AND_CREATE = "DROP_AND_CREATE";
     public static final String TRUNCATE_BEFORE_LOAD = "TRUNCATE_BEFORE_LOAD";
@@ -35,7 +37,7 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
 
     public static TaskSettings defaults() {
         return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE,
-                DEFAULT_LOB_MAX_SIZE_KB);
+                DEFAULT_LOB_MAX_SIZE_KB, null);
     }
 
     /**
@@ -58,6 +60,7 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
         }
         JsonNode fullLoad = JsonMembers.optionalObject(root, "FullLoadSettings", "ReplicationTaskSettings");
         JsonNode targetMetadata = JsonMembers.optionalObject(root, "TargetMetadata", "ReplicationTaskSettings");
+        JsonNode controlTables = JsonMembers.optionalObject(root, "ControlTablesSettings", "ReplicationTaskSettings");
 
         String prepMode = fullLoad == null ? null
                 : JsonMembers.optionalText(fullLoad, "TargetTablePrepMode", "FullLoadSettings");
@@ -81,6 +84,11 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
         int lobMaxSizeKb = targetMetadata == null ? DEFAULT_LOB_MAX_SIZE_KB
                 : JsonMembers.boundedInt(targetMetadata, "LobMaxSize", DEFAULT_LOB_MAX_SIZE_KB, 0, MAX_LOB_MAX_SIZE_KB,
                         "TargetMetadata");
-        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb);
+        String controlSchema = controlTables == null ? null
+                : JsonMembers.optionalText(controlTables, "ControlSchema", "ControlTablesSettings");
+        if (controlSchema != null && controlSchema.isEmpty()) {
+            controlSchema = null;
+        }
+        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb, controlSchema);
     }
 }

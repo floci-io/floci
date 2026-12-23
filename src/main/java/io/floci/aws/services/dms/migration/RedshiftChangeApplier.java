@@ -55,7 +55,10 @@ public class RedshiftChangeApplier {
 
     private static final String UNCHANGED_COLUMN = "dms_unchanged";
     private static final String NULLS_COLUMN = "dms_nulls";
-    private static final String CHECKPOINT_TABLE = "dms_cdc_checkpoints";
+    /** The control table, in {@code ControlTablesSettings.ControlSchema}, that keeps where each task's changes end. */
+    static final String CHECKPOINT_TABLE = "awsdms_txn_state";
+    private static final String DEFAULT_CONTROL_SCHEMA = "public";
+    private static final String WORK_TABLE_PREFIX = "awsdms_changes";
     /** A marker of no places. Never empty, so COPY cannot load it as NULL or an empty string. */
     private static final String NO_PLACES = ",";
     private static final String PRIOR_KEY_COLUMN = "dms_prior_key_";
@@ -191,7 +194,7 @@ public class RedshiftChangeApplier {
         DmsDataType places = DmsDataType.string(Math.max(64, 8 * table.readColumns().size()));
         columns.add(new TargetColumn(helpers.unchanged(), helpers.unchanged(), places, true, 0, null));
         columns.add(new TargetColumn(helpers.nulls(), helpers.nulls(), places, true, 0, null));
-        TargetTable work = new TargetTable(target.schema(), "dms_cdc_" + runId.replace("-", "") + "_"
+        TargetTable work = new TargetTable(target.schema(), WORK_TABLE_PREFIX + runId.replace("-", "") + "_"
                 + Integer.toHexString(target.table().hashCode()), columns, null);
         try (Statement statement = connection.createStatement()) {
             statement.execute(RedshiftTableLoader.createTableSql(qualified(work), false, work, run.settings(),
@@ -371,16 +374,43 @@ public class RedshiftChangeApplier {
         return rows.size();
     }
 
-    /** The table, in the task's target schema or else {@code public}, where each task's applied position is kept. */
-    private static String checkpointTable(DmsMigrationRun run) {
-        String schema = run.settings().targetSchema() != null ? run.settings().targetSchema() : "public";
-        return PostgresWire.quoteIdentifier(schema) + "." + PostgresWire.quoteIdentifier(CHECKPOINT_TABLE);
+    private static String controlSchema(DmsMigrationRun run) {
+        String schema = run.settings().controlSchema();
+        return schema != null ? schema : DEFAULT_CONTROL_SCHEMA;
     }
 
+    private static String checkpointTable(DmsMigrationRun run) {
+        return PostgresWire.quoteIdentifier(controlSchema(run)) + "." + PostgresWire.quoteIdentifier(CHECKPOINT_TABLE);
+    }
+
+    /**
+     * Creates the control table that keeps each task's applied position, and the control schema when the task names
+     * one, and checks the table is that one.
+     */
     private static String createCheckpointTable(Connection connection, DmsMigrationRun run) throws SQLException {
+        String schema = controlSchema(run);
         String table = checkpointTable(run);
+        if (run.settings().controlSchema() != null) {
+            execute(connection, "CREATE SCHEMA IF NOT EXISTS " + PostgresWire.quoteIdentifier(schema));
+        }
         execute(connection, "CREATE TABLE IF NOT EXISTS " + table + " (" + PostgresWire.quoteIdentifier("task_arn")
                 + " VARCHAR(2048), " + PostgresWire.quoteIdentifier("checkpoint") + " VARCHAR(64))");
+        Set<String> columns = new HashSet<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT column_name FROM"
+                + " information_schema.columns WHERE table_schema = ? AND table_name = ?")) {
+            statement.setString(1, schema);
+            statement.setString(2, CHECKPOINT_TABLE);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    columns.add(rows.getString(1).toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        if (!columns.contains("task_arn") || !columns.contains("checkpoint")) {
+            throw new IllegalStateException("The target table " + schema + "." + CHECKPOINT_TABLE
+                    + " is not the one that keeps where replicated changes end: it lacks a task_arn or checkpoint"
+                    + " column. Rename or drop it.");
+        }
         return table;
     }
 

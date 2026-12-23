@@ -225,6 +225,54 @@ class RedshiftChangeApplierTest {
     }
 
     @Test
+    void theAppliedPositionIsKeptInTheDefaultControlSchema() throws Exception {
+        run.resumed = true;
+
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+
+        assertEquals("0/1000", applier.appliedThrough(run, target));
+        assertEquals(1, count("\"public\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\""));
+    }
+
+    @Test
+    void theAppliedPositionIsKeptInTheControlSchemaTheTaskNamesWhichIsCreatedWhenMissing() throws Exception {
+        run = new FakeMigrationRun(TaskSettings.parse("{\"ControlTablesSettings\":{\"ControlSchema\":\"dms_control\"}}"),
+                Set.of());
+        run.resumed = true;
+
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+
+        assertEquals("0/1000", applier.appliedThrough(run, target));
+        assertEquals(1, count("\"dms_control\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\""));
+    }
+
+    @Test
+    void aTableOfAnotherShapeWhereThePositionIsKeptIsReportedNotReused() throws Exception {
+        execute("CREATE TABLE \"public\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE
+                + "\" (\"id\" INT PRIMARY KEY, \"note\" VARCHAR(10))");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> applier.appliedThrough(run, target));
+
+        assertTrue(failure.getMessage().contains("task_arn"), failure.getMessage());
+    }
+
+    @Test
+    void theWorkTableTakesTheDmsPrefix() throws Exception {
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+
+        assertTrue(tablesSeenByCopy.getFirst().startsWith("awsdms_changes"), tablesSeenByCopy.getFirst());
+    }
+
+    private int count(String table) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
+            rows.next();
+            return rows.getInt(1);
+        }
+    }
+
+    @Test
     void aNullValueLoadsAsNullAndAnEmptyOneAsEmpty() throws Exception {
         apply(change(false, List.of(Arrays.asList("1", null), List.of("2", "")), List.of()));
 

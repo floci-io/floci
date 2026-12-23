@@ -342,10 +342,14 @@ target replicates the changes made to the source, after the full load for `full-
 - A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
 - The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
   slot; with one, a missing slot fails the task.
-- Each batch records, in the same Redshift transaction as its changes, the position its changes end at in a
-  `dms_cdc_checkpoints` table in the task's `TargetSchema`, or `public` when none is set. After a restart, a
-  transaction the target already holds is not applied again. A table's change counters are saved with the position
-  they count through, so no change is counted twice or left uncounted.
+- Each batch records, in the same Redshift transaction as its changes, the position its changes end at in an
+  `awsdms_txn_state` control table. It lives in `ControlTablesSettings.ControlSchema`, which is created when missing,
+  or in `public` when none is set. Its columns are Floci's own (`task_arn`, `checkpoint`), not those AWS DMS writes
+  when `TaskRecoveryTableEnabled` is set, and it is kept whatever that setting is. After a restart, a transaction the
+  target already holds is not applied again. A table's change counters are saved with the position they count
+  through, so no change is counted twice or left uncounted.
+- Each batch's changed rows are loaded into an `awsdms_changes...` work table in the table's target schema, which is
+  dropped when the batch ends.
 
 ### MySQL and MariaDB to Redshift full load
 
