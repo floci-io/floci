@@ -14367,6 +14367,25 @@
       }
     }
   },
+  "uploadKeys": {
+    "s3:CompleteMultipartUpload": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ]
+    },
+    "s3:UploadPart": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "notHeld": "NoSuchUpload"
+    }
+  },
   "entryLists": {
     "aws-marketplace:StartChangeSet": "ChangeSet",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",

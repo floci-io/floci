@@ -6779,6 +6779,27 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
+     * The keys among {@code keys} of what an upload recorded when created ({@link #multipartEncryptionConditions}), as
+     * {@code reading} reads them: those the request condition key table gives a part or a completion
+     * ({@link IamConditionContextResolver#uploadKeys}); null where {@code reading} reads none. Throws
+     * {@code NoSuchUpload} for an upload not held.
+     */
+    public Map<String, List<String>> uploadConditions(List<String> keys, String bucket, String key, String uploadId,
+                                                      KmsKeyConditionsReading reading) {
+        Map<String, List<String>> recorded = multipartEncryptionConditions(bucket, key, uploadId, reading);
+        if (recorded == null) {
+            return null;
+        }
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        recorded.forEach((name, values) -> {
+            if (keys.contains(name)) {
+                conditions.put(name, values);
+            }
+        });
+        return conditions;
+    }
+
+    /**
      * Encryption condition keys as a request's policies read them, a KMS key they name read in {@code account} and
      * {@code region}, where S3 reads it.
      */
@@ -6788,18 +6809,38 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * Checks a part or a completion against the bucket policy by the encryption its upload recorded, as
-     * {@code reading} reads its keys where S3 reads the upload's KMS key: the request condition key table's reading
-     * of them ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String, String)}).
+     * Checks a part, a part copy or a completion against the bucket policy, with the keys the request condition key
+     * table gives {@code operation} from what its upload recorded ({@link IamConditionContextResolver#uploadKeys}: a
+     * part's and a completion's encryption, as measured on AWS), as the reading {@code readings} gives the operation,
+     * as {@code <namespace>:<Operation>}, reads them where S3 reads the upload's KMS key: the table's reading of them
+     * ({@link IamConditionContextResolver#uploadKeysReading}). An upload not held is
+     * answered before the policy where the table gives that answer ({@link IamConditionContextResolver#uploadNotHeld}),
+     * and otherwise offers no keys.
      */
     void authorizeMultipartWrite(String operation, String bucket, String key, String uploadId,
-                                 RequestAuthorization authorization, KmsKeyConditionsReading reading) {
+                                 RequestAuthorization authorization,
+                                 Function<String, KmsKeyConditionsReading> readings) {
         if (!checksAccess(authorization)) {
             return;
         }
         authorizeSignedRequest(authorization);
-        authorizeObjectWrite(bucket, key, null, S3ObjectActions.forOperation(operation), authorization,
-                multipartEncryptionConditions(bucket, key, uploadId, reading));
+        String routed = "s3:" + operation;
+        String action = S3ObjectActions.forOperation(operation);
+        List<String> keys = IamConditionContextResolver.uploadKeys(routed, action);
+        Map<String, List<String>> conditions = null;
+        if (!keys.isEmpty()) {
+            try {
+                conditions = uploadConditions(keys, bucket, key, uploadId, readings.apply(routed));
+            } catch (AwsException expected) {
+                // uploadConditions throws only NoSuchUpload, for an upload not held, which has no record to offer
+                // keys from: the request is answered so before the policy where the table gives that answer, and is
+                // otherwise checked with none of the keys, as the filter checks it.
+                if (expected.getErrorCode().equals(IamConditionContextResolver.uploadNotHeld(routed))) {
+                    throw expected;
+                }
+            }
+        }
+        authorizeObjectWrite(bucket, key, null, action, authorization, conditions);
     }
 
     public MultipartUpload getMultipartUpload(String bucket, String key, String uploadId) {

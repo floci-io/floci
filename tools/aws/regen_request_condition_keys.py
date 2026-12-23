@@ -1612,6 +1612,16 @@ def validate(document: dict) -> list[str]:
         problems.append("kms:TrailingDaysWithoutKeyUsage is not the whole days since the last use of DisableKey's and "
                         "ScheduleKeyDeletion's key, as GetKeyLastUsage records it, with ReEncrypt recording both of "
                         "its keys")
+    uploaded = document.get("uploadKeys", {})
+    if not isinstance(uploaded, dict) or any(
+            not isinstance(entry, dict) or not {"upload", "action", "keys"} <= set(entry)
+            or not set(entry) <= {"upload", "action", "keys", "notHeld"} or not entry["keys"]
+            or any(key not in members.get(entry["upload"], {}) or key not in actions.get(entry["action"], [])
+                   for key in entry["keys"])
+            or any(key in members.get(operation, {}) for key in entry["keys"])
+            for operation, entry in uploaded.items()):
+        problems.append("uploadKeys is not the keys an operation takes from what its upload's creation reads from "
+                        "its request, listed on the action it is checked as, and its own request does not give")
     entry_lists = document.get("entryLists", {})
     if not isinstance(entry_lists, dict) or any(
             not isinstance(listed, str) or not any(path.startswith(f"{listed}.*.")
@@ -2363,17 +2373,18 @@ def _apis_of_protocols(protocols: dict[str, str | None], read_apis: dict[str, di
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys` and `elapsedKeys`
-    sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is
-    read for where another API serves the operation too (`available_keys`), each its protocol and API version.
+    `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`, `elapsedKeys` and
+    `uploadKeys` sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a
+    member is read for where another API serves the operation too (`available_keys`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
-    the operation's parts are checked on the same resource, and `elapsedKeys` the keys holding the time since a date of
-    the resource's record (`elapsed_keys`)."""
+    the operation's parts are checked on the same resource, `elapsedKeys` the keys holding the time since a date of the
+    resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload
+    recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
@@ -2536,6 +2547,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
             "elapsedKeys": elapsed_keys(actions, data),
+            "uploadKeys": upload_keys(members, actions, data),
             "entryLists": entry_lists(members, data, key_types),
             "addressForms": {key: form for namespace in sorted(SERVICES)
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
@@ -2643,6 +2655,72 @@ def elapsed_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict]:
                               "formulas": formulas,
                               **elapsed_record(key, formulas, given["tracked"],
                                                _model(data, service["models"][key]))}
+    return found
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS answers where neither botocore nor a vendored page says it: a part or a completion of a multipart upload
+# sends no encryption header, its API reference saying only that "you only need to specify the server-side encryption
+# parameters in the initial Initiate Multipart request", and no page says how a policy on the encryption keys reads
+# one. AWS was measured reading them as the upload recorded them at its creation, and answering a part naming an
+# upload it does not hold NoSuchUpload, before the policy. Each entry is AWS's answer to a probe run against AWS and
+# published with its results in a Floci pull request, linked: the upload's creating operation, the keys read from it,
+# the error a part naming no upload is answered before the policy (None where that was not measured), and the
+# evidence. An entry is refused without a link, for an operation or an error botocore does not model, for a key the
+# upload's creation does not read from its request or the Service Reference does not list on the action the operation
+# is authorized as, and for a key the operation's own request gives, which the table then reads (`upload_keys`).
+# ---------------------------------------------------------------------------------------------------------------------
+_UPLOAD_ENCRYPTION_PROBE = "https://github.com/floci-io/floci/pull/7050"
+_UPLOAD_ENCRYPTION_KEYS = ("s3:x-amz-server-side-encryption", "s3:x-amz-server-side-encryption-aws-kms-key-id")
+MEASURED_UPLOAD_KEYS: dict[tuple[str, str], tuple[str, tuple[str, ...], str | None, str]] = {
+    ("s3", "UploadPart"): (
+        "CreateMultipartUpload", _UPLOAD_ENCRYPTION_KEYS, "NoSuchUpload",
+        f"measured on AWS in us-east-1 on 2026-10-30 and published in {_UPLOAD_ENCRYPTION_PROBE}: under a bucket "
+        "policy denying s3:PutObject unless s3:x-amz-server-side-encryption is aws:kms and "
+        "s3:x-amz-server-side-encryption-aws-kms-key-id, if it exists, the bucket's key, a part of an upload opened "
+        "with aws:kms and that key was admitted, one of an upload opened before the policy with AES256 was refused, "
+        "and one naming an unknown upload was answered NoSuchUpload"),
+    ("s3", "CompleteMultipartUpload"): (
+        "CreateMultipartUpload", _UPLOAD_ENCRYPTION_KEYS, None,
+        f"measured on AWS in us-east-1 on 2026-10-30 and published in {_UPLOAD_ENCRYPTION_PROBE}: under the same "
+        "bucket policy, an aws s3 cp of 20 MB with --sse aws:kms and the bucket's key was admitted in 3 parts, its "
+        "completion included, and the object stands under that key"),
+}
+
+
+def upload_keys(members: dict[str, dict[str, list[str]]], actions: dict[str, list[str]], data: Path,
+                measured: dict[tuple[str, str], tuple[str, tuple[str, ...], str | None, str]] | None = None
+                ) -> dict[str, dict]:
+    """Each operation `measured` (`MEASURED_UPLOAD_KEYS`, unless given) gives the keys its upload recorded: the upload's
+    creating operation, the action the operation is checked as that takes them, the keys read from what it recorded, and
+    the error a request naming an upload not held is answered before the policy, where measured. The keys are the ones
+    its creation reads from its request (`members`) and the Service Reference lists on the action the operation is
+    authorized as (`actions`, `authorized_as`), and ones its own request does not give; the operations and the error are
+    botocore's."""
+    found: dict[str, dict] = {}
+    for (namespace, operation), (upload, keys, not_held, evidence) in sorted(
+            (MEASURED_UPLOAD_KEYS if measured is None else measured).items()):
+        if "https://" not in evidence:
+            raise ValueError(f"MEASURED_UPLOAD_KEYS gives {operation} with no link to its evidence")
+        models = _models(data, namespace)
+        model = next((model for model in models.values() if operation in model.get("operations", {})), None)
+        if model is None or upload not in model["operations"]:
+            raise ValueError(f"MEASURED_UPLOAD_KEYS gives {namespace}:{operation} the upload of {upload}, which "
+                             f"botocore's {namespace} model does not give both of")
+        if not_held is not None and not model["shapes"].get(not_held, {}).get("exception"):
+            raise ValueError(f"MEASURED_UPLOAD_KEYS answers {operation} {not_held}, an error botocore's "
+                             f"{namespace} model does not give")
+        action = authorized_as().get(namespace, {}).get(operation, f"{namespace}:{operation}")
+        created, own = members.get(f"{namespace}:{upload}", {}), members.get(f"{namespace}:{operation}", {})
+        for key in keys:
+            if key not in created or key not in actions.get(action, []):
+                raise ValueError(f"MEASURED_UPLOAD_KEYS gives {operation} {key} from its upload, which {upload}'s "
+                                 f"request does not give or the Service Reference does not list on {action}")
+            if key in own:
+                raise ValueError(f"MEASURED_UPLOAD_KEYS gives {operation} {key} from its upload, which its own "
+                                 f"request gives: take it from the table")
+        found[f"{namespace}:{operation}"] = {"upload": f"{namespace}:{upload}", "action": action, "keys": sorted(keys),
+                                             **({"notHeld": not_held} if not_held is not None else {})}
     return found
 
 

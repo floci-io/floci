@@ -212,6 +212,41 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys a request for {@code operation}, as {@code <namespace>:<Operation>}, checked as {@code action}, takes
+     * from what its upload recorded when it was created rather than from its own request: {@code s3:UploadPart}'s and
+     * {@code s3:CompleteMultipartUpload}'s encryption keys for {@code s3:PutObject}, as measured on AWS. Empty for an
+     * operation or an action taking none, or a null one.
+     */
+    static List<String> uploadKeys(String operation, String action) {
+        List<String> keys = new ArrayList<>();
+        JsonNode entry = operation == null ? null : TABLE.path("uploadKeys").path(operation);
+        if (entry != null && entry.path("action").isString() && JsonNodes.asText(entry.path("action")).equals(action)) {
+            entry.path("keys").forEach(key -> keys.add(JsonNodes.asText(key)));
+        }
+        return keys;
+    }
+
+    /**
+     * The operation entry, as {@code <namespace>:<Operation>}, that created the upload whose recorded keys a request
+     * for {@code operation} takes ({@link #uploadKeys}): {@code s3:CreateMultipartUpload} for a part and a completion,
+     * whose request's keys the table reads. Null for an operation taking none, and for a null operation.
+     */
+    static String upload(String operation) {
+        JsonNode upload = operation == null ? null : TABLE.path("uploadKeys").path(operation).path("upload");
+        return upload != null && upload.isString() ? JsonNodes.asText(upload) : null;
+    }
+
+    /**
+     * The error AWS answers a request for {@code operation} naming an upload it does not hold before any policy reads
+     * the upload's keys ({@link #uploadKeys}): {@code NoSuchUpload} for {@code s3:UploadPart}, as measured. Null where
+     * none was measured, and for a null operation.
+     */
+    static String uploadNotHeld(String operation) {
+        JsonNode error = operation == null ? null : TABLE.path("uploadKeys").path(operation).path("notHeld");
+        return error != null && error.isString() ? JsonNodes.asText(error) : null;
+    }
+
+    /**
      * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
      * members ({@code rest-xml}); null without one.
      */
