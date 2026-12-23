@@ -116,9 +116,7 @@ class DynamoDbItemSizeServiceTest {
 
         AwsException atLimit = assertThrows(AwsException.class, () -> legacyUpdate(others, limit));
         assertEquals("The conditional request failed", atLimit.getMessage());
-        AwsException over = assertThrows(AwsException.class, () -> legacyUpdate(others, limit + 1));
-        assertEquals("ValidationException", over.getErrorCode());
-        assertEquals(UPDATE_EXCEEDED, over.getMessage());
+        assertRefused(() -> legacyUpdate(others, limit + 1));
     }
 
     private void legacyUpdate(String others, int padding) throws Exception {
