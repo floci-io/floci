@@ -15,7 +15,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -202,7 +201,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     }
 
     private void provisionPolicyTemplate(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String policyStoreId = required(ctx.resolveOptional(props, "PolicyStoreId"), "PolicyStoreId", r);
         String statement = required(ctx.resolveOptional(props, "Statement"), "Statement", r);
         String description = ctx.resolveOptional(props, "Description");
@@ -216,7 +214,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         putOrClear(request, "description", description, changes.kindOf("Description"), "");
         putOrClear(request, "name", name, changes.kindOf("Name"), "");
         PolicyTemplate template;
-        if (updatesInPlace(ctx, changes, attributesBefore)) {
+        if (updatesInPlace(ctx, changes, r.getAttributes())) {
             String priorStoreId = storeOf(ctx.priorPhysicalId());
             String templateId = entityOf(ctx.priorPhysicalId());
             PolicyTemplate current = verifiedPermissions.getPolicyTemplate(priorStoreId, templateId, region);
@@ -236,11 +234,9 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
 
         r.setPhysicalId(template.policyStoreId() + "|" + template.policyTemplateId());
         r.getAttributes().put("PolicyTemplateId", template.policyTemplateId());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String policyStoreId = required(ctx.resolveOptional(props, "PolicyStoreId"), "PolicyStoreId", r);
         JsonNode definition = requiredObject(props, "Definition", r, ctx);
         String name = ctx.resolveOptional(props, "Name");
@@ -252,7 +248,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         request.set("definition", ApiShapeConverter.convert(definition, ApiShapeConverter.OMIT_NULL_PROPERTIES));
         putOrClear(request, "name", name, changes.kindOf("Name"), "");
         Policy policy;
-        if (updatesInPlace(ctx, changes, attributesBefore)) {
+        if (updatesInPlace(ctx, changes, r.getAttributes())) {
             String policyId = policyIdOf(ctx.priorPhysicalId());
             Policy current = verifiedPermissions.getPolicy(policyStoreId, policyId, region);
             if ("TEMPLATE_LINKED".equals(current.policyType())) {
@@ -290,7 +286,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         r.setPhysicalId(policy.policyId());
         r.getAttributes().put("PolicyId", policy.policyId());
         r.getAttributes().put("PolicyType", policy.policyType());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
