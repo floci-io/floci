@@ -5,13 +5,33 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
-      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html"
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html"
     ],
     "fetcher": "tools/aws/fetch_s3_conditions.py",
     "retrieved": "2026-12-22",
-    "note": "Each S3 key the S3 user guide gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the guide's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is, its page's table of resource types naming it with its ARN, each copied as it stands; and the S3 and IAM page's sentences saying each key of the service is what the request member of its name at a location gives, with that service, its prefix and the location, and their example's key, action, query parameter and request."
+    "note": "Each S3 key the S3 user guide gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the guide's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is, its page's table of resource types naming it with its ARN, each copied as it stands; and the S3 and IAM page's sentences saying each key of the service is what the request member of its name at a location gives, with that service, its prefix and the location, and their example's key, action, query parameter and request; and the conditional writes page's sentences naming the operations its key exempts, which its policies' Allow statements on the key allow, and the requests that must carry a conditional header, which its Deny statement on the key refuses without one, with the value those statements give the key for each operation."
   },
   "keys": [
+    {
+      "key": "s3:ObjectCreationOperation",
+      "row": "Filters access by whether or not the operation creates an object",
+      "operationValues": {
+        "CompleteMultipartUpload": "true",
+        "CopyObject": "true",
+        "CreateMultipartUpload": "false",
+        "PutObject": "true",
+        "UploadPart": "false",
+        "UploadPartCopy": "false"
+      },
+      "exemptSentence": "For multipart uploads you must specify the s3:ObjectCreationOperation condition key to exempt the CreateMultipartUpload, UploadPart, and UploadPartCopy operations, as these APIs don't accept conditional headers.",
+      "allowsSentence": "This policy also sets the s3:ObjectCreationOperation condition key which allows for multipart uploads using the CreateMultipartUpload, UploadPart, and UploadPartCopy APIs.",
+      "boundSentences": [
+        "All PutObject and CompleteMultipartUpload requests to the specified bucket must include the if-match header to succeed.",
+        "All PutObject and CompleteMultipartUpload requests to the specified bucket must include the if-none-match header to succeed.",
+        "CopyObject requests without an If-None-Match or If-Match HTTP header fail with a 403 Access Denied error."
+      ]
+    },
     {
       "key": "s3:x-amz-server-side-encryption-aws-kms-key-id",
       "service": "AWS Key Management Service",

@@ -1795,11 +1795,13 @@
       "route53:VPCs"
     ],
     "s3:CompleteMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:CopyObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1828,6 +1830,7 @@
       "s3:x-amz-object-ownership"
     ],
     "s3:CreateMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-acl",
       "s3:x-amz-grant-full-control",
       "s3:x-amz-grant-read",
@@ -1914,6 +1917,7 @@
       "s3:x-amz-grant-write-acp"
     ],
     "s3:PutObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1955,9 +1959,11 @@
       "s3:versionid"
     ],
     "s3:UploadPart": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:UploadPartCopy": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-copy-source",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
@@ -3810,6 +3816,9 @@
     ],
     "route53:VPCs": [
       "String"
+    ],
+    "s3:ObjectCreationOperation": [
+      "Bool"
     ],
     "s3:annotation-prefix": [
       "String"
@@ -14041,6 +14050,24 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "s3:CompleteMultipartUpload": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CopyObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:PutObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:UploadPart": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:UploadPartCopy": {
+      "s3:ObjectCreationOperation": "false"
     }
   },
   "memberValues": {

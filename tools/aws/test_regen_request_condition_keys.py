@@ -424,6 +424,35 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
     assert "kms:CreateKey" not in defaults
 
 
+def test_a_page_s_value_on_each_of_some_operations_is_read_from_no_member_on_those_operations(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "s3:ObjectCreationOperation", "operationValues": {"PutObject": "true", "UploadPart": "false"}}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "s3", [{"model": "s3", "source": page}])
+    service = r.vendored_service("s3")
+    assert service["operationValues"] == {"s3:ObjectCreationOperation": {"PutObject": "true", "UploadPart": "false"}}
+    assert "s3:ObjectCreationOperation" not in service["request"]
+    monkeypatch.setitem(r.SERVICES, "s3", service)
+    assert r.page_reads("s3", "s3:ObjectCreationOperation", "UploadPart")
+    assert not r.page_reads("s3", "s3:ObjectCreationOperation", "UploadPartCopy")
+    reference = {"Actions": [{"Name": "PutObject", "ActionConditionKeys": ["s3:ObjectCreationOperation"]},
+                             {"Name": "GetObject", "ActionConditionKeys": []}]}
+    assert r.action_keys("s3", reference) == {"s3:PutObject": ["s3:ObjectCreationOperation"]}
+
+
+def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_the_conditional_writes_page_does():
+    # The page exempts the multipart operations that carry no conditional header, and binds the creations that do.
+    document = json.loads(OUTPUT.read_text())
+    defaults = document["memberDefaults"]
+    for operation, value in (("PutObject", "true"), ("CompleteMultipartUpload", "true"), ("CopyObject", "true"),
+                             ("CreateMultipartUpload", "false"), ("UploadPart", "false"),
+                             ("UploadPartCopy", "false")):
+        assert defaults[f"s3:{operation}"]["s3:ObjectCreationOperation"] == value
+        assert "s3:ObjectCreationOperation" in document["actions"][f"s3:{operation}"]
+        assert "s3:ObjectCreationOperation" not in document["members"].get(f"s3:{operation}", {})
+
+
 def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_key_making_a_multi_region_key():
     # The guide's page on creating multi-Region primary keys: CreateKey with MultiRegion True makes one, its sample
     # answers PRIMARY. The key is read from MultiRegion, true as the reader reads a boolean, and only on CreateKey.
