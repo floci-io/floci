@@ -83,23 +83,56 @@ class ScraperCollectorManagerTest {
     }
 
     @Test
-    void aCollectorActsOnlyInItsScrapersAccount() {
-        String role = "arn:aws:iam::000000000000:role/writer";
-        assertEquals(Optional.empty(),
-                ScraperCollectorManager.otherAccount("000000000000", "workspace", WORKSPACE, role, null));
-
+    void aScraperWritesToAnotherAccountsWorkspaceAsThatAccountsRoleAndScrapesAsItsOwn() {
+        String writer = "arn:aws:iam::000000000000:role/writer";
+        String source = "arn:aws:iam::000000000000:role/source";
         String otherWorkspace = WORKSPACE.replace("000000000000", "111111111111");
-        assertEquals(Optional.of("The workspace " + otherWorkspace + " is not in account 000000000000: Floci does"
-                + " not run cross-account scrapers yet."),
-                ScraperCollectorManager.otherAccount("000000000000", "workspace", otherWorkspace, null, null));
+        String otherWriter = writer.replace("000000000000", "111111111111");
+        assertEquals(Optional.empty(),
+                ScraperCollectorManager.crossAccountRefusal("000000000000", "workspace", WORKSPACE, writer, source));
+        // The user guide's cross-account setup: the source role is the scraper's account's, the target role the
+        // workspace's.
+        assertEquals(Optional.empty(), ScraperCollectorManager.crossAccountRefusal("000000000000", "workspace",
+                otherWorkspace, otherWriter, source));
+
+        assertEquals(Optional.of("The workspace " + otherWorkspace + " is not in the account of the role " + writer
+                + " the scraper writes as: Floci does not write to another account's workspace yet."),
+                ScraperCollectorManager.crossAccountRefusal("000000000000", "workspace", otherWorkspace, writer,
+                        source));
         String otherDataset = "arn:aws:cloudwatch:eu-west-1:111111111111:dataset/default";
-        assertEquals(Optional.of("The dataset " + otherDataset + " is not in account 000000000000: Floci does"
-                + " not run cross-account scrapers yet."),
-                ScraperCollectorManager.otherAccount("000000000000", "dataset", otherDataset, null, null));
-        String otherRole = role.replace("000000000000", "111111111111");
-        assertEquals(Optional.of("The role " + otherRole + " is not in account 000000000000: Floci does not run"
-                + " cross-account scrapers yet."),
-                ScraperCollectorManager.otherAccount("000000000000", "workspace", WORKSPACE, role, otherRole));
+        assertEquals(Optional.of("The dataset " + otherDataset + " is not in the account of the role " + writer
+                + " the scraper writes as: Floci does not write to another account's dataset yet."),
+                ScraperCollectorManager.crossAccountRefusal("000000000000", "dataset", otherDataset, writer, source));
+        String otherSource = source.replace("000000000000", "111111111111");
+        assertEquals(Optional.of("The role " + otherSource + " is not in account 000000000000: a role can only be"
+                + " passed to a service of its own account."),
+                ScraperCollectorManager.crossAccountRefusal("000000000000", "workspace", otherWorkspace, otherWriter,
+                        otherSource));
+
+        String otherDomain = "arn:aws:es:eu-west-1:111111111111:domain/metrics";
+        assertEquals(Optional.of("The OpenSearch Service domain " + otherDomain + " is not in account 000000000000:"
+                + " Floci collects only from the scraper's own account."),
+                ScraperCollectorManager.otherAccount("000000000000", "OpenSearch Service domain", otherDomain));
+    }
+
+    @Test
+    void eachRolesSessionIsOfThatRolesOwnAccount() {
+        Clock clock = Mockito.mock(Clock.class);
+        when(clock.instant()).thenReturn(MINTED);
+        Scraper scraper = scraper("s-1");
+        String target = "arn:aws:iam::111111111111:role/writer";
+        String source = "arn:aws:iam::000000000000:role/source";
+        scraper.setRoleConfiguration("{\"sourceRoleArn\": \"" + source + "\", \"targetRoleArn\": \"" + target + "\"}");
+        EcsTaskRoleCredentials sessions = rotatingSessions();
+        ScraperCollectorManager manager = renewingManager(Mockito.mock(ContainerLifecycleManager.class),
+                Mockito.mock(ContainerCredentialsEndpoint.class), clock, scraper, null, null, null, sessions);
+
+        manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", false, false);
+
+        // The role it writes as is the workspace's account's, as in the user guide's cross-account setup.
+        verify(sessions).issue(scraper.getArn() + "#writer#" + target, target, "111111111111", "s-1", MINTED);
+        verify(sessions, never()).issue(anyString(), Mockito.eq(target), Mockito.eq("000000000000"), anyString(),
+                Mockito.any());
     }
 
     @Test
@@ -472,7 +505,7 @@ class ScraperCollectorManagerTest {
         ManagedExporter exporter = ManagedExporter.of(scraper.getExporters());
 
         assertTrue(manager.resolveDomain("111111111111", scraper, exporter).orElseThrow()
-                .endsWith("Floci does not run cross-account scrapers yet."));
+                .endsWith("Floci collects only from the scraper's own account."));
         assertTrue(manager.resolveDomain("000000000000", scraper, exporter).orElseThrow().endsWith("does not exist."));
         assertTrue(manager.resolveDomain("000000000000", scraper, exporter).orElseThrow().endsWith("does not exist."));
         assertTrue(manager.resolveDomain("000000000000", scraper, exporter).orElseThrow().contains("public access"));
@@ -565,14 +598,28 @@ class ScraperCollectorManagerTest {
                                                            ContainerCredentialsEndpoint endpoint, Clock clock,
                                                            Scraper scraper, MskService msk, RedpandaManager redpanda,
                                                            OpenSearchService openSearch) {
-        scraper.setRoleArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
-                + "AWSServiceRoleForAmazonPrometheusScraper_s-1");
+        return renewingManager(docker, endpoint, clock, scraper, msk, redpanda, openSearch, rotatingSessions());
+    }
+
+    /** Role sessions that rotate as {@link EcsTaskRoleCredentials} rotates them, each role's at one path. */
+    private static EcsTaskRoleCredentials rotatingSessions() {
         EcsTaskRoleCredentials sessions = Mockito.mock(EcsTaskRoleCredentials.class);
         when(sessions.issue(anyString(), anyString(), anyString(), anyString(), Mockito.any()))
                 .thenReturn(Optional.of("/v2/credentials/1"));
         Instant rotated = MINTED.plusSeconds(SESSION_SECONDS - 300);
         when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), Mockito.any())).thenAnswer(call ->
                 Optional.of(session(call.<Instant>getArgument(1).isBefore(rotated) ? "ASIAFIRST" : "ASIANEXT")));
+        return sessions;
+    }
+
+    /** {@link #renewingManager} with its role sessions issued by {@code sessions}. */
+    private static ScraperCollectorManager renewingManager(ContainerLifecycleManager docker,
+                                                           ContainerCredentialsEndpoint endpoint, Clock clock,
+                                                           Scraper scraper, MskService msk, RedpandaManager redpanda,
+                                                           OpenSearchService openSearch,
+                                                           EcsTaskRoleCredentials sessions) {
+        scraper.setRoleArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
+                + "AWSServiceRoleForAmazonPrometheusScraper_s-1");
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.services().aps().kafkaExporterImage()).thenReturn("kafka-exporter-image");
         when(config.services().aps().opensearchExporterImage()).thenReturn("opensearch-exporter-image");

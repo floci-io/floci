@@ -134,6 +134,8 @@ from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
 
+AMP = "https://docs.aws.amazon.com/prometheus/latest/APIReference/"
+AMP_GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
 AUTOSCALING = "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/"
 CLOUDFORMATION = "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/"
 CLOUDFORMATION_GUIDE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/"
@@ -209,6 +211,14 @@ RUNBOOK = {"page": SSM_GUIDE + "automation-variables.html",
                      "says": r"The user attempting to start the automation doesn't have PassRole permission for the "
                              r"assume role\."}}
 DECLARATIONS: dict[str, tuple[dict, ...]] = {
+    "aps": (
+        {"type": "RoleConfiguration", "member": "targetRoleArn", "reads": "passesNone",
+         "page": AMP + "API_RoleConfiguration.html", "entry": "prometheus-Type-RoleConfiguration-targetRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the role used in the target account to enable cross-account "
+                 r"scraping\.",
+         "guide": {"page": AMP_GUIDE + "prom-opensearch-integration.html",
+                   "says": r"add the following trust policy, which allows the source role to assume it\."}},
+    ),
     "aws-marketplace": (
         # A single-AMI product's new version names the role AWS Marketplace reads each AMI with, deep in the details of
         # the change adding its delivery options, as the Catalog API's request example gives them, whether the change

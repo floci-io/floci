@@ -3907,7 +3907,9 @@ when the caller may not pass the role.
   execution role of each SSM target account ("You must create this role in every account that you
   want to target"), the roles a Glue job's code-generated nodes assume with STS, the role of a Glue
   Redshift node's temporary directory, which the Glue guide associates with the Redshift cluster, the
-  role attached to the Redshift cluster a SageMaker dataset is generated from, the EMR roles a
+  role attached to the Redshift cluster a SageMaker dataset is generated from, an AMP scraper's
+  `targetRoleArn` ("The Amazon Resource Name (ARN) of the role used in the target account to enable
+  cross-account scraping"), which the AMP guide has the scraper's source role assume, the EMR roles a
   SageMaker domain's execution role assumes or passes itself ("The SageMaker AI execution role also
   has the special permission called iam:PassRole which allows SageMaker AI to pass temporary runtime
   execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, a QuickSight
