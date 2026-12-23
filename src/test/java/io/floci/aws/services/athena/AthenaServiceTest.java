@@ -11,6 +11,7 @@ import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
+import io.floci.aws.services.athena.model.QueryExecutionStatus;
 import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.athena.model.ResultSet;
 import io.floci.aws.services.athena.model.WorkGroupTag;
@@ -27,10 +28,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -69,6 +73,7 @@ class AthenaServiceTest {
     private S3Service s3Service;
     private AthenaService service;
     private RegionResolver regionResolver;
+    private IamEnforcementFilter iamEnforcementFilter;
 
     @BeforeEach
     void setUp() {
@@ -93,14 +98,46 @@ class AthenaServiceTest {
         when(athena.mock()).thenReturn(false);
 
         regionResolver = mock(RegionResolver.class);
+        iamEnforcementFilter = mock(IamEnforcementFilter.class);
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
-                config, vertx, ddlBuilder, regionResolver, icebergStatements,
-                mock(IamEnforcementFilter.class));
+                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter);
     }
 
     @AfterEach
     void tearDown() {
         vertx.close();
+    }
+
+    @Test
+    void createTableAsNeedsTheCallersPermissionOnTheTablesLocationAndItsResult() {
+        when(regionResolver.buildGlobalArn(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> "arn:aws:s3:::" + call.getArgument(2));
+        String sql = "CREATE TABLE t WITH (external_location = 's3://data/t') AS SELECT 1 AS a";
+        for (String denied : List.of("s3:ListBucket arn:aws:s3:::data", "s3:PutObject arn:aws:s3:::results/")) {
+            when(iamEnforcementFilter.serviceRequestRefusal(anyString(), anyString())).thenAnswer(call ->
+                    (call.getArgument(0) + " " + call.getArgument(1)).startsWith(denied)
+                            ? Optional.of("denied") : Optional.empty());
+
+            String id = service.startQueryExecution(sql, "primary", null, new ResultConfiguration("s3://results/"));
+
+            QueryExecutionStatus status = service.findQueryExecution(id).orElseThrow().getStatus();
+            assertEquals(QueryExecutionState.FAILED, status.getState(), denied);
+            assertEquals("Insufficient permissions to execute the query. denied ", status.getStateChangeReason());
+        }
+        verifyNoInteractions(duckClient, s3Service);
+    }
+
+    @Test
+    void createTableAsIfNotExistsLeavesAnExistingTableWithoutReadingItsQuery() {
+        when(glueService.getTable("default", "t")).thenReturn(new Table());
+
+        String id = service.startQueryExecution("CREATE TABLE IF NOT EXISTS t AS SELECT * FROM missing", "primary",
+                null, null);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> service.findQueryExecution(id).orElseThrow().getStatus()
+                .getState() == QueryExecutionState.SUCCEEDED);
+        verify(glueService, never()).getTables(anyString());
+        verifyNoInteractions(duckClient);
     }
 
     @Test

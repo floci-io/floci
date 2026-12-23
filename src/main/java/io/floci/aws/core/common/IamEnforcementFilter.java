@@ -72,6 +72,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2361,11 +2362,35 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)));
     }
 
+    /**
+     * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
+     * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
+     * request arrived on still gives the condition keys, its source address among them.
+     */
+    public BiFunction<String, String, Optional<String>> serviceRequestCheck() {
+        if (!enforces()) {
+            return (action, resource) -> Optional.empty();
+        }
+        String accountId = requestContext.getAccountId();
+        String region = requestRegion();
+        String accessKeyId = requestContext.getAccessKeyId();
+        String sessionToken = requestContext.getSessionToken();
+        RequestConnection connection = requestConnection();
+        return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
+                () -> serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                        connection));
+    }
+
     private String requestRegion() {
         return RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
     }
 
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests) {
+        return serviceRequestRefusal(requests, requestConnection());
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
+                                                   RequestConnection connection) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -2383,7 +2408,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,
                     request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
-                    null, null, requestConnection());
+                    null, null, connection);
             if (decided.decision() != Decision.DENY) {
                 continue;
             }

@@ -25,6 +25,7 @@ final class AthenaColumnNames {
 
     private static final String PREFIX = "_col";
     private static final String PLACEHOLDER = "floci_unnamed_";
+    private static final Pattern REPEATED_NUMBER = Pattern.compile("\\d+([_:]\\d+)*");
     /** The words that end a select list without a {@code FROM}. */
     private static final Set<String> LIST_END = Set.of("WHERE", "GROUP", "HAVING", "ORDER", "UNION", "INTERSECT",
             "EXCEPT");
@@ -65,6 +66,12 @@ final class AthenaColumnNames {
                 .contains(PREFIX + position))) {
             return new Named(aliased(sql, list.unnamed(), i -> PREFIX + list.positions().get(i)), null);
         }
+        return marked(sql);
+    }
+
+    /** {@code sql} to describe, whatever its columns: each it leaves unnamed gets a placeholder. */
+    static Named marked(String sql) {
+        List<Span> tokens = TrinoSqlCompatibility.tokens(sql, sql.length());
         List<Span> unnamed = new ArrayList<>();
         for (int i = 0; i < tokens.size(); i++) {
             if (isWord(sql, tokens, i, "SELECT")) {
@@ -95,16 +102,21 @@ final class AthenaColumnNames {
         return out.append(sql, from, sql.length()).toString();
     }
 
+    /** Whether {@code column}, as described for a {@link Named} with {@code placeholder}, is one it left unnamed. */
+    static boolean isUnnamed(String column, String placeholder) {
+        // DuckDB numbers the repeats of a name: floci_unnamed_0, floci_unnamed_0_1.
+        return placeholder != null && column.startsWith(placeholder)
+                && REPEATED_NUMBER.matcher(column.substring(placeholder.length())).matches();
+    }
+
     /**
      * {@code query}, in DuckDB's syntax, with its columns named {@code columns}, as described for its {@link Named},
      * and each unnamed one by its position. DuckDB keeps the order of a subquery's rows.
      */
     static String renamed(String query, List<String> columns, String placeholder) {
-        // DuckDB numbers the repeats of a name: floci_unnamed_0, floci_unnamed_0_1.
-        Pattern unnamed = Pattern.compile(Pattern.quote(placeholder) + "\\d+([_:]\\d+)*");
         StringBuilder out = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
-            String column = unnamed.matcher(columns.get(i)).matches() ? PREFIX + i : columns.get(i);
+            String column = isUnnamed(columns.get(i), placeholder) ? PREFIX + i : columns.get(i);
             out.append(i == 0 ? "" : ", ").append('#').append(i + 1).append(" AS ")
                     .append(GlueViewDdlBuilder.quote(column));
         }
