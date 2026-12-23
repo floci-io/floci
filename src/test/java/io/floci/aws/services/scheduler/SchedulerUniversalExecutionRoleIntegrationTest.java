@@ -219,7 +219,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
                 String queueUrl = harness.createQueue(queueName);
                 yield new Call("{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"m\"}", queueArn(queueName));
             }
-            case "lambda:invoke" -> new Call("{\"FunctionName\":\"" + id + "\"}",
+            case "lambda:invoke" -> new Call("{\"FunctionName\":\"" + id + "\",\"InvocationType\":\"Event\"}",
                     "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + id);
             case "sfn:startExecution" -> {
                 String arn = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:" + id;
@@ -234,7 +234,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
                 String arn = "arn:aws:fis:us-east-1:" + ACCOUNT + ":experiment-template/" + id;
                 yield new Call("{\"ResourceArn\":\"" + arn + "\",\"Tags\":{\"k\":\"v\"}}", arn);
             }
-            case "fis:startExperiment" -> new Call("{\"ExperimentTemplateId\":\"" + id + "\"}",
+            case "fis:startExperiment" -> new Call("{\"ClientToken\":\"t\",\"ExperimentTemplateId\":\"" + id + "\"}",
                     "arn:aws:fis:us-east-1:" + ACCOUNT + ":experiment/*");
             case "cloudfront:createInvalidation" -> new Call("{\"DistributionId\":\"" + id
                     + "\",\"InvalidationBatch\":{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":1,"

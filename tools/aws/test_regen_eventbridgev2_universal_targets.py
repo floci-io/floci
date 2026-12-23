@@ -24,8 +24,10 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
     }
 
 
-def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None) -> dict:
-    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {})
+def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None,
+          prefixes=None) -> dict:
+    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {},
+                   prefixes or [])
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -224,6 +226,11 @@ def test_a_templated_operation_two_models_have_that_the_page_does_not_tell_apart
     resolved, notes = r.resolve_templated(models, targets, {})
     assert resolved == {}
     assert "resolves to 0 models" in notes[0]
+
+
+def test_the_unsupported_prefixes_are_rendered_in_the_page_order():
+    doc = one({"sqs": SQS}, prefixes=["get", "batchGet"])
+    assert json.loads(r.render(doc))["unsupportedPrefixes"] == ["get", "batchGet"]
 
 
 def test_the_templated_targets_are_rendered_one_namespace_per_line():

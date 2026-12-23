@@ -1,0 +1,126 @@
+package io.floci.aws.services.scheduler;
+
+import io.floci.aws.core.common.AwsException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class UniversalTargetInputTest {
+
+    private static final String PREFIX = "arn:aws:scheduler:::aws-sdk:";
+    private static final String SEND = "sqs:sendMessage";
+    private static final String MESSAGE = "{\"QueueUrl\":\"https://q\",\"MessageBody\":\"b\"}";
+    private static final String INVALID_JSON = "The request json provided is invalid.";
+    private static final String BOTH_MISSING =
+            "Request payload is missing the following field(s): QueueUrl, MessageBody.";
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:scheduler:us-east-1::aws-sdk:sqs:sendMessage",
+            "arn:aws:scheduler::000000000000:aws-sdk:sqs:sendMessage",
+            "arn:aws:scheduler:::aws-sdk:sqs",
+            "arn:aws:scheduler:::aws-sdk:sqs:",
+            "arn:aws:scheduler:::aws-sdk:sqs:sendMessage:x",
+            "arn:aws:scheduler:::aws-sdkx:sqs:sendMessage",
+            "arn:aws:scheduler:::foo"})
+    void anArnThatIsNotAUniversalTargetIsNotSupported(String arn) {
+        assertRefused("scheduler is not a supported service for a target.", arn, null);
+    }
+
+    @Test
+    void anArnWithoutAServiceIsNotInCorrectFormat() {
+        assertRefused("Parameter " + PREFIX + ":sendMessage is not valid. Reason: Provided Arn is not in correct "
+                + "format.", PREFIX + ":sendMessage", MESSAGE);
+    }
+
+    @Test
+    void anAbsentInputIsRefusedBeforeTheActionIsLookedUp() {
+        assertReason("You must provide an input to set this target for your schedule.", "sqs:frobnicate", null);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sqs,frobnicate", "nosuch,doIt", "sqs,SendMessage", "SQS,sendMessage", "logs,createLogGroup"})
+    void anUnknownActionIsNamed(String service, String action) {
+        assertReason("The api " + action + " is not valid for the service aws-sdk:" + service + ".",
+                service + ":" + action, "x");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x", "{\"QueueUrl\":\"a\"", "{'QueueUrl':'a'}", "/**/{}", "\ufeff{}",
+            "{\"QueueUrl\":NaN}", "{\"QueueUrl\":<aws.scheduler.attempt-number>}",
+            "{\"QueueUrl\":\"a\",\"QueueUrl\":\"b\"}",
+            "{\"QueueUrl\":\"a\",\"MessageBody\":\"b\",\"MessageAttributes\":{\"a\":{},\"a\":{}}}"})
+    void anInputThatIsNotJsonIsInvalid(String input) {
+        assertReason(INVALID_JSON, SEND, input);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "{}", "[1]", "\"a\"", "null", "true",
+            "{\"queueUrl\":\"a\",\"messageBody\":\"b\"}"})
+    void missingMembersAreListedInModelOrder(String input) {
+        assertReason(BOTH_MISSING, SEND, input);
+    }
+
+    @Test
+    void aNullMemberIsMissingAndAnEmptyOneIsNot() {
+        assertReason("Request payload is missing the following field(s): QueueUrl.", SEND,
+                "{\"QueueUrl\":null,\"MessageBody\":\"\"}");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "sqs|receiveMessage|{\"QueueUrl\":\"a\"}",
+            "sqs|listQueues|{}",
+            "dynamodb|query|{\"TableName\":\"a\"}",
+            "athena|batchGetNamedQuery|{\"NamedQueryIds\":[\"a\"]}",
+            "ecr|batchGetImage|{\"RepositoryName\":\"a\",\"ImageIds\":[]}",
+            "sfn|testState|{\"Definition\":\"{}\"}",
+            "sfn|validateStateMachineDefinition|{\"Definition\":\"{}\"}",
+            "cloudtrail|lookupEvents|{}"})
+    void anActionThatOnlyReadsIsNotSupported(String service, String action, String input) {
+        assertReason(action + " API is not supported.", service + ":" + action, input);
+    }
+
+    @Test
+    void aReadWithoutItsRequiredMembersIsMissingThem() {
+        assertReason("Request payload is missing the following field(s): QueueUrl.", "sqs:receiveMessage", "{}");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"FunctionName\":\"f\"}", "{\"FunctionName\":\"f\",\"InvocationType\":null}",
+            "{\"FunctionName\":\"f\",\"InvocationType\":\"event\"}",
+            "{\"FunctionName\":\"f\",\"InvocationType\":\"RequestResponse\"}"})
+    void lambdaInvokeMustBeAsynchronous(String input) {
+        assertReason("Synchronous Lambda invocations are not yet supported. Please provide InvocationType parameter "
+                + "with value Event to invoke Lambda asynchronously.", "lambda:invoke", input);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "sqs:sendMessage|{\"QueueUrl\":\"a\",\"MessageBody\":\"b\"} x",
+            "sqs:sendMessage|{\"QueueUrl\":\"a\",\"MessageBody\":\"b\"} {\"a\":1,\"a\":2}",
+            "lambda:invoke|{\"FunctionName\":\"f\",\"InvocationType\":\"Event\"}",
+            "eventbridge:putEvents|{\"Entries\":[]}",
+            "s3:headObject|{\"Bucket\":\"a\",\"Key\":\"b\"}",
+            "ec2:allocateAddress|null",
+            "ec2:allocateAddress|' '"})
+    void aValidInputIsAccepted(String action, String input) {
+        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(PREFIX + action, input));
+    }
+
+    private static void assertReason(String reason, String action, String input) {
+        assertRefused("Invalid RequestJson provided. Reason " + reason, PREFIX + action, input);
+    }
+
+    private static void assertRefused(String message, String arn, String input) {
+        AwsException refused = assertThrows(AwsException.class, () -> UniversalTargetInput.requireValid(arn, input));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
+    }
+}
