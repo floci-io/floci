@@ -9,9 +9,9 @@
       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
     ],
     "fetcher": "tools/aws/fetch_ses_address_conditions.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "botocore": "botocore 1.45.5 (installed package)",
     "retrieved": "2026-12-23",
-    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; and the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on."
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by."
   },
   "rows": [
     {
@@ -199,5 +199,19 @@
         "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-version-absent' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
       }
     ]
-  }
+  },
+  "defaults": [
+    {
+      "operation": "SendEmail",
+      "member": "ConfigurationSetName",
+      "type": "configuration-set",
+      "action": "ses:SendEmail",
+      "client": "sesv2",
+      "method": "send_email",
+      "sentences": [
+        "The function calls the SendEmail operation of the SES API v2. This request omits ConfigurationSetName, so SES uses the sending identity's default configuration set.",
+        "The policy lists the configuration set because SES checks permission for it on every send from your domain, even though your code doesn't name it."
+      ]
+    }
+  ]
 }

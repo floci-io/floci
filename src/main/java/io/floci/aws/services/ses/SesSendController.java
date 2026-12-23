@@ -142,7 +142,7 @@ public class SesSendController {
             String messageId;
 
             if (content.has("Raw")) {
-                String rawData = JsonNodes.asText(content.path("Raw").path("Data"), null);
+                String rawData = SesV2Json.rawMessageData(request);
                 if (rawData == null || rawData.isBlank()) {
                     throw new AwsException("BadRequestException",
                             "Content.Raw.Data is required.", 400);

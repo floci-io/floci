@@ -212,17 +212,20 @@ public class SesConfigurationSetService implements SesTaggable {
         requireSendingNotPaused(configurationSetName, region);
     }
 
-    /** The existence gate of {@link #validateForSending} alone, for a send that pauses later. */
+    /**
+     * The existence gate of {@link #validateForSending} alone, for a send that pauses later. Only an absent or empty
+     * name names no set; one of whitespace alone is looked up like any other, as the send names it.
+     */
     public void requireExistsForSending(String configurationSetName, String region) {
-        if (configurationSetName == null || configurationSetName.isBlank()) {
+        if (configurationSetName == null || configurationSetName.isEmpty()) {
             return;
         }
         get(configurationSetName, region);
     }
 
-    /** The sending-paused gate of {@link #validateForSending} alone. */
+    /** The sending-paused gate of {@link #validateForSending} alone, reading a name as the existence gate does. */
     public void requireSendingNotPaused(String configurationSetName, String region) {
-        if (configurationSetName == null || configurationSetName.isBlank()) {
+        if (configurationSetName == null || configurationSetName.isEmpty()) {
             return;
         }
         ConfigurationSet cs = get(configurationSetName, region);

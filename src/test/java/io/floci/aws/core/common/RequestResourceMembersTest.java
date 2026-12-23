@@ -13,6 +13,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -1227,16 +1228,17 @@ class RequestResourceMembersTest {
                             resource.used() ? type : null);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
-                    assertEquals(named, RequestResources.of(operation.getKey(), routedAt(
-                            sentWith(servedBy(json(body.toString()), resource.endpoint(), protocol), query, headers),
-                            resource.route()), "aws", "us-east-1", "000000000000", stored, labels),
-                            body + " " + labels + " " + query + " " + headers);
+                    ContainerRequestContext sentJson = routedAt(sentWith(servedBy(json(body.toString()),
+                            resource.endpoint(), protocol), query, headers), resource.route());
+                    assertEquals(beside(named, operation.getKey(), resource, table, namespace, true),
+                            RequestResources.of(operation.getKey(), sentJson, "aws", "us-east-1", "000000000000",
+                                    stored, labels), body + " " + labels + " " + query + " " + headers);
                     if (given.keySet().stream().noneMatch(Member::map)) {
-                        assertEquals(named, RequestResources.of(operation.getKey(), routedAt(
-                                sentWith(servedBy(form(form.toString()), resource.endpoint(), protocol), query,
-                                        headers), resource.route()), "aws", "us-east-1", "000000000000", stored,
-                                labels),
-                                form + " " + labels + " " + query + " " + headers);
+                        ContainerRequestContext sentForm = routedAt(sentWith(servedBy(form(form.toString()),
+                                resource.endpoint(), protocol), query, headers), resource.route());
+                        assertEquals(beside(named, operation.getKey(), resource, table, namespace, false),
+                                RequestResources.of(operation.getKey(), sentForm, "aws", "us-east-1", "000000000000",
+                                        stored, labels), form + " " + labels + " " + query + " " + headers);
                     }
                 })));
     }
@@ -1445,6 +1447,27 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * {@code named}, followed by the resource a condition key the member a {@code through} resource reads carries names
+     * by its value {@code x}, as the table's key resources give it for an API of the resource's, from a request
+     * encoded as that API's are, a JSON body ({@code json}) for a JSON one and a form for a Query one: an SES v2 send's
+     * {@code FromEmailAddress} carries {@code ses:FromAddress}, whose identity the key resources' tests cover. Built
+     * from the table alone, so a resource the reader adds beside them fails the test.
+     */
+    private static List<String> beside(List<String> named, String operation, Resource resource,
+                                       RequestResourceMembers.Table table, String namespace, boolean json) {
+        if (resource.through() == null) {
+            return named;
+        }
+        Stream<String> keyed = table.keyResources().getOrDefault(operation, List.of()).stream()
+                .filter(read -> RequestConditionKeys.members(operation, read.key())
+                        .contains(resource.through().path()))
+                .filter(read -> read.apis().stream().anyMatch(api -> resource.apis().contains(api)
+                        && json == (api.startsWith("json/") || api.startsWith("rest-json/"))))
+                .map(read -> example(table.formats().get(namespace).get(read.type()).format()));
+        return Stream.concat(named.stream(), keyed).distinct().toList();
+    }
+
+    /**
      * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
      * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
      */
@@ -1478,6 +1501,12 @@ class RequestResourceMembersTest {
             @Override
             public List<String> through(String member, String value, String region) {
                 return List.of(arn);
+            }
+
+            @Override
+            public Optional<String> described(String member, String value, String described, JsonNode request,
+                                              String region) {
+                return Optional.of(arn);
             }
         };
     }

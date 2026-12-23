@@ -9209,6 +9209,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
+    defaulted = default_resources(operations, data, formats)
+    operations = {operation: {**entry, "resources": entry["resources"] + defaulted.get(operation, [])}
+                  for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
@@ -9461,6 +9464,55 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
                                                                for member, covers in sorted(unless)],
                                                     "apis": [api]})
     return dict(sorted(found.items()))
+
+
+# The vendored sources naming what a request's sending identity uses by default where the request leaves a member out
+# (`defaults`): the SES developer guide's transactional email page, whose v2 SendEmail "omits ConfigurationSetName, so
+# SES uses the sending identity's default configuration set", which its policy lists "because SES checks permission
+# for it on every send".
+DEFAULT_SOURCES = (fetch_ses_address_conditions,)
+
+
+def default_resources(operations: dict[str, dict], data: Path,
+                      formats: dict[str, dict[str, str]]) -> dict[str, list[dict]]:
+    """By operation, the resources a vendored source says it uses as its sending identity records them by default
+    where its request leaves a member out (`DEFAULT_SOURCES`), each read after the operation's others: through the one
+    member the source reads the key naming the identity from (its `identity`, `ses:FromAddress`, a v2 SendEmail's
+    `FromEmailAddress`), as the identity records it in the member of the description botocore answers with
+    (`described`: GetEmailIdentity's `ConfigurationSetName`), for a request giving none of that member (`when`), of
+    the source's API where the operation's resources are read by API. A source reads the defaults of its own client's
+    requests alone."""
+    found: dict[str, list[dict]] = {}
+    for source in DEFAULT_SOURCES:
+        document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
+        named = document["identity"]
+        namespace = named["key"].split(":", 1)[0]
+        model = load_service_model(data, source.MODEL)
+        client = Path(source.MODEL).parts[0]
+        api = f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}"
+        answered = {member for spec in model["operations"].values() if "output" in spec
+                    for member in model["shapes"][spec["output"]["shape"]].get("members", {})}
+        for default in document.get("defaults", []):
+            operation = f"{namespace}:{default['operation']}"
+            spec = model["operations"].get(default["operation"], {})
+            request = model["shapes"][spec["input"]["shape"]]["members"] if "input" in spec else {}
+            read = next((entry["request"].get(default["operation"], {}) for entry in document["keys"]
+                         if entry["key"] == named["key"] and entry.get("client", client) == client), {})
+            members = sorted({path.split(".", 1)[0] for path in read.get("paths", [])})
+            entry = operations.get(operation)
+            if default["client"] != client or entry is None or len(members) != 1 or default["member"] not in request \
+                    or default["member"] not in answered or default["type"] not in entry.get("types", []) \
+                    or default["type"] not in formats.get(namespace, {}):
+                raise ValueError(f"{source.__name__} says {operation} uses its identity's default {default['type']} "
+                                 f"where it gives no {default['member']}, which is not one member of the "
+                                 f"{client} request naming the identity, a member botocore answers with, and a type "
+                                 f"the operation acts on")
+            resource = {"types": [default["type"]], "through": members[0], "described": default["member"],
+                        "when": {default["member"]: [None]}}
+            if any("apis" in each for each in entry["resources"]):
+                resource["apis"] = [api]
+            found.setdefault(operation, []).append(resource)
+    return found
 
 
 def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
@@ -10144,10 +10196,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
         if not isinstance(through, str) or not FILL_PATH_RE.match(through):
             return [f"{operation} names {kinds} through {through!r}, which is no member"]
         described = resource.get("described")
-        if "described" in resource and (not isinstance(described, str) or not described.endswith("Arn")
-                                        or not FILL_PATH_RE.match(described)):
-            return [f"{operation} reads {kinds} from {described!r} of what {through} names, which is no member "
-                    f"holding an ARN"]
+        if "described" in resource and (not isinstance(described, str) or not FILL_PATH_RE.match(described)):
+            return [f"{operation} reads {kinds} from {described!r} of what {through} names, which is no member"]
         return _conditions_problems(operation, kinds, resource)
     fill = resource["fill"]
     find = resource.get("find", [])
@@ -10377,6 +10427,10 @@ def derive(document: dict, data: Path) -> list[str]:
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
     except ValueError as e:
         return problems + [str(e)]
+    try:
+        defaulted = default_resources(document["operations"], data, document["arnFormats"])
+    except ValueError as e:
+        return problems + [str(e)]
     for operation, entry in document["operations"].items():
         namespace = namespace_of(operation)
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
@@ -10397,6 +10451,7 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
+        expected = {**expected, "resources": expected["resources"] + defaulted.get(operation, [])}
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

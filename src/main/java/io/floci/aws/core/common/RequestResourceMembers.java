@@ -1819,9 +1819,9 @@ final class RequestResourceMembers {
                         + "members reading it otherwise");
             }
             String described = JsonNodes.asText(resource.path("described"), null);
-            if (described != null && !described.endsWith("Arn")) {
+            if (described != null && !MEMBER.matcher(described).matches()) {
                 throw new IllegalStateException(RESOURCE_NAME + " reads a resource of " + operation + " from "
-                        + described + " of what " + resource.path("through") + " names, no member holding an ARN");
+                        + described + " of what " + resource.path("through") + " names, no member");
             }
             return new Resource(types, null, Map.of(),
                     values(operation, String.join(", ", types), resource.path("when"), false, false),

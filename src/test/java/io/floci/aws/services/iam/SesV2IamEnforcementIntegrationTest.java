@@ -21,6 +21,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -337,6 +338,58 @@ class SesV2IamEnforcementIntegrationTest {
                 + "' is not authorized to perform 'ses:SendEmail' on resource '" + identityArn(other) + "'"));
         trackingSend(accessKeyId, allowed, null, false).then().statusCode(200);
         assertAccessDenied(trackingSend(accessKeyId, other, null, false));
+    }
+
+    /**
+     * A v2 send naming no configuration set uses its sending identity's default, which SES checks permission for on
+     * every send, as the developer guide's transactional email page grants it; a send naming a set is checked on that
+     * set instead, and one from an identity with no default on no set.
+     */
+    @Test
+    void aV2SendNamingNoConfigurationSetIsCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String other = createConfigurationSet();
+        String from = identity();
+        String plain = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
+                  "Resource":"arn:aws:ses:us-east-1:%s:identity/*"}]}""".formatted(ACCOUNT));
+        String withDefault = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
+                  "Resource":["arn:aws:ses:us-east-1:%1$s:identity/*",
+                              "arn:aws:ses:us-east-1:%1$s:configuration-set/%2$s"]}]}""".formatted(ACCOUNT, defaulted));
+
+        endpointSend(identities, plain, null, false).then().statusCode(200);
+        endpointSend(identities, from, null, false).then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + "'"));
+        endpointSend(withDefault, from, null, false).then().statusCode(200);
+        configuredSend(withDefault, from, defaulted).then().statusCode(200);
+        assertAccessDenied(configuredSend(withDefault, from, other));
+    }
+
+    /**
+     * A v2 raw send whose message names a configuration set in its {@code X-SES-CONFIGURATION-SET} header is sent
+     * with that set, as SES "only defaults to the assigned configuration set when no other set is specified at the time
+     * of sending", so it is not checked on its identity's default; one naming none in its header is.
+     */
+    @Test
+    void aV2RawSendNamingASetInItsHeaderIsNotCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String named = createConfigurationSet();
+        String from = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],
+                  "Resource":"arn:aws:ses:us-east-1:%s:identity/*"}]}""".formatted(ACCOUNT));
+        String sender = ",\"FromEmailAddress\":\"" + from + "\"";
+
+        rawSendV2With(identities, raw(from, "X-SES-CONFIGURATION-SET: " + named), sender).then().statusCode(200);
+        Response refused = rawSendV2With(identities, raw(from, "X-Mailer: test"), sender);
+        refused.then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + "'"));
     }
 
     /**
@@ -753,6 +806,28 @@ class SesV2IamEnforcementIntegrationTest {
             .body("{\"FromEmailAddress\":\"" + from + "\",\"FromEmailAddressIdentityArn\":\"" + identityArn(from)
                     + "\"," + content + overrides + "}")
         .when().post(bulk ? "/v2/email/outbound-bulk-emails" : "/v2/email/outbound-emails");
+    }
+
+    /** A v2 send from {@code from} naming the configuration set {@code configurationSet}. */
+    private static Response configuredSend(String accessKeyId, String from, String configurationSet) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("""
+                {"FromEmailAddress":"%s","ConfigurationSetName":"%s","Destination":{"ToAddresses":["to@example.com"]},
+                  "Content":{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}}"""
+                    .formatted(from, configurationSet))
+        .when().post("/v2/email/outbound-emails");
+    }
+
+    /** Makes {@code configurationSet} the default configuration set of the identity {@code identity}. */
+    private static void putDefaultConfigurationSet(String identity, String configurationSet) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", auth(ACCOUNT, "ses"))
+            .body("{\"ConfigurationSetName\":\"" + configurationSet + "\"}")
+        .when().put("/v2/email/identities/" + identity + "/configuration-set")
+        .then().statusCode(200);
     }
 
     private static Response bulkSend(String accessKeyId, String from, String selector) {

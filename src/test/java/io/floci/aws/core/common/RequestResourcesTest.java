@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -289,8 +290,10 @@ class RequestResourcesTest {
     void cancellingAMoveTaskIsCheckedOnTheSourceQueueItsDescriptionGives() {
         String queue = "arn:aws:sqs:us-east-1:000000000000:dlq";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.described("TaskHandle", "handle", "SourceArn", "us-east-1")).thenReturn(Optional.of(queue));
-        when(stored.described("TaskHandle", "none", "SourceArn", "us-east-1")).thenReturn(Optional.empty());
+        when(stored.described(eq("TaskHandle"), eq("handle"), eq("SourceArn"), any(), eq("us-east-1")))
+                .thenReturn(Optional.of(queue));
+        when(stored.described(eq("TaskHandle"), eq("none"), eq("SourceArn"), any(), eq("us-east-1")))
+                .thenReturn(Optional.empty());
         Map<String, List<String>> expected = new LinkedHashMap<>();
         for (String action : List.of("sqs:CancelMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
                 "sqs:GetQueueAttributes")) {
