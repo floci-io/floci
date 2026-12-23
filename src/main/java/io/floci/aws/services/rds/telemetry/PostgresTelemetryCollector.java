@@ -10,15 +10,22 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.RdsService.PostgresTelemetryTarget;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
+import io.floci.aws.services.rds.container.RdsContainerHandle.PostgresSuperuser;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,21 +42,24 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     private final RdsService rds;
     private final RdsContainerManager containers;
     private final PostgresLoadHistory history;
+    private final ObjectMapper mapper;
     private final boolean enabled;
     private final int intervalSeconds;
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2,
             Thread.ofPlatform().daemon().name("rds-postgres-telemetry-", 0).factory());
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final Map<String, PlanCursor> planCursors = new ConcurrentHashMap<>();
     private final Object commitLock = new Object();
     private volatile boolean suspended;
     private volatile long generation;
 
     @Inject
     public PostgresTelemetryCollector(RdsService rds, RdsContainerManager containers, PostgresLoadHistory history,
-                                      EmulatorConfig config) {
+                                      EmulatorConfig config, ObjectMapper mapper) {
         this.rds = rds;
         this.containers = containers;
         this.history = history;
+        this.mapper = mapper;
         EmulatorConfig.RdsServiceConfig settings = config.services().rds();
         enabled = settings.enabled() && !settings.mock();
         intervalSeconds = Math.max(1, settings.postgresTelemetryIntervalSeconds());
@@ -99,22 +109,31 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         if (suspended) {
             return;
         }
-        for (PostgresTelemetryTarget target : rds.postgresTelemetryTargets()) {
+        Instant now = Instant.now();
+        List<PostgresTelemetryTarget> targets = rds.postgresTelemetryTargets();
+        Set<String> active = new HashSet<>();
+        for (PostgresTelemetryTarget target : targets) {
+            active.add(target.runtimeId());
             RdsContainerHandle backend = containers.postgresTelemetryBackend(target.runtimeId());
             if (backend != null && inFlight.add(target.runtimeId())) {
-                Thread.ofVirtual().name("rds-postgres-sample").start(() -> collect(target, backend, startedIn));
+                PlanCursor cursor = planCursors.get(target.runtimeId());
+                Instant after = cursor != null && cursor.backend() == backend && cursor.target().equals(target)
+                        ? cursor.timestamp() : now;
+                Thread.ofVirtual().name("rds-postgres-sample").start(() -> collect(target, backend, after, startedIn));
             }
         }
+        planCursors.keySet().retainAll(active);
     }
 
-    private void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, long startedIn) {
+    private void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after, long startedIn) {
         try {
-            PostgresLoadSample sample = sample(target, backend);
+            PostgresLoadSample sample = sample(target, backend, after);
             rds.publishPostgresTelemetrySample(target, current -> {
                 synchronized (commitLock) {
                     if (startedIn == generation && backend == containers.postgresTelemetryBackend(target.runtimeId())) {
                         history.record(current.account(), current.region(), current.resourceId(),
                                 current.settings().retentionDays(), sample);
+                        planCursors.put(target.runtimeId(), new PlanCursor(current, backend, sample.sampledAt()));
                     }
                 }
             });
@@ -137,17 +156,45 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
         return trace;
     }
 
-    private PostgresLoadSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend) throws SQLException {
+    private PostgresLoadSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant after)
+            throws SQLException {
         String database = target.database() == null || target.database().isBlank() ? "postgres" : target.database();
         DatabaseEngine engine = DatabaseEngine.POSTGRES;
-        Properties properties = RdsBackendConnector.connectionProperties(engine, target.username(), target.password());
+        String url = RdsBackendConnector.jdbcUrl(engine, backend.getHost(), backend.getPort(), database);
+        try (Connection connection = connect(url, target.username(), target.password())) {
+            PostgresLoadSample sample = PostgresActivity.sample(connection);
+            try {
+                return new PostgresLoadSample(sample.sampledAt(), sample.activeSessions(), sample.sessions(),
+                        plans(connection, backend, url, after, sample.sampledAt()));
+            } catch (SQLException failure) {
+                LOG.debugv("PostgreSQL plan capture unavailable for {0} (SQL state {1})", target.resourceId(),
+                        failure.getSQLState());
+                return sample;
+            }
+        }
+    }
+
+    private List<Plan> plans(Connection monitor, RdsContainerHandle backend, String url, Instant after, Instant through)
+            throws SQLException {
+        if (!PostgresPlans.hasJsonLog(monitor)) {
+            return List.of();
+        }
+        PostgresSuperuser operator = backend.getPostgresSuperuser();
+        if (operator == null || operator.password() == null) {
+            return PostgresPlans.read(monitor, mapper, after, through);
+        }
+        // The ordinary master login has pg_monitor. Only the backend operator reads server files.
+        try (Connection logs = connect(url, operator.user(), operator.password())) {
+            return PostgresPlans.read(logs, mapper, after, through);
+        }
+    }
+
+    private static Connection connect(String url, String username, String password) throws SQLException {
+        Properties properties = RdsBackendConnector.connectionProperties(DatabaseEngine.POSTGRES, username, password);
         properties.setProperty("socketTimeout", "3");
         properties.setProperty("ApplicationName", "floci-postgres-telemetry");
         properties.setProperty("currentSchema", "pg_catalog");
-        String url = RdsBackendConnector.jdbcUrl(engine, backend.getHost(), backend.getPort(), database);
-        try (Connection connection = JdbcConnections.open(url, properties)) {
-            return PostgresActivity.sample(connection);
-        }
+        return JdbcConnections.open(url, properties);
     }
 
     @Override
@@ -177,10 +224,15 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     @Override
     public void clear() {
         history.clearIndex();
+        synchronized (commitLock) {
+            planCursors.clear();
+        }
     }
 
     @Override
     public void afterReset() {
         suspended = false;
     }
+
+    private record PlanCursor(PostgresTelemetryTarget target, RdsContainerHandle backend, Instant timestamp) {}
 }

@@ -1,5 +1,7 @@
 package io.floci.aws.services.pi;
 
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -14,8 +16,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static io.floci.aws.core.common.Digests.sha256Hex;
+import static io.floci.aws.services.pi.PiDimensions.INVALID_ARGUMENT;
 import static io.floci.aws.services.pi.PiDimensions.invalid;
 
 final class PiPagination {
@@ -25,31 +30,27 @@ final class PiPagination {
 
     private final Map<String, Snapshot> snapshots = new LinkedHashMap<>();
 
-    static void orderedPage(Map<String, Object> response, String field, List<?> items, JsonNode request) {
-        String prefix = fingerprint(field, request) + "_";
-        int from = 0;
-        if (request.hasNonNull("NextToken")) {
-            String token = request.get("NextToken").asString("");
-            if (!token.startsWith(prefix)) {
-                throw invalid("Invalid NextToken");
-            }
-            from = Math.min(position(token.substring(prefix.length())), items.size());
+    static <T> Map<String, Object> orderedPage(String field, List<T> items, Function<T, String> cursorOf,
+                                               JsonNode request, Comparator<String> order, Function<T, ?> render) {
+        PaginatedResult<T> page = Pagination.paginate(items, cursorOf, pageSize(request), nextToken(request),
+                fingerprint(field, request), token -> invalid("Invalid NextToken"), order);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put(field, page.items().stream().map(render).toList());
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
-        int to = Math.min(from + pageSize(request), items.size());
-        response.put(field, items.subList(from, to));
-        if (to < items.size()) {
-            response.put("NextToken", prefix + to);
-        }
+        return response;
     }
 
     RankedRequest rankedRequest(String field, JsonNode request, Scope scope) {
         int size = pageSize(request);
         String fingerprint = fingerprint(field, request);
-        if (!request.hasNonNull("NextToken")) {
+        String nextToken = nextToken(request);
+        if (nextToken == null) {
             return new RankedRequest(field, scope, fingerprint, size, null);
         }
 
-        String[] token = request.get("NextToken").asString("").split(":", 2);
+        String[] token = nextToken.split("_", 2);
         if (token.length != 2) {
             throw invalid("Invalid NextToken");
         }
@@ -72,7 +73,7 @@ final class PiPagination {
             if (end < items.size()) {
                 List<String> order = items.stream().map(item -> item.key().identity()).toList();
                 String id = save(request.scope(), request.fingerprint(), order);
-                response.put("NextToken", id + ":" + end);
+                response.put("NextToken", id + "_" + end);
             }
             response.put(request.field(), items.subList(0, end).stream().map(item -> item.value().get()).toList());
             return;
@@ -90,7 +91,7 @@ final class PiPagination {
         }
         response.put(request.field(), page);
         if (index < continuation.order().size()) {
-            response.put("NextToken", continuation.id() + ":" + (continuation.start() + index));
+            response.put("NextToken", continuation.id() + "_" + (continuation.start() + index));
         }
     }
 
@@ -118,6 +119,14 @@ final class PiPagination {
         return snapshot;
     }
 
+    private static String nextToken(JsonNode request) {
+        String token = Pagination.parseNextToken(request, "NextToken", INVALID_ARGUMENT);
+        if (token != null && (token.isEmpty() || token.length() > 8192)) {
+            throw invalid("Invalid NextToken");
+        }
+        return token;
+    }
+
     private static int pageSize(JsonNode request) {
         int size = PiService.integer(request, "MaxResults", 25, 0, 25);
         return size == 0 ? 25 : size;
@@ -138,7 +147,7 @@ final class PiPagination {
     private static String fingerprint(String field, JsonNode request) {
         ObjectNode fingerprintInput = ((ObjectNode) request).deepCopy();
         fingerprintInput.remove(List.of("NextToken", "MaxResults"));
-        return PiDimensions.digest(field + canonical(fingerprintInput)).substring(0, 24);
+        return sha256Hex(field + canonical(fingerprintInput)).substring(0, 24);
     }
 
     private static JsonNode canonical(JsonNode value) {
@@ -183,7 +192,7 @@ final class PiPagination {
         }
 
         String identity() {
-            return query + ":" + PiDimensions.digest(dimensions);
+            return query + ":" + sha256Hex(dimensions);
         }
     }
 

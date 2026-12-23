@@ -6,19 +6,26 @@ import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.core.common.Digests.sha256Hex;
+
 final class PiDimensions {
 
+    static final String INVALID_ARGUMENT = "InvalidArgumentException";
     static final String SQL = "db.sql";
     static final String SQL_ID = "db.sql.id";
     static final String STATEMENT = "db.sql.statement";
+    static final String LOCK = "db.lock_snapshot";
+    static final String LOCK_ID = "db.lock_snapshot.id";
+    static final String LOCK_TREES = "db.lock_snapshot.lock_trees";
+    static final String PLAN = "db.execution_plan";
+    static final String PLAN_ID = "db.execution_plan.id";
+    static final String RAW_PLAN = "db.execution_plan.raw_plan";
+    static final Map<String, String> DETAILS = Map.of(SQL, STATEMENT, LOCK, LOCK_TREES, PLAN, RAW_PLAN);
     static final Map<String, List<String>> GROUPS = RequestResources.conditionValueGroups("pi");
 
     private PiDimensions() {
@@ -80,13 +87,12 @@ final class PiDimensions {
         put(dimensions, "db.host.name", session.host());
         put(dimensions, "db.user.name", session.user());
         String waitType = session.waitEventType();
-        String waitName = session.waitEvent();
         String type = waitType == null ? "CPU" : waitType;
-        dimensions.put("db.wait_event.name", waitName == null ? type : type + ":" + waitName);
+        dimensions.put("db.wait_event.name", waitName(session));
         dimensions.put("db.wait_event.type", type);
         dimensions.put("db.wait_event_type.name", type);
         if (session.sql() != null && !session.sql().isBlank()) {
-            String id = digest(session.sql());
+            String id = sha256Hex(session.sql());
             dimensions.put(SQL_ID, id);
             dimensions.put("db.sql.db_id", session.queryId() == null ? "pi-" + id : session.queryId().toString());
             dimensions.put(STATEMENT, truncate(session.sql()));
@@ -94,18 +100,14 @@ final class PiDimensions {
         return dimensions;
     }
 
+    static String waitName(Session session) {
+        String type = session.waitEventType() == null ? "CPU" : session.waitEventType();
+        return session.waitEvent() == null ? type : type + ":" + session.waitEvent();
+    }
+
     private static void put(Map<String, String> dimensions, String name, String value) {
         if (value != null && !value.isBlank()) {
             dimensions.put(name, value);
-        }
-    }
-
-    static String digest(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
         }
     }
 
@@ -122,7 +124,7 @@ final class PiDimensions {
     }
 
     static AwsException invalid(String message) {
-        return new AwsException("InvalidArgumentException", message, 400);
+        return new AwsException(INVALID_ARGUMENT, message, 400);
     }
 
     record Group(List<String> dimensions, int limit) {

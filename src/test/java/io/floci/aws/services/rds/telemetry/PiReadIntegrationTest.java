@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.telemetry;
 
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -35,6 +36,7 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.RestAssured.registerParser;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
@@ -200,6 +202,183 @@ class PiReadIntegrationTest {
     }
 
     @Test
+    void retrievesLockEdgesAndPlansCapturedAfterTheQueryWindow() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(15);
+        Session waiting = new Session(12, "postgres", "testadmin", null, "Lock", "advisory",
+                456L, LOCK_SQL, false, List.of(11, 13));
+        record(resource, start, waiting);
+        String rawPlan = "{\"Plan\":{\"Node Type\":\"Result\"}}";
+        history.record(ACCOUNT, REGION, resource, 7, new PostgresLoadSample(start.plusSeconds(2), 0, List.of(),
+                List.of(new Plan(start.plusSeconds(1), waiting.pid(), waiting.database(), waiting.user(),
+                        waiting.queryId(), waiting.sql(), rawPlan))));
+        Map<String, Object> query = new LinkedHashMap<>(Map.of(
+                "StartTime", start.minusSeconds(1).getEpochSecond(), "EndTime", start.plusSeconds(2).getEpochSecond(),
+                "Metric", "db.load.avg", "GroupBy", Map.of("Group", "db.lock_snapshot")));
+        String lockId = pi(ROOT, resource, "DescribeDimensionKeys", query).statusCode(200)
+                .extract().path("Keys[0].Dimensions.'db.lock_snapshot.id'");
+        assertEquals(Long.toString(start.getEpochSecond()), lockId);
+        String snapshot = pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.lock_snapshot",
+                        "GroupIdentifier", lockId, "RequestedDimensions", List.of("lock_trees")))
+                .statusCode(200).body("Dimensions[0].Status", equalTo("AVAILABLE"))
+                .extract().path("Dimensions[0].Value");
+        assertEquals(2, mapper.readTree(snapshot).path("edges").size());
+        assertEquals(11, mapper.readTree(snapshot).path("edges").get(0).path("blockingPid").asInt());
+        assertEquals(12, mapper.readTree(snapshot).path("edges").get(0).path("blockedPid").asInt());
+
+        query.put("GroupBy", Map.of("Group", "db.execution_plan"));
+        String sqlId = mapper.readTree(snapshot).path("edges").get(0).path("sqlId").asString();
+        query.put("Filter", Map.of("db.sql.id", sqlId));
+        String planId = pi(ROOT, resource, "DescribeDimensionKeys", query).statusCode(200)
+                .extract().path("Keys[0].Dimensions.'db.execution_plan.id'");
+        pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.execution_plan", "GroupIdentifier", planId))
+                .statusCode(200).body("Dimensions[0].Value", equalTo(rawPlan));
+        query.put("EndTime", start.plusSeconds(1).getEpochSecond());
+        pi(ROOT, resource, "DescribeDimensionKeys", query).statusCode(200).body("Keys", hasSize(0));
+        pi(ROOT, createInstance(), "GetDimensionKeyDetails",
+                Map.of("Group", "db.execution_plan", "GroupIdentifier", planId))
+                .statusCode(200).body("Dimensions[0].Status", equalTo("UNAVAILABLE"));
+    }
+
+    @Test
+    void createsListsAndRetrievesTimeBoundedAnalysisReports() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(20);
+        record(resource, start.plusSeconds(1), WAITING);
+        record(resource, start.plusSeconds(11), RUNNING);
+        Map<String, Object> time = Map.of("StartTime", start.getEpochSecond(), "EndTime", start.plusSeconds(5).getEpochSecond());
+        String reportId = pi(ROOT, resource, "CreatePerformanceAnalysisReport", time)
+                .statusCode(200).extract().path("AnalysisReportId");
+        pi(ROOT, resource, "CreatePerformanceAnalysisReport", time).statusCode(200);
+        String next = pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1))
+                .statusCode(200).body("AnalysisReports", hasSize(1)).extract().path("NextToken");
+        pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1, "NextToken", next))
+                .statusCode(200).body("AnalysisReports", hasSize(1));
+        Map<String, String> report = Map.of("AnalysisReportId", reportId);
+        pi(ROOT, resource, "GetPerformanceAnalysisReport", report).statusCode(200)
+                .body("AnalysisReport.Status", equalTo("SUCCEEDED"))
+                .body("AnalysisReport.Insights[0].Description", containsString("across 1 samples"))
+                .body("AnalysisReport.Insights[1].InsightType", equalTo("LOCK_CONTENTION"));
+        pi(ROOT, resource, "ListPerformanceAnalysisReportRecommendations", report).statusCode(200)
+                .body("Recommendations[0].RecommendationDescription", containsString("blocking transactions"));
+        pi(ROOT, createInstance(), "GetPerformanceAnalysisReport", report).statusCode(400);
+        pi(ROOT, resource, "DeletePerformanceAnalysisReport", report).statusCode(200);
+        pi(ROOT, resource, "GetPerformanceAnalysisReport", report).statusCode(400);
+    }
+
+    @Test
+    void createsAndUpdatesReportTags() {
+        String resource = createInstance();
+        String id = pi(ROOT, resource, "CreatePerformanceAnalysisReport", taggedReportRequest())
+                .statusCode(200).extract().path("AnalysisReportId");
+        String arn = reportArn(resource, id);
+        pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of()).statusCode(200)
+                .body("AnalysisReports[0].Tags", equalTo(null));
+        pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("ListTags", true)).statusCode(200)
+                .body("AnalysisReports[0].Tags[0].Key", equalTo("team"))
+                .body("AnalysisReports[0].Tags[0].Value", equalTo("analytics"));
+        pi(ROOT, resource, "TagResource", Map.of("ResourceARN", arn.replace("/rds/", "/RDS/"),
+                "Tags", List.of(Map.of("Key", "team", "Value", "database"),
+                        Map.of("Key", "env", "Value", "test")))).statusCode(200);
+        pi(ROOT, resource, "ListTagsForResource", Map.of("ResourceARN", arn)).statusCode(200)
+                .body("Tags.find { it.Key == 'team' }.Value", equalTo("database"))
+                .body("Tags.find { it.Key == 'env' }.Value", equalTo("test"));
+        pi(ROOT, resource, "UntagResource", Map.of("ResourceARN", arn, "TagKeys", List.of("team"))).statusCode(200);
+        pi(ROOT, resource, "ListTagsForResource", Map.of("ResourceARN", arn)).statusCode(200)
+                .body("Tags.Key", contains("env"));
+        pi(ROOT, resource, "ListTagsForResource",
+                Map.of("ResourceARN", arn.replace(ACCOUNT, "111111111111"))).statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+    }
+
+    @Test
+    void checksTagOnCreateAndAuthorizesReadsAndUpdatesOnTheReportArn() {
+        String resource = createInstance();
+        String name = "pi-tags-" + UUID.randomUUID();
+        String iamRoot = "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
+                + "/20260101/us-east-1/iam/aws4_request, SignedHeaders=host, Signature=test";
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iamRoot, name);
+        String wildcard = reportArn(resource, "*");
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "create-report", """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Action":["pi:CreatePerformanceAnalysisReport","pi:ListPerformanceAnalysisReports"],
+                  "Resource":"%s"
+                }]}
+                """.formatted(wildcard));
+        pi(user, resource, "CreatePerformanceAnalysisReport", taggedReportRequest())
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "create-report-tags", """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Action":"pi:TagResource","Resource":"%s",
+                  "Condition":{"StringEquals":{"aws:RequestTag/team":"analytics"}}
+                }]}
+                """.formatted(wildcard));
+        String id = pi(user, resource, "CreatePerformanceAnalysisReport", taggedReportRequest())
+                .statusCode(200).extract().path("AnalysisReportId");
+        String arn = reportArn(resource, id);
+        pi(user, resource, "ListPerformanceAnalysisReports", Map.of("ListTags", true)).statusCode(200)
+                .body("AnalysisReports[0].Tags", equalTo(null));
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "report-tags", """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Action":["pi:ListTagsForResource","pi:TagResource","pi:UntagResource"],
+                  "Resource":"%s",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"analytics"}}
+                }]}
+                """.formatted(arn));
+        pi(user, resource, "ListPerformanceAnalysisReports", Map.of("ListTags", true)).statusCode(200)
+                .body("AnalysisReports[0].Tags[0].Key", equalTo("team"));
+        pi(user, resource, "TagResource", Map.of("ResourceARN", arn,
+                "Tags", List.of(Map.of("Key", "env", "Value", "test")))).statusCode(200);
+        pi(user, resource, "UntagResource", Map.of("ResourceARN", arn, "TagKeys", List.of("team"))).statusCode(200);
+        pi(user, resource, "ListTagsForResource", Map.of("ResourceARN", arn))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    private static Map<String, Object> taggedReportRequest() {
+        Instant start = Instant.now().minusSeconds(20);
+        return Map.of("StartTime", start.getEpochSecond(), "EndTime", start.plusSeconds(1).getEpochSecond(),
+                "Tags", List.of(Map.of("Key", "team", "Value", "analytics")));
+    }
+
+    private static String reportArn(String resource, String report) {
+        return "arn:aws:pi:" + REGION + ":" + ACCOUNT + ":perf-reports/rds/" + resource + "/" + report;
+    }
+
+    @Test
+    void resumesReportPaginationAfterDeletingTheCursorReport() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(20);
+        String older = pi(ROOT, resource, "CreatePerformanceAnalysisReport",
+                Map.of("StartTime", start.getEpochSecond(), "EndTime", start.plusSeconds(1).getEpochSecond()))
+                .statusCode(200).extract().path("AnalysisReportId");
+        String newer = pi(ROOT, resource, "CreatePerformanceAnalysisReport",
+                Map.of("StartTime", start.plusSeconds(1).getEpochSecond(), "EndTime", start.plusSeconds(2).getEpochSecond()))
+                .statusCode(200).extract().path("AnalysisReportId");
+        String next = pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1))
+                .statusCode(200).body("AnalysisReports[0].AnalysisReportId", equalTo(newer))
+                .extract().path("NextToken");
+        pi(ROOT, resource, "DeletePerformanceAnalysisReport", Map.of("AnalysisReportId", newer)).statusCode(200);
+        pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1, "NextToken", next))
+                .statusCode(200).body("AnalysisReports.AnalysisReportId", contains(older));
+    }
+
+    @Test
+    void reportsModeledBoundsAsSmithyValidationErrors() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(20);
+        pi(ROOT, resource, "ListAvailableResourceMetrics", Map.of("MetricTypes", List.of("db"), "MaxResults", 26))
+                .statusCode(400).body("__type", equalTo("InvalidArgumentException"))
+                .body("message", containsString("Value '26' at 'maxResults' failed to satisfy constraint"));
+        pi(ROOT, resource, "ListAvailableResourceMetrics", Map.of("MetricTypes", List.of("db"), "MaxResults", 0))
+                .statusCode(200).body("Metrics", hasSize(2));
+        pi(ROOT, resource, "GetResourceMetrics", Map.of(
+                "StartTime", start.getEpochSecond(), "EndTime", start.plusSeconds(2).getEpochSecond(),
+                "MetricQueries", List.of()))
+                .statusCode(400).body("__type", equalTo("InvalidArgumentException"))
+                .body("message", containsString("Value at 'metricQueries' failed to satisfy constraint"));
+    }
+
+    @Test
     void authorizesTheResourceAndEveryPathToSqlText() {
         String resource = createInstance();
         Instant from = Instant.now().minusSeconds(5);
@@ -213,7 +392,7 @@ class PiReadIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"pi:*","Resource":"%s"},
                   {"Effect":"Deny","Action":["pi:DescribeDimensionKeys","pi:GetResourceMetrics","pi:GetDimensionKeyDetails"],
-                   "Resource":"%s","Condition":{"ForAnyValue:StringEquals":{"pi:Dimensions":"db.sql.statement"}}}
+                   "Resource":"%s","Condition":{"ForAnyValue:StringEquals":{"pi:Dimensions":["db.sql.statement","db.execution_plan.raw_plan","db.lock_snapshot.lock_trees"]}}}
                 ]}
                 """.formatted(arn, arn));
 
@@ -234,6 +413,13 @@ class PiReadIntegrationTest {
         describe.put("PartitionBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
         describe.remove("PartitionBy");
+        pi(reader, resource, "GetDimensionKeyDetails",
+                Map.of("Group", "db.execution_plan", "GroupIdentifier", sqlId, "RequestedDimensions", List.of("raw_plan")))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.lock_snapshot", "GroupIdentifier", "1"))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "ListPerformanceAnalysisReports", Map.of())
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
         describe.put("Filter", Map.of("db.sql.statement", LOCK_SQL.substring(0, 500)));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
         pi(reader, createInstance(), "GetResourceMetadata", Map.of()).statusCode(400).body("__type", equalTo("AccessDeniedException"));

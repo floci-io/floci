@@ -7887,6 +7887,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     patterns = string_patterns(models, name)
     arn_members = pattern_arn_members(patterns, types)
     labels = path_labels(models, name)
+    example, _ = example_bindings(namespace_of(operation), formats)
     resources = picked_by_enum(operation, types, formats, members, enum_members(models, name), models, arn_members, labels)
     if resources is None:
         resources = with_through(with_found(with_parent_ids(resources_for(operation, types, formats, members,
@@ -7897,7 +7898,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
                                                                           {**spelled_variables(models, name, formats),
-                                                                           **example_bindings(namespace_of(operation), formats)[0]}),
+                                                                           **example}),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
@@ -7938,6 +7939,13 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
+    # The example's members name a resource together. When the operation instead requires the full ARN,
+    # an incomplete set of those members is supplemental (PI tagging's ServiceType beside ResourceARN).
+    if example and not set(example.values()) <= members.keys():
+        arn_types = {kind for row in resources if row.get("arn") in members.values() and row["arn"] not in optional
+                     for kind in row["types"]}
+        resources = [row for row in resources if not (set(row) == {"type", "fill"} and row["type"] in arn_types
+                     and row["fill"] and row["fill"].items() <= example.items())]
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -9145,12 +9153,16 @@ def dimension_rules(namespaces: dict[str, list[str]], data: Path) -> tuple[dict,
             raise ValueError(f"{namespace}: the service capabilities table is missing")
         matrix = table.strip().split("\n\n", 1)[0]
         served = {}
+        detail_names = details["dimensions"]
+        valid_groups = set(dimensions["groups"]) | detail_names.keys()
+        # The details API also documents groups whose ID can be returned as a metric dimension.
+        valid_members = set(dimensions["members"]) | {name + ".id" for name in detail_names}
         for row in matrix.splitlines()[1:]:
             group, columns = row.strip("|").split("|")
             name = group.strip().strip("`")
             members = [item.strip().strip("`") for item in columns.split(",")]
-            if name not in dimensions["groups"] or any(
-                    not item.startswith(name + ".") or item not in dimensions["members"] for item in members):
+            if name not in valid_groups or any(
+                    not item.startswith(name + ".") or item not in valid_members for item in members):
                 raise ValueError(f"{namespace}: invalid dimensions in the service matrix for {name}")
             served[name] = members
         if not served:
@@ -9175,7 +9187,7 @@ def dimension_rules(namespaces: dict[str, list[str]], data: Path) -> tuple[dict,
                 raise ValueError(f"{namespace}:{name}: the documented condition members differ from botocore")
             rules[f"{namespace}:{name}"] = {source["condition"]: entries}
         detail_groups = {name: {alias: names[0] for alias in names} for name, names in details["dimensions"].items()
-                         if names[0] in served.get(name, [])}
+                         if name in served}
         name, group, select = (details[key] for key in ("operation", "group", "select"))
         chosen = told_apart(models, name)
         if not detail_groups or not chosen or any(

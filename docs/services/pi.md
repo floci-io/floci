@@ -78,6 +78,8 @@ retains up to 1,024 pagination snapshots for up to five minutes.
 | --- | --- |
 | `db` | `db.name` |
 | `db.host` | `db.host.name` |
+| `db.lock_snapshot` | `db.lock_snapshot.id` |
+| `db.execution_plan` | `db.execution_plan.id` |
 | `db.sql` | `db.sql.id`, `db.sql.db_id`, `db.sql.statement` |
 | `db.user` | `db.user.name` |
 | `db.wait_event` | `db.wait_event.name`, `db.wait_event.type` |
@@ -87,7 +89,7 @@ Wait names take the form `type:event`, or `CPU` when PostgreSQL reports no wait.
 Floci uses a stable ID derived from the sampled text as `db.sql.id` and returns
 the PostgreSQL query ID as `db.sql.db_id` when available. `GetDimensionKeyDetails`
 returns the text captured by the collector, including normalized text when available.
-OS counters, per-SQL counters, and lock snapshots are outside the current API subset.
+OS and per-SQL counters are unavailable.
 
 With IAM enforcement enabled, grant the desired PI read actions on
 `arn:<partition>:pi:<region>:<account>:metrics/rds/<DbiResourceId>`. Use the
@@ -96,15 +98,82 @@ partitioning, filtering, or the details action. `ListAvailableResourceDimensions
 can limit discovery to dimensions allowed for its requested `AuthorizedActions`.
 See [Database Insights resource-level permissions](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.access-control.dimensionAccess-policy.html).
 
+## Lock trees and execution plans
+
+For standalone RDS PostgreSQL and Aurora PostgreSQL, Floci captures blocking PID relationships
+for active sessions waiting on PostgreSQL locks. Group by `db.lock_snapshot` in
+`DescribeDimensionKeys` to find snapshot IDs in the window. Filter by `db.sql.id` or
+`db.wait_event.name` to narrow the results. Retrieve a snapshot by its epoch-second ID:
+
+```bash
+aws pi get-dimension-key-details --service-type RDS --identifier "$DB_RESOURCE_ID" \
+  --group db.lock_snapshot --group-identifier "$SNAPSHOT_ID"
+```
+
+The JSON string in `db.lock_snapshot.lock_trees` contains an `edges` array. Each edge supplies
+`blockingPid`, `blockedPid`, `waitEvent`, and the waiter's `sqlId` when sampled. PID zero
+represents a prepared transaction. Floci exposes this dimension on both engines, while AWS's
+PI API documents `db.lock_snapshot` for Aurora.
+
+Execution plans are opt-in on PostgreSQL 15 and later. Configure the backing PostgreSQL server
+with `logging_collector = on`, a `log_destination` including `jsonlog`,
+`log_error_verbosity = verbose`, `log_timezone = 'UTC'`, and `compute_query_id = on`.
+Configure these settings as the backing container's PostgreSQL superuser. To capture plans from
+workload connections through the RDS endpoint, also set `session_preload_libraries = 'auto_explain'`,
+`auto_explain.log_format = 'json'`, and `auto_explain.log_min_duration = 250` in the backing
+server configuration, preserving any other preloaded libraries. When using `ALTER SYSTEM`,
+run `LOAD 'auto_explain'` in the same superuser session before setting the module's parameters.
+Reboot the DB after enabling the logging collector. Floci uses its internal operator connection
+to read the log when available.
+
+Run the workload for at least one sampling interval, then wait for a sample after the query
+finishes. Floci reads a bounded tail of the active JSON log. Plans are available when a finished
+query was sampled and its plan was still in that log tail. Floci matches the plan's log timestamp
+to the query window, including when the collector stores it after that window ends. Group by
+`db.execution_plan` with a `db.sql.id` filter to discover plan IDs. Fetch `db.execution_plan.raw_plan` with
+`GetDimensionKeyDetails`. Plan node expressions can contain SQL literals, so grant access
+to `db.execution_plan.raw_plan` separately through `pi:Dimensions`.
+
+Aurora uses the same PostgreSQL capture mechanisms with its shared backend. Query the writer's
+instance resource ID for snapshots and plans collected while it was the writer. Standalone
+RDS uses its own instance resource ID.
+
+## Analysis reports
+
+`CreatePerformanceAnalysisReport` analyzes retained PostgreSQL samples within the requested
+window and stores the completed report. Findings include observed load, lock contention, and
+the largest load contributor where samples are available. An empty window produces a finding
+that identifies the missing samples. List and read reports with `ListPerformanceAnalysisReports`
+and `GetPerformanceAnalysisReport`. Recommendations are also available through
+`ListPerformanceAnalysisReportRecommendations`. Delete a stored report with
+`DeletePerformanceAnalysisReport`.
+
+Pass `Tags` when creating a report, and manage them with `TagResource` and `UntagResource`.
+`ListTagsForResource` reads the report's tags or the DB instance tags inherited by a metric
+resource. Set `ListTags` on `ListPerformanceAnalysisReports` to include tags for reports the
+caller can list tags for.
+
+Grant report actions on
+`arn:<partition>:pi:<region>:<account>:perf-reports/rds/<DbiResourceId>/*`.
+Read, recommendation and delete permissions can also be scoped to a specific report ID.
+
 ## Supported actions
 
 <!-- floci:actions:start -->
 | Action | Description |
 | --- | --- |
+| `ListTagsForResource` | List tags on a report or a database metric resource |
+| `TagResource` | Add or replace tags on a report |
+| `UntagResource` | Remove tags from a report |
 | `GetResourceMetrics` | Read database load time series |
 | `DescribeDimensionKeys` | Rank dimensions by database load in a time range |
-| `GetDimensionKeyDetails` | Return retained SQL text for a SQL ID |
+| `GetDimensionKeyDetails` | Return retained SQL text, lock edges, or a captured execution plan |
 | `GetResourceMetadata` | Report Performance Insights enablement and feature status |
 | `ListAvailableResourceMetrics` | Discover load metrics |
 | `ListAvailableResourceDimensions` | Discover supported groups and dimensions |
+| `CreatePerformanceAnalysisReport` | Analyze retained PostgreSQL samples |
+| `GetPerformanceAnalysisReport` | Retrieve findings and recommendations |
+| `ListPerformanceAnalysisReports` | List saved reports for a database |
+| `ListPerformanceAnalysisReportRecommendations` | List recommendations for a report |
+| `DeletePerformanceAnalysisReport` | Delete a saved report |
 <!-- floci:actions:end -->

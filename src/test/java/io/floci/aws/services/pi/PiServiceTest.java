@@ -35,7 +35,7 @@ class PiServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final PostgresLoadHistory history = mock(PostgresLoadHistory.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
-    private final PiService service = new PiService(mock(RdsService.class), history, regionResolver);
+    private final PiService service = new PiService(mock(RdsService.class), history, regionResolver, mapper);
     private final DbInstance instance = new DbInstance();
 
     @BeforeEach

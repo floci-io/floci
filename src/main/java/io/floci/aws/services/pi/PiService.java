@@ -2,6 +2,7 @@ package io.floci.aws.services.pi;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.pi.PiDimensions.Group;
 import io.floci.aws.services.pi.PiPagination.Item;
 import io.floci.aws.services.pi.PiPagination.Key;
@@ -11,24 +12,34 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.telemetry.PostgresLoadHistory;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
+import static io.floci.aws.core.common.Digests.sha256Hex;
+import static io.floci.aws.services.pi.PiDimensions.INVALID_ARGUMENT;
 import static io.floci.aws.services.pi.PiDimensions.invalid;
 
 @ApplicationScoped
@@ -42,12 +53,15 @@ public class PiService implements Resettable {
     private final PostgresLoadHistory history;
     private final RegionResolver regionResolver;
     private final PiPagination pagination = new PiPagination();
+    private final ObjectMapper mapper;
 
     @Inject
-    public PiService(RdsService rds, PostgresLoadHistory history, RegionResolver regionResolver) {
+    public PiService(RdsService rds, PostgresLoadHistory history, RegionResolver regionResolver,
+                     ObjectMapper mapper) {
         this.rds = rds;
         this.history = history;
         this.regionResolver = regionResolver;
+        this.mapper = mapper;
     }
 
     @Override
@@ -60,9 +74,12 @@ public class PiService implements Resettable {
         if (!"RDS".equals(request.path("ServiceType").asString("")) || !id.matches("[A-Za-z0-9-]{1,256}")) {
             throw invalid("ServiceType must be RDS and Identifier must be a DbiResourceId");
         }
+        return findInstance(id, region).orElseThrow(() -> invalid("Unknown PostgreSQL DB resource: " + id));
+    }
+
+    Optional<DbInstance> findInstance(String id, String region) {
         return rds.listDbInstancesByDbiResourceIds(List.of(id), region).stream()
-                .filter(instance -> instance.getEngine() == DatabaseEngine.POSTGRES)
-                .findFirst().orElseThrow(() -> invalid("Unknown PostgreSQL DB resource: " + id));
+                .filter(instance -> instance.getEngine() == DatabaseEngine.POSTGRES).findFirst();
     }
 
     Map<String, Object> metrics(DbInstance instance, String region, JsonNode request) {
@@ -72,8 +89,15 @@ public class PiService implements Resettable {
             throw invalid("Invalid PeriodAlignment");
         }
         JsonNode queries = request.path("MetricQueries");
-        if (!queries.isArray() || queries.isEmpty() || queries.size() > 15) {
-            throw invalid("MetricQueries must contain between 1 and 15 queries");
+        if (queries.isMissingNode() || queries.isNull()) {
+            throw SmithyValidationErrors.exception(INVALID_ARGUMENT, SmithyValidationErrors.notNull("metricQueries"));
+        }
+        if (!queries.isArray()) {
+            throw invalid("MetricQueries must be an array");
+        }
+        String queryCountViolation = SmithyValidationErrors.sizeOutOfRange("metricQueries", queries.size(), 1, 15);
+        if (queryCountViolation != null) {
+            throw SmithyValidationErrors.exception(INVALID_ARGUMENT, queryCountViolation);
         }
         List<MetricQuery> parsed = new ArrayList<>();
         for (JsonNode query : queries) {
@@ -81,7 +105,7 @@ public class PiService implements Resettable {
         }
 
         RankedRequest page = pagination.rankedRequest("MetricList", request, scope(instance, region));
-        List<Sample> samples = samples(instance, region, window);
+        List<Sample> samples = samples(instance, region, window, parsed.stream().anyMatch(MetricQuery::usesPlans));
         Map<Long, Integer> bucketSizes = new TreeMap<>();
         samples.forEach(sample -> bucketSizes.merge(window.bucket(sample.timestamp()), 1, Integer::sum));
         List<Item> series = new ArrayList<>();
@@ -149,7 +173,9 @@ public class PiService implements Resettable {
         }
         Group partition = request.hasNonNull("PartitionBy") ? PiDimensions.group(request.get("PartitionBy")) : null;
         RankedRequest page = pagination.rankedRequest("Keys", request, scope(instance, region));
-        List<Sample> samples = samples(instance, region, window);
+        boolean plansRequested = query.usesPlans()
+                || (partition != null && partition.dimensions().contains(PiDimensions.PLAN_ID));
+        List<Sample> samples = samples(instance, region, window, plansRequested);
         Map<Map<String, String>, DimensionTotal> totals = new LinkedHashMap<>();
         Map<Map<String, String>, Long> partitionTotals = new LinkedHashMap<>();
         for (Sample sample : samples) {
@@ -205,27 +231,62 @@ public class PiService implements Resettable {
 
     Map<String, Object> details(DbInstance instance, String region, JsonNode request) {
         String id = request.path("GroupIdentifier").asString("");
-        if (!PiDimensions.SQL.equals(request.path("Group").asString("")) || id.isBlank()) {
-            throw invalid("GetDimensionKeyDetails requires db.sql and a SQL ID");
+        String group = request.path("Group").asString("");
+        String dimension = PiDimensions.DETAILS.get(group);
+        if (dimension == null || id.isBlank()) {
+            throw invalid("GetDimensionKeyDetails requires a supported group and its identifier");
         }
-        if (request.hasNonNull("RequestedDimensions") && !PiDimensions.strings(
-                request.get("RequestedDimensions"), "RequestedDimensions").equals(List.of(PiDimensions.STATEMENT))) {
-            throw invalid("The available detail dimension is " + PiDimensions.STATEMENT);
+        if (request.hasNonNull("RequestedDimensions")) {
+            List<String> requested = PiDimensions.strings(request.get("RequestedDimensions"), "RequestedDimensions");
+            if (!List.of(dimension, dimension.substring(group.length() + 1)).containsAll(requested)) {
+                throw invalid("The available detail dimension is " + dimension);
+            }
         }
-        String statement = history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(),
-                        Instant.MIN, Instant.MAX).reversed().stream()
-                .flatMap(sample -> sample.sessions().stream())
-                .map(session -> session.sql())
-                .filter(Objects::nonNull)
-                .filter(sql -> PiDimensions.digest(sql).equals(id))
-                .findFirst().orElse(null);
+        String value = switch (group) {
+            case PiDimensions.LOCK -> lockDetails(instance, region, id);
+            case PiDimensions.PLAN -> retainedPlans(instance, region, Instant.MIN, Instant.MAX).stream()
+                    .filter(plan -> planId(plan).equals(id))
+                    .map(Plan::rawPlan).findFirst().orElse(null);
+            case PiDimensions.SQL -> retained(instance, region, Instant.MIN, Instant.MAX).reversed().stream()
+                    .flatMap(sample -> sample.sessions().stream()).map(session -> session.sql())
+                    .filter(Objects::nonNull).filter(sql -> sha256Hex(sql).equals(id))
+                    .findFirst().orElse(null);
+            default -> throw new IllegalStateException(group);
+        };
         Map<String, String> detail = new LinkedHashMap<>();
-        detail.put("Dimension", PiDimensions.STATEMENT);
-        detail.put("Status", statement == null ? "UNAVAILABLE" : "AVAILABLE");
-        if (statement != null) {
-            detail.put("Value", statement);
+        detail.put("Dimension", dimension);
+        detail.put("Status", value == null ? "UNAVAILABLE" : "AVAILABLE");
+        if (value != null) {
+            detail.put("Value", value);
         }
         return Map.of("Dimensions", List.of(detail));
+    }
+
+    private String lockDetails(DbInstance instance, String region, String id) {
+        Instant second;
+        try {
+            second = Instant.ofEpochSecond(Long.parseLong(id));
+        } catch (NumberFormatException | DateTimeException error) {
+            throw invalid("Lock snapshot identifier must be an epoch second");
+        }
+        if (second.getEpochSecond() == Instant.MAX.getEpochSecond()) {
+            return null;
+        }
+        List<Map<String, Object>> edges = retained(instance, region, second, second.plusSeconds(1)).reversed().stream()
+                .filter(sample -> sample.sessions().stream().anyMatch(session -> !session.blockers().isEmpty()))
+                .findFirst().stream().flatMap(sample -> sample.sessions().stream())
+                .flatMap(session -> session.blockers().stream().map(blocker -> {
+                    Map<String, Object> edge = new LinkedHashMap<>();
+                    edge.put("blockingPid", blocker);
+                    edge.put("blockedPid", session.pid());
+                    Map<String, String> dimensions = PiDimensions.values(session);
+                    edge.put("waitEvent", dimensions.get("db.wait_event.name"));
+                    if (dimensions.containsKey(PiDimensions.SQL_ID)) {
+                        edge.put("sqlId", dimensions.get(PiDimensions.SQL_ID));
+                    }
+                    return edge;
+                })).toList();
+        return edges.isEmpty() ? null : mapper.writeValueAsString(Map.of("edges", edges));
     }
 
     Map<String, Object> metadata(DbInstance instance) {
@@ -244,9 +305,8 @@ public class PiService implements Resettable {
                 Map.of("Metric", "db.load", "Description", "Database load", "Unit", "Active sessions"),
                 Map.of("Metric", "db.sampledload", "Description", "Sampled database load", "Unit", "Active sessions"))
                 : List.of();
-        Map<String, Object> response = new LinkedHashMap<>();
-        PiPagination.orderedPage(response, "Metrics", metrics, request);
-        return response;
+        return PiPagination.orderedPage("Metrics", metrics, metric -> metric.get("Metric"), request,
+                Comparator.naturalOrder(), Function.identity());
     }
 
     Map<String, Object> availableDimensions(JsonNode request, Predicate<DimensionPermission> allowed) {
@@ -264,30 +324,62 @@ public class PiService implements Resettable {
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         PiDimensions.GROUPS.forEach((group, names) -> {
-            List<Map<String, String>> dimensions = names.stream().filter(name -> actions.stream().allMatch(action ->
-                            allowed.test(new DimensionPermission(action, name))))
+            List<String> candidates = new ArrayList<>(names);
+            String detail = PiDimensions.DETAILS.get(group);
+            if (actions.contains("GetDimensionKeyDetails") && detail != null && !candidates.contains(detail)) {
+                candidates.add(detail);
+            }
+            List<Map<String, String>> dimensions = candidates.stream().filter(name -> actions.stream().allMatch(action ->
+                            ("GetDimensionKeyDetails".equals(action) ? name.equals(detail) : names.contains(name))
+                                    && allowed.test(new DimensionPermission(action, name))))
                     .map(name -> Map.of("Identifier", name)).toList();
             if (!dimensions.isEmpty()) {
                 groups.add(Map.of("Group", group, "Dimensions", dimensions));
             }
         });
-        List<Map<String, Object>> results = metrics.stream()
-                .map(metric -> Map.<String, Object>of("Metric", metric, "Groups", groups)).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        PiPagination.orderedPage(response, "MetricDimensions", results, request);
-        return response;
+        List<Integer> positions = IntStream.range(0, metrics.size()).boxed().toList();
+        return PiPagination.orderedPage("MetricDimensions", positions, HexFormat.of()::toHexDigits, request,
+                Comparator.naturalOrder(), index -> Map.of("Metric", metrics.get(index), "Groups", groups));
     }
 
     private Scope scope(DbInstance instance, String region) {
         return new Scope(regionResolver.getAccountId(), region, instance.getDbiResourceId());
     }
 
-    private List<Sample> samples(DbInstance instance, String region, Window window) {
-        return history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(),
-                        window.start(), window.end()).stream()
-                .map(sample -> new Sample(sample.sampledAt(), sample.activeSessions(), sample.sessions().stream()
-                        .map(PiDimensions::values).toList()))
-                .toList();
+    List<PostgresLoadSample> retained(DbInstance instance, String region, Instant start, Instant end) {
+        return history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(), start, end);
+    }
+
+    private List<Plan> retainedPlans(DbInstance instance, String region, Instant start, Instant end) {
+        return history.readPlans(regionResolver.getAccountId(), region, instance.getDbiResourceId(), start, end);
+    }
+
+    private List<Sample> samples(DbInstance instance, String region, Window window, boolean plansRequested) {
+        List<PostgresLoadSample> raw = retained(instance, region, window.start(), window.end());
+        Map<Integer, List<Plan>> plansByPid = new HashMap<>();
+        if (plansRequested) {
+            for (Plan plan : retainedPlans(instance, region, window.start(), window.end())) {
+                plansByPid.computeIfAbsent(plan.pid(), ignored -> new ArrayList<>()).add(plan);
+            }
+        }
+        return raw.stream().map(sample -> new Sample(sample.sampledAt(), sample.activeSessions(),
+                sample.sessions().stream().map(session -> {
+                    Map<String, String> dimensions = PiDimensions.values(session);
+                    if (!session.blockers().isEmpty()) {
+                        dimensions.put(PiDimensions.LOCK_ID, Long.toString(sample.sampledAt().getEpochSecond()));
+                    }
+                    if (dimensions.containsKey(PiDimensions.SQL_ID)) {
+                        plansByPid.getOrDefault(session.pid(), List.of()).stream()
+                                .filter(plan -> !plan.loggedAt().isBefore(sample.sampledAt()) && plan.matches(session))
+                                .min(Comparator.comparing(Plan::loggedAt))
+                                .ifPresent(plan -> dimensions.put(PiDimensions.PLAN_ID, planId(plan)));
+                    }
+                    return dimensions;
+                }).toList())).toList();
+    }
+
+    private static String planId(Plan plan) {
+        return sha256Hex(plan.database() + "\n" + plan.rawPlan());
     }
 
     private static boolean matches(Map<String, String> values, Map<String, String> filter) {
@@ -308,14 +400,25 @@ public class PiService implements Resettable {
         if (node.isMissingNode() || node.isNull()) {
             return fallback;
         }
-        int value = node.asInt(-1);
-        if (!node.isIntegralNumber() || !node.canConvertToInt() || value < min || value > max) {
-            throw invalid("Invalid " + field);
+        if (!node.isIntegralNumber()) {
+            throw invalid(field + " must be an integer");
         }
-        return value;
+        String path = Character.toLowerCase(field.charAt(0)) + field.substring(1);
+        String violation;
+        if (node.canConvertToLong()) {
+            violation = SmithyValidationErrors.outOfRange(path, node.longValue(), min, max);
+        } else if (node.bigIntegerValue().signum() < 0) {
+            violation = SmithyValidationErrors.valueTooSmall(path, node.asString(), min);
+        } else {
+            violation = SmithyValidationErrors.valueTooLarge(path, node.asString(), max);
+        }
+        if (violation != null) {
+            throw SmithyValidationErrors.exception(INVALID_ARGUMENT, violation);
+        }
+        return node.intValue();
     }
 
-    private record Window(Instant start, Instant end, int period) {
+    record Window(Instant start, Instant end, int period) {
         static Window from(JsonNode request) {
             Instant start = timestamp(request.path("StartTime"), "StartTime");
             Instant end = timestamp(request.path("EndTime"), "EndTime");
@@ -335,7 +438,7 @@ public class PiService implements Resettable {
             return Math.floorDiv(timestamp.getEpochSecond(), period) * period;
         }
 
-        private static Instant timestamp(JsonNode node, String field) {
+        static Instant timestamp(JsonNode node, String field) {
             try {
                 if (node.isNumber()) {
                     double seconds = node.asDouble();
@@ -355,6 +458,10 @@ public class PiService implements Resettable {
     }
 
     private record MetricQuery(String name, String aggregate, Group group, Map<String, String> filter) {
+        boolean usesPlans() {
+            return group.dimensions().contains(PiDimensions.PLAN_ID) || filter.containsKey(PiDimensions.PLAN_ID);
+        }
+
         static MetricQuery from(JsonNode node) {
             String metric = node.path("Metric").asString("");
             int dot = metric.lastIndexOf('.');
