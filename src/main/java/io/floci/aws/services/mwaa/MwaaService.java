@@ -19,6 +19,7 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
@@ -122,6 +123,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private static final int MAX_ERROR_MESSAGE_LENGTH = 1024;
     /** How long Amazon MWAA's own images wait for a container to be healthy (entrypoint.py's max_timeout). */
     private static final Duration UPDATE_START_TIMEOUT = Duration.ofSeconds(1100);
+    /** How long an environment is {@code PENDING} for its customer to create its VPC endpoints. */
+    private static final Duration ENDPOINTS_TIMEOUT = Duration.ofHours(72);
 
     private final StorageBackend<String, Environment> storage;
     /** The secrets each environment's metadata database was set up with, for its restart. */
@@ -135,6 +138,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final MwaaLogShipper logShipper;
     private final MwaaEventPublisher events;
     private final MwaaKmsKey kmsKeys;
+    private final MwaaVpcEndpoints vpcEndpoints;
+    private final MwaaIdentityCenter identityCenter;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
@@ -175,9 +180,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                        PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                       MwaaEventPublisher events, MwaaKmsKey kmsKeys) {
+                       MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
+                       MwaaIdentityCenter identityCenter) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
-                logShipper, events, kmsKeys,
+                logShipper, events, kmsKeys, vpcEndpoints, identityCenter,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -189,7 +195,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                 PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                MwaaEventPublisher events, MwaaKmsKey kmsKeys, Executor requirementsInstaller, Clock clock) {
+                MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
+                MwaaIdentityCenter identityCenter, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -205,14 +212,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.logShipper = logShipper;
         this.events = events;
         this.kmsKeys = kmsKeys;
+        this.vpcEndpoints = vpcEndpoints;
+        this.identityCenter = identityCenter;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
 
     @PostConstruct
     public void init() {
+        startReadinessPoller();
         if (!config.services().mwaa().mock()) {
-            startReadinessPoller();
             startDagSyncPoller();
             startRoleSessionPoller();
         }
@@ -404,6 +413,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             }
             EnvironmentStatus status = environment.getStatus();
             boolean deleting = status == EnvironmentStatus.DELETING;
+            if (status == EnvironmentStatus.PENDING) {
+                int heldPort = recordedProxyPort(environment);
+                if (heldPort > 0) {
+                    // Its URL is given out already, and its create goes on once its endpoints are there.
+                    portAllocator.markReserved(heldPort);
+                    environment.setProxyPort(heldPort);
+                }
+                return null;
+            }
             if (!deleting && !RESTORED_STATUSES.contains(status)) {
                 return null;
             }
@@ -665,8 +683,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 putEnvironment(environment);
                 if (restoring.creating()) {
                     environmentManager.stopEnvironment(environment);
-                    kmsKeys.retireGrants(environment, grantIdsOf(environment));
-                    runtimeStorage.deleteForAccount(restoring.accountId(), restoring.key());
+                    dropRuntime(environment);
                 }
             }
         }
@@ -769,10 +786,12 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setName(name);
         environment.setArn(arn);
         environment.setAccountId(accountId);
-        environment.setCreatedAt(Instant.now());
+        environment.setCreatedAt(clock.instant());
         environment.setStatus(EnvironmentStatus.CREATING);
         environment.setExecutionRoleArn(request.getExecutionRoleArn());
         environment.setKmsKey(request.getKmsKey());
+        environment.setEndpointManagement(request.getEndpointManagement() != null
+                ? request.getEndpointManagement() : MwaaVpcEndpoints.SERVICE);
         environment.setAirflowVersion(version);
         environment.setSourceBucketArn(request.getSourceBucketArn());
         environment.setDagS3Path(request.getDagS3Path());
@@ -789,11 +808,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setEnvironmentClass(environmentClass);
         environment.setWebserverAccessMode(request.getWebserverAccessMode() != null
                 ? request.getWebserverAccessMode() : "PUBLIC_ONLY");
+        environment.setIdentityCenterConfiguration(request.getIdentityCenterConfiguration());
+        MwaaIdentityCenter.check(environment);
         environment.setMaxWorkers(request.getMaxWorkers() != null ? request.getMaxWorkers() : 10);
         environment.setMinWorkers(request.getMinWorkers() != null ? request.getMinWorkers() : 1);
         serverCounts.setOn(environment);
         environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
+        MwaaVpcEndpoints.nameServices(environment, region);
 
         boolean mock = config.services().mwaa().mock();
         boolean needsImagePull = !mock && environmentManager.needsImagePull(version);
@@ -804,18 +826,18 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
         environment.announceStatus();
 
-        if (mock) {
-            environment.setStatus(EnvironmentStatus.AVAILABLE);
-            environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
+        if (MwaaVpcEndpoints.areCustomers(environment)) {
+            waitForVpcEndpoints(environment, mock);
+        } else if (mock) {
+            becomeAvailableInMockMode(environment);
         } else if (needsImagePull) {
-            startAfterImagePull(environment, accountId, region);
+            startInBackground(environment, accountId, region);
             return environment;
         } else {
-            // proxyPort/provisioned tracked outside the try so the finally block below knows exactly
-            // how far setup got, mirroring NeptuneService.createDbCluster's rollback shape: a partial
+            // provisioned is tracked outside the try so the finally block below knows whether
+            // setup got through, mirroring NeptuneService.createDbCluster's rollback shape: a partial
             // failure must never leak the reserved port or leave orphaned Postgres/Airflow containers
             // behind — regardless of which of the three steps below actually failed.
-            int proxyPort = -1;
             boolean provisioned = false;
             try {
                 byte[] startupScriptContent = fetchStartupScript(environment);
@@ -829,7 +851,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 }
                 environmentManager.startEnvironment(environment, version, startupScriptContent,
                         requirements != null ? requirements.getData() : null, fetchPlugins(environment));
-                proxyPort = portAllocator.allocateForInProcessListener(
+                int proxyPort = portAllocator.allocateForInProcessListener(
                         config.services().mwaa().proxyBasePort(), config.services().mwaa().proxyMaxPort());
                 environment.setProxyPort(proxyPort);
                 environment.setWebserverUrl(buildWebserverUrl(proxyPort));
@@ -843,7 +865,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 environment.setStatus(EnvironmentStatus.CREATE_FAILED);
             } finally {
                 if (!provisioned) {
-                    rollbackFailedCreate(environment, proxyPort);
+                    rollbackFailedCreate(environment);
                 }
             }
         }
@@ -853,19 +875,46 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     /**
+     * Leaves the environment {@code PENDING}, with nothing running until its endpoints are there, which the readiness
+     * poller looks for. It has its webserver URL already, as a stack's create is through now and reads it.
+     */
+    private void waitForVpcEndpoints(Environment environment, boolean mock) {
+        int proxyPort = config.services().mwaa().proxyBasePort();
+        if (!mock) {
+            try {
+                proxyPort = portAllocator.allocateForInProcessListener(proxyPort,
+                        config.services().mwaa().proxyMaxPort());
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Failed to start MWAA environment {0}", environment.getName());
+                environment.setStatus(EnvironmentStatus.CREATE_FAILED);
+                dropRuntime(environment);
+                return;
+            }
+            environment.setProxyPort(proxyPort);
+        }
+        environment.setWebserverUrl(buildWebserverUrl(proxyPort));
+        environment.setStatus(EnvironmentStatus.PENDING);
+    }
+
+    private void becomeAvailableInMockMode(Environment environment) {
+        environment.setStatus(EnvironmentStatus.AVAILABLE);
+        environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
+    }
+
+    /**
      * Stores the environment as {@code CREATING} and starts its containers in the background, as downloading their
      * images can outlast the caller's timeout, whose retry would then find the name taken. It starts as one whose
      * create Floci did not live to finish does: a delete meanwhile finishes once that start is through, and one that
      * does not start is {@code CREATE_FAILED}.
      */
-    private void startAfterImagePull(Environment environment, String accountId, String region) {
+    private void startInBackground(Environment environment, String accountId, String region) {
         String key = environmentKey(region, environment.getName());
         try {
             environmentManager.prepareNewEnvironment(environment);
         } catch (RuntimeException e) {
             LOG.errorv(e, "Failed to start MWAA environment {0}", environment.getName());
             environment.setStatus(EnvironmentStatus.CREATE_FAILED);
-            rollbackFailedCreate(environment, -1);
+            rollbackFailedCreate(environment);
             putEnvironment(environment);
             return;
         }
@@ -895,7 +944,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 cliCommand -> environmentManager.runAirflowCli(airflowContainerId, version, cliCommand),
                 (proxyIdentity, token) -> isUnexpired(webTokens, token),
                 new MwaaWebProxy.AirflowAccount(MwaaEnvironmentManager.AIRFLOW_ADMIN_USER,
-                        environment.getAirflowAdminPassword(), version));
+                        environment.getAirflowAdminPassword(), version),
+                MwaaIdentityCenter.isEnabled(environment)
+                        ? identityCenter.signInTo(environment, environmentRegion(environment)) : null);
     }
 
     /**
@@ -906,7 +957,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      * safe even when only Postgres — or nothing — started), and always releases the reserved proxy
      * port. Mirrors {@code NeptuneService.rollbackDbCluster}.
      */
-    private void rollbackFailedCreate(Environment environment, int proxyPort) {
+    private void rollbackFailedCreate(Environment environment) {
         try {
             proxyManager.stopProxy(environmentIdentity(environment));
         } catch (Exception e) {
@@ -918,10 +969,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         } catch (Exception e) {
             LOG.warnv("Error stopping containers while rolling back failed MWAA environment {0}: {1}",
                     environment.getName(), e.getMessage());
-        } finally {
-            if (proxyPort >= 0) {
-                portAllocator.release(proxyPort);
-            }
+        }
+        dropRuntime(environment);
+    }
+
+    /**
+     * Takes the grants of an environment that was not created off its KMS key, and gives back the port it holds and
+     * what Floci keeps beside it. It names no port after this, as its delete would release one another has by then.
+     */
+    private void dropRuntime(Environment environment) {
+        int heldPort = environment.getProxyPort();
+        if (heldPort > 0) {
+            portAllocator.release(heldPort);
+            environment.setProxyPort(0);
         }
         kmsKeys.retireGrants(environment, grantIdsOf(environment));
         runtimeStorage.deleteForAccount(environmentAccount(environment),
@@ -962,9 +1022,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /**
      * Changes the settings the request names. A change to what the containers start with (the Airflow version, its
-     * options, or one of the files read from S3) answers at once and replaces them in the background: the environment
-     * is {@code UPDATING} until Airflow runs with it, or goes back to the settings before and is
-     * {@code UPDATE_FAILED}. Any other change is in place when this returns.
+     * options, its IAM Identity Center, or one of the files read from S3) answers at once and replaces them in the
+     * background: the environment is {@code UPDATING} until Airflow runs with it, or goes back to the settings before
+     * and is {@code UPDATE_FAILED}. Any other change is in place when this returns.
      */
     public Environment updateEnvironment(String name, UpdateEnvironmentRequest request) {
         getEnvironment(name);
@@ -990,6 +1050,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 throw updateRefused(environment);
             }
             environment.copySettingsFrom(changed);
+            MwaaVpcEndpoints.nameServices(environment, regionResolver.getRegion());
             if (request.getLoggingConfiguration() != null) {
                 logShipper.configure(environment, before.getLoggingConfiguration());
             }
@@ -1022,12 +1083,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 + environment.getStatus() + " status and cannot be updated.", 400);
     }
 
-    /** Whether containers started with either settings run the same Airflow, options, log level, role and files. */
+    /** Whether containers started with either settings run the same Airflow, options, log level, role, login, files. */
     private static boolean startsAlike(Environment left, Environment right) {
         return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
                 && optionsOf(left).equals(optionsOf(right))
                 && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
                 && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
+                && Objects.equals(left.getIdentityCenterConfiguration(), right.getIdentityCenterConfiguration())
                 && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
                         .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
                 && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
@@ -1155,6 +1217,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (request.getWeeklyMaintenanceWindowStart() != null) {
             environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         }
+        if (request.getIdentityCenterConfiguration() != null) {
+            // Once an environment has it on it stays on, so an update only gives it other values.
+            IdentityCenterConfiguration held = environment.getIdentityCenterConfiguration();
+            environment.setIdentityCenterConfiguration(held == null ? request.getIdentityCenterConfiguration()
+                    : held.with(request.getIdentityCenterConfiguration()));
+        }
+        MwaaIdentityCenter.check(environment);
     }
 
     /** Starts the environment's containers again off the caller's thread. */
@@ -1412,6 +1481,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public Map<String, Object> invokeRestApi(String name, InvokeRestApiRequest request) {
         validateRestApiRequest(request);
         Environment environment = getEnvironment(name);
+        if (MwaaIdentityCenter.isEnabled(environment)) {
+            throw new AwsException("ValidationException", "InvokeRestApi is not supported on environment " + name
+                    + ", as it has IAM Identity Center integration enabled.", 400);
+        }
         if (config.services().mwaa().mock()) {
             throw new AwsException("ResourceNotFoundException", "Environment " + name
                     + " has no Airflow webserver: MWAA runs in mock mode", 404);
@@ -1614,20 +1687,33 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private void startReadinessPoller() {
         readinessPoller.scheduleAtFixedRate(() -> {
             try {
-                for (Environment environment : allEnvironments()) {
-                    checkReadiness(environment);
-                }
+                checkReadinessOfAll();
             } catch (Exception e) {
                 LOG.error("Error in MWAA readiness poller", e);
             }
         }, 2, 3, TimeUnit.SECONDS);
     }
 
+    /** One pass over every environment, in which one that cannot be checked holds up no other. */
+    void checkReadinessOfAll() {
+        for (Environment environment : allEnvironments()) {
+            try {
+                checkReadiness(environment);
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Could not check whether MWAA environment {0} is ready", environment.getName());
+            }
+        }
+    }
+
     // Package-private (not private) so MwaaServiceTest can exercise a single poll pass directly,
     // without waiting on the scheduled executor.
     void checkReadiness(Environment environment) {
         EnvironmentStatus status = environment.getStatus();
-        if (restoringEnvironments.containsKey(restoringKey(environment))) {
+        if (status == EnvironmentStatus.PENDING) {
+            checkVpcEndpoints(environment);
+            return;
+        }
+        if (config.services().mwaa().mock() || restoringEnvironments.containsKey(restoringKey(environment))) {
             return;
         }
         if (isUp(environment)) {
@@ -1670,6 +1756,46 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             }
             environment.setStatus(failed);
             putEnvironment(environment);
+        }
+    }
+
+    /**
+     * Goes on with the create of an environment that waits for its customer's VPC endpoints once they are there, and
+     * fails it after the 72 hours Amazon MWAA waits for them.
+     */
+    private void checkVpcEndpoints(Environment environment) {
+        String accountId = environmentAccount(environment);
+        String region = environmentRegion(environment);
+        boolean mock = config.services().mwaa().mock();
+        // An update can change which endpoints it needs, so they are looked for under the lock updates take.
+        synchronized (storedEnvironmentLock(accountId, environmentKey(region, environment.getName()))) {
+            // Deleted, or recreated under its name, since the poller read it.
+            boolean current = getStoredEnvironment(accountId, region, environment.getName())
+                    .filter(found -> Objects.equals(found.getCreatedAt(), environment.getCreatedAt()))
+                    .filter(found -> found.getStatus() == EnvironmentStatus.PENDING)
+                    .isPresent();
+            if (!current || !mock && environmentManager.isShuttingDown()) {
+                return;
+            }
+            if (!clock.instant().isBefore(environment.getCreatedAt().plus(ENDPOINTS_TIMEOUT))) {
+                LOG.warnv("MWAA environment {0} is CREATE_FAILED: no VPC endpoints to its services in its subnets "
+                        + "after {1} hours", environment.getName(), ENDPOINTS_TIMEOUT.toHours());
+                environment.setStatus(EnvironmentStatus.CREATE_FAILED);
+                dropRuntime(environment);
+                putEnvironment(environment);
+                return;
+            }
+            if (!vpcEndpoints.areCreated(environment, region)) {
+                return;
+            }
+            LOG.infov("The VPC endpoints of MWAA environment {0} are there; creating it", environment.getName());
+            environment.setStatus(EnvironmentStatus.CREATING);
+            if (mock) {
+                becomeAvailableInMockMode(environment);
+                putEnvironment(environment);
+            } else {
+                startInBackground(environment, accountId, region);
+            }
         }
     }
 

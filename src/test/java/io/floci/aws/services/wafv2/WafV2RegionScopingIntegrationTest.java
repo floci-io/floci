@@ -123,6 +123,29 @@ class WafV2RegionScopingIntegrationTest {
         }
     }
 
+    @Test
+    void aCloudFrontIpSetAWebAclReferencesIsNotDeletedFromAnotherRegion() {
+        String name = "edge-" + UUID.randomUUID().toString().substring(0, 8);
+        ValidatableResponse set = waf("CreateIPSet", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+                + "\"IPAddressVersion\":\"IPV4\",\"Addresses\":[\"192.0.2.0/24\"]}").statusCode(200);
+        ValidatableResponse acl = waf("CreateWebACL", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+                + "\"DefaultAction\":{\"Allow\":{}}," + VISIBILITY + ",\"Rules\":[{\"Name\":\"r\",\"Priority\":0,"
+                + "\"Action\":{\"Block\":{}},\"Statement\":{\"IPSetReferenceStatement\":{\"ARN\":\""
+                + set.extract().path("Summary.ARN") + "\"}}," + VISIBILITY + "}]}").statusCode(200);
+        String deleteSet = "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
+                + set.extract().path("Summary.Id") + "\",\"LockToken\":\"" + set.extract().path("Summary.LockToken")
+                + "\"}";
+        try {
+            waf("DeleteIPSet", OTHER, deleteSet).statusCode(400)
+                    .body("__type", equalTo("WAFAssociatedItemException"));
+        } finally {
+            waf("DeleteWebACL", OTHER, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
+                    + acl.extract().path("Summary.Id") + "\",\"LockToken\":\""
+                    + acl.extract().path("Summary.LockToken") + "\"}");
+            waf("DeleteIPSet", OTHER, deleteSet);
+        }
+    }
+
     private static void nonexistent(ValidatableResponse response) {
         response.statusCode(400).body("__type", equalTo("WAFNonexistentItemException"));
     }

@@ -1,5 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
 import java.util.AbstractMap;
@@ -16,9 +18,10 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * The items of one table by item key, and the rows of its global secondary indexes. An index is built when it is
- * first read. {@link #put} and {@link #remove} are the only ways to change the items, and they change the indexes
- * under the same lock, so a read of an index sees every write that has returned and each item once.
+ * The items of one table by item key, and the rows of its global secondary indexes. An index is built by
+ * {@link #updateIndexes}, or when it is first read. {@link #put} and {@link #remove} are the only ways to change the
+ * items, and they change the indexes under the same lock, so a read of an index sees every write that has returned
+ * and each item once.
  */
 final class DynamoDbTableItems extends AbstractMap<String, JsonNode> {
 
@@ -94,6 +97,11 @@ final class DynamoDbTableItems extends AbstractMap<String, JsonNode> {
         return Collections.unmodifiableNavigableMap(items.subMap(from, fromInclusive, to, toInclusive));
     }
 
+    /** The items between two positions, in the read direction from the first to the second. */
+    NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
+        return DynamoDbSortableKey.range(items, from, to, forward);
+    }
+
     /** Reads an index that no write can change meanwhile, building it with {@code newIndex} when it is not there. */
     <T> T readIndex(DynamoDbGsiRows.Key key, Supplier<DynamoDbGsiRows> newIndex, Function<DynamoDbGsiRows, T> read) {
         lock.readLock().lock();
@@ -107,23 +115,36 @@ final class DynamoDbTableItems extends AbstractMap<String, JsonNode> {
         }
         lock.writeLock().lock();
         try {
-            return read.apply(indexes.computeIfAbsent(key, ignored -> {
-                DynamoDbGsiRows index = newIndex.get();
-                items.forEach(index::put);
-                return index;
-            }));
+            return read.apply(index(key, newIndex));
         } finally {
             lock.writeLock().unlock();
         }
     }
 
-    /** Drops every index, so that one of a deleted index costs no more writes. Those still in use are built again. */
-    void dropIndexes() {
+    /**
+     * Drops the indexes the table no longer has and builds its new ones, so that each write from now on keeps them
+     * sorted and the first read finds them.
+     */
+    void updateIndexes(TableDefinition table) {
+        Map<DynamoDbGsiRows.Key, DynamoDbAccessPath> accessPaths = new HashMap<>();
+        for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+            DynamoDbAccessPath accessPath = DynamoDbAccessPath.ofKeySchema(table, gsi.getKeySchema());
+            accessPaths.put(DynamoDbGsiRows.Key.of(accessPath), accessPath);
+        }
         lock.writeLock().lock();
         try {
-            indexes.clear();
+            indexes.keySet().retainAll(accessPaths.keySet());
+            accessPaths.forEach((key, accessPath) -> index(key, () -> new DynamoDbGsiRows(table, accessPath)));
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    private DynamoDbGsiRows index(DynamoDbGsiRows.Key key, Supplier<DynamoDbGsiRows> newIndex) {
+        return indexes.computeIfAbsent(key, ignored -> {
+            DynamoDbGsiRows index = newIndex.get();
+            items.forEach(index::put);
+            return index;
+        });
     }
 }

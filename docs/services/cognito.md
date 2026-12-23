@@ -575,7 +575,7 @@ factor:
 
 Not emulated: the rule that an attribute used for account recovery cannot also receive MFA codes,
 `MFA_SETUP` for SMS or email in a pool that requires MFA without offering software tokens (the
-user signs in without a challenge there), and managed-login MFA.
+API user signs in without a challenge there). Managed login refuses that sign-in.
 
 ### Passkeys
 
@@ -985,6 +985,11 @@ their session is already spent. A password posted to a pool whose policy leaves 
 refused. Without choice-based sign-in, the page is the username and password form above, whatever
 the policy says.
 
+Password sign-in uses the pool's MFA policy, including optional enrolled
+factors, SMS, email, authenticator setup by manual key and factor selection.
+A failed challenge returns to sign-in. No browser session is opened before
+verification and token issuance remains at the code exchange.
+
 PKCE follows AWS: `code_challenge_method` must be `S256`, and discovery advertises
 `code_challenge_methods_supported: ["S256"]`. A code issued with a `code_challenge` is
 redeemed only with the matching `code_verifier`, so a public client (no secret) can use it
@@ -994,8 +999,8 @@ recommends. A failed PKCE check spends the code; a request naming the wrong clie
 
 Differences from AWS:
 
-- **No challenge pages.** A user who must change or reset their password, or who is not
-  confirmed, sees an error on the form instead. Sign-up, forgot-password, MFA and passkey
+- **Limited challenge pages.** A user who must change or reset their password, or who is not
+  confirmed, sees an error on the form instead. Sign-up, forgot-password, and passkey
   pages are not served, choice-based sign-in offers no `SMS_OTP` or `WEB_AUTHN` factor, and
   `prompt`, `lang` and `idp_identifier` are ignored.
 - **Errors are JSON.** An authorization request error returns `400` with an OAuth error body,

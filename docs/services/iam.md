@@ -2706,11 +2706,17 @@ vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
 AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
 API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
 SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double
-quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`, and STS's or IAM's
-messages, worded more than one way, keep this format. `tools/aws/fetch_access_denied_forms.py` vendors every message
-the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the check it is
-read from and the API that answered it, and `tools/aws/regen_iam_access_denied_forms.py` gives each API the forms it
-agrees on in `src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`. Where an API's messages
+are worded more than one way, each action whose own agree is answered in theirs: SES v2's `SendEmail` on its sender
+identity as v1 words it, as a published measurement on AWS records, Lambda MicroVMs' `ListMicrovmImageBuilds`
+`User: <caller> is not authorized to perform this operation`, and STS's `TagSession` with no reason, while STS's
+`AssumeRole`, worded more than one way, keeps this format, as does CloudWatch Logs' `PutSubscriptionFilter`, whose
+recorded refusals name an account in the caller's place (`User with accountId: <account> ...`, a destination's
+access policy refusing the account), which no refusal of the caller is. `tools/aws/fetch_access_denied_forms.py` vendors
+every message the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the
+check it is read from, the API that answered it and the action of the call whose answer it is compared with, and
+`tools/aws/regen_iam_access_denied_forms.py` gives each API, and each action of it, the forms it agrees on in
+`src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
 except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
 `UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
@@ -3367,7 +3373,13 @@ permissions for PromQL" table gives the paths of each, which its own script vend
 operation is authorized as the first action its paths require, and needs each further one on every request (a
 companion with `always`, which a request is checked as whatever it sets). So `GetSeries` and `GetLabels` are
 checked as `cloudwatch:ListMetrics`, and `QueryMetrics` as `cloudwatch:GetMetricData` with `cloudwatch:ListMetrics`
-always. A
+always. What acts on an account's CloudWatch dataset comes from the user guide's table of CloudWatch data events,
+which its own script vendors (`tools/aws/fetch_cloudwatch_dataset_events.py`) with the guide's one supported dataset
+and its OTLP endpoint: an event the table logs on `AWS::CloudWatch::Dataset`, whose action acts on `dataset`, is
+checked on `dataset/default` in the request's account and Region, the id read from the guide's format of the ARN and
+its example event. `QueryMetrics`, `GetSeries` and `GetLabels` are so checked, and `PutMetricData` sent through the
+OTLP endpoint is, for a request routed at the endpoint's path alone (`route`, `/v1/metrics`), so the classic
+`PutMetricData`, which the table logs on a metric, is still checked on `*`. A
 package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names

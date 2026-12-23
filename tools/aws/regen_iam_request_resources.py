@@ -441,6 +441,7 @@ import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
 import fetch_bedrock_runtime_required_actions
+import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
 import fetch_dms_tag_keys
@@ -9014,14 +9015,15 @@ def project_routed(name: str, source: dict, action: str, route: dict, located: d
 
 
 def with_routed(entry: dict | None, routed: dict) -> dict:
-    """An operation's entry with the resources of the routes a fetcher vendors for its action (`routed_operations`)
-    after its own, where botocore models the operation too: the shared tagging actions Claude Managed Agents' tag
-    routes are authorized as, whose rows each read only a member of their own route. The two giving the action other
-    types fails the generation."""
+    """An operation's entry with the resources a fetcher vendors for its action after its own, the routes'
+    (`routed_operations`) or the dataset's (`dataset_operations`), where botocore models the operation too: the shared
+    tagging actions Claude Managed Agents' tag routes are authorized as, whose rows each read only a member of their
+    own route, or CloudWatch's PutMetricData sent to the OTLP endpoint. The two giving the action other types fails
+    the generation."""
     if entry is None:
         return routed
     if entry["types"] != routed["types"]:
-        raise ValueError(f"{routed['action']}: botocore's operation acts on {entry['types']}, the vendored routes of "
+        raise ValueError(f"{routed['action']}: botocore's operation acts on {entry['types']}, the vendored source of "
                          f"its action on {routed['types']}")
     return {**entry, "resources": entry.get("resources", []) + routed["resources"]}
 
@@ -9057,6 +9059,107 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
                 "clients": [client],
             }
     return found
+
+
+# What the CloudWatch user guide says acts on an account's Dataset (`dataset_operations`), as its fetcher writes it.
+DATASET_SOURCE = fetch_cloudwatch_dataset_events.OUTPUT
+
+
+def dataset_events() -> dict:
+    """What the CloudWatch user guide says acts on an account's Dataset, as `fetch_cloudwatch_dataset_events.py`
+    vendors it."""
+    return json.loads(DATASET_SOURCE.read_text(encoding="utf-8"))
+
+
+def dataset_event_operations(source: dict | None = None) -> set[str]:
+    """The operations whose events CloudTrail logs on a Dataset, by the namespace of the action the guide says sending
+    metrics needs: those `dataset_operations` may give a row read for every request."""
+    source = dataset_events() if source is None else source
+    namespace = namespace_of(source["endpoint"]["action"])
+    return {f"{namespace}:{event['event']}" for event in source["events"]
+            if event["resourceType"].rsplit("::", 1)[-1].lower() == "dataset"}
+
+
+def dataset_rows(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
+                 data: Path) -> dict[str, dict]:
+    """`dataset_operations` for the file, of the operations of the namespace the guide's OTLP endpoint is authorized
+    under that botocore models, and those the authorized-actions file checks as an action of their own: none when the
+    file does not read that namespace."""
+    events = dataset_events()
+    namespace = namespace_of(events["endpoint"]["action"])
+    if namespace not in namespaces:
+        return {}
+    modeled = {f"{namespace}:{name}" for model in load_models(data, set(namespaces[namespace])).values()
+               for name in model.get("operations", {})}
+    checked = {f"{scope}:{operation}": action for scope, mapped in json.loads(
+        AUTHORIZED_ACTIONS.read_text(encoding="utf-8"))["authorizedActions"].items()
+               for operation, action in mapped.items()}
+    return dataset_operations(formats, acted, modeled, checked, events)
+
+
+def dataset_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[str]], modeled: set[str],
+                       checked: dict[str, str], source: dict | None = None) -> dict[str, dict]:
+    """The rows of each operation the CloudWatch user guide says acts on an account's Dataset, read after the ones
+    botocore gives it (`with_routed`), by operation, each with its action and types. The guide's table of CloudWatch
+    data events gives the data resource type CloudTrail logs each under: "PutMetricData (metrics sent through the
+    OpenTelemetry Protocol (OTLP) endpoint)", QueryMetrics, GetSeries and GetLabels on `AWS::CloudWatch::Dataset`, the
+    classic PutMetricData on `AWS::CloudWatch::Metric`. An event on a resource type the action it is checked as
+    (`checked`, the authorized-actions file's, its own name otherwise) acts on, by its name (`dataset`), is checked on
+    that type's resource the guide says is the only one ("The default dataset is the only supported dataset"), its one
+    variable read from the format the guide gives its ARN against the type's (`dataset/default`) and the guide's example
+    event of metrics sent through the OTLP endpoint checked to record that resource. An event sent through the OTLP
+    endpoint is read only for a request of the path the guide gives that endpoint (`route`), so the classic
+    PutMetricData, a request of another path, is checked as it is otherwise. An event whose type the action acts on none
+    of (the classic ones on a Metric, a type the reference does not give) is left as it is, as is one neither botocore
+    models (`modeled`) nor the authorized-actions file names (the profile operations, which no table serves); a type
+    whose format has other than one variable of its own, a dataset the formats do not agree on, or an event sent through
+    another endpoint than the one the guide gives fails the generation."""
+    source = dataset_events() if source is None else source
+    endpoint = source["endpoint"]
+    namespace = namespace_of(endpoint["action"])
+    found = {}
+    for event in source["events"]:
+        operation = f"{namespace}:{event['event']}"
+        action = checked.get(operation, operation)
+        kind = event["resourceType"].rsplit("::", 1)[-1].lower()
+        if kind not in acted.get(action, []) or (operation not in modeled and operation not in checked):
+            continue
+        arn_format = formats.get(namespace, {}).get(kind, "")
+        own = [variable for variable in VARIABLE_RE.findall(arn_format) if variable not in KNOWN_VARIABLES]
+        if len(own) != 1:
+            raise ValueError(f"{operation}: the CloudWatch user guide logs it on {event['resourceType']}, whose type "
+                             f"{kind!r} has the format {arn_format!r}, not one variable of its own")
+        # The guide's format with its placeholders left empty, which the type's format reads as any partition, Region
+        # and account.
+        read = _format_pattern(arn_format).fullmatch(re.sub(r"\{[a-z-]+}", "", source["dataset"]["arnFormat"]))
+        recorded = [_format_pattern(arn_format).fullmatch(resource["ARN"])
+                    for resource in source["example"]["resources"] if resource["type"] == event["resourceType"]]
+        if read is None or read.group(own[0]) != source["dataset"]["id"] or len(recorded) != 1 \
+                or recorded[0] is None or recorded[0].group(own[0]) != source["dataset"]["id"]:
+            raise ValueError(f"{operation}: the CloudWatch user guide's dataset {source['dataset']['id']!r}, the "
+                             f"format it gives its ARN, {source['dataset']['arnFormat']!r}, and its example event "
+                             f"do not agree on one {kind} of the format {arn_format!r}")
+        row = {"type": kind, "fill": {}, "fixed": {own[0]: source["dataset"]["id"]}}
+        if "through" in event:
+            if event["sent"] != endpoint["sent"] or endpoint["action"] != action:
+                raise ValueError(f"{operation}: the CloudWatch user guide logs {event['sent']} sent through the "
+                                 f"{event['through']} on {event['resourceType']}, which is not the endpoint it gives "
+                                 f"sending {endpoint['sent']}, as {endpoint['action']}")
+            row["route"] = endpoint["path"]
+        rows = found.setdefault(operation, {"action": action, "types": acted[action], "resources": []})["resources"]
+        if row not in rows:
+            rows.append(row)
+    return found
+
+
+def with_dataset_operations(upstream: dict[str, dict], dataset: dict[str, dict]) -> dict[str, dict]:
+    """`upstream` with `dataset`, the rows `dataset_rows` gives against the reference as it is now, for each operation
+    the reference lists under no name of its own (QueryMetrics, GetSeries and GetLabels, which no SDK sends): checked
+    as the action the authorized-actions file gives it, with the resource types the reference gives that action now, so
+    `--verify` reports a type AWS no longer gives it, and one whose action no longer acts on a Dataset as no longer
+    listed. An operation the reference lists keeps what it gives."""
+    return {**{operation: {"action": entry["action"], "types": entry["types"], "clients": []}
+               for operation, entry in dataset.items()}, **upstream}
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
@@ -9098,10 +9201,14 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         operations[operation] = with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
             models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
+    acted = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
+             for document in documents for action in document.get("Actions", [])}
+    endpoints = routed_operations(formats, acted, set(namespaces))
     operations = dict(sorted({**operations, **{action: with_routed(operations.get(action), entry)
-                                               for action, entry in routed_operations(formats, {
-        f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
-        for document in documents for action in document.get("Actions", [])}, set(namespaces)).items()}}.items()))
+                                               for action, entry in endpoints.items()}}.items()))
+    dataset = dataset_rows(namespaces, formats, acted, data)
+    operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
+                                               for operation, entry in dataset.items()}}.items()))
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
@@ -9625,7 +9732,7 @@ def validate(document: dict) -> list[str]:
     problems: list[str] = []
     # The members the routes of an endpoint whose page gives no API version locate, by the action they are authorized
     # as: a row of theirs is read for every request (`_routed_row`).
-    versionless = routed_members()
+    versionless = {**{operation: set() for operation in dataset_event_operations()}, **routed_members()}
     if not isinstance(formats, dict) or set(formats) - set(namespaces) or not all(
             isinstance(types, dict) and all(isinstance(arn, str) and arn.startswith("arn:${Partition}:")
                                             for arn in types.values()) for types in formats.values()):
@@ -9944,7 +10051,7 @@ def validate(document: dict) -> list[str]:
 
 
 # The keys of a row `routed_operations` gives.
-ROUTED_ROW = {"type", "fill", "fixed", "when", "unless", "arnOf"}
+ROUTED_ROW = {"type", "fill", "fixed", "when", "unless", "arnOf", "route"}
 
 
 def _routed_row(resource: object, members: set[str] | None, shared: bool) -> bool:
@@ -9997,8 +10104,13 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
-                                                                                       "renames", "catalog", "used"}):
+                                                                                       "renames", "catalog", "used",
+                                                                                       "route"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "route" in resource and (not isinstance(resource["route"], str)
+                                or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
+                                or resource.get("fill") != {} or not resource.get("fixed")):
+        return [f"{operation} names {resource!r} with a route, which is not a path beside a fixed resource"]
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
         return [f"{operation} names {resource!r} with accountOnly, not true beside an account and filled variables"]
@@ -10261,6 +10373,8 @@ def derive(document: dict, data: Path) -> list[str]:
         routes_read = routed_operations(document["arnFormats"], {entry["action"]: entry["types"]
                                                                  for entry in document["operations"].values()},
                                         set(document["namespaces"]))
+        dataset = dataset_rows(document["namespaces"], document["arnFormats"],
+                               {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -10277,12 +10391,12 @@ def derive(document: dict, data: Path) -> list[str]:
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
             prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
-        if operation in routes_read:
-            try:
-                expected = with_routed(expected, routes_read[operation])
-            except ValueError as e:
-                problems.append(str(e))
-                continue
+        try:
+            for read in (routes_read, dataset):
+                expected = with_routed(expected, read[operation]) if operation in read else expected
+        except ValueError as e:
+            problems.append(str(e))
+            continue
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:
@@ -10485,6 +10599,10 @@ def main(argv: list[str] | None = None) -> int:
                          if namespace_of(operation) == namespace and operation not in listed}
                 for client, namespace in scopes.items() if client in document["namespaces"].get(namespace, [])}, scopes)
             formats = arn_formats(documents, set(document["namespaces"]))
+            acted = {f"{reference['Name']}:{action['Name']}": [kind["Name"] for kind in action.get("Resources") or []]
+                     for reference in documents for action in reference.get("Actions", [])}
+            upstream = with_dataset_operations(upstream, dataset_rows(document["namespaces"], formats, acted,
+                                                                      resolve_botocore_data(args.botocore_data)[0]))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
@@ -10529,6 +10647,9 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
+            # Under the namespace of the action the source says sending to its endpoint needs.
+            served = namespace_of(dataset_events()["endpoint"]["action"])
+            untrue += verify_sources({served: DATASET_SOURCE}, {served: fetch_cloudwatch_dataset_events})
             untrue += verify_required_type_source()
             untrue += verify_smithy_source()
         except OSError as e:

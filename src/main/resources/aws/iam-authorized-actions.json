@@ -5796,6 +5796,27 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "ruleTargets": {
+    "principal": "events.amazonaws.com",
+    "resourcePolicies": {
+      "execute-api": [
+        "execute-api:Invoke"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "logs": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    }
+  },
   "executionRole": {
     "states": {
       "Activity Task": [
@@ -6370,6 +6391,48 @@
       "sqs:ReceiveMessage",
       "sqs:DeleteMessage",
       "sqs:GetQueueAttributes"
+    ]
+  },
+  "onFailureDestinationRoleActions": {
+    "kafka-cluster": [
+      {
+        "action": "kafka-cluster:WriteData",
+        "arnFormats": [
+          "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+        ]
+      }
+    ],
+    "s3": [
+      {
+        "action": "s3:PutObject",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+          "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+        ]
+      },
+      {
+        "action": "s3:ListBucket",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+          "arn:${Partition}:s3:::${BucketName}"
+        ]
+      }
+    ],
+    "sns": [
+      {
+        "action": "sns:Publish",
+        "arnFormats": [
+          "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+        ]
+      }
+    ],
+    "sqs": [
+      {
+        "action": "sqs:SendMessage",
+        "arnFormats": [
+          "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
+        ]
+      }
     ]
   },
   "authTokens": {

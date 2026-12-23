@@ -163,8 +163,9 @@
 # src/main/resources/aws/iam-principal-types.json, the principal types a policy's Principal or NotPrincipal
 # may name, is generated from the IAM User Guide's policy grammar, which tools/aws/fetch_iam_principal_types.py
 # vendors, by tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
-# src/main/resources/aws/iam-access-denied-forms.json, the form each API words an access denied message in, is
-# generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py vendors, and
+# src/main/resources/aws/iam-access-denied-forms.json, the form each API, or each action of it, words an access denied
+# message in, is generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py
+# vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
 # src/main/resources/aws/cloudcontrol-handler-requests.json, the request each Cloud Control API resource handler makes,
 # is generated from the calls AWS's emulator publishes, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
@@ -1018,6 +1019,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
+	tools/aws/sources/eventbridge-rule-target-permissions.json \
+	tools/aws/fetch_eventbridge_rule_target_permissions.py \
+	tools/aws/test_fetch_eventbridge_rule_target_permissions.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
@@ -1254,7 +1258,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
 	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
-	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py \
+	tools/aws/sources/cloudwatch-dataset-events.json tools/aws/fetch_cloudwatch_dataset_events.py \
+	tools/aws/test_fetch_cloudwatch_dataset_events.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -1343,7 +1349,9 @@ IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 IAM_ACCESS_DENIED_FORMS_PATHS := src/main/resources/aws/iam-access-denied-forms.json \
 	tools/aws/sources/access-denied-forms.json tools/aws/fetch_access_denied_forms.py \
 	tools/aws/test_fetch_access_denied_forms.py tools/aws/regen_iam_access_denied_forms.py \
-	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py

@@ -168,7 +168,6 @@ class DynamoDbGsiKeyRangeTest {
         JsonNode values = mapper.readTree("""
                 {":v": {"N": "1500"}, ":w": {"N": "1510"}, ":gap": {"N": "1500.5"}}""");
         ObjectNode partitionKey = mapper.createObjectNode().set("g", value("S", "g")).asObject();
-        String hash = DynamoDbKeyHash.hex(partitionKey, List.of("g"));
         ExpressionEvaluator.Expr parsed = ExpressionEvaluator.parse(condition);
         for (boolean direction : List.of(true, false)) {
             DynamoDbAccessPathValidator.KeyBound bound = DynamoDbAccessPathValidator.keyConditionStart(
@@ -178,10 +177,9 @@ class DynamoDbGsiKeyRangeTest {
                 start.set("r", bound.value());
             }
             AtomicInteger evaluated = new AtomicInteger();
-            DynamoDbGsiRows.Page page = rows.read(
-                    DynamoDbGsiRows.Row.position(hash, start, bound == null ? direction
-                            : bound.inclusive() == direction),
-                    DynamoDbGsiRows.Row.position(hash, partitionKey, !direction), direction,
+            DynamoDbPage page = DynamoDbPage.read(rows.range(
+                    rows.position(start, bound == null ? direction : bound.inclusive() == direction),
+                    rows.position(partitionKey, !direction), direction),
                     item -> {
                         evaluated.incrementAndGet();
                         return ExpressionEvaluator.evaluate(parsed, item, null, values);

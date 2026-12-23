@@ -38,6 +38,15 @@ public class Environment {
     @JsonProperty("KmsKey")
     private String kmsKey;
 
+    @JsonProperty("EndpointManagement")
+    private String endpointManagement;
+
+    @JsonProperty("DatabaseVpcEndpointService")
+    private String databaseVpcEndpointService;
+
+    @JsonProperty("WebserverVpcEndpointService")
+    private String webserverVpcEndpointService;
+
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
 
@@ -70,6 +79,9 @@ public class Environment {
 
     @JsonProperty("LoggingConfiguration")
     private LoggingConfiguration loggingConfiguration;
+
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
 
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
@@ -192,6 +204,19 @@ public class Environment {
     public String getKmsKey() { return kmsKey; }
     public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
 
+    public String getEndpointManagement() { return endpointManagement; }
+    public void setEndpointManagement(String endpointManagement) { this.endpointManagement = endpointManagement; }
+
+    public String getDatabaseVpcEndpointService() { return databaseVpcEndpointService; }
+    public void setDatabaseVpcEndpointService(String databaseVpcEndpointService) {
+        this.databaseVpcEndpointService = databaseVpcEndpointService;
+    }
+
+    public String getWebserverVpcEndpointService() { return webserverVpcEndpointService; }
+    public void setWebserverVpcEndpointService(String webserverVpcEndpointService) {
+        this.webserverVpcEndpointService = webserverVpcEndpointService;
+    }
+
     public String getSourceBucketArn() { return sourceBucketArn; }
     public void setSourceBucketArn(String sourceBucketArn) { this.sourceBucketArn = sourceBucketArn; }
 
@@ -230,6 +255,11 @@ public class Environment {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
 
     public String getWebserverUrl() { return webserverUrl; }
     public void setWebserverUrl(String webserverUrl) { this.webserverUrl = webserverUrl; }
@@ -300,7 +330,10 @@ public class Environment {
     public String getDatabaseSnapshot() { return databaseSnapshot; }
     public void setDatabaseSnapshot(String databaseSnapshot) { this.databaseSnapshot = databaseSnapshot; }
 
-    /** Takes over every setting UpdateEnvironment can change, as {@code other} has it. */
+    /**
+     * Takes over every setting UpdateEnvironment can change, as {@code other} has it, and the web server's endpoint
+     * service, which comes and goes with the access mode.
+     */
     public void copySettingsFrom(Environment other) {
         executionRoleArn = other.executionRoleArn;
         airflowVersion = other.airflowVersion;
@@ -317,6 +350,8 @@ public class Environment {
         airflowConfigurationOptions = other.airflowConfigurationOptions;
         environmentClass = other.environmentClass;
         webserverAccessMode = other.webserverAccessMode;
+        identityCenterConfiguration = other.identityCenterConfiguration;
+        webserverVpcEndpointService = other.webserverVpcEndpointService;
         maxWorkers = other.maxWorkers;
         minWorkers = other.minWorkers;
         schedulers = other.schedulers;

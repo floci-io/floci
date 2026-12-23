@@ -43,11 +43,13 @@ public class MwaaProxyManager {
         this.tlsRegistry = tlsRegistry;
     }
 
+    /** {@code identityCenter} is how the environment's users sign in, {@code null} without IAM Identity Center. */
     public void startProxy(String environmentName, int proxyPort, String backendHost, int backendPort,
                            MwaaWebProxy.TokenValidator cliTokenValidator, MwaaWebProxy.CliExecutor cliExecutor,
-                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount) {
+                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount,
+                           IdentityCenterSignIn identityCenter) {
         MwaaWebProxy proxy = new MwaaWebProxy(environmentName, vertx, backendHost, backendPort,
-                cliTokenValidator, cliExecutor, webTokenValidator, airflowAccount);
+                cliTokenValidator, cliExecutor, webTokenValidator, airflowAccount, identityCenter);
         try {
             proxy.start(proxyPort, serverKeyCertOptions());
             proxies.put(environmentName, proxy);

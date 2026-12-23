@@ -52,6 +52,9 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
 
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -128,6 +131,11 @@ public class UpdateEnvironmentRequest {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
 
     public String getWorkerReplacementStrategy() { return workerReplacementStrategy; }
     public void setWorkerReplacementStrategy(String workerReplacementStrategy) {

@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -100,6 +101,42 @@ class RequestResourceMembersTest {
 
     private static String signer(String when) {
         return "{\"types\": [\"launch-template\"], \"signer\": true, \"when\": {\"" + when + "\": [null]}}";
+    }
+
+    /**
+     * A row read for a {@code route} keeps the path, a row without one has none, and a route that is no path is
+     * refused.
+     */
+    @Test
+    void aRowReadForARouteKeepsItsPath() throws Exception {
+        Resource read = parse(templates("{\"type\": \"launch-template\", \"fill\": {}, "
+                + "\"fixed\": {\"LaunchTemplateId\": \"default\"}, \"route\": \"/v1/metrics\"}"))
+                .operations().get("ec2:CreateFleet").getFirst();
+        assertEquals("/v1/metrics", read.route());
+        assertEquals(Map.of("LaunchTemplateId", "default"), read.fixed());
+        assertNull(parse(templates("{\"type\": \"launch-template\", \"fill\": {\"LaunchTemplateId\": \"Id\"}}"))
+                .operations().get("ec2:CreateFleet").getFirst().route());
+        for (String refused : List.of("\"v1/metrics\"", "\"\"", "[\"/v1/metrics\"]")) {
+            assertThrows(IllegalStateException.class, () -> parse(templates("{\"type\": \"launch-template\", "
+                    + "\"fill\": {}, \"fixed\": {\"LaunchTemplateId\": \"default\"}, \"route\": " + refused + "}")),
+                    refused);
+        }
+    }
+
+    /**
+     * A row read for a {@code route} is read for a request routed at that path alone: PutMetricData sent to
+     * CloudWatch's OTLP endpoint acts on the account's dataset, and one sent to the classic endpoint, or by a call that
+     * is not an HTTP request of its own (a state machine's task), acts on none, so it is checked on {@code *}.
+     */
+    @Test
+    void aRowReadForARouteIsReadForARequestRoutedAtItAlone() throws Exception {
+        assertEquals(List.of("arn:aws:cloudwatch:us-east-1:000000000000:dataset/default"),
+                RequestResources.of("cloudwatch:PutMetricData", routedAt(sentWith(json("{}"),
+                        new MultivaluedHashMap<>()), "/v1/metrics"), "aws", "us-east-1", "000000000000"));
+        assertEquals(List.of(), RequestResources.of("cloudwatch:PutMetricData", routedAt(sentWith(json("{}"),
+                new MultivaluedHashMap<>()), "/"), "aws", "us-east-1", "000000000000"));
+        assertEquals(List.of(), RequestResources.ofBody("cloudwatch:PutMetricData",
+                MAPPER.readTree("{\"Namespace\": \"App\"}"), "aws", "us-east-1", "000000000000", null));
     }
 
     /** A table of EC2's launch templates, CreateFleet reading {@code resource}. */
@@ -1175,7 +1212,9 @@ class RequestResourceMembersTest {
                                     || !other.find().isEmpty() && other.find().equals(resource.find())
                                     && other.when().equals(resource.when()) && other.unless().equals(resource.unless()))
                                     && (other.endpoint() == null || resource.endpoint() == null
-                                    || other.endpoint().equals(resource.endpoint())))
+                                    || other.endpoint().equals(resource.endpoint()))
+                                    // The request is routed at the resource's route, or at none.
+                                    && (other.route() == null || other.route().equals(resource.route())))
                             .flatMap(other -> other == resource
                                     ? withTheCallersToo(inTheRequestsRegionToo(expected, resource), resource).stream()
                                     : other.signer() ? Stream.of(arn)
@@ -1188,14 +1227,15 @@ class RequestResourceMembersTest {
                             resource.used() ? type : null);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
-                    assertEquals(named, RequestResources.of(operation.getKey(),
+                    assertEquals(named, RequestResources.of(operation.getKey(), routedAt(
                             sentWith(servedBy(json(body.toString()), resource.endpoint(), protocol), query, headers),
-                            "aws", "us-east-1", "000000000000", stored, labels),
+                            resource.route()), "aws", "us-east-1", "000000000000", stored, labels),
                             body + " " + labels + " " + query + " " + headers);
                     if (given.keySet().stream().noneMatch(Member::map)) {
-                        assertEquals(named, RequestResources.of(operation.getKey(),
+                        assertEquals(named, RequestResources.of(operation.getKey(), routedAt(
                                 sentWith(servedBy(form(form.toString()), resource.endpoint(), protocol), query,
-                                        headers), "aws", "us-east-1", "000000000000", stored, labels),
+                                        headers), resource.route()), "aws", "us-east-1", "000000000000", stored,
+                                labels),
                                 form + " " + labels + " " + query + " " + headers);
                     }
                 })));
@@ -2020,6 +2060,16 @@ class RequestResourceMembersTest {
         when(uriInfo.getQueryParameters()).thenReturn(query);
         when(request.getUriInfo()).thenReturn(uriInfo);
         headers.forEach((name, value) -> when(request.getHeaderString(name)).thenReturn(value));
+        return request;
+    }
+
+    /** The request, routed at {@code route} where one is given: the path the router matched it on. */
+    private static ContainerRequestContext routedAt(ContainerRequestContext request, String route) {
+        if (route != null) {
+            UriInfo uriInfo = request.getUriInfo();
+            when(uriInfo.getRequestUri()).thenReturn(URI.create("http://floci.test" + route));
+            when(uriInfo.getBaseUri()).thenReturn(URI.create("http://floci.test/"));
+        }
         return request;
     }
 

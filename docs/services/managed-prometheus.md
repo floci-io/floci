@@ -569,7 +569,9 @@ than 1 MB.
   writer's session from the container credentials endpoint, as a CodeBuild build does
   (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
   default bridge no container can reach that endpoint, so the session is handed as keys, and the
-  collector restarts with the next session once the current one is rotated.
+  collector restarts with the next session once the current one is rotated. With IAM enforcement on,
+  a write is checked as `cloudwatch:PutMetricData` on the account's `dataset/default` in its Region,
+  which the scraper's service-linked role allows through `AmazonPrometheusScraperServiceRolePolicy`.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
   instrumentation scope and a unit it infers from each metric's name, but not under which keys or
   by which rules, so Floci adds none of them. CloudWatch's `GetDataset` is not implemented.

@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.QueryRequests;
@@ -504,6 +505,98 @@ class MwaaIntegrationTest {
         given().contentType(JSON)
                 .when().get("/environments/mwaa-it-bad-version")
                 .then().statusCode(404);
+    }
+
+    @Test
+    void endpointManagementIsReturnedAndIsCustomerOrService() {
+        String name = "mwaa-it-service-endpoints";
+        given().contentType(JSON).body(createBody(null))
+                .when().put("/environments/" + name).then().statusCode(200);
+        try {
+            given().when().get("/environments/" + name)
+                    .then().statusCode(200).body("Environment.EndpointManagement", equalTo("SERVICE"));
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+        given().contentType(JSON).body(createBody("\"EndpointManagement\":\"OTHER\""))
+                .when().put("/environments/mwaa-it-other-endpoints")
+                .then().statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void identityCenterConfigurationIsReturnedAndChangedButNotRemoved() {
+        String name = "mwaa-it-identity-center";
+        String portal = "https://example.awsapps.com/start";
+        given().contentType(JSON).body(createBody("\"AirflowVersion\":\"3.3.1\",\"IdentityCenterConfiguration\":"
+                        + "{\"StartUrl\":\"" + portal + "\",\"IdentityStoreId\":\"d-1234567890\"}"))
+                .when().put("/environments/" + name).then().statusCode(200);
+        try {
+            given().contentType(JSON).body("{\"IdentityCenterConfiguration\":{\"IdentityStoreId\":\"d-0987654321\"}}")
+                    .when().patch("/environments/" + name).then().statusCode(200);
+            given().when().get("/environments/" + name).then().statusCode(200)
+                    .body("Environment.IdentityCenterConfiguration.StartUrl", equalTo(portal))
+                    .body("Environment.IdentityCenterConfiguration.IdentityStoreId", equalTo("d-0987654321"));
+            given().contentType(JSON).body("{\"WebserverAccessMode\":\"PRIVATE_ONLY\"}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
+    /** As the user guide's Lambda function does it: the PENDING event names the services to create endpoints to. */
+    @Test
+    void anEnvironmentGoesOnOnceTheEndpointsItsPendingEventNamesAreCreated() {
+        String account = "000000000000";
+        String region = "ap-southeast-3";
+        String name = "mwaa-it-endpoints-" + UUID.randomUUID().toString().substring(0, 8);
+        String authorization = "AWS4-HMAC-SHA256 Credential=AKID/20261223/" + region
+                + "/airflow/aws4_request, SignedHeaders=host, Signature=abc";
+        String vpcId = Ec2Requests.ec2("CreateVpc", account, region).formParam("CidrBlock", "10.41.0.0/16")
+                .when().post("/").then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
+        List<String> subnetIds = List.of(subnet(account, region, vpcId, "10.41.1.0/24"),
+                subnet(account, region, vpcId, "10.41.2.0/24"));
+        String body = createBody("\"EndpointManagement\":\"CUSTOMER\",\"WebserverAccessMode\":\"PRIVATE_ONLY\"")
+                .replace("\"subnet-1\",\"subnet-2\"", "\"" + String.join("\",\"", subnetIds) + "\"");
+        try (EventRuleQueue queue = EventRuleQueue.route(region, "mwaa-pending",
+                "{\"source\":[\"aws.airflow\"],\"detail\":{\"status\":[\"PENDING\"]}}")) {
+            given().header("Authorization", authorization).contentType(JSON).body(body)
+                    .when().put("/environments/" + name).then().statusCode(200);
+            List<JsonNode> events = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(20)).until(() -> {
+                events.addAll(queue.drain());
+                return !events.isEmpty();
+            });
+            JsonNode detail = events.getFirst().path("detail");
+            given().header("Authorization", authorization).when().get("/environments/" + name)
+                    .then().statusCode(200)
+                    .body("Environment.Status", equalTo("PENDING"))
+                    .body("Environment.DatabaseVpcEndpointService",
+                            equalTo(detail.path("databaseVpcEndpointService").asString()))
+                    .body("Environment.WebserverVpcEndpointService",
+                            equalTo(detail.path("webserverVpcEndpointService").asString()));
+
+            for (String service : List.of("databaseVpcEndpointService", "webserverVpcEndpointService")) {
+                Ec2Requests.ec2("CreateVpcEndpoint", account, region).formParam("VpcId", vpcId)
+                        .formParam("VpcEndpointType", "Interface")
+                        .formParam("ServiceName", detail.path(service).asString())
+                        .formParam("SubnetId.1", subnetIds.get(0)).formParam("SubnetId.2", subnetIds.get(1))
+                        .when().post("/").then().statusCode(200);
+            }
+
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                    given().header("Authorization", authorization).when().get("/environments/" + name)
+                            .then().statusCode(200).body("Environment.Status", equalTo("AVAILABLE"))
+                            .body("Environment.EndpointManagement", equalTo("CUSTOMER")));
+        } finally {
+            given().header("Authorization", authorization).when().delete("/environments/" + name);
+        }
+    }
+
+    private static String subnet(String account, String region, String vpcId, String cidrBlock) {
+        return Ec2Requests.ec2("CreateSubnet", account, region).formParam("VpcId", vpcId)
+                .formParam("CidrBlock", cidrBlock)
+                .when().post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
     }
 
     /** In a Region no other test has an environment in, so the rule sees only this one's events. */

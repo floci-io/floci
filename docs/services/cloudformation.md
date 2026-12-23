@@ -34,6 +34,11 @@ deletes the new policy instead. A principal attached to the old policy outside t
 delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
 a change to `Path` or `Description` is refused until the name changes too.
 
+When an update made in place fails, or a later resource fails the stack update, the rollback publishes the
+previous document as a new default version and restores the attachments the update changed. The version the
+failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
+update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -65,7 +70,7 @@ of the touched keys back.
 | `ListStackResources` | List resource summaries |
 | `GetTemplate` | Retrieve the template body |
 | `GetTemplateSummary` | Summarize a template's Parameters, Resources and Transform sections, by StackName, TemplateBody or TemplateURL |
-| `ValidateTemplate` | Refuses a body that is no template (see [Template format](#template-format)) and a template holding a `null` value (see [Null values](#null-values)); otherwise returns success without validating further |
+| `ValidateTemplate` | Refuses a body that is no template (see [Template format](#template-format)), a template holding a `null` value (see [Null values](#null-values)), and a template whose resources name a logical ID it does not declare in a `DependsOn`, a `Ref`, an `Fn::GetAtt` or an `Fn::Sub` variable, with the error `CreateStack` gives. Of a template with a `Transform` only the `DependsOn` targets are checked, and of a SAM or `AWS::Include` template none. Otherwise returns success without validating further |
 | `ListStacks` | List stacks by status |
 | `ListExports` | - |
 | `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
@@ -249,6 +254,7 @@ cross-resource references.
 | Service | Resource types |
 |---|---|
 | S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
+| S3 Tables | `TableBucket`, `Namespace` |
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
 | SNS | `Topic`, `Subscription`, `TopicPolicy` |
@@ -295,7 +301,7 @@ cross-resource references.
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
 | EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
-| Managed Workflows for Apache Airflow (MWAA) | `Environment` (created and updated through the Amazon MWAA API, each step waiting for the environment to be `AVAILABLE`, and deleted once it is gone; a new `Name` replaces it; an update changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path` or `StartupScriptS3Path` fails, as Floci's `UpdateEnvironment` does not take them) |
+| Managed Workflows for Apache Airflow (MWAA) | `Environment` (created and updated through the Amazon MWAA API, each step waiting for the environment to be `AVAILABLE`, or `PENDING` with customer-managed endpoints, and deleted once it is gone; a new `Name` replaces it) |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |

@@ -2232,6 +2232,90 @@ def test_malformed_mapping_role_actions_are_rejected(roles):
 
 
 # --------------------------------------------------------------------------- #
+# on_failure_destination_role_actions: what sending a discarded batch's record needs on its destination
+# --------------------------------------------------------------------------- #
+QUEUE_FORMAT = "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
+SNS_TOPIC_FORMAT = "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+KAFKA_TOPIC_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+BUCKET_FORMAT = "arn:${Partition}:s3:::${BucketName}"
+OBJECT_FORMAT = "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+DESTINATION_SERVICES = [
+    with_resource(service("sqs", {}, ["SendMessage"]), "SendMessage", "queue", QUEUE_FORMAT),
+    with_resource(service("sns", {}, ["Publish"]), "Publish", "topic", SNS_TOPIC_FORMAT),
+    with_resource(with_resource(service("s3", {}, ["PutObject", "ListBucket", "ListAllMyBuckets"]),
+                                "PutObject", "object", OBJECT_FORMAT), "ListBucket", "bucket", BUCKET_FORMAT),
+    with_resource(service("kafka-cluster", {}, ["WriteData"]), "WriteData", "topic", KAFKA_TOPIC_FORMAT)]
+QUEUE_SEND = [{"action": "sqs:SendMessage", "arnFormats": [QUEUE_FORMAT]}]
+BUCKET_WRITE = [{"action": "s3:PutObject", "arnFormats": [OBJECT_FORMAT]},
+                {"action": "s3:ListBucket", "arnFormats": [BUCKET_FORMAT]}]
+
+
+def destination_permissions(**actions: list[str]) -> dict:
+    return {"destinations": [{"destination": destination, "actions": needed}
+                             for destination, needed in actions.items()]}
+
+
+def test_a_destination_needs_the_guides_actions_in_its_order_by_namespace():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, destination_permissions(
+        SQS=["sqs:SendMessage"], S3=["s3:PutObject", "s3:ListBucket"])) == {
+        "s3": BUCKET_WRITE, "sqs": QUEUE_SEND}
+
+
+def test_no_guide_gives_no_destination_role_actions():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, None) == {}
+
+
+def test_a_destination_of_a_service_the_reference_does_not_hold_is_left_out():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES[:1], destination_permissions(
+        SQS=["sqs:SendMessage"], S3=["s3:PutObject"])) == {"sqs": QUEUE_SEND}
+
+
+@pytest.mark.parametrize(("permissions", "message"), [
+    (destination_permissions(S3=["s3:PutObject", "s3:WriteBucket"]),
+     "gives \\['s3:WriteBucket'\\] on an S3 destination, which the reference puts on no resource"),
+    (destination_permissions(S3=["s3:ListAllMyBuckets"]), "which the reference puts on no resource"),
+    (destination_permissions(S3=["s3:PutObject", "sns:Publish"]), "actions of \\['s3', 'sns'\\] on an S3 destination"),
+    (destination_permissions(S3=["s3:PutObject"], Bucket=["s3:ListBucket"]), "not of one namespace of its own"),
+])
+def test_destination_sources_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
+    with pytest.raises(ValueError, match=message):
+        r.on_failure_destination_role_actions(DESTINATION_SERVICES, permissions)
+
+
+def test_an_action_on_several_resources_carries_the_formats_of_each():
+    s3 = with_resource(service("s3", {}, ["PutObject"]), "PutObject", "object", OBJECT_FORMAT)
+    s3["Actions"][0]["Resources"].append({"Name": "accesspointobject"})
+    access_point = "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}"
+    s3["Resources"].append({"Name": "accesspointobject", "ARNFormats": [access_point]})
+    assert r.on_failure_destination_role_actions([s3], destination_permissions(S3=["s3:PutObject"])) == {
+        "s3": [{"action": "s3:PutObject", "arnFormats": [access_point, OBJECT_FORMAT]}]}
+
+
+def test_the_vendored_destinations_give_the_guides_actions():
+    assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, r.load_sqs_mapping_permissions()) == {
+        "kafka-cluster": [{"action": "kafka-cluster:WriteData", "arnFormats": [KAFKA_TOPIC_FORMAT]}],
+        "s3": BUCKET_WRITE,
+        "sns": [{"action": "sns:Publish", "arnFormats": [SNS_TOPIC_FORMAT]}], "sqs": QUEUE_SEND}
+
+
+@pytest.mark.parametrize("roles", [
+    None,
+    {},
+    {"s3": []},
+    {"s3": ["s3:PutObject"]},
+    {"s3": QUEUE_SEND},
+    {"s3": BUCKET_WRITE + BUCKET_WRITE},
+    {"s3": [{"action": "s3:PutObject", "arnFormats": []}]},
+    {"s3": [{"action": "s3:PutObject", "arnFormats": ["object"]}]},
+    {"s3": [{"action": "s3:PutObject"}]},
+])
+def test_malformed_destination_role_actions_are_rejected(roles):
+    document = anchored()
+    document["onFailureDestinationRoleActions"] = roles
+    assert any(problem.startswith("onFailureDestinationRoleActions") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
@@ -3624,6 +3708,56 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
     twice = {**TARGET_SOURCE, "targets": [TARGET_SOURCE["targets"][0], TARGET_SOURCE["targets"][0]]}
     with pytest.raises(ValueError, match="give a call for sqs targets"):
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
+
+
+RULE_TARGET_SOURCE = {
+    "roles": [{"sentence": "Specify an IAM execution role using the EventBridge console, or by setting the RoleARN "
+                           "parameter in PutTargets."}],
+    "resourcePolicies": [
+        {"section": "eb-lambda-permissions", "title": "AWS Lambda permissions",
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["lambda:InvokeFunction"]}]},
+        {"section": "eb-sqs-permissions", "title": "Amazon SQS permissions",
+         "statements": [{"principals": ["events.amazonaws.com", "delivery.logs.amazonaws.com"],
+                         "actions": ["sqs:SendMessage"]}]},
+        {"section": "eb-x-permissions", "title": "Amazon X permissions",
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}]}
+
+
+def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_principal_every_policy_grants():
+    targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE)
+    assert targets == {"principal": "events.amazonaws.com",
+                       "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]}}
+    document = anchored()
+    document["ruleTargets"] = targets
+    assert r.validate(document, []) == []
+    document["ruleTargets"] = {**targets, "principal": "events"}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+    document["ruleTargets"] = {**targets, "resourcePolicies": {"sqs": []}}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+
+
+def test_a_page_without_the_role_sentence_or_a_principal_every_policy_grants_is_refused():
+    with pytest.raises(ValueError, match="role is its RoleARN"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roles": []})
+    other = {"section": "eb-y-permissions", "title": "Amazon Y permissions",
+             "statements": [{"principals": ["delivery.logs.amazonaws.com"], "actions": ["y:Send"]}]}
+    with pytest.raises(ValueError, match="share the service principals \\[\\], not one"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": [
+            RULE_TARGET_SOURCE["resourcePolicies"][0], other]})
+
+
+def test_a_section_granting_an_unlisted_action_or_two_services_or_a_service_twice_is_refused():
+    def refused(match: str, *sections: dict):
+        with pytest.raises(ValueError, match=match):
+            r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": list(sections)})
+
+    lambda_section, sqs_section = RULE_TARGET_SOURCE["resourcePolicies"][:2]
+    refused("grant lambda:InvokeFunctions, which the Service Reference does not list",
+            {**lambda_section, "statements": [{"principals": ["events.amazonaws.com"],
+                                               "actions": ["lambda:InvokeFunctions"]}]})
+    refused("not one", {**lambda_section, "statements": [{"principals": ["events.amazonaws.com"],
+                                                         "actions": ["lambda:InvokeFunction", "sqs:SendMessage"]}]})
+    refused("sections give sqs targets", sqs_section, {**sqs_section, "section": "eb-sqs-again"})
 
 
 KMS_CONTEXT_KEYS = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]

@@ -5765,37 +5765,9 @@ public class S3Controller {
             S3Service.NamedKmsKey key = named == null ? null : named.get();
             if (key != null) {
                 iamEnforcementFilter.authorizeForwarded(credential, use, key.name(), key.account(), key.region(),
-                        forwardedRequest(use.context(), key));
+                        s3Service.forwardedKmsRequest(use.context(), key));
             }
         }
-    }
-
-    /**
-     * The body of the request S3 sends KMS for {@code key}: the encryption context the generated table gives
-     * ({@link IamAuthorizedActions.ForwardedContext}), one pair holding the ARN of the object {@code key} encrypts or
-     * of its bucket, as the object uses an S3 Bucket Key or not, after the pairs its write provided where the table
-     * says S3 sends them; null where the table gives none. A provided pair whose key is S3's own in another case is
-     * left out: a condition key is read without regard to case, and S3's pair is the one it appends.
-     */
-    private ObjectNode forwardedRequest(IamAuthorizedActions.ForwardedContext context, S3Service.NamedKmsKey key) {
-        if (context == null) {
-            return null;
-        }
-        String partition = s3Service.bucketPartition(key.bucket());
-        String arn = "object".equals(context.arn(key.bucketKey()))
-                ? S3ResourceArns.object(partition, key.bucket(), key.key())
-                : S3ResourceArns.bucket(partition, key.bucket());
-        ObjectNode request = OBJECT_MAPPER.createObjectNode();
-        ObjectNode pairs = request.putObject(context.member());
-        if (context.provided() && key.context() != null) {
-            for (Map.Entry<String, String> pair : key.context().entrySet()) {
-                if (!pair.getKey().equalsIgnoreCase(context.key())) {
-                    pairs.put(pair.getKey(), pair.getValue());
-                }
-            }
-        }
-        pairs.put(context.key(), arn);
-        return request;
     }
 
     /**

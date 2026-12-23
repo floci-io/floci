@@ -32,10 +32,12 @@ import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::MWAA::Environment}, through the service the Amazon MWAA API itself uses.
- * {@code Ref} is the environment's name; {@code Fn::GetAtt} gives {@code Arn} and {@code WebserverUrl}.
+ * {@code Ref} is the environment's name; {@code Fn::GetAtt} gives {@code Arn}, {@code WebserverUrl} and, for one with
+ * customer-managed endpoints, the endpoint services.
  *
  * <p>It does what AWS's resource handler does (aws-cloudformation-resource-providers-mwaa): a create refuses a name
- * that is taken and is through once the environment is {@code AVAILABLE}, an update sends UpdateEnvironment every
+ * that is taken and is through once the environment is {@code AVAILABLE}, or {@code PENDING} for the VPC endpoints the
+ * same template can then create, an update sends UpdateEnvironment every
  * setting of the template, so one the template drops is left as it is, and then drives the tags the stack manages to
  * the template's, and a delete is through once the environment is gone. {@code Name}, {@code KmsKey},
  * {@code EndpointManagement} and the subnets are create-only: a new name replaces the environment, and a change to
@@ -58,7 +60,8 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             "RequirementsS3ObjectVersion", "StartupScriptS3Path", "StartupScriptS3ObjectVersion",
             "AirflowConfigurationOptions", "EnvironmentClass", "MaxWorkers", "MinWorkers", "MaxWebservers",
             "MinWebservers", "Schedulers", "NetworkConfiguration", "LoggingConfiguration",
-            "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy");
+            "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy",
+            "IdentityCenterConfiguration");
     /** The schema's read-only properties, which a user cannot set. */
     private static final List<String> READ_ONLY = List.of("Arn", "WebserverUrl", "CeleryExecutorQueue",
             "DatabaseVpcEndpointService", "WebserverVpcEndpointService");
@@ -295,6 +298,17 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         if (environment.getWebserverUrl() != null) {
             r.getAttributes().put("WebserverUrl", environment.getWebserverUrl());
         }
+        // Only an environment with customer-managed endpoints has endpoint services.
+        if (environment.getDatabaseVpcEndpointService() != null) {
+            r.getAttributes().put("DatabaseVpcEndpointService", environment.getDatabaseVpcEndpointService());
+        } else {
+            r.getAttributes().remove("DatabaseVpcEndpointService");
+        }
+        if (environment.getWebserverVpcEndpointService() != null) {
+            r.getAttributes().put("WebserverVpcEndpointService", environment.getWebserverVpcEndpointService());
+        } else {
+            r.getAttributes().remove("WebserverVpcEndpointService");
+        }
         LoggingConfiguration logging = environment.getLoggingConfiguration() != null
                 ? environment.getLoggingConfiguration() : new LoggingConfiguration();
         publishLogGroup(r, "DagProcessingLogs", logging.getDagProcessingLogs());
@@ -326,13 +340,15 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Environment awaitCreated(String name) {
-        return awaitAvailable(name, TIMEOUT, Map.of(EnvironmentStatus.CREATE_FAILED, "Creation failed"));
+        return await(name, TIMEOUT,
+                Map.of(EnvironmentStatus.CREATE_FAILED, "Creation failed"));
     }
 
     private Environment awaitUpdated(String name) {
-        return awaitAvailable(name, UPDATE_TIMEOUT, Map.of(EnvironmentStatus.UPDATE_FAILED, "Update failed.",
-                EnvironmentStatus.CREATE_FAILED, "Update failed.",
-                EnvironmentStatus.UNAVAILABLE, "Update failed, Environment unavailable."));
+        return await(name, UPDATE_TIMEOUT,
+                Map.of(EnvironmentStatus.UPDATE_FAILED, "Update failed.",
+                        EnvironmentStatus.CREATE_FAILED, "Update failed.",
+                        EnvironmentStatus.UNAVAILABLE, "Update failed, Environment unavailable."));
     }
 
     private void awaitNotBusy(String name) {
@@ -344,13 +360,17 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** The environment once it is available; one that reaches a status of {@code failures} fails with its message. */
-    private Environment awaitAvailable(String name, Duration timeout, Map<EnvironmentStatus, String> failures) {
+    /**
+     * The environment once it is available, or {@code PENDING} for endpoints that a later resource of the stack may
+     * be. One that reaches a status of {@code failures} fails with its message. AWS's handler takes {@code PENDING}
+     * for a create alone, which leaves an update of a waiting environment to run into its timeout.
+     */
+    private Environment await(String name, Duration timeout, Map<EnvironmentStatus, String> failures) {
         Instant deadline = Instant.now().plus(timeout);
         while (true) {
             Environment environment = mwaaService.getEnvironment(name);
             EnvironmentStatus status = environment.getStatus();
-            if (status == EnvironmentStatus.AVAILABLE) {
+            if (status == EnvironmentStatus.AVAILABLE || status == EnvironmentStatus.PENDING) {
                 return environment;
             }
             if (failures.containsKey(status)) {

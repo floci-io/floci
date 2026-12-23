@@ -318,7 +318,8 @@ class SesV2IamEnforcementIntegrationTest {
      * A v2 send naming no identity ARN is checked on the identity of the address its {@code FromEmailAddress} sends
      * from, as AWS refused one in a published measurement on {@code identity/<FromEmailAddress>}: a statement scoped to
      * that identity reaches a send from it and from no other, its display name aside, and one naming that identity by
-     * {@code FromEmailAddressIdentityArn} is checked on it.
+     * {@code FromEmailAddressIdentityArn} is checked on it. The refusal is worded as that measurement records it, as v1
+     * words one: "User '<caller>' is not authorized to perform 'ses:SendEmail' on resource '<identity ARN>'".
      */
     @Test
     void aV2SendNamingNoIdentityIsCheckedOnTheIdentityItSendsFrom() {
@@ -330,7 +331,10 @@ class SesV2IamEnforcementIntegrationTest {
 
         endpointSend(accessKeyId, allowed, null, false).then().statusCode(200);
         endpointSend(accessKeyId, "Allowed <" + allowed + ">", null, false).then().statusCode(200);
-        assertAccessDenied(endpointSend(accessKeyId, other, null, false));
+        Response refused = endpointSend(accessKeyId, other, null, false);
+        assertAccessDenied(refused);
+        refused.then().body("message", equalTo("User '" + userArn(accessKeyId)
+                + "' is not authorized to perform 'ses:SendEmail' on resource '" + identityArn(other) + "'"));
         trackingSend(accessKeyId, allowed, null, false).then().statusCode(200);
         assertAccessDenied(trackingSend(accessKeyId, other, null, false));
     }

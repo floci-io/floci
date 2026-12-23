@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -30,6 +31,7 @@ public class NeptuneGremlinProxy {
 
     private volatile boolean running;
     private ServerSocket serverSocket;
+    private Thread acceptThread;
 
     public NeptuneGremlinProxy(String clusterId, String backendHost, int backendPort) {
         this.clusterId = clusterId;
@@ -40,7 +42,8 @@ public class NeptuneGremlinProxy {
     public void start(int proxyPort) throws IOException {
         serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
         running = true;
-        Thread.ofVirtual().name("neptune-proxy-accept-" + clusterId).start(this::acceptLoop);
+        acceptThread = Thread.ofVirtual().name("neptune-proxy-accept-" + clusterId).unstarted(this::acceptLoop);
+        acceptThread.start();
         LOG.infov("Neptune Gremlin proxy started for cluster {0} on port {1} → {2}:{3}",
                 clusterId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -59,8 +62,10 @@ public class NeptuneGremlinProxy {
             if (serverSocket != null) {
                 serverSocket.close();
             }
-        } catch (IOException e) {
-            LOG.warnv("Error closing proxy server socket for cluster {0}: {1}", clusterId, e.getMessage());
+            ProxyAcceptLoop.awaitExit(acceptThread, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                    "Neptune Gremlin proxy", "cluster " + clusterId);
+        } catch (IOException | IllegalStateException e) {
+            LOG.warnv(e, "Error stopping Neptune Gremlin proxy for cluster {0}", clusterId);
         }
     }
 
