@@ -978,6 +978,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
 	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
+	tools/aws/test_fetch_cognito_ses_senders.py \
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \

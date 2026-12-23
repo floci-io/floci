@@ -446,7 +446,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         return new CognitoService(storageFactory, config, new RegionResolver("us-east-1", "000000000000"),
-                null, mock(AcmService.class), null, null, null, Clock.systemUTC(), null);
+                null, mock(AcmService.class), null, null, null, Clock.systemUTC(), null, null);
     }
 
     private static String declared(String template, String poolId) {

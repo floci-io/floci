@@ -1170,7 +1170,7 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String named : values(form, body, resource.arn())) {
+                for (String named : arnValues(operation, form, body, resource.arn())) {
                     if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
@@ -2804,6 +2804,38 @@ public final class RequestResources {
         } else {
             fromWire(sent, sentUnder, form, field, wire, sentKey + ".", formKey + ".");
         }
+    }
+
+    /**
+     * The values of the member {@code member} an ARN of {@code operation} is read from; for a request leaving it out,
+     * the first instance of each header of its raw message standing in for it, where the table gives any
+     * ({@link RequestResourceMembers.HeaderArn}): SES v2's {@code FromEmailAddressIdentityArn} has two,
+     * {@code X-SES-SOURCE-ARN} and {@code X-SES-FROM-ARN}, each naming an identity the send uses. A member such a
+     * header stands in for is left out where the request gives it nothing but a JSON null or blank values, as the send
+     * reads it, taking the header's ARN in place of one it has no non-blank value of.
+     */
+    private static List<String> arnValues(String operation, Map<String, String> form, JsonNode body,
+                                          RequestResourceMembers.Member member) {
+        List<String> values = values(form, body, member);
+        Map<RequestResourceMembers.Member, List<String>> headersIn = new LinkedHashMap<>();
+        for (RequestResourceMembers.HeaderArn header : RequestResourceMembers.table().headerArns()
+                .getOrDefault(operation, List.of())) {
+            if (header.arn().equals(member)) {
+                headersIn.computeIfAbsent(header.in(), in -> new ArrayList<>()).add(header.header());
+            }
+        }
+        boolean nulled = form.isEmpty() && body != null && member.field() == null
+                && body.path(member.name()).isNull();
+        if (headersIn.isEmpty() || !nulled && values.stream().anyMatch(value -> !value.isBlank())) {
+            return values;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        headersIn.forEach((in, headers) -> {
+            for (String raw : values(form, body, in)) {
+                named.addAll(MimeMessages.firstHeaders(raw, headers));
+            }
+        });
+        return List.copyOf(named);
     }
 
     /**

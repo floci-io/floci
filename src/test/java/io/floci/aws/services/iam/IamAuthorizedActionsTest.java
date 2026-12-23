@@ -438,6 +438,46 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The Amazon Cognito developer guide: "If your User pool Region matches at least one value in Amazon SES Region,
+     * configure your sending authorization policy with the global service principal", and "If your Region is marked
+     * as Alternate Region, configure your sending authorization policies with the Regional service principal"; its
+     * footnote's "configure EmailConfiguration with a SourceArn parameter in the format
+     * arn:${Partition}:ses:*:${Account}:identity/${IdentityName}".
+     */
+    @Test
+    void theFileGivesWhatTheSesIdentityAUserPoolSendsFromMustAllowCognito() {
+        IamAuthorizedActions.CognitoSesSenders senders = IamAuthorizedActions.cognitoSesSenders();
+        assertEquals(List.of("EmailSendingAccount", "COGNITO_DEFAULT", "EmailConfiguration", "SourceArn"),
+                List.of(senders.member(), senders.value(), senders.configuration(), senders.sourceArn()));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("email.cognito-idp",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("us-east-1", "us-west-2", "eu-west-1"), null)),
+                senders.sender("us-east-1"));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("cognito-idp.me-central-1",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("eu-central-1", "eu-west-2"), "*")),
+                senders.sender("me-central-1"));
+        assertEquals(Optional.empty(), senders.sender("cn-north-1"));
+        assertEquals(Optional.empty(), senders.sender(null));
+        // With its own SES configuration, a user pool in an alternate Region uses an identity in the first one listed.
+        assertEquals("DEVELOPER", senders.otherValue());
+        assertEquals(List.of("eu-central-1"), senders.otherRegions().get("me-central-1").ses());
+        assertFalse(senders.otherRegions().containsKey("us-east-1"));
+    }
+
+    @Test
+    void cognitoSendersWithoutWhatTheIdentityMustAllowAreRefused() {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(
+                json("""
+                        {"authorizedActions": {"sqs": {"A": "sqs:B"}}, "actionsWithoutResourceTypes": {},
+                         "authorizedByMethod": {}, "cognitoSesSenders": {"member": "EmailSendingAccount",
+                         "value": "COGNITO_DEFAULT", "configuration": "EmailConfiguration", "sourceArn": "SourceArn",
+                         "regions": {"us-east-1": {"principal": "email.cognito-idp", "actions": ["SendEmail"],
+                                                   "ses": ["us-east-1"]}},
+                         "other": {"value": "DEVELOPER", "regions": {}}}}
+                        """)));
+        assertTrue(refused.getMessage().contains("Amazon Cognito sender of us-east-1"), refused.getMessage());
+    }
+
+    /**
      * The actions botocore documents as needing no permission: GetCallerIdentity's "No permissions are required to
      * perform this operation" and GetSessionToken's "No permissions are required for users to perform this operation".
      */

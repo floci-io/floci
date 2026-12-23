@@ -705,6 +705,16 @@ final class RequestResourceMembers {
     record TagParent(String type, String arn) {
     }
 
+    /**
+     * A header of a request's raw message standing in for the member {@code arn} an ARN is read from, when the request
+     * leaves the member out ({@code headerArns}), as the member's botocore documentation says: SES's SendRawEmail reads
+     * {@code X-SES-SOURCE-ARN} for {@code SourceArn} ("Instead of using this parameter, you can use the X-header
+     * X-SES-SOURCE-ARN in the raw message of the email. If you use both the SourceArn parameter and the corresponding
+     * X-header, Amazon SES uses the value of the SourceArn parameter"), from the member {@code in} holding the message.
+     */
+    record HeaderArn(Member arn, String header, Member in) {
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -719,7 +729,8 @@ final class RequestResourceMembers {
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
-                 Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes) {
+                 Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
+                 Map<String, List<HeaderArn>> headerArns) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1165,7 +1176,31 @@ final class RequestResourceMembers {
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
-                routes(document.path("routes"), actsOn, formats));
+                routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries));
+    }
+
+    /**
+     * By operation, the headers of its raw message standing in for members it reads an ARN from ({@link HeaderArn}).
+     * A header for a member the operation reads no ARN from could never be read, and fails the table.
+     */
+    private static Map<String, List<HeaderArn>> headerArns(JsonNode operations, Map<String, List<Resource>> entries) {
+        Map<String, List<HeaderArn>> found = new LinkedHashMap<>();
+        operations.properties().forEach(operation -> {
+            List<HeaderArn> headers = new ArrayList<>();
+            operation.getValue().forEach(spec -> {
+                Member arn = arnMember(operation.getKey(), JsonNodes.asText(spec.path("member"), ""));
+                String header = JsonNodes.asText(spec.path("header"), "");
+                if (header.isEmpty() || entries.getOrDefault(operation.getKey(), List.of()).stream()
+                        .noneMatch(resource -> arn.equals(resource.arn()))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey() + " the header "
+                            + spec + " for a member it reads no ARN from");
+                }
+                headers.add(new HeaderArn(arn, header, arnMember(operation.getKey(),
+                        JsonNodes.asText(spec.path("in"), ""))));
+            });
+            found.put(operation.getKey(), List.copyOf(headers));
+        });
+        return Map.copyOf(found);
     }
 
     /**
