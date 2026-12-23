@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa.proxy;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.DeviceCode;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.Role;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.SignInException;
+import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.User;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.Cookie;
@@ -22,7 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * The pages a user signs in to an environment with IAM Identity Center on, in place of Airflow's own login form: the
@@ -47,16 +48,20 @@ final class IdentityCenterLogin {
     private final Vertx vertx;
     private final String environmentName;
     private final IdentityCenterSignIn signIn;
-    private final Supplier<Future<String>> airflowToken;
+    private final Function<Set<String>, Future<String>> airflowToken;
     private final BiFunction<String, Boolean, String> tokenCookie;
     private final String cookieName;
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
     /** Airflow's token of each session, and when the session ends. */
     private final Map<String, Instant> sessions = new ConcurrentHashMap<>();
 
-    /** {@code airflowToken} asks Airflow for a token, and {@code tokenCookie} gives its cookie, over HTTPS or not. */
+    /**
+     * {@code airflowToken} asks Airflow for a token of a user in the teams it is given, and {@code tokenCookie} gives
+     * its cookie, over HTTPS or not.
+     */
     IdentityCenterLogin(Vertx vertx, String environmentName, IdentityCenterSignIn signIn,
-                        Supplier<Future<String>> airflowToken, BiFunction<String, Boolean, String> tokenCookie) {
+                        Function<Set<String>, Future<String>> airflowToken,
+                        BiFunction<String, Boolean, String> tokenCookie) {
         this.vertx = vertx;
         this.environmentName = environmentName;
         this.signIn = signIn;
@@ -123,13 +128,13 @@ final class IdentityCenterLogin {
     }
 
     private void goOn(HttpServerRequest req, Attempt attempt) {
-        vertx.executeBlocking(() -> attempt.roles(signIn), false).onSuccess(roles -> {
-            if (roles.isEmpty()) {
+        vertx.executeBlocking(() -> attempt.user(signIn), false).onSuccess(user -> {
+            if (user.isEmpty()) {
                 page(req, 200, codePage(attempt.code), true);
-            } else if (roles.get().size() == 1) {
-                finish(req, attempt, roles.get().getFirst());
+            } else if (user.get().roles().size() == 1) {
+                finish(req, attempt, user.get(), user.get().roles().getFirst());
             } else {
-                page(req, 200, rolePage(roles.get()), false);
+                page(req, 200, rolePage(user.get().roles()), false);
             }
         }).onFailure(e -> {
             attempts.remove(attempt.id);
@@ -139,13 +144,15 @@ final class IdentityCenterLogin {
 
     private void takeRole(HttpServerRequest req, Attempt attempt) {
         String chosen = req.getFormAttribute("role");
-        attempt.confirmedRoles().stream().filter(role -> role.name().equals(chosen)).findFirst()
-                .ifPresentOrElse(role -> finish(req, attempt, role), () -> redirect(req, PATH));
+        attempt.confirmedUser().ifPresentOrElse(user -> user.roles().stream()
+                        .filter(role -> role.name().equals(chosen)).findFirst()
+                        .ifPresentOrElse(role -> finish(req, attempt, user, role), () -> redirect(req, PATH)),
+                () -> redirect(req, PATH));
     }
 
-    private void finish(HttpServerRequest req, Attempt attempt, Role role) {
+    private void finish(HttpServerRequest req, Attempt attempt, User user, Role role) {
         attempts.remove(attempt.id);
-        airflowToken.get().onSuccess(token -> {
+        airflowToken.apply(user.teams()).onSuccess(token -> {
             Instant now = Instant.now();
             sessions.values().removeIf(end -> !now.isBefore(end));
             sessions.put(token, now.plus(role.session()));
@@ -237,7 +244,7 @@ final class IdentityCenterLogin {
         private final String id;
         private final DeviceCode code;
         private final String next;
-        private List<Role> roles = List.of();
+        private User user;
 
         private Attempt(String id, DeviceCode code, String next) {
             this.id = id;
@@ -245,16 +252,16 @@ final class IdentityCenterLogin {
             this.next = next;
         }
 
-        /** The user's roles, asked for until the code is confirmed; empty before. */
-        private synchronized Optional<List<Role>> roles(IdentityCenterSignIn signIn) {
-            if (roles.isEmpty()) {
-                roles = signIn.roles(code).orElse(List.of());
+        /** The user, asked for until the code is confirmed; empty before. */
+        private synchronized Optional<User> user(IdentityCenterSignIn signIn) {
+            if (user == null) {
+                user = signIn.user(code).orElse(null);
             }
-            return roles.isEmpty() ? Optional.empty() : Optional.of(roles);
+            return Optional.ofNullable(user);
         }
 
-        private synchronized List<Role> confirmedRoles() {
-            return roles;
+        private synchronized Optional<User> confirmedUser() {
+            return Optional.ofNullable(user);
         }
     }
 }

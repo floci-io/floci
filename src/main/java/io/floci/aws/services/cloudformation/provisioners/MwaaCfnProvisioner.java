@@ -54,6 +54,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String OPTIONS = "AirflowConfigurationOptions";
     private static final String NETWORK = "NetworkConfiguration";
+    private static final String TEAMS = "Teams";
     /** The settings UpdateEnvironment takes, by the names the template and the API share. */
     private static final List<String> SETTINGS = List.of("ExecutionRoleArn", "AirflowVersion", "SourceBucketArn",
             "DagS3Path", "PluginsS3Path", "PluginsS3ObjectVersion", "RequirementsS3Path",
@@ -61,7 +62,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             "AirflowConfigurationOptions", "EnvironmentClass", "MaxWorkers", "MinWorkers", "MaxWebservers",
             "MinWebservers", "Schedulers", "NetworkConfiguration", "LoggingConfiguration",
             "WeeklyMaintenanceWindowStart", "WebserverAccessMode", "WorkerReplacementStrategy",
-            "IdentityCenterConfiguration");
+            "IdentityCenterConfiguration", "Teams");
     /** The schema's read-only properties, which a user cannot set. */
     private static final List<String> READ_ONLY = List.of("Arn", "WebserverUrl", "CeleryExecutorQueue",
             "DatabaseVpcEndpointService", "WebserverVpcEndpointService");
@@ -173,6 +174,10 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         } else {
             request.set("Tags", MAPPER.valueToTree(tags));
         }
+        // The schema takes a map without teams, which the operation does not.
+        if (request.path(TEAMS).isEmpty()) {
+            request.remove(TEAMS);
+        }
         MwaaRequestShapes.check("CreateEnvironment", request);
         return request;
     }
@@ -188,7 +193,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         // UpdateEnvironment takes no tags, so their limits are checked before anything changes.
         checkedTemplate(template);
         Map<String, String> tags = strings(template.path("Tags"));
-        UpdateEnvironmentRequest request = updateRequest(name, template);
+        UpdateEnvironmentRequest request = updateRequest(live, template);
         ArrayNode managed = managedTags(r);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
         publish(r, live);
@@ -202,7 +207,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Every setting of the template. */
-    private static UpdateEnvironmentRequest updateRequest(String name, JsonNode template) {
+    private static UpdateEnvironmentRequest updateRequest(Environment live, JsonNode template) {
         ObjectNode request = settings(template);
         if (request.has(OPTIONS)) {
             request.set(OPTIONS, MAPPER.valueToTree(strings(request.get(OPTIONS))));
@@ -211,14 +216,42 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         if (!request.path(NETWORK).has("SecurityGroupIds")) {
             request.remove(NETWORK);
         }
-        request.put("Name", name);
+        changeTeams(request, live);
+        request.put("Name", live.getName());
         MwaaRequestShapes.check("UpdateEnvironment", request);
         return MAPPER.convertValue(request, UpdateEnvironmentRequest.class);
+    }
+
+    /**
+     * Turns the teams {@code request} is to leave the environment with into the change UpdateEnvironment takes. One
+     * that names no teams at all leaves them as they are.
+     */
+    private static void changeTeams(ObjectNode request, Environment live) {
+        JsonNode teams = request.remove(TEAMS);
+        if (teams == null) {
+            return;
+        }
+        ObjectNode change = MAPPER.createObjectNode();
+        if (!teams.isEmpty()) {
+            change.set("AddOrUpdate", teams);
+        }
+        List<String> dropped = live.getTeams() == null ? List.of()
+                : live.getTeams().keySet().stream().filter(name -> !teams.has(name)).toList();
+        if (!dropped.isEmpty()) {
+            change.set("Remove", MAPPER.valueToTree(dropped));
+        }
+        if (!change.isEmpty()) {
+            request.set(TEAMS, change);
+        }
     }
 
     /** The settings, and of the tags only those the update may change: the ones the stack manages or now takes over. */
     private static ObjectNode snapshot(Environment live, ArrayNode managedTags, Set<String> newTags) {
         ObjectNode settings = settings(MAPPER.valueToTree(live));
+        if (!settings.has(TEAMS)) {
+            // Teams an update adds to an environment without any can be taken off again, unlike its other settings.
+            settings.putObject(TEAMS);
+        }
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", live.getName());
         snapshot.put("arn", live.getArn());
@@ -241,9 +274,10 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     private void restore(StackResource r, JsonNode snapshot) {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String name = JsonNodes.asText(snapshot.path("name"));
-        awaitNotBusy(name);
-        mwaaService.updateEnvironment(name,
-                MAPPER.convertValue(snapshot.path("settings"), UpdateEnvironmentRequest.class));
+        Environment live = awaitNotBusy(name);
+        ObjectNode settings = settings(snapshot.path("settings"));
+        changeTeams(settings, live);
+        mwaaService.updateEnvironment(name, MAPPER.convertValue(settings, UpdateEnvironmentRequest.class));
         reconcileTags(AwsArnUtils.parse(arn).region(), arn,
                 texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));
@@ -351,13 +385,14 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
                         EnvironmentStatus.UNAVAILABLE, "Update failed, Environment unavailable."));
     }
 
-    private void awaitNotBusy(String name) {
+    private Environment awaitNotBusy(String name) {
         Instant deadline = Instant.now().plus(UPDATE_TIMEOUT);
-        EnvironmentStatus status = mwaaService.getEnvironment(name).getStatus();
-        while (BUSY.contains(status)) {
-            pause(name, status, deadline);
-            status = mwaaService.getEnvironment(name).getStatus();
+        Environment environment = mwaaService.getEnvironment(name);
+        while (BUSY.contains(environment.getStatus())) {
+            pause(name, environment.getStatus(), deadline);
+            environment = mwaaService.getEnvironment(name);
         }
+        return environment;
     }
 
     /**

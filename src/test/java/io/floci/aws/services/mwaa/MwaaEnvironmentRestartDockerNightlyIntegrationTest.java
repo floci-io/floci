@@ -2,10 +2,13 @@ package io.floci.aws.services.mwaa;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testutil.FreePorts;
@@ -38,8 +41,11 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -158,6 +164,15 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
     @Inject
     StorageFactory storageFactory;
+
+    @Inject
+    SsoAdminService ssoAdmin;
+
+    @Inject
+    IdentityStoreService identityStore;
+
+    @Inject
+    SsoOidcService oidc;
 
     @BeforeEach
     void requireDocker() {
@@ -293,6 +308,105 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         } finally {
             given().when().delete("/environments/" + name);
         }
+    }
+
+    /**
+     * Airflow keeps the teams of a multi-team environment apart, through the auth manager Floci gives it: a user who
+     * signs in with IAM Identity Center reaches what is shared and what is of their own team, and nobody reaches what
+     * a removed team leaves behind.
+     */
+    @Test
+    void aUserReachesTheirOwnTeamsDagsAndVariablesOnly() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String name = "teams-" + suffix;
+        String own = "ml-" + suffix;
+        String other = "finance-" + suffix;
+        IdentityCenterUsers users = new IdentityCenterUsers(ssoAdmin, identityStore);
+        String userId = users.user("ana-" + suffix);
+        users.groupOf(userId, own);
+        users.assign("Airflow-" + suffix, "PT1H", "000000000000", userId, "USER");
+        given().when().put("/" + name).then().statusCode(200);
+        for (String[] dag : new String[][]{{"dags", "shared"}, {"teams/ml", "own"}, {"teams/finance", "other"}}) {
+            given().body("from airflow.sdk import DAG\n\ndag = DAG(\"" + dag[1] + "\", schedule=None)\n")
+                    .when().put("/" + name + "/" + dag[0] + "/dag.py").then().statusCode(200);
+        }
+        String folder = "{\"SourceBucketArn\": \"arn:aws:s3:::" + name + "\", \"DagS3Path\": \"teams/%s/\"}";
+        given().contentType(JSON)
+                .body("""
+                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                         "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
+                         "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags/", "AirflowVersion": "3.3.1",
+                         "AirflowConfigurationOptions": {"dag_processor.refresh_interval": "10"},
+                         "IdentityCenterConfiguration": {"StartUrl": "https://example.awsapps.com/start",
+                                                         "IdentityStoreId": "%s"},
+                         "Teams": {"%s": %s, "%s": %s}}
+                        """.formatted(name, ssoAdmin.getIdentityStoreId(), own, folder.formatted("ml"), other,
+                        folder.formatted("finance")))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            String api = awaitAvailable(name) + "/api/v2";
+            // Airflow has read all three before what the user sees of them says anything.
+            await("DAGs parsed").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3)).until(() ->
+                    cli(name, "dags list -o plain").stdout().lines().map(line -> line.split("\\s+")[0]).toList()
+                            .containsAll(List.of("shared", "own", "other")));
+            String token = signIn(name, userId);
+
+            assertEquals(Set.of("shared", "own"), dagIds(api, token));
+            assertEquals(200, airflow(api + "/dags/own", token, null).statusCode());
+            assertEquals(403, airflow(api + "/dags/other", token, null).statusCode());
+            assertEquals(201, airflow(api + "/variables", token, variable("mine", own)).statusCode());
+            assertEquals(403, airflow(api + "/variables", token, variable("theirs", other)).statusCode());
+            assertEquals(200, airflow(api + "/variables/mine", token, null).statusCode());
+
+            update(name, "{\"Teams\": {\"Remove\": [\"" + own + "\", \"" + other + "\"]}}");
+            awaitAvailable(name);
+            token = signIn(name, userId);
+
+            assertEquals(Set.of("shared"), dagIds(api, token));
+            assertEquals(403, airflow(api + "/dags/own", token, null).statusCode());
+            assertEquals(403, airflow(api + "/variables/mine", token, null).statusCode());
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
+    private static String variable(String key, String team) {
+        return "{\"key\": \"" + key + "\", \"value\": \"set\", \"team_name\": \"" + team + "\"}";
+    }
+
+    private Set<String> dagIds(String api, String token) throws Exception {
+        HttpResponse<String> dags = airflow(api + "/dags", token, null);
+        assertEquals(200, dags.statusCode(), dags.body());
+        return Set.copyOf(new JsonPath(dags.body()).getList("dags.dag_id", String.class));
+    }
+
+    /** Calls Airflow's REST API, with a POST of {@code body} unless it is {@code null}. */
+    private HttpResponse<String> airflow(String url, String token, String body) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(60))
+                .header("Authorization", "Bearer " + token).header("Content-Type", JSON);
+        return http.send((body == null ? request : request.POST(HttpRequest.BodyPublishers.ofString(body))).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Signs the user in as a browser does, confirming the one-time code for them, and returns Airflow's token. */
+    private String signIn(String name, String userId) throws Exception {
+        URI page = URI.create(mwaaService.getEnvironment(name).getWebserverUrl() + "/aws_mwaa/identity-center");
+        HttpResponse<String> started = http.send(HttpRequest.newBuilder(page).timeout(Duration.ofSeconds(60))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("next=%2F")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(303, started.statusCode(), started.body());
+        HttpRequest goOn = HttpRequest.newBuilder(page).timeout(Duration.ofSeconds(60))
+                .header("Cookie", started.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0]).build();
+        String waiting = http.send(goOn, HttpResponse.BodyHandlers.ofString()).body();
+        Matcher code = Pattern.compile("<strong>([^<]+)</strong>").matcher(waiting);
+        assertTrue(code.find(), waiting);
+        oidc.authorizeDevice(code.group(1), userId);
+        HttpResponse<String> signedIn = http.send(goOn, HttpResponse.BodyHandlers.ofString());
+        assertEquals(303, signedIn.statusCode(), signedIn.body());
+        String cookie = signedIn.headers().firstValue("Set-Cookie").orElseThrow();
+        assertTrue(cookie.startsWith("_token="), cookie);
+        return cookie.substring("_token=".length(), cookie.indexOf(';'));
     }
 
     /** Airflow's own, with the DAG's finished task, and what Floci measures, once the minute they are of has ended. */

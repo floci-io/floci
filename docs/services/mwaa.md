@@ -136,6 +136,21 @@ aws mwaa update-environment --name my-environment \
 
 Everyone who signs in is an Airflow Admin, whichever role they select: the role's `airflow:AccessAirflowResource` permissions are not checked. Signing out of IAM Identity Center does not end a session in Airflow.
 
+### Multi-team environments (`Teams`)
+
+An environment with IAM Identity Center can have up to 20 teams, each with a DAG folder of its own (`SourceBucketArn` and `DagS3Path`) beside the environment's, which all users share. Floci turns on Airflow's multi-team mode, syncs each team's folder from its bucket and gives a user the teams named exactly as one of their groups in the identity store, as they are when the user signs in. A user sees and uses the DAGs, variables, connections and pools of their own teams and the shared ones, and gets `403` for another team's, in the Airflow UI and in its REST API.
+
+```bash
+aws mwaa update-environment --name my-environment --teams '{
+  "AddOrUpdate": {"ml-ops": {"SourceBucketArn": "arn:aws:s3:::my-bucket", "DagS3Path": "teams/ml-ops/"}},
+  "Remove": ["analytics"]
+}'
+```
+
+Adding or removing a team replaces the containers; another folder for one does not. What belonged to a removed team stays in Airflow's database but nobody can reach it, also once the last team is gone and Airflow is back in single-team mode. Without `IdentityCenterConfiguration`, with folders that overlap as S3 prefixes (`dags` and `dags-team-a/` do, `dags/` and `dags-team-a/` do not), or with a team both added and removed in one update, the request fails with `ValidationException`.
+
+As on AWS, this keeps teams apart in the UI and the REST API only: every team's DAG code runs in the same Airflow with the environment's execution role. While an environment has teams, its `dag_processor.dag_bundle_config_list` option is ignored. In CloudFormation, a team the template's `Teams` no longer names is removed, an empty `Teams` removes them all, and a template without `Teams` leaves them as they are.
+
 ### AWS SDK calls from DAG code
 
 The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, the [execution role's](#execution-role-executionrolearn) credentials) using the same mechanism Lambda and ECS containers already use to reach the emulator, so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
@@ -339,6 +354,5 @@ The following are current, known gaps:
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
-- `Teams` is accepted but neither stored nor returned.
 - The web login and the [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always sign in as an Airflow Admin.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +38,7 @@ class IdentityCenterLoginTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final FakeSignIn signIn = new FakeSignIn();
+    private volatile String credentials;
     private Vertx vertx;
     private MwaaWebProxy proxy;
     private String url;
@@ -47,6 +49,9 @@ class IdentityCenterLoginTest {
         HttpServer airflow = vertx.createHttpServer()
                 .requestHandler(req -> {
                     boolean token = "/auth/token".equals(req.path());
+                    if (token) {
+                        req.bodyHandler(body -> credentials = body.toString());
+                    }
                     req.response().setStatusCode(token ? 201 : 200)
                             .end(token ? "{\"access_token\":\"a.jwt.token\"}" : "forwarded " + req.uri()
                                     + (req.getHeader("Cookie") == null ? "" : " with " + req.getHeader("Cookie"))
@@ -151,6 +156,16 @@ class IdentityCenterLoginTest {
     }
 
     @Test
+    void airflowsTokenIsAskedForWithTheTeamsOfTheUser() throws Exception {
+        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.teams = Set.of("ml-ops");
+
+        assertEquals(303, get(PATH, start("/")).statusCode());
+
+        assertEquals("{\"username\":\"admin\",\"password\":\"pw\",\"teams\":[\"ml-ops\"]}", credentials);
+    }
+
+    @Test
     void airflowGetsATokenOnlyWhileItsSessionLasts() throws Exception {
         String token = "_token=a.jwt.token";
         assertEquals("forwarded /dags", get("/dags", token).body());
@@ -224,6 +239,7 @@ class IdentityCenterLoginTest {
     private static final class FakeSignIn implements IdentityCenterSignIn {
 
         private volatile List<Role> roles;
+        private volatile Set<String> teams = Set.of();
         private volatile SignInException failure;
         private volatile Instant expiresAt = Instant.now().plusSeconds(600);
         private volatile int answers;
@@ -235,12 +251,12 @@ class IdentityCenterLoginTest {
         }
 
         @Override
-        public synchronized Optional<List<Role>> roles(DeviceCode code) {
+        public synchronized Optional<User> user(DeviceCode code) {
             refuse();
             if (roles != null) {
                 answers++;
             }
-            return Optional.ofNullable(roles);
+            return Optional.ofNullable(roles).map(list -> new User(list, teams));
         }
 
         private void refuse() {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.InjectMock;
@@ -66,7 +67,7 @@ class MwaaDagSyncAccountScopeIntegrationTest {
         ArgumentCaptor<byte[]> content = ArgumentCaptor.forClass(byte[].class);
         verify(environmentManager).copyDagFile(
                 argThat((Environment synced) -> synced != null && synced.getName().equals(environment)),
-                eq("hello.py"), content.capture());
+                eq(new DagFile(null, "hello.py")), content.capture());
         assertArrayEquals(dag, content.getValue());
     }
 
