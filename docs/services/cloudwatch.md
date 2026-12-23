@@ -169,6 +169,13 @@ configuration and does not deliver the source's logs.
   source, the destination and the new delivery; `DeleteDeliverySource` on the delivery destinations the
   deliveries from the source it deletes send to, the type the reference lists for it, and on `*` for a source
   with none. The Describe actions are authorized on `*`, as the reference lists no resource for them.
+- With IAM enforcement on, `PutDeliverySource` also needs the `AllowVendedLogDeliveryForResource` action of the
+  service whose resource its `resourceArn` names, on that resource, where the Service Reference gives the service
+  one: `s3:AllowVendedLogDeliveryForResource` on a bucket, `events:AllowVendedLogDeliveryForResource` on an event bus,
+  and so on. The CloudWatch Logs user guide says "some services require explicit authorization that customers are
+  allowed to send logs from their resources", and the Amazon S3 user guide "Access Denied on `PutDeliverySource` –
+  The caller needs the `logs:PutDeliverySource` and `s3:AllowVendedLogDeliveryForResource` permission". A resource of
+  a service Floci does not serve is not checked, nor are the action's condition keys (`s3:logType` and its siblings).
 
 Not modelled: delivery destination policies (`PutDeliveryDestinationPolicy` and its siblings), and
 record field defaults for sources other than an EventBridge event bus.

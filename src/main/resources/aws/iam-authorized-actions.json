@@ -3273,6 +3273,123 @@
           ],
           "callerPolicyWhenChained": false
         }
+      ],
+      "PutDeliverySource": [
+        {
+          "action": "bedrock:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "knowledge-base",
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "memory",
+            "payment-manager"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "distribution"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "config:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "ConfigurationRecorder"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ecs:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "events:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "event-bus",
+            "subscriber"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "bucket"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "securityhub:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "hub",
+            "hubv2"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "mailmanager-ingress-point",
+            "mailmanager-rule-set"
+          ],
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "memorydb": {

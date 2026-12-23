@@ -75,6 +75,23 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
     }
 
+    /**
+     * A delivery source needs the {@code AllowVendedLogDeliveryForResource} action of the service whose resource its
+     * {@code resourceArn} names, on that resource: S3's on a bucket ("Access Denied on PutDeliverySource – The caller
+     * needs the logs:PutDeliverySource and s3:AllowVendedLogDeliveryForResource permission").
+     */
+    @Test
+    void aDeliverySourceNeedsTheVendingServicesActionOnTheResourceItNames() {
+        IamAuthorizedActions.Companion bucket = IamAuthorizedActions.companions("logs:PutDeliverySource").stream()
+                .filter(companion -> companion.action().equals("s3:AllowVendedLogDeliveryForResource"))
+                .findFirst().orElseThrow();
+        assertEquals(List.of("resourceArn"), bucket.on());
+        assertEquals(List.of("bucket"), bucket.types());
+        assertTrue(IamAuthorizedActions.companions("logs:PutDeliverySource").stream()
+                .allMatch(companion -> companion.action().endsWith(":AllowVendedLogDeliveryForResource")
+                        && companion.on().equals(List.of("resourceArn"))));
+    }
+
     @Test
     void aCompanionEveryRequestNeedsNamesNoSourceOfAValue() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "

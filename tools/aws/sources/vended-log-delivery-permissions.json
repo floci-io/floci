@@ -1,0 +1,34 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-service-specific.md",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/sal-cw-troubleshooting.md",
+      "https://docs.aws.amazon.com/context/latest/userguide/traces-enable.md"
+    ],
+    "fetcher": "tools/aws/fetch_vended_log_delivery_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "What a service's AllowVendedLogDeliveryForResource action authorizes, from the CloudWatch Logs user guide, and the operation and request member it is checked for, from the guides that name them."
+  },
+  "authorization": {
+    "action": "AllowVendedLogDeliveryForResource",
+    "sentence": "some services require explicit authorization that customers are allowed to send logs from their resources, as an additional layer of security. This policy authorizes the `AllowVendedLogDeliveryForResource` action for resources that vend logs within that service."
+  },
+  "callers": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/sal-cw-troubleshooting.md",
+      "operation": "PutDeliverySource",
+      "own": "logs:PutDeliverySource",
+      "action": "s3:AllowVendedLogDeliveryForResource",
+      "sentence": "**Access Denied on `PutDeliverySource`** \u2013 The caller needs the `logs:PutDeliverySource` and `s3:AllowVendedLogDeliveryForResource` permission."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/context/latest/userguide/traces-enable.md",
+      "operation": "PutDeliverySource",
+      "action": "context:AllowVendedLogDeliveryForResource",
+      "resource": "Agent Context",
+      "member": "resourceArn",
+      "sentence": "the user or role that calls `PutDeliverySource` (or turns on **Tracing** in the console) must have the `context:AllowVendedLogDeliveryForResource` permission for the Agent Context, in addition to",
+      "passes": "Pass the Agent Context ARN as the `resourceArn`"
+    }
+  ]
+}
