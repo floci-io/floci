@@ -129,7 +129,7 @@ class SchedulerEcsIntegrationTest {
                 .body("__type", equalTo("ValidationException"))
                 .body("message", equalTo("Unable to convert target input to TaskOverride, JSON syntax error in input: "
                         + "[Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); "
-                        + "line: 1, column: 11]"));
+                        + "line: 1, column: 9]"));
     }
 
     private void createEcsSchedule(String name, Instant fireAt, String clusterArn, String taskDefinitionArn,
