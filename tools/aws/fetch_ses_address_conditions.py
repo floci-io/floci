@@ -416,6 +416,14 @@ def stale(vendored: dict, access: str, transactional: str, samples: str, measure
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)
 
 
+def refusals(vendored: dict) -> list[dict]:
+    """Each refusal of a v2 SendEmail the published measurement this file vendors records, for the access denied form
+    table (tools/aws/regen_iam_access_denied_forms.py): the API, as botocore names it, the page and the message."""
+    measured = vendored["measured"]
+    return [{"api": measured["client"], "page": measured["page"], "message": call["refusal"]}
+            for call in measured["calls"]]
+
+
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, read_all, FIELDS, fetch, build,
                                 "the SES developer guide, the SES API references, the data perimeter examples and "

@@ -2706,11 +2706,17 @@ vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
 AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
 API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
 SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double
-quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`, and STS's or IAM's
-messages, worded more than one way, keep this format. `tools/aws/fetch_access_denied_forms.py` vendors every message
-the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the check it is
-read from and the API that answered it, and `tools/aws/regen_iam_access_denied_forms.py` gives each API the forms it
-agrees on in `src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+quotes, while Secrets Manager, Glue, X-Ray and others name no resource for a refusal on `*`. Where an API's messages
+are worded more than one way, each action whose own agree is answered in theirs: SES v2's `SendEmail` on its sender
+identity as v1 words it, as a published measurement on AWS records, Lambda MicroVMs' `ListMicrovmImageBuilds`
+`User: <caller> is not authorized to perform this operation`, and STS's `TagSession` with no reason, while STS's
+`AssumeRole`, worded more than one way, keeps this format, as does CloudWatch Logs' `PutSubscriptionFilter`, whose
+recorded refusals name an account in the caller's place (`User with accountId: <account> ...`, a destination's
+access policy refusing the account), which no refusal of the caller is. `tools/aws/fetch_access_denied_forms.py` vendors
+every message the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the
+check it is read from, the API that answered it and the action of the call whose answer it is compared with, and
+`tools/aws/regen_iam_access_denied_forms.py` gives each API, and each action of it, the forms it agrees on in
+`src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
 except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
 `UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.

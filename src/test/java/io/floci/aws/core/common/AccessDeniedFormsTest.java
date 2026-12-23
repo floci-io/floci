@@ -7,8 +7,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The form an API's access denied message takes, as the table generated from AWS's evaluation suite gives it, picked by
- * the API a request reached.
+ * The form an API's access denied message takes, as the table generated from AWS's evaluation suite and published
+ * measurements gives it, picked by the API a request reached and the action refused.
  */
 class AccessDeniedFormsTest {
 
@@ -39,15 +39,51 @@ class AccessDeniedFormsTest {
                 true, CALLER, "ses:SendEmail", IDENTITY, REASON));
     }
 
-    /** SESv2 names the caller and the action alone for a refusal on {@code *}, and the table gives it no other. */
+    /**
+     * SESv2's refusals disagree, so each action takes its own: a tracking override names the caller and the action
+     * alone, a SendEmail on its identity is worded as v1 words it (a published measurement on AWS), and a refused
+     * PutSuppressedDestination as the IAM user guide words one. An action of it the table records no refusal of has
+     * none.
+     */
     @Test
-    void sesV2NamesTheCallerAndTheActionOnAny() {
+    void sesV2WordsEachActionAsItsOwnRefusalsAre() {
         assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform "
                         + "'ses:ApplyTrackingConfigurationOverrides'"),
                 AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:ApplyTrackingConfigurationOverrides",
                         "*", REASON));
-        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:SendEmail",
-                IDENTITY, REASON));
+        assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform 'ses:SendEmail' on resource '"
+                        + IDENTITY + "'"),
+                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:SendEmail", IDENTITY, REASON));
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: ses:PutSuppressedDestination "
+                        + "on resource: * " + REASON),
+                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:PutSuppressedDestination", "*", REASON));
+        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:GetAccount", "*",
+                REASON));
+    }
+
+    /** An action is found whatever its case, as IAM reads one: SQS's refusals spell theirs in lower case. */
+    @Test
+    void anActionIsFoundWhateverItsCase() {
+        assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform 'SES:SENDEMAIL' on resource '"
+                        + IDENTITY + "'"),
+                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "SES:SENDEMAIL", IDENTITY, REASON));
+    }
+
+    /**
+     * Lambda MicroVMs answers a refused ListMicrovmImageBuilds naming no action: "User: <caller> is not authorized to
+     * perform this operation"; its other actions name their resource, and no reason.
+     */
+    @Test
+    void anActionsOwnFormMaySayThisOperation() {
+        RequestResources.Api microvms = new RequestResources.Api("rest", "2025-09-09");
+        String build = "arn:aws:lambda:us-east-1:111111111111:microvm-image/build";
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform this operation"),
+                AccessDeniedForms.message("lambda", microvms, false, CALLER, "lambda:ListMicrovmImageBuilds", build,
+                        REASON));
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: lambda:DeleteMicrovmImage on "
+                        + "resource: " + build),
+                AccessDeniedForms.message("lambda", microvms, false, CALLER, "lambda:DeleteMicrovmImage", build,
+                        REASON));
     }
 
     /**
@@ -73,6 +109,22 @@ class AccessDeniedFormsTest {
                 CALLER, "secretsmanager:ListSecrets", "*", REASON));
         assertEquals(Optional.of(refused), AccessDeniedForms.message("secretsmanager", null, false, CALLER,
                 "secretsmanager:ListSecrets", "*", null));
+    }
+
+    /**
+     * The suite records a refused PutSubscriptionFilter naming the caller's account in the caller's place, "User with
+     * accountId: <account> ...": a destination's access policy refusing the account. A refusal of the caller by its own
+     * policies is no such refusal, so it keeps the IAM user guide's form, while another Logs action takes the form its
+     * own refusals agree on.
+     */
+    @Test
+    void aRefusalOfAnAccountIsNoFormOfTheCallers() {
+        String group = "arn:aws:logs:us-east-1:111111111111:log-group:app:*";
+        assertEquals(Optional.empty(), AccessDeniedForms.message("logs", null, false, CALLER,
+                "logs:PutSubscriptionFilter", group, REASON));
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: logs:PutLogEvents on resource: "
+                        + group + " " + REASON),
+                AccessDeniedForms.message("logs", null, false, CALLER, "logs:PutLogEvents", group, REASON));
     }
 
     /** A value naming a part of the form is put in its place as it is, never read as a part. */
