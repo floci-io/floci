@@ -285,10 +285,14 @@ class VtlTemplateEngineTest {
             $.missing[*].id             | null
             $.items[0                   | null
             $.items[abc]                | null
+            $.none.first()              | null
+            $.none.last()               | null
+            $.items.length(1)           | null
             """)
     void inputJson_evaluatesJsonPath(String path, String expected) {
         String body = """
-                {"user-id":"u1","address":{"zip code":1000},"items":[{"id":"a","qty":1},{"id":"b","qty":5}]}""";
+                {"user-id":"u1","address":{"zip code":1000},"none":[],
+                "items":[{"id":"a","qty":1},{"id":"b","qty":5}]}""";
         String result = engine.evaluate("$input.json(\"" + path + "\")", ctx(body)).body();
         assertEquals(expected, result);
     }

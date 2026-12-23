@@ -2,9 +2,8 @@ package io.floci.aws.services.apigateway;
 
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.vtl.VtlUtilFunctions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -90,10 +89,7 @@ public class VtlTemplateEngine {
     @Inject
     public VtlTemplateEngine(ObjectMapper objectMapper, EmulatorConfig config) {
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                .build();
+        this.jsonPathConfiguration = JsonPaths.configuration(objectMapper);
         this.config = config;
         this.engine = new VelocityEngine();
         engine.setProperty(RuntimeConstants.INPUT_ENCODING, "UTF-8");
@@ -329,8 +325,8 @@ public class VtlTemplateEngine {
             try {
                 return JsonPath.using(jsonPathConfiguration).parse(root).read(path, JsonNode.class);
             } catch (RuntimeException e) {
-                // Besides its own exceptions, json-path throws IllegalArgumentException for an empty path
-                // and IndexOutOfBoundsException for first() or last() of an empty array.
+                // json-path throws more than its own exceptions: IllegalArgumentException for an empty path,
+                // IndexOutOfBoundsException for first() of an empty array, NullPointerException for length(1).
                 LOG.debugv("JSONPath {0} could not be resolved: {1}", path, e.getMessage());
                 return MissingNode.getInstance();
             }

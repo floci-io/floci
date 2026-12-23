@@ -4,8 +4,6 @@ import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
@@ -16,6 +14,7 @@ import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -406,12 +405,7 @@ public class AslExecutor {
         this.schedulerController = schedulerController;
         this.rdsDataService = rdsDataService;
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = objectMapper == null
-                ? null
-                : Configuration.builder()
-                        .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                        .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                        .build();
+        this.jsonPathConfiguration = objectMapper == null ? null : JsonPaths.configuration(objectMapper);
         this.jsonataEvaluator = jsonataEvaluator;
         this.sfnService = sfnService;
         this.config = config;
