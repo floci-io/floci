@@ -4,6 +4,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
@@ -263,6 +265,55 @@ class VtlTemplateEngineTest {
         String body = "{\"users\":[{\"name\":\"Eve\"},{\"name\":\"Frank\"}]}";
         String result = engine.evaluate("$input.path('$.users[1].name')", ctx(body)).body();
         assertEquals("Frank", result);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            $['user-id']                | "u1"
+            $.user-id                   | "u1"
+            $['address']['zip code']    | 1000
+            $.items[*].id               | ["a","b"]
+            $.items[?(@.qty > 1)].id    | ["b"]
+            $..qty                      | [1,5]
+            $.items[-1].id              | "b"
+            $.items[0:1]                | [{"id":"a","qty":1}]
+            $.items[?(@.qty > 9)]       | []
+            items[1].id                 | "b"
+            $.missing                   | null
+            $.missing.child             | null
+            $.items[9].id               | null
+            $.missing[*].id             | null
+            $.items[0                   | null
+            $.items[abc]                | null
+            """)
+    void inputJson_evaluatesJsonPath(String path, String expected) {
+        String body = """
+                {"user-id":"u1","address":{"zip code":1000},"items":[{"id":"a","qty":1},{"id":"b","qty":5}]}""";
+        String result = engine.evaluate("$input.json(\"" + path + "\")", ctx(body)).body();
+        assertEquals(expected, result);
+    }
+
+    @Test
+    void inputJson_arrayBody() {
+        String result = engine.evaluate("$input.json('$[1].id') $input.json('$[*].id')",
+                ctx("[{\"id\":\"a\"},{\"id\":\"b\"}]")).body();
+        assertEquals("\"b\" [\"a\",\"b\"]", result);
+    }
+
+    @Test
+    void inputJson_bodyThatIsNotJson() {
+        String result = engine.evaluate("$input.json('$.name')", ctx("plain text")).body();
+        assertEquals("plain text", result);
+    }
+
+    @Test
+    void inputPath_evaluatesJsonPath() {
+        String body = """
+                {"user-id":"u1","items":[{"id":"a","qty":1},{"id":"b","qty":5}]}""";
+        String template = "$input.path(\"$['user-id']\") $input.path('$.items[*].id').size()"
+                + "#foreach($item in $input.path('$.items[?(@.qty > 1)]')) $item.id#end";
+        String result = engine.evaluate(template, ctx(body)).body();
+        assertEquals("u1 2 b", result);
     }
 
     @Test

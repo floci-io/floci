@@ -20,6 +20,7 @@ import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.method
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -74,7 +75,7 @@ class ApiGatewayHttpNonProxyIntegrationTest {
         String mode = query == null ? "" : query;
         int status = mode.contains("mode=missing") ? 404 : mode.contains("mode=boom") ? 500 : 200;
 
-        byte[] response = ("{\"backendStatus\":" + status + ",\"widget\":\"cog\"}")
+        byte[] response = ("{\"backendStatus\":" + status + ",\"widget\":\"cog\",\"part-ids\":[\"p1\"]}")
                 .getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.getResponseHeaders().add("X-Backend-Id", "backend-7");
@@ -184,6 +185,22 @@ class ApiGatewayHttpNonProxyIntegrationTest {
     }
 
     @Test
+    void requestTemplateSelectsOnlyWhatItsJsonPathMatches() {
+        resetRecordings();
+        String apiId = createHttpApi("http-nonproxy-reqjsonpath",
+                ",\"requestTemplates\":{\"application/json\":"
+                        + "\"{\\\"user\\\":$input.json(\\\"$['user-id']\\\"),"
+                        + "\\\"ids\\\":$input.json('$.items[*].id')}\"}", false);
+
+        given().contentType(ContentType.JSON)
+                .body("{\"user-id\":\"u1\",\"note\":\"private\",\"items\":[{\"id\":1},{\"id\":2}]}")
+                .when().post("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200);
+
+        assertEquals("{\"user\":\"u1\",\"ids\":[1,2]}", lastBody.get());
+    }
+
+    @Test
     void forwardsOnlyExplicitlyMappedHeadersAndQueryParameters() {
         resetRecordings();
         String apiId = createHttpApi("http-nonproxy-params",
@@ -267,6 +284,35 @@ class ApiGatewayHttpNonProxyIntegrationTest {
                 .when().post("/execute-api/" + apiId + "/test/widget")
                 .then().statusCode(200)
                 .header("X-Out", "backend-7");
+    }
+
+    @Test
+    void mapsBackendBodyFieldsToMethodResponseHeaders() {
+        resetRecordings();
+        String apiId = createHttpApi("http-nonproxy-respbodyparams", "", false);
+
+        String resourceId = given().when().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item.find { it.pathPart == 'widget' }.id");
+
+        given().contentType(ContentType.JSON)
+                .body("{\"selectionPattern\":\"\",\"responseParameters\":{"
+                        + "\"method.response.header.X-Widget\":\"integration.response.body.widget\","
+                        + "\"method.response.header.X-First\":\"integration.response.body.part-ids[0]\","
+                        + "\"method.response.header.X-Second\":\"integration.response.body.part-ids[1]\","
+                        + "\"method.response.header.X-All\":\"integration.response.body.part-ids[*]\","
+                        + "\"method.response.header.X-Missing\":\"integration.response.body.missing\"}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId
+                        + "/methods/POST/integration/responses/200")
+                .then().statusCode(201);
+
+        given().contentType(ContentType.JSON).body("{}")
+                .when().post("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200)
+                .header("X-Widget", "cog")
+                .header("X-First", "p1")
+                .header("X-Second", nullValue())
+                .header("X-All", "[\"p1\"]")
+                .header("X-Missing", nullValue());
     }
 
     @Test

@@ -2602,8 +2602,12 @@ public class ApiGatewayExecuteController {
             String jsonPath = "$." + source.substring("integration.response.body.".length());
             try {
                 JsonNode root = objectMapper.readTree(responseBody);
-                JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath);
-                return node.isMissingNode() ? null : JsonNodes.asText(node);
+                JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath,
+                        jsonPathConfiguration);
+                if (node.isMissingNode() || node.isNull()) {
+                    return null;
+                }
+                return node.isContainer() ? node.toString() : JsonNodes.asText(node);
             } catch (Exception e) {
                 return null;
             }
