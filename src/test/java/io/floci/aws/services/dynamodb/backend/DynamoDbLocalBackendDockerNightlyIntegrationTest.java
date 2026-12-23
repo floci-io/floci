@@ -220,7 +220,7 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
                 + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .body("message", equalTo("The caller is not authorized to access the specified resource."));
     }
 
     @Test
