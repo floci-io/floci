@@ -70,6 +70,19 @@ class CloudControlHandlerAuthorizer {
     record Refusal(HandlerRequest request, String message) {
     }
 
+    /** What decides a create before its handler runs. */
+    @FunctionalInterface
+    interface CreateAuthorization {
+
+        /** Why the create handler's call for {@code desiredState} is refused, or empty when it is not. */
+        Optional<Refusal> refusal(JsonNode desiredState);
+
+        /** The desired state to decide and to create. */
+        default JsonNode named(JsonNode desiredState) {
+            return desiredState;
+        }
+    }
+
     /**
      * Refuses a request whose {@code roleArn} CloudFormation cannot assume, before its handler runs. A request naming
      * no role passes.
@@ -87,15 +100,53 @@ class CloudControlHandlerAuthorizer {
         });
     }
 
+    /**
+     * Decides the creates of a request, whose generated name is one its check and its handler share.
+     *
+     * @param roleArn the request's role, or null when it names none
+     */
+    CreateAuthorization creates(String typeName, String roleArn, String region, String accountId) {
+        return new CreateAuthorization() {
+            @Override
+            public JsonNode named(JsonNode desiredState) {
+                return withGeneratedName(typeName, desiredState);
+            }
+
+            @Override
+            public Optional<Refusal> refusal(JsonNode desiredState) {
+                return createRefusal(typeName, desiredState, roleArn, region, accountId);
+            }
+        };
+    }
+
+    /** {@code desiredState} with the name it leaves out generated, or as it is with enforcement off. */
+    private JsonNode withGeneratedName(String typeName, JsonNode desiredState) {
+        HandlerRequest request = CloudControlHandlerRequests.of(typeName, Handler.CREATE).orElse(null);
+        if (!enforcement.enforces() || request == null || !desiredState.isObject()) {
+            return desiredState;
+        }
+        ObjectNode named = ((ObjectNode) desiredState).deepCopy();
+        for (String property : request.generated()) {
+            if (isBlank(JsonNodes.asText(desiredState.path(property), null))) {
+                named.put(property, provisioner.generateStandaloneName(typeName, desiredState));
+            }
+        }
+        return named;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
     /** Why the create handler's call for {@code desiredState} is refused, or empty when it is not. */
-    Optional<Refusal> createRefusal(String typeName, JsonNode desiredState, String roleArn, String region,
-                                    String accountId) {
+    private Optional<Refusal> createRefusal(String typeName, JsonNode desiredState, String roleArn, String region,
+                                            String accountId) {
         return refusal(typeName, Handler.CREATE, desiredState, roleArn, region, accountId, request -> {
             Map<String, String> values = new HashMap<>();
             for (String property : request.members().values()) {
                 String value = JsonNodes.asText(desiredState.path(property), null);
-                // A resource given no name is checked under the name generated for it, which no policy knows ahead.
-                values.put(property, value == null || value.isBlank() ? provisioner.generateStandaloneName(typeName, desiredState)
+                // A required name the request leaves out is one no policy names, and the handler refuses the request.
+                values.put(property, isBlank(value) ? provisioner.generateStandaloneName(typeName, desiredState)
                         : value);
             }
             return values;

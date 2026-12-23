@@ -27,9 +27,9 @@ class CloudControlHandlerRequestsTest {
     @Test
     void aHandlerHasTheCallItMakesAndThePropertiesNamingItsResource() {
         assertEquals(Optional.of(new HandlerRequest("s3:CreateBucket", Map.of("Bucket", "BucketName"), Map.of(),
-                List.of("BucketName"), null)), CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
+                List.of("BucketName"), List.of("BucketName"), null)), CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
         assertEquals(Optional.of(new HandlerRequest("sqs:DeleteQueue", Map.of("QueueUrl", "QueueUrl"), Map.of(),
-                List.of("QueueUrl"), "Sqs")), CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
+                List.of(), List.of("QueueUrl"), "Sqs")), CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
     }
 
     @Test
@@ -38,6 +38,8 @@ class CloudControlHandlerRequestsTest {
                 CloudControlHandlerRequests.of("AWS::CloudWatch::Alarm", Handler.CREATE).orElseThrow().conditions());
         assertEquals(Map.of("name", "StateMachineName"), CloudControlHandlerRequests
                 .of("AWS::StepFunctions::StateMachine", Handler.CREATE).orElseThrow().members());
+        assertEquals(List.of("LogStreamName"),
+                CloudControlHandlerRequests.of("AWS::Logs::LogStream", Handler.CREATE).orElseThrow().generated());
     }
 
     @Test

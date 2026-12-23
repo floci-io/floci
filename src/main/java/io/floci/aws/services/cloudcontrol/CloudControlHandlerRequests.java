@@ -34,11 +34,12 @@ final class CloudControlHandlerRequests {
      * @param members    the property giving each request member that names the resource; empty for a call that acts on
      *                   no resource
      * @param conditions the property giving each other request member a condition key of the call reads
+     * @param generated  the properties naming what a create makes that a request may leave out, for a generated name
      * @param identifier the properties of the type's primary identifier, in its order
      * @param client     the SDK client whose account of a refused call the handler relays, or null when it relays none
      */
     record HandlerRequest(String call, Map<String, String> members, Map<String, String> conditions,
-                          List<String> identifier, String client) {
+                          List<String> generated, List<String> identifier, String client) {
     }
 
     private static final class Holder {
@@ -89,8 +90,13 @@ final class CloudControlHandlerRequests {
         if (call.indexOf(':') < 1 || !named.isObject()) {
             throw malformed(resourceType, "a request with no call or no members");
         }
+        List<String> generated = new ArrayList<>();
+        for (JsonNode property : operation.path("generated")) {
+            generated.add(text(resourceType, property));
+        }
         return new HandlerRequest(call, properties(resourceType, named),
-                properties(resourceType, operation.path("conditions")), List.copyOf(identifier), client);
+                properties(resourceType, operation.path("conditions")), List.copyOf(generated),
+                List.copyOf(identifier), client);
     }
 
     /** The property giving each of {@code members}. */

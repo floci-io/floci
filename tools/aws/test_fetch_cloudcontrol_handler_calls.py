@@ -44,7 +44,8 @@ def pages(source: str) -> dict:
         f.RAW + "native/things.rs": source,
         f.RAW + "native/role_permissions.rs": "// impl NativeResourceProvider for Nothing {}\n",
         f.ARCHIVE_URL: '[{"typeName": "AWS::Test::Thing", "primaryIdentifier": ["/properties/Name"], '
-                       '"properties": {"Name": {}, "Size": {}, "Arn": {}}, "readOnlyProperties": ["/properties/Arn"]}]',
+                       '"properties": {"Name": {}, "Size": {}, "Arn": {}}, "readOnlyProperties": ["/properties/Arn"], '
+                       '"required": ["Size"]}]',
     }
 
 
@@ -53,7 +54,7 @@ def test_each_operation_has_its_calls_and_the_type_the_properties_a_request_may_
 
     assert built["types"] == {"AWS::Test::Thing": {
         "calls": {"create": ["test:PutThing"], "update": ["test:PutThing"], "read": ["test:DescribeThings"]},
-        "identifier": ["Name"], "properties": ["Name", "Size"]}}
+        "identifier": ["Name"], "properties": ["Name", "Size"], "required": ["Size"]}}
     assert built["unread"] == []
 
 

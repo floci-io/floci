@@ -124,7 +124,10 @@
           },
           "conditions": {
             "AlarmActions": "AlarmActions"
-          }
+          },
+          "generated": [
+            "AlarmName"
+          ]
         },
         "update": {
           "call": "cloudwatch:PutMetricAlarm",
@@ -149,7 +152,10 @@
           "call": "dynamodb:CreateTable",
           "members": {
             "TableName": "TableName"
-          }
+          },
+          "generated": [
+            "TableName"
+          ]
         },
         "update": {
           "call": "dynamodb:UpdateTable",
@@ -237,7 +243,10 @@
           "call": "logs:CreateLogGroup",
           "members": {
             "logGroupName": "LogGroupName"
-          }
+          },
+          "generated": [
+            "LogGroupName"
+          ]
         },
         "read": {
           "call": "logs:DescribeLogGroups",
@@ -262,7 +271,10 @@
           "members": {
             "logGroupName": "LogGroupName",
             "logStreamName": "LogStreamName"
-          }
+          },
+          "generated": [
+            "LogStreamName"
+          ]
         },
         "read": {
           "call": "logs:DescribeLogStreams",
@@ -288,7 +300,10 @@
           "call": "s3:CreateBucket",
           "members": {
             "Bucket": "BucketName"
-          }
+          },
+          "generated": [
+            "BucketName"
+          ]
         },
         "delete": {
           "call": "s3:DeleteBucket",
@@ -307,7 +322,10 @@
           "call": "sns:CreateTopic",
           "members": {
             "Name": "TopicName"
-          }
+          },
+          "generated": [
+            "TopicName"
+          ]
         },
         "update": {
           "call": "sns:SetTopicAttributes",
@@ -333,7 +351,10 @@
           "call": "sqs:CreateQueue",
           "members": {
             "QueueName": "QueueName"
-          }
+          },
+          "generated": [
+            "QueueName"
+          ]
         },
         "update": {
           "call": "sqs:SetQueueAttributes",
@@ -361,7 +382,10 @@
           },
           "conditions": {
             "Policies": "Policies"
-          }
+          },
+          "generated": [
+            "Name"
+          ]
         },
         "update": {
           "call": "ssm:PutParameter",
@@ -386,7 +410,10 @@
           "call": "scheduler:CreateScheduleGroup",
           "members": {
             "Name": "Name"
-          }
+          },
+          "generated": [
+            "Name"
+          ]
         },
         "delete": {
           "call": "scheduler:DeleteScheduleGroup",
@@ -409,7 +436,10 @@
           "conditions": {
             "Description": "Description",
             "Type": "Type"
-          }
+          },
+          "generated": [
+            "Name"
+          ]
         },
         "update": {
           "call": "secretsmanager:UpdateSecret",
@@ -434,7 +464,10 @@
           "call": "states:CreateStateMachine",
           "members": {
             "name": "StateMachineName"
-          }
+          },
+          "generated": [
+            "StateMachineName"
+          ]
         },
         "update": {
           "call": "states:UpdateStateMachine",

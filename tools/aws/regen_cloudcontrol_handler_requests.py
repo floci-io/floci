@@ -26,8 +26,12 @@ inside a structure or from a member no property is named as is not given, since 
       "identifier": ["<property>", ...],
       "operations": {"<create, read, update or delete>": {"call": "<service>:<Operation>",
                                                           "members": {"<request member>": "<property>"},
-                                                          "conditions": {"<request member>": "<property>"}}}
+                                                          "conditions": {"<request member>": "<property>"},
+                                                          "generated": ["<property>", ...]}}
     }
+
+`generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
+given a generated name.
 
 `members` is empty for a call the Service Reference gives no resource type, which is checked on `*`. A listing names no
 resource, and none of the sources says what its call is checked on, so it is not given.
@@ -126,7 +130,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict) 
                 continue
             read = conditions(condition_keys["members"].get(made["call"], {}), made["members"],
                               entry["properties"]) if operation == CREATE else {}
-            found[operation] = {**made, **({"conditions": read} if read else {})}
+            optional = set(made["members"].values()) - set(entry["required"]) if operation == CREATE else set()
+            found[operation] = {**made, **({"conditions": read} if read else {}),
+                                **({"generated": sorted(optional)} if optional else {})}
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
@@ -147,7 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="offline: the table is what the vendored sources give")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in (CALLS, PERMISSIONS, REQUESTS, CONDITIONS)))
+    sources = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS)
+    built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in sources))
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

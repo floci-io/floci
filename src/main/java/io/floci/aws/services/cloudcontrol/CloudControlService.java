@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -338,7 +339,7 @@ public class CloudControlService {
      * makes nothing, since the handler is what the service it calls refuses.
      */
     ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
-                                 Function<JsonNode, Optional<Refusal>> authorization) {
+                                 CreateAuthorization authorization) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -350,16 +351,17 @@ public class CloudControlService {
         } catch (Exception e) {
             throw new AwsException("InvalidRequestException", "DesiredState is not valid JSON.", 400);
         }
-        Optional<Refusal> refusal = authorization.apply(props);
+        JsonNode named = authorization.named(props);
+        Optional<Refusal> refusal = authorization.refusal(named);
         String token = UUID.randomUUID().toString();
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
         if (refusal.isPresent()) {
             record(pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
             return pending;
         }
-        persistRequest(new PersistedRequest(pending, region, desiredStateJson, System.currentTimeMillis()));
+        persistRequest(new PersistedRequest(pending, region, named.toString(), System.currentTimeMillis()));
         remember(pending);
-        submitCreate(region, pending, props, null, false);
+        submitCreate(region, pending, named, null, false);
         return pending;
     }
 

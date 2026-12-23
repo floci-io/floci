@@ -79,6 +79,17 @@ def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads()
         "Size": "Size", "Targets": "Targets"}
 
 
+def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
+    made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
+    resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
+
+    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
+                    {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
+                    {"operations": resources}, {"members": {}})
+
+    assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
+
+
 def test_check_fails_on_a_changed_table(tmp_path):
     output = tmp_path / "requests.json"
     assert r.main(["--output", str(output)]) == 0

@@ -44,7 +44,7 @@ public class CloudControlJsonHandler {
         String roleArn = assumableRole(request, accountId);
         return progressResponse(service.createResource(region, accountId, typeName,
                 JsonNodes.asText(request.path("DesiredState"), null),
-                desiredState -> authorizer.createRefusal(typeName, desiredState, roleArn, region, accountId)));
+                authorizer.creates(typeName, roleArn, region, accountId)));
     }
 
     private Response deleteResource(JsonNode request, String region, String accountId) {

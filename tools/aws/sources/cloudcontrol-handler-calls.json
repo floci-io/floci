@@ -4,7 +4,7 @@
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
     "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
     "retrieved": "2026-12-23",
-    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties a request may set and primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
+    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties a request may set, those it must and the primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
   },
   "types": {
     "AWS::ApiGateway::RestApi": {
@@ -41,7 +41,8 @@
         "SecurityPolicy",
         "Tags",
         "Version"
-      ]
+      ],
+      "required": []
     },
     "AWS::AppConfig::Application": {
       "calls": {
@@ -62,6 +63,9 @@
         "Description",
         "Name",
         "Tags"
+      ],
+      "required": [
+        "Name"
       ]
     },
     "AWS::AppConfig::ConfigurationProfile": {
@@ -91,6 +95,11 @@
         "Tags",
         "Type",
         "Validators"
+      ],
+      "required": [
+        "ApplicationId",
+        "LocationUri",
+        "Name"
       ]
     },
     "AWS::AppConfig::Environment": {
@@ -116,6 +125,10 @@
         "Monitors",
         "Name",
         "Tags"
+      ],
+      "required": [
+        "ApplicationId",
+        "Name"
       ]
     },
     "AWS::AppConfig::HostedConfigurationVersion": {
@@ -140,6 +153,12 @@
         "Description",
         "LatestVersionNumber",
         "VersionLabel"
+      ],
+      "required": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "Content",
+        "ContentType"
       ]
     },
     "AWS::CloudWatch::Alarm": {
@@ -185,7 +204,8 @@
         "TreatMissingData",
         "Unit",
         "WarmUpConfiguration"
-      ]
+      ],
+      "required": []
     },
     "AWS::DynamoDB::Table": {
       "calls": {
@@ -224,6 +244,9 @@
         "TimeToLiveSpecification",
         "VectorIndexes",
         "WarmThroughput"
+      ],
+      "required": [
+        "KeySchema"
       ]
     },
     "AWS::EC2::KeyPair": {
@@ -245,6 +268,9 @@
         "KeyType",
         "PublicKeyMaterial",
         "Tags"
+      ],
+      "required": [
+        "KeyName"
       ]
     },
     "AWS::IAM::ManagedPolicy": {
@@ -270,6 +296,9 @@
         "PolicyDocument",
         "Roles",
         "Users"
+      ],
+      "required": [
+        "PolicyDocument"
       ]
     },
     "AWS::Kinesis::Stream": {
@@ -304,7 +333,8 @@
         "StreamModeDetails",
         "Tags",
         "WarmThroughputMiBps"
-      ]
+      ],
+      "required": []
     },
     "AWS::Kinesis::StreamConsumer": {
       "calls": {
@@ -322,6 +352,10 @@
         "ConsumerName",
         "StreamARN",
         "Tags"
+      ],
+      "required": [
+        "ConsumerName",
+        "StreamARN"
       ]
     },
     "AWS::Logs::Destination": {
@@ -344,6 +378,11 @@
         "DestinationPolicy",
         "RoleArn",
         "Tags",
+        "TargetArn"
+      ],
+      "required": [
+        "DestinationName",
+        "RoleArn",
         "TargetArn"
       ]
     },
@@ -376,7 +415,8 @@
         "ResourcePolicyDocument",
         "RetentionInDays",
         "Tags"
-      ]
+      ],
+      "required": []
     },
     "AWS::Logs::LogStream": {
       "calls": {
@@ -400,6 +440,9 @@
       "properties": [
         "LogGroupName",
         "LogStreamName"
+      ],
+      "required": [
+        "LogGroupName"
       ]
     },
     "AWS::S3::Bucket": {
@@ -441,7 +484,8 @@
         "Tags",
         "VersioningConfiguration",
         "WebsiteConfiguration"
-      ]
+      ],
+      "required": []
     },
     "AWS::SNS::Topic": {
       "calls": {
@@ -473,7 +517,8 @@
         "Tags",
         "TopicName",
         "TracingConfig"
-      ]
+      ],
+      "required": []
     },
     "AWS::SQS::Queue": {
       "calls": {
@@ -508,7 +553,8 @@
         "SqsManagedSseEnabled",
         "Tags",
         "VisibilityTimeout"
-      ]
+      ],
+      "required": []
     },
     "AWS::SSM::Parameter": {
       "calls": {
@@ -535,6 +581,10 @@
         "Tier",
         "Type",
         "Value"
+      ],
+      "required": [
+        "Type",
+        "Value"
       ]
     },
     "AWS::Scheduler::ScheduleGroup": {
@@ -552,7 +602,8 @@
       "properties": [
         "Name",
         "Tags"
-      ]
+      ],
+      "required": []
     },
     "AWS::SecretsManager::Secret": {
       "calls": {
@@ -578,7 +629,8 @@
         "SecretString",
         "Tags",
         "Type"
-      ]
+      ],
+      "required": []
     },
     "AWS::StepFunctions::StateMachine": {
       "calls": {
@@ -607,6 +659,9 @@
         "StateMachineType",
         "Tags",
         "TracingConfiguration"
+      ],
+      "required": [
+        "RoleArn"
       ]
     }
   },
