@@ -8,6 +8,7 @@ import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -55,6 +56,21 @@ class WafV2StoredResourcesTest {
         assertEquals(Optional.empty(), service.lockHolder("token-1", "us-west-2"));
         assertEquals(Optional.empty(), service.lockHolder("token-3", "us-east-1"));
         assertEquals(Optional.empty(), service.lockHolder("replaced", "us-east-1"));
+    }
+
+    /** A delete reads only the caller's account: another account's rule naming the ARN holds nothing. */
+    @Test
+    void anotherAccountsWebAclDoesNotBlockADelete() {
+        IpSet set = new IpSet();
+        set.setAddresses(List.of("192.0.2.0/24"));
+        set.setIpAddressVersion("IPV4");
+        service.createIpSet(set, "REGIONAL", "office", "us-east-1");
+        webAcl(FOREIGN, "partner", "token")
+                .setRules("[{\"Statement\":{\"IPSetReferenceStatement\":{\"ARN\":\"" + set.getArn() + "\"}}}]");
+
+        service.deleteIpSet("REGIONAL", set.getId(), "office", set.getLockToken());
+
+        assertEquals(List.of(), service.listIpSets("REGIONAL"));
     }
 
     /** A regional web ACL named edge in the account, tagged with the team, holding the lock token. */

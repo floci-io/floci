@@ -245,6 +245,6 @@ AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
 AWS::VerifiedPermissions::PolicyTemplate	provisioner
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
-AWS::WAFv2::WebACL	inline:Provision attempts to delete the previous ACL after creating its replacement.
+AWS::WAFv2::WebACL	engine
 AWS::WAFv2::WebACLAssociation	provisioner
 Custom::DynamoDBReplica	unchecked:not read yet

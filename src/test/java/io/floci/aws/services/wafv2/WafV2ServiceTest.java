@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -28,8 +29,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** Two updates holding one lock token must not both succeed. */
-class WafV2WebAclUpdateConcurrencyServiceTest {
+/** Writes that overlap must be serialized: a second write or a delete waits for the one in flight. */
+class WafV2ServiceTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
@@ -72,6 +73,41 @@ class WafV2WebAclUpdateConcurrencyServiceTest {
         winner.get(10, TimeUnit.SECONDS);
         ExecutionException refused = assertThrows(ExecutionException.class, () -> loser.get(10, TimeUnit.SECONDS));
         assertEquals("WAFOptimisticLockException", ((AwsException) refused.getCause()).getErrorCode());
+    }
+
+    @Test
+    void deleteWaitsForAWebAclBeingWrittenAndThenRefuses() throws Exception {
+        WafV2Service service = service();
+        IpSet ipSet = new IpSet();
+        ipSet.setIpAddressVersion("IPV4");
+        ipSet.setAddresses(List.of("192.0.2.0/24"));
+        service.createIpSet(ipSet, "REGIONAL", "ips", REGION);
+        WebAcl acl = new WebAcl() {
+            @Override
+            public String getRules() {
+                if (writing.getCount() > 0) {
+                    pause();
+                }
+                return super.getRules();
+            }
+        };
+        acl.setRules("[{\"Statement\":{\"IPSetReferenceStatement\":{\"ARN\":\"" + ipSet.getArn() + "\"}}}]");
+
+        CompletableFuture<WebAcl> create =
+                CompletableFuture.supplyAsync(() -> service.createWebAcl(acl, "REGIONAL", "acl", REGION), threads);
+        assertTrue(writing.await(10, TimeUnit.SECONDS));
+        AtomicReference<Thread> deleter = new AtomicReference<>();
+        CompletableFuture<Void> delete = CompletableFuture.runAsync(() -> {
+            deleter.set(Thread.currentThread());
+            service.deleteIpSet("REGIONAL", ipSet.getId(), "ips", ipSet.getLockToken());
+        }, threads);
+
+        awaitBlockedOrDone(deleter, delete);
+        assertFalse(delete.isDone());
+        finish.countDown();
+        create.get(10, TimeUnit.SECONDS);
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> delete.get(10, TimeUnit.SECONDS));
+        assertEquals("WAFAssociatedItemException", ((AwsException) refused.getCause()).getErrorCode());
     }
 
     private void pause() {

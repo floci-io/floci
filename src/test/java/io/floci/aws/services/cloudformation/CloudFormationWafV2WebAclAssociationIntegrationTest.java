@@ -10,6 +10,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.WafV2Requests.ipSetAndBlockingWebAclResources;
+import static io.floci.aws.testing.WafV2Requests.listIpSets;
 import static io.floci.aws.testing.WafV2Requests.waf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -74,6 +76,85 @@ class CloudFormationWafV2WebAclAssociationIntegrationTest {
             .statusCode(200)
             .body("WebACLs.ARN", not(hasItem(aclAArn)))
             .body("WebACLs.ARN", not(hasItem(aclBArn)));
+    }
+
+    /** The replaced ACL goes after the association has left it, so it never outlives the update holding the IP set. */
+    @Test
+    void renamedAssociatedAclLeavesNothingThatBlocksTheStackDelete() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-rename-" + suffix;
+
+        cfn("CreateStack", stackName, renameTemplate(suffix, "acl-" + suffix, "ips-" + suffix));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String created = describeStack(stackName).extract().asString();
+
+        cfn("UpdateStack", stackName, renameTemplate(suffix, "acl-v2-" + suffix, "ips-" + suffix));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        String updated = describeStack(stackName).extract().asString();
+
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+
+        webAcls().body("WebACLs.ARN", not(hasItem(output(created, "AclArn"))))
+            .body("WebACLs.ARN", not(hasItem(output(updated, "AclArn"))));
+        listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
+    }
+
+    @Test
+    void renamingAnAssociatedAclAndItsIpSetTogetherRemovesBothPredecessors() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-rename-both-" + suffix;
+
+        cfn("CreateStack", stackName, renameTemplate(suffix, "acl-both-" + suffix, "ips-both-" + suffix));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String created = describeStack(stackName).extract().asString();
+
+        cfn("UpdateStack", stackName, renameTemplate(suffix, "acl-both-v2-" + suffix, "ips-both-v2-" + suffix));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        String updated = describeStack(stackName)
+            .body(containsString("<StackStatus>UPDATE_COMPLETE</StackStatus>"))
+            .body(not(containsString("ROLLBACK")))
+            .extract().asString();
+
+        webAcls().body("WebACLs.ARN", not(hasItem(output(created, "AclArn"))))
+            .body("WebACLs.ARN", hasItem(output(updated, "AclArn")));
+        listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))))
+            .body("IPSets.ARN", hasItem(output(updated, "IpSetArn")));
+        webAclForResource(output(updated, "PoolArn")).body("WebACL.ARN", equalTo(output(updated, "AclArn")));
+
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+
+        webAcls().body("WebACLs.ARN", not(hasItem(output(updated, "AclArn"))));
+        listIpSets().body("IPSets.ARN", not(hasItem(output(updated, "IpSetArn"))));
+    }
+
+    private static String renameTemplate(String suffix, String aclName, String ipSetName) {
+        return """
+                {
+                  "Resources": {
+                    "Pool": {
+                      "Type": "AWS::Cognito::UserPool",
+                      "Properties": {"UserPoolName": "cfn-rename-pool-%1$s"}
+                    },
+                    %2$s,
+                    "Assoc": {
+                      "Type": "AWS::WAFv2::WebACLAssociation",
+                      "Properties": {
+                        "ResourceArn": {"Fn::GetAtt": ["Pool", "Arn"]},
+                        "WebACLArn": {"Fn::GetAtt": ["Acl", "Arn"]}
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "PoolArn": {"Value": {"Fn::GetAtt": ["Pool", "Arn"]}},
+                    "AclArn": {"Value": {"Fn::GetAtt": ["Acl", "Arn"]}},
+                    "IpSetArn": {"Value": {"Fn::GetAtt": ["IpSet", "Arn"]}}
+                  }
+                }
+                """.formatted(suffix, ipSetAndBlockingWebAclResources(ipSetName, aclName));
+    }
+
+    private ValidatableResponse webAcls() {
+        return waf("ListWebACLs", "{\"Scope\":\"REGIONAL\"}").statusCode(200);
     }
 
     private static String template(String suffix, String associatedAcl) {
