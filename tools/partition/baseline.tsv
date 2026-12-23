@@ -6,7 +6,6 @@ arn-contains	src/main/java/io/floci/aws/services/applicationautoscaling/ScalingP
 arn-contains	src/main/java/io/floci/aws/services/appsync/AppSyncService.java	2
 arn-contains	src/main/java/io/floci/aws/services/backup/BackupService.java	4
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/CloudFormationStoredResourceArns.java	1
-arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamManagedPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudwatch/logs/CloudWatchLogsHandler.java	5
 arn-contains	src/main/java/io/floci/aws/services/controltower/ControlTowerService.java	1

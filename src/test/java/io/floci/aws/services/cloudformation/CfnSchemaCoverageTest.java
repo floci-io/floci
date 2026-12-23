@@ -138,10 +138,12 @@ class CfnSchemaCoverageTest {
     /**
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
-     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}.
+     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"));
+            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
+            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
