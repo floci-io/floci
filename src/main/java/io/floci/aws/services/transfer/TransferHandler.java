@@ -160,12 +160,10 @@ public class TransferHandler {
             throw new AwsException("InvalidRequestException", "Role is required.", 400);
         }
 
-        User user = service.createUser(serverId, region, userName, role, homeDirectory,
-                homeDirectoryType, mappings, tags);
         String sshPublicKeyBody = textOrNull(req, "SshPublicKeyBody");
-        if (sshPublicKeyBody != null && !sshPublicKeyBody.isBlank()) {
-            service.importSshPublicKey(serverId, user.getUserName(), sshPublicKeyBody);
-        }
+        List<String> sshPublicKeyBodies = sshPublicKeyBody != null ? List.of(sshPublicKeyBody) : List.of();
+        User user = service.createUser(serverId, region, userName, role, homeDirectory,
+                homeDirectoryType, mappings, tags, sshPublicKeyBodies);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
