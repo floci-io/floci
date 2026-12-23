@@ -3710,6 +3710,56 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
 
+RULE_TARGET_SOURCE = {
+    "roles": [{"sentence": "Specify an IAM execution role using the EventBridge console, or by setting the RoleARN "
+                           "parameter in PutTargets."}],
+    "resourcePolicies": [
+        {"section": "eb-lambda-permissions", "title": "AWS Lambda permissions",
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["lambda:InvokeFunction"]}]},
+        {"section": "eb-sqs-permissions", "title": "Amazon SQS permissions",
+         "statements": [{"principals": ["events.amazonaws.com", "delivery.logs.amazonaws.com"],
+                         "actions": ["sqs:SendMessage"]}]},
+        {"section": "eb-x-permissions", "title": "Amazon X permissions",
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}]}
+
+
+def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_principal_every_policy_grants():
+    targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE)
+    assert targets == {"principal": "events.amazonaws.com",
+                       "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]}}
+    document = anchored()
+    document["ruleTargets"] = targets
+    assert r.validate(document, []) == []
+    document["ruleTargets"] = {**targets, "principal": "events"}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+    document["ruleTargets"] = {**targets, "resourcePolicies": {"sqs": []}}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+
+
+def test_a_page_without_the_role_sentence_or_a_principal_every_policy_grants_is_refused():
+    with pytest.raises(ValueError, match="role is its RoleARN"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roles": []})
+    other = {"section": "eb-y-permissions", "title": "Amazon Y permissions",
+             "statements": [{"principals": ["delivery.logs.amazonaws.com"], "actions": ["y:Send"]}]}
+    with pytest.raises(ValueError, match="share the service principals \\[\\], not one"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": [
+            RULE_TARGET_SOURCE["resourcePolicies"][0], other]})
+
+
+def test_a_section_granting_an_unlisted_action_or_two_services_or_a_service_twice_is_refused():
+    def refused(match: str, *sections: dict):
+        with pytest.raises(ValueError, match=match):
+            r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "resourcePolicies": list(sections)})
+
+    lambda_section, sqs_section = RULE_TARGET_SOURCE["resourcePolicies"][:2]
+    refused("grant lambda:InvokeFunctions, which the Service Reference does not list",
+            {**lambda_section, "statements": [{"principals": ["events.amazonaws.com"],
+                                               "actions": ["lambda:InvokeFunctions"]}]})
+    refused("not one", {**lambda_section, "statements": [{"principals": ["events.amazonaws.com"],
+                                                         "actions": ["lambda:InvokeFunction", "sqs:SendMessage"]}]})
+    refused("sections give sqs targets", sqs_section, {**sqs_section, "section": "eb-sqs-again"})
+
+
 KMS_CONTEXT_KEYS = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
 KMS_KEY_ACTIONS = {"Name": "kms", "Operations": [], "Actions": [
     {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService", *KMS_CONTEXT_KEYS]},

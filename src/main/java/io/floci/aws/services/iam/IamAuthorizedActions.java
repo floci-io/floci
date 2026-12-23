@@ -119,8 +119,8 @@ public final class IamAuthorizedActions {
      * token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
-     * policy grants Elastic Load Balancing for access logs, and what an EventBridge V2 subscriber's delivery role is
-     * checked for.
+     * policy grants Elastic Load Balancing for access logs, what an EventBridge V2 subscriber's delivery role is
+     * checked for, and what an EventBridge rule needs to reach its targets.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -139,7 +139,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
+                 SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
+                 Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, String postObjectTaggingField,
                  String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
@@ -294,6 +295,30 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
         }
         return delivery;
+    }
+
+    /**
+     * What an EventBridge rule needs to reach its targets, as the EventBridge user guide gives it: the actions the
+     * resource-based policy of each kind of target a rule reaches through one grants EventBridge ("Using
+     * resource-based policies for Amazon EventBridge"), by the service the target's ARN names, and the service
+     * principal those policies grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM
+     * execution role ... by setting the RoleARN parameter in PutTargets"), which must trust that principal.
+     */
+    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies) {
+
+        /** Whether a rule reaches a target whose ARN names {@code service} only as the role in its RoleArn. */
+        public boolean needRole(String service) {
+            return service == null || !resourcePolicies.containsKey(service);
+        }
+    }
+
+    /** What an EventBridge rule needs to reach its targets. */
+    public static RuleTargets ruleTargets() {
+        RuleTargets targets = Holder.TABLE.ruleTargets();
+        if (targets == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no rule targets");
+        }
+        return targets;
     }
 
     /**
@@ -1737,7 +1762,7 @@ public final class IamAuthorizedActions {
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
-                subscriberDelivery(document.path("subscriberDelivery")),
+                subscriberDelivery(document.path("subscriberDelivery")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
                 postObjectTaggingField(document.path("postObjectTaggingField")),
@@ -1972,6 +1997,26 @@ public final class IamAuthorizedActions {
                     + " that is not a call by the service of a target's ARN and a dead-letter action");
         }
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+    }
+
+    /** What an EventBridge rule needs to reach its targets; null where the file gives none. */
+    private static RuleTargets ruleTargets(JsonNode targets) {
+        if (targets.isMissingNode()) {
+            return null;
+        }
+        String principal = JsonNodes.asText(targets.path("principal"), "");
+        Map<String, List<String>> policies = new LinkedHashMap<>();
+        targets.path("resourcePolicies").properties().forEach(service -> {
+            List<String> actions = new ArrayList<>();
+            service.getValue().forEach(action -> actions.add(JsonNodes.asText(action, "")));
+            policies.put(service.getKey(), List.copyOf(actions));
+        });
+        if (principal.isEmpty() || policies.values().stream().anyMatch(actions -> actions.isEmpty()
+                || actions.stream().anyMatch(action -> action.indexOf(':') <= 0))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives rule targets " + targets
+                    + " that are not a service principal and the actions of each target's resource-based policy");
+        }
+        return new RuleTargets(principal, Map.copyOf(policies));
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */

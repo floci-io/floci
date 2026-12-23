@@ -435,6 +435,10 @@ SES_DEED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-deed-permissions.json"
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
 EVENTBRIDGEV2_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridgev2-target-permissions.json"
+# The EventBridge user guide's sentence on the role in a rule target's RoleARN, and its policy statements for each kind
+# of target a rule reaches through a resource-based policy: tools/aws/fetch_eventbridge_rule_target_permissions.py
+# copies them.
+EVENTBRIDGE_RULE_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridge-rule-target-permissions.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
@@ -1589,6 +1593,13 @@ def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PE
     """The vendored EventBridge user guide's sentences on what a subscriber's delivery role needs on its target and
     dead-letter queue, and on the call each target gets. The file is required: without it a delivery would need
     nothing of the role."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_eventbridge_rule_target_permissions(source: Path = EVENTBRIDGE_RULE_TARGET_PERMISSIONS) -> dict:
+    """The vendored EventBridge user guide's sentence on the role in a rule target's RoleARN, and its policy statements
+    for each kind of target a rule reaches through a resource-based policy. The file is required: without it a rule
+    would reach every target whatever its role says."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4332,6 +4343,50 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
 
 
+def rule_targets(documents: list[dict], source: dict) -> dict:
+    """What an EventBridge rule needs to reach its targets, from the vendored user guide (`source`,
+    `load_eventbridge_rule_target_permissions`): the actions the resource-based policy of each kind of target a rule
+    reaches through one grants EventBridge, by the service its ARN names, and the service principal those policies
+    grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM execution role ... by setting
+    the RoleARN parameter in PutTargets"), which must trust that principal.
+
+    The principal is the one every section's statements grant: the page is on EventBridge's resource-based policies,
+    so one the sections do not share is not EventBridge's. A section's service is the one an ARN of the resource the
+    Service Reference gives each of its actions names, which must be one. A page giving no sentence on the role, its
+    sections no common principal or several, a section actions of two services, or two sections one service fail
+    rather than dropping a check. An action of a namespace the reference documents do not hold is left out, and a
+    section left with none gives no target."""
+    if not source["roles"]:
+        raise ValueError("the EventBridge user guide no longer says a rule target's role is its RoleARN")
+    by_name = {document.get("Name"): document for document in documents}
+    shared = None
+    targets: dict[str, list[str]] = {}
+    for section in source["resourcePolicies"]:
+        principals = {principal for statement in section["statements"] for principal in statement["principals"]}
+        shared = principals if shared is None else shared & principals
+        actions = sorted({action for statement in section["statements"] for action in statement["actions"]
+                          if action.split(":", 1)[0] in by_name})
+        for action in actions:
+            if _action_and_types(by_name, action)[0] is None:
+                raise ValueError(f"the EventBridge user guide's {section['title']} grant {action}, which the Service "
+                                 f"Reference does not list")
+        services = {_arn_service(by_name, action) for action in actions}
+        if len(services) > 1:
+            raise ValueError(f"the EventBridge user guide's {section['title']} grant actions on resources of the "
+                             f"services {sorted(services)}, not one")
+        if not services:
+            continue
+        service = services.pop()
+        if service in targets:
+            raise ValueError(f"two of the EventBridge user guide's resource-based policy sections give {service} "
+                             f"targets")
+        targets[service] = actions
+    if shared is None or len(shared) != 1:
+        raise ValueError(f"the EventBridge user guide's resource-based policies share the service principals "
+                         f"{sorted(shared or [])}, not one")
+    return {"principal": shared.pop(), "resourcePolicies": dict(sorted(targets.items()))}
+
+
 def _boolean_member_operations(model: dict, member: str) -> list[str]:
     """The operations of botocore's `model` whose request has `member`, sorted, each giving it as a boolean."""
     shapes = model["shapes"]
@@ -5697,6 +5752,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
+        "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions()),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
@@ -6117,6 +6173,15 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                  or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and ACTION_RE.match(str(call))
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
+    targets = document.get("ruleTargets")
+    if targets is not None and (not isinstance(targets, dict) or set(targets) != {"principal", "resourcePolicies"}
+                                or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", str(targets.get("principal")))
+                                or not isinstance(targets.get("resourcePolicies"), dict)
+                                or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and isinstance(actions, list)
+                                           and actions and all(ACTION_RE.match(str(action)) for action in actions)
+                                           for service, actions in targets["resourcePolicies"].items())):
+        problems.append("ruleTargets is not a service principal and the actions of each target's resource-based "
+                        "policy by the service of its ARN")
     for namespace, kinds in (document.get("executionRole") or {}).items():
         if not isinstance(kinds, dict) or not kinds:
             problems.append(f"executionRole {namespace} is not a map from each kind of execution to what it needs")
@@ -6849,6 +6914,13 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_eventbridge_rule_target_permissions
+                if fetch_eventbridge_rule_target_permissions.stale(load_eventbridge_rule_target_permissions()):
+                    print(f"error: {EVENTBRIDGE_RULE_TARGET_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"the EventBridge user guide does "
+                          f"(run tools/aws/fetch_eventbridge_rule_target_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_ssm_secret_references
                 if fetch_ssm_secret_references.stale(
                         load_ssm_secret_references(),
@@ -7053,6 +7125,7 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
+                    "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions()),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),

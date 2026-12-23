@@ -777,6 +777,26 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The targets an EventBridge rule reaches through their resource-based policy, as the EventBridge user guide's page
+     * on those policies gives them, and the principal the policies grant; any other target needs the role in its
+     * RoleArn ("Specify an IAM execution role ... by setting the RoleARN parameter in PutTargets").
+     */
+    @Test
+    void theFileGivesTheTargetsARuleReachesThroughTheirResourceBasedPolicy() {
+        IamAuthorizedActions.RuleTargets targets = IamAuthorizedActions.ruleTargets();
+        assertEquals("events.amazonaws.com", targets.principal());
+        assertEquals(List.of("lambda:InvokeFunction"), targets.resourcePolicies().get("lambda"));
+        assertEquals(List.of("sqs:SendMessage"), targets.resourcePolicies().get("sqs"));
+        for (String service : List.of("lambda", "sns", "sqs", "logs", "execute-api")) {
+            assertFalse(targets.needRole(service), service);
+        }
+        for (String service : List.of("kinesis", "states", "events", "ecs", "batch", "firehose", "appsync")) {
+            assertTrue(targets.needRole(service), service);
+        }
+        assertTrue(targets.needRole(null));
+    }
+
+    /**
      * The governance bypass the S3 user guide's rows and botocore's requests give: "Required if you want to delete an
      * object that's protected by governance mode for Object Lock retention."
      */

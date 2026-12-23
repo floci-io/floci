@@ -183,7 +183,8 @@ class EventBridgeManagedRuleTest {
         service.putEvents(List.of(EventBridgeService.serviceEventEntry("aws.ssm", "Parameter Store Change", "{}",
                 null)), REGION);
 
-        verify(dispatcher).dispatch(eq(RULE_ARN), any(), any(), eq(REGION), any());
+        verify(dispatcher).dispatchManaged(eq(RULE_ARN), any(), any(), eq(REGION), any());
+        verify(dispatcher, never()).dispatch(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -198,7 +199,7 @@ class EventBridgeManagedRuleTest {
         service.putEvents(List.of(Map.<String, Object>of("Source", "aws.ssm", "DetailType", "d", "Detail", "{}")),
                 REGION);
 
-        verify(dispatcher, never()).dispatch(eq(RULE_ARN), any(), any(), any(), any());
+        verify(dispatcher, never()).dispatchManaged(any(), any(), any(), any(), any());
         verify(dispatcher, times(2)).dispatch(eq(plain.getArn()), any(), any(), eq(REGION),
                 any());
     }
