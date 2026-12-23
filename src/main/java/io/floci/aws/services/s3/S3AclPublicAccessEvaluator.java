@@ -33,10 +33,16 @@ final class S3AclPublicAccessEvaluator {
 
     /**
      * As {@link #aclAdmitsCanonicalUser}, or, where {@code publicGroups}, for a grant to the AllUsers or
-     * AuthenticatedUsers group, of which a signed caller is a member.
+     * AuthenticatedUsers group, of which a signed caller is a member. Where not, Block Public Access ignores a public
+     * ACL ({@link #aclIsPublic}) whole, its grants to a canonical user included: the S3 user guide says
+     * {@code IgnorePublicAcls} "causes Amazon S3 to ignore all public ACLs on a bucket and any objects that it
+     * contains".
      */
     static boolean aclAdmitsAccount(String acl, boolean onBucket, String action, String canonicalUserId,
                                     boolean publicGroups) {
+        if (!publicGroups && aclIsPublic(acl)) {
+            return false;
+        }
         return aclAdmits(acl, onBucket, action,
                 grantee -> grantee.isCanonicalUser(canonicalUserId) || publicGroups && grantee.isPublicGroup());
     }
