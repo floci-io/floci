@@ -124,6 +124,10 @@ public class WafV2Handler {
         acl.setTokenDomains(stringList(request.path("TokenDomains")));
         acl.setAssociationConfig(rawObject(request.path("AssociationConfig")));
         acl.setDataProtectionConfig(rawObject(request.path("DataProtectionConfig")));
+        acl.setOnSourceDDoSProtectionConfig(rawObject(request.path("OnSourceDDoSProtectionConfig")));
+        acl.setApplicationConfig(rawObject(request.path("ApplicationConfig")));
+        acl.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
+        acl.setAnalyticsConfig(rawObject(request.path("AnalyticsConfig")));
         acl.setTags(parseTags(request));
         WebAcl created = service.createWebAcl(acl, text(request, "Scope"), text(request, "Name"), region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -152,6 +156,10 @@ public class WafV2Handler {
         changes.setTokenDomains(stringList(request.path("TokenDomains")));
         changes.setAssociationConfig(rawObject(request.path("AssociationConfig")));
         changes.setDataProtectionConfig(rawObject(request.path("DataProtectionConfig")));
+        changes.setOnSourceDDoSProtectionConfig(rawObject(request.path("OnSourceDDoSProtectionConfig")));
+        changes.setApplicationConfig(rawObject(request.path("ApplicationConfig")));
+        changes.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
+        changes.setAnalyticsConfig(rawObject(request.path("AnalyticsConfig")));
         String next = service.updateWebAcl(changes, text(request, "Scope"),
                 text(request, "Id"), text(request, "Name"), text(request, "LockToken"));
         return Response.ok(objectMapper.createObjectNode().put("NextLockToken", next)).build();
@@ -482,6 +490,10 @@ public class WafV2Handler {
         setRawJson(node, "ChallengeConfig", acl.getChallengeConfig());
         setRawJson(node, "AssociationConfig", acl.getAssociationConfig());
         setRawJson(node, "DataProtectionConfig", acl.getDataProtectionConfig());
+        setRawJson(node, "OnSourceDDoSProtectionConfig", acl.getOnSourceDDoSProtectionConfig());
+        setRawJson(node, "ApplicationConfig", acl.getApplicationConfig());
+        setRawJson(node, "MonetizationConfig", acl.getMonetizationConfig());
+        setRawJson(node, "AnalyticsConfig", acl.getAnalyticsConfig());
         if (acl.getLabelNamespace() != null) {
             node.put("LabelNamespace", acl.getLabelNamespace());
         }
