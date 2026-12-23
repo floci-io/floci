@@ -388,6 +388,16 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
   every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
   the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **The cluster gets the scraper's access entry.** A scraper of a cluster whose authentication mode
+  is one the user guide's access entries setup names, `API` or `API_AND_CONFIG_MAP`, gives its
+  service-linked role a `STANDARD` access entry on the cluster once it is `ACTIVE`, as AMP does, so
+  `ListAccessEntries` lists it. The entry has the username EKS gives a role, and no Kubernetes
+  group or access policy: the access entry policy the guide prints is no EKS access policy. A
+  caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
+  deletes the entry, as the role's managed policy lets AMP do. A `CONFIG_MAP` cluster gets none:
+  the guide has the `aws-auth` ConfigMap edited by hand there.
+  `tools/aws/regen_aps_eks_access_entry.py` fetches the modes and the access entry policy into
+  `src/main/resources/aws/aps-eks-access-entry.json` (`make aps-eks-access-entry-sync`).
 - **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
   configuration, in place of any the configuration has: the workspace's remote write endpoint on
   Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
@@ -436,9 +446,10 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
-- **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
-  access entry is not created (a session of the cluster's account has `system:masters`), and the
-  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
+- **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
+  policy is not applied in the cluster, as EKS applies no `STANDARD` entry's permissions yet (a
+  session of the cluster's account has `system:masters`, so the collector reads more than the
+  policy gives), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
 
 ### VPC source and the managed Kafka exporter

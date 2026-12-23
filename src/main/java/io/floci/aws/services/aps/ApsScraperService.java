@@ -95,6 +95,7 @@ public class ApsScraperService {
     private final RegionResolver regionResolver;
     private final IamService iam;
     private final ScraperCollectors collectors;
+    private final ScraperAccessEntries accessEntries;
     private final BiPredicate<String, String> logGroups;
     /** An account's MSK cluster by its ARN. */
     private final BiFunction<String, String, Optional<MskCluster>> mskClusters;
@@ -104,21 +105,22 @@ public class ApsScraperService {
 
     @Inject
     public ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam,
-                             ScraperCollectorManager collectors, CloudWatchLogsService logsService, MskService msk,
-                             EmulatorConfig config) {
-        this(store, regionResolver, iam, collectors, logsService::logGroupExists, msk::getClusterForAccount,
-                newLifecycleThread(), config.services().aps().enabled());
+                             ScraperCollectorManager collectors, ScraperAccessEntries accessEntries,
+                             CloudWatchLogsService logsService, MskService msk, EmulatorConfig config) {
+        this(store, regionResolver, iam, collectors, accessEntries, logsService::logGroupExists,
+                msk::getClusterForAccount, newLifecycleThread(), config.services().aps().enabled());
     }
 
     /** With {@code lifecycle} running the collectors' changes; the tests' runs each at once. */
     ApsScraperService(ApsScraperStore store, RegionResolver regionResolver, IamService iam, ScraperCollectors collectors,
-                      BiPredicate<String, String> logGroups,
+                      ScraperAccessEntries accessEntries, BiPredicate<String, String> logGroups,
                       BiFunction<String, String, Optional<MskCluster>> mskClusters, Executor lifecycle,
                       boolean enabled) {
         this.store = store;
         this.regionResolver = regionResolver;
         this.iam = iam;
         this.collectors = collectors;
+        this.accessEntries = accessEntries;
         this.logGroups = logGroups;
         this.mskClusters = mskClusters;
         this.lifecycle = lifecycle;
@@ -422,7 +424,9 @@ public class ApsScraperService {
      * Starts the collector of a scraper that is CREATING or UPDATING, and stores what came of it: ACTIVE, or
      * {@code failed} with the reason. A scraper that cannot run keeps no collector, not even the one it ran before an
      * update. A scraper deleted meanwhile is left to its delete, which runs next; a start a reset or the shutdown
-     * stopped settles nothing, so the next tick, after a restart too, starts it again.
+     * stopped settles nothing, so the next tick, after a restart too, starts it again. A scraper turns ACTIVE with the
+     * access entry AMP makes on the EKS cluster it scrapes, one a failed creation missed included; an entry not made
+     * settles nothing either.
      */
     private void settle(String accountId, String region, String scraperId, String failed) {
         Scraper scraper;
@@ -451,6 +455,16 @@ public class ApsScraperService {
                     // Deleted meanwhile: its delete stops the collector.
                     return;
                 }
+                if (failure.isEmpty()) {
+                    // Under the lock a delete takes, so the delete's revoke comes after the entry is made.
+                    try {
+                        accessEntries.grant(accountId, region, scraper);
+                    } catch (RuntimeException e) {
+                        LOG.warnv(e, "Could not give AMP scraper {0} its access entry on its EKS cluster; the next "
+                                + "tick settles it again", scraperId);
+                        return;
+                    }
+                }
                 current.setStatus(failure.isEmpty() ? ACTIVE : failed);
                 current.setStatusReason(failure.map(ApsScraperService::statusReason).orElse(null));
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
@@ -463,15 +477,14 @@ public class ApsScraperService {
             stopOrphan(accountId, region, scraper);
             return;
         }
-        if (failure.isPresent()) {
-            LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, failure.get());
-        }
+        failure.ifPresent(reason -> LOG.infov("AMP scraper {0} is {1}: {2}", scraperId, failed, reason));
     }
 
     /**
-     * Stops the scraper's collector, then deletes the scraper, its logging configuration and the receipts of its
-     * updates and logging requests. The receipts of the create and delete outlive it, as CreateWorkspace's do. A
-     * collector Docker did not remove keeps the scraper DELETING, and the next tick tries again.
+     * Stops the scraper's collector, then deletes the access entry of its role on its EKS cluster, the scraper, its
+     * logging configuration and the receipts of its updates and logging requests. The receipts of the create and delete
+     * outlive it, as CreateWorkspace's do. A collector Docker did not remove, or an access entry not deleted, keeps the
+     * scraper DELETING, and the next tick tries again.
      */
     private void remove(String accountId, String region, String scraperId) {
         Scraper scraper = store.scraperIn(accountId, region, scraperId).orElse(null);
@@ -482,6 +495,12 @@ public class ApsScraperService {
             collectors.stop(accountId, region, copy(scraper));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the collector of AMP scraper {0}; its delete is tried again", scraperId);
+            return;
+        }
+        try {
+            accessEntries.revoke(accountId, region, scraper);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not delete the access entry of AMP scraper {0}; its delete is tried again", scraperId);
             return;
         }
         synchronized (store.lock()) {

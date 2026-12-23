@@ -91,6 +91,8 @@ The principal ARN in an access-entry path should be URL-encoded, as the SDKs and
 
 Access entries use EKS storage and retain the IAM principal's stable ID internally. Cluster deletion removes its entries, and a cluster recreated with the same name does not inherit previous entries or pagination tokens.
 
+`CreateAccessEntry` refuses a service-linked role, as the EKS user guide says ("You cannot create access entries where the principal ARN is a service linked role"). A service makes one for its own service-linked role: an Amazon Managed Service for Prometheus scraper of a cluster in `API` or `API_AND_CONFIG_MAP` mode gets a `STANDARD` entry for its role, deleted with the scraper (see [Scrapers](managed-prometheus.md#scrapers)).
+
 ### EC2 Linux worker authentication
 
 IMDS instance-profile credentials authenticate through a matching `EC2_LINUX` entry as

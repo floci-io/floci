@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -16,6 +17,7 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
@@ -146,6 +148,51 @@ class ApsScraperIntegrationTest {
                 .then().statusCode(200)
                 .body("GetRoleResponse.GetRoleResult.Role.Path",
                         equalTo("/aws-service-role/scraper.aps.amazonaws.com/"));
+    }
+
+    @Test
+    void aScraperOfAClusterWithAccessEntriesGivesItsRoleAnEntryThereUntilItIsDeleted() {
+        String cluster = "aps-access-it-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = given().contentType(JSON)
+                .body("{\"name\":\"" + cluster + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/eks-role\","
+                        + "\"resourcesVpcConfig\":{\"subnetIds\":[\"" + subnetId + "\"]},\"accessConfig\":"
+                        + "{\"authenticationMode\":\"" + ScraperAccessEntries.authenticationModes().getFirst() + "\"}}")
+                .when().post("/clusters")
+                .then().statusCode(200)
+                .extract().path("cluster.arn");
+        String scraperId = null;
+        try {
+            scraperId = createScraper(arn);
+            String id = scraperId;
+            awaitStatus(id, "ACTIVE");
+            String name = "AWSServiceRoleForAmazonPrometheusScraper_" + id.substring(2, 17);
+            String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/" + name;
+
+            given().when().get("/clusters/" + cluster + "/access-entries")
+                    .then().statusCode(200)
+                    .body("accessEntries", hasItem(role));
+            String entry = URLEncoder.encode(role, StandardCharsets.UTF_8);
+            given().urlEncodingEnabled(false)
+                    .when().get("/clusters/" + cluster + "/access-entries/" + entry)
+                    .then().statusCode(200)
+                    .body("accessEntry.type", equalTo("STANDARD"))
+                    .body("accessEntry.username", equalTo("arn:aws:sts::000000000000:assumed-role/" + name
+                            + "/{{SessionName}}"))
+                    .body("accessEntry.kubernetesGroups", empty());
+
+            given().when().delete("/scrapers/" + id)
+                    .then().statusCode(202);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> describe(id).statusCode(404));
+            given().when().get("/clusters/" + cluster + "/access-entries")
+                    .then().statusCode(200)
+                    .body("accessEntries", not(hasItem(role)));
+        } finally {
+            if (scraperId != null) {
+                // Gone already when the test got that far: a second delete is ResourceNotFoundException.
+                given().when().delete("/scrapers/" + scraperId);
+            }
+            given().when().delete("/clusters/" + cluster).then().statusCode(200);
+        }
     }
 
     @Test
