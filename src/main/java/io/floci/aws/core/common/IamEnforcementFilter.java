@@ -1984,6 +1984,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resourceOwnerAccountId, null, conditions, true, connection);
     }
 
+    /** Checks a caller-selected action on a prospective response item using the generated resource and key data. */
+    public boolean responseItemAllowed(String authorizationHeader, String operation, String action, JsonNode body,
+                                       Map<String, List<String>> itemValues) {
+        List<String> keys = RequestResources.responseActions(operation).get(action);
+        if (keys == null) {
+            return false;
+        }
+        if (!enforces()) {
+            return true;
+        }
+        Map<String, List<String>> conditions = new HashMap<>();
+        for (String key : keys) {
+            List<String> values = itemValues.get(key.substring(key.indexOf(':') + 1));
+            if (values != null) {
+                conditions.put(key, values);
+            }
+        }
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        List<String> resources = RequestResources.ofBody(action, body, requestPartition(), region,
+                requestContext.getAccountId(), null);
+        return !resources.isEmpty() && resources.stream().allMatch(resource ->
+                signedCallerRefusal(authorizationHeader, action, resource, conditions).isEmpty());
+    }
+
     /**
      * The caller signing {@code authorizationHeader}, as a token issued for its request stands for it later
      * ({@link TokenCreator}): the account root for an account's root key, which acts as the root does in

@@ -1668,6 +1668,9 @@
     "payment-cryptography:ImportKey": [
       "payment-cryptography:PrivateKeyIdentifier"
     ],
+    "pi:GetResourceMetrics": [
+      "pi:Dimensions"
+    ],
     "quicksight:CreateAccountSubscription": [
       "quicksight:Edition"
     ],
@@ -4156,6 +4159,9 @@
     ],
     "payment-cryptography:SigningKeyIdentifier": [
       "String"
+    ],
+    "pi:Dimensions": [
+      "ArrayOfString"
     ],
     "quicksight:Edition": [
       "String"
@@ -8137,6 +8143,11 @@
         "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
       ]
     },
+    "pi:GetResourceMetrics": {
+      "pi:Dimensions": [
+        "MetricQueries.*.GroupBy.Dimensions.*"
+      ]
+    },
     "quicksight:CreateAccountSubscription": {
       "quicksight:Edition": [
         "Edition"
@@ -11103,6 +11114,9 @@
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType"
     },
+    "pi:GetResourceMetrics": {
+      "MetricQueries.*.GroupBy.Dimensions.*": "SanitizedString"
+    },
     "quicksight:CreateAccountSubscription": {
       "Edition": "Edition"
     },
@@ -13311,6 +13325,9 @@
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string"
     },
+    "pi:GetResourceMetrics": {
+      "MetricQueries.*.GroupBy.Dimensions.*": "string"
+    },
     "quicksight:CreateAccountSubscription": {
       "Edition": "string"
     },
@@ -14456,6 +14473,7 @@
     "payment-cryptography:CreateKey": "json",
     "payment-cryptography:ExportKey": "json",
     "payment-cryptography:ImportKey": "json",
+    "pi:GetResourceMetrics": "smithy-rpc-v2-cbor",
     "quicksight:CreateAccountSubscription": "rest-json",
     "rds:CopyDBSnapshot": "query",
     "rds:CreateDBCluster": "query",
