@@ -15,6 +15,18 @@ case "$request" in
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
+  *'"modelId":"cli-guardrail-unaware"'*)
+    # ConverseGuardrailIntegrationTest: refuses guardrailConfig like agent-cli-adapters, answers otherwise.
+    case "$request" in
+      *'"guardrailConfig"'*)
+        echo '{"error":{"kind":"validation","message":"guardrailConfig is not supported by agent-cli-adapters yet."}}'
+        ;;
+      *)
+        echo '{"contentBlockDelta":{"delta":{"text":"Hello from the cli backend"}}}'
+        echo '{"messageStop":{"stopReason":"end_turn"}}'
+        ;;
+    esac
+    ;;
   *'"modelId":"anthropic.cli-masked"'*'{Codename}'*)
     # InvokeModelGuardrailIntegrationTest: tells whether the guardrail masked the prompt before it arrived.
     echo '{"contentBlockDelta":{"delta":{"text":"The prompt arrived masked."}}}'
