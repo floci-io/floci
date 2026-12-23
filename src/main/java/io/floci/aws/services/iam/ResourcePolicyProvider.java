@@ -138,4 +138,20 @@ public interface ResourcePolicyProvider {
                                   Supplier<JsonNode> request) {
         return List.of();
     }
+
+    /**
+     * Whether a setting this service keeps on {@code resourceArn} refuses {@code action} to an IAM principal of
+     * {@code account} outright, as an explicit Deny in the resource's policy does, whatever its policies and grants
+     * allow: S3's {@code RestrictPublicBuckets} on a bucket whose policy is public, which "blocks all cross-account
+     * access" to it, and any denial from which "is explicit". An AWS service principal's call is decided apart and
+     * never reaches this. False by default, for a service that keeps no such setting.
+     *
+     * @param resourceArn the resource the request is decided on
+     * @param action      the action the request is decided for, e.g. "s3:GetObject"
+     * @param account     the account of the caller
+     * @return whether the request is refused explicitly
+     */
+    default boolean refuses(String resourceArn, String action, String account) {
+        return false;
+    }
 }
