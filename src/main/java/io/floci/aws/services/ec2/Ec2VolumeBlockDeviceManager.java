@@ -74,7 +74,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
-    /** Whether the first helper container this process found was checked against the configured image. */
+    /** Whether this process has created the volume helper or checked the image of a pre-existing helper. */
     private boolean helperImageChecked;
 
     @Inject
@@ -915,7 +915,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
 
             ContainerSpec spec = builder.build();
-            return lifecycleManager.createAndStart(spec).containerId();
+            String helperId = lifecycleManager.createAndStart(spec).containerId();
+            helperImageChecked = true;
+            return helperId;
         } catch (Exception e) {
             LOG.warnv("Failed to create and start EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return null;

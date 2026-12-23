@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Info;
@@ -440,6 +441,22 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         verify(lifecycleManager, recreated ? times(1) : never()).stopAndRemove(HELPER_ID, null, 0);
         verify(containerBuilder, recreated ? times(1) : never()).newContainer(HELPER_IMAGE);
+    }
+
+    @Test
+    void reusesTheNewVolumeHelperWhenDockerReportsAnImageId(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
+        manager.prepareHelper();
+
+        when(helper.getId()).thenReturn(CREATED_HELPER_ID);
+        when(helper.getConfig().getImage()).thenReturn("sha256:" + "a".repeat(64));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
+        verify(containerBuilder).newContainer(HELPER_IMAGE);
     }
 
     @Test
