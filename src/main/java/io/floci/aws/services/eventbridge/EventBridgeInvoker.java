@@ -27,6 +27,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -63,7 +64,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -100,7 +100,7 @@ public class EventBridgeInvoker {
     private final RedshiftDataTargetSubmitter redshiftSubmitter;
     private final AppSyncTargetInvoker appSyncTargetInvoker;
     private final EventBridgeV2Service eventBridgeV2Service;
-    private final EventBridgeTargetAccess targetAccess;
+    private final ServiceRoleAuthorizer serviceRoles;
     private final ServiceRegistry serviceRegistry;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -108,7 +108,6 @@ public class EventBridgeInvoker {
     private final HttpClient httpClient;
     private final Map<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
 
-    /** {@code targetAccess} decides the deliveries EventBridge makes through a target's execution role. */
     @Inject
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
                               BatchService batchService, FirehoseService firehoseService, KinesisService kinesisService,
@@ -117,12 +116,12 @@ public class EventBridgeInvoker {
                               RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                               ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
-                              EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess) {
+                              EventBridgeV2Service eventBridgeV2Service, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
                 serviceRegistry, regionResolver, objectMapper, config,
                 apiDestinationClient(ContainerCaBundle.sslContext(config).orElse(null)), appSyncTargetInvoker,
-                eventBridgeV2Service, Objects.requireNonNull(targetAccess));
+                eventBridgeV2Service, serviceRoles);
     }
 
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -134,8 +133,7 @@ public class EventBridgeInvoker {
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, null,
-                EventBridgeTargetAccess.withoutIam(config));
+                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, null, null);
     }
 
     private static HttpClient apiDestinationClient(SSLContext sslContext) {
@@ -192,8 +190,7 @@ public class EventBridgeInvoker {
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null,
-                EventBridgeTargetAccess.withoutIam(config));
+                serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null, null);
     }
 
     private EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -203,7 +200,7 @@ public class EventBridgeInvoker {
                                RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                                ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker,
-                               EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess) {
+                               EventBridgeV2Service eventBridgeV2Service, ServiceRoleAuthorizer serviceRoles) {
         this.lambdaService = lambdaService;
         this.sqsService = sqsService;
         this.snsService = snsService;
@@ -219,7 +216,7 @@ public class EventBridgeInvoker {
         this.redshiftSubmitter = new RedshiftDataTargetSubmitter(redshiftDataService, objectMapper);
         this.appSyncTargetInvoker = appSyncTargetInvoker;
         this.eventBridgeV2Service = eventBridgeV2Service;
-        this.targetAccess = Objects.requireNonNull(targetAccess);
+        this.serviceRoles = serviceRoles;
         this.serviceRegistry = serviceRegistry;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
@@ -357,16 +354,7 @@ public class EventBridgeInvoker {
                             "EventBridge Kinesis partition key is missing or outside 1..256 characters.", 400);
                 }
                 String streamName = streamArn.resource().substring("stream/".length());
-                String ruleAccount = ruleAccount(ruleArn);
-                targetAccess.requireSameAccount(ruleArn, ruleAccount, arn, "The Kinesis stream " + arn
-                        + " is another account's: Floci does not read stream policies yet, so EventBridge"
-                        + " delivers to no stream of another account.");
-                ObjectNode putRecord = objectMapper.createObjectNode();
-                putRecord.put("StreamARN", arn);
-                putRecord.put("PartitionKey", partitionKey);
-                putRecord.put("Data", Base64.getEncoder().encodeToString(payload.getBytes(StandardCharsets.UTF_8)));
-                targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "kinesis:PutRecord",
-                        putRecord, streamArn.region());
+                requireTargetRole(target, ruleArn);
                 kinesisService.putRecordForAccount(streamArn.accountId(), streamName,
                         payload.getBytes(StandardCharsets.UTF_8), partitionKey, streamArn.region());
                 LOG.debugv("EventBridge delivered to Kinesis: {0}", arn);
@@ -376,15 +364,7 @@ public class EventBridgeInvoker {
             } else if (isStateMachineArn(arn)) {
                 String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
-                String ruleAccount = ruleAccount(ruleArn);
-                // The user guide's targets in other accounts are API Gateway, Kinesis, Lambda, SNS and SQS.
-                targetAccess.requireSameAccount(ruleArn, ruleAccount, arn, "The state machine " + arn
-                        + " is another account's: EventBridge delivers to no state machine of another account.");
-                ObjectNode startExecution = objectMapper.createObjectNode();
-                startExecution.put("stateMachineArn", arn);
-                startExecution.put("input", payload);
-                targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "states:StartExecution",
-                        startExecution, targetRegion);
+                requireTargetRole(target, ruleArn);
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
@@ -452,11 +432,7 @@ public class EventBridgeInvoker {
                         ? null
                         : targetAccount;
                 if (forwardAccount != null) {
-                    // Another account's bus: the rule's role sends the event, which that bus's policy has to allow.
-                    ObjectNode request = objectMapper.createObjectNode();
-                    request.putArray("Entries").add(objectMapper.<JsonNode>valueToTree(entry));
-                    targetAccess.requireAllowed(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
-                            "events:PutEvents", request, targetRegion);
+                    requireTargetRole(target, ruleArn);
                 }
                 BUS_TO_BUS_DEPTH.set(depth + 1);
                 try {
@@ -713,12 +689,17 @@ public class EventBridgeInvoker {
         return parameters;
     }
 
-    /** The account of the rule {@code ruleArn}, or the request's when the delivery names no rule. */
-    private String ruleAccount(String ruleArn) {
-        if (ruleArn != null && AwsArnUtils.isArn(ruleArn)) {
-            return AwsArnUtils.parse(ruleArn).accountId();
-        }
-        return regionResolver == null ? null : regionResolver.getAccountId();
+    /**
+     * Refuses, with IAM enforcement on, a delivery whose target has no role of the rule's account that trusts
+     * EventBridge for the rule. What the role's and the target's policies allow is not checked here.
+     */
+    private void requireTargetRole(Target target, String ruleArn) {
+        String ruleAccount = AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).accountId()
+                : regionResolver.getAccountId();
+        serviceRoles.refusal(target.getRoleArn(), ruleAccount, EVENTS_PRINCIPAL, ruleArn, List.of())
+                .ifPresent(reason -> {
+                    throw new AwsException("AccessDeniedException", reason, 403);
+                });
     }
 
     private static boolean isStateMachineArn(String arn) {

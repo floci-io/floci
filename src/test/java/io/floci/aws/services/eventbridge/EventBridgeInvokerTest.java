@@ -20,6 +20,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -78,6 +79,7 @@ class EventBridgeInvokerTest {
                 snsService,
                 batchService,
                 firehoseService,
+                null,
                 eventBridgeService,
                 ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(),
@@ -88,7 +90,10 @@ class EventBridgeInvokerTest {
                 serviceRegistry,
                 regionResolver,
                 JacksonConfig.jsonMapper(),
-                emulatorConfig
+                emulatorConfig,
+                null,
+                null,
+                mock(ServiceRoleAuthorizer.class)
         );
     }
 
@@ -801,6 +806,6 @@ class EventBridgeInvokerTest {
                 firehoseService, null, eventBridgeService, ecsService, null, stepFunctionsService,
                 mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), regionResolver,
                 JacksonConfig.jsonMapper(), config, null, eventBridgeV2Service,
-                EventBridgeTargetAccess.withoutIam(config));
+                mock(ServiceRoleAuthorizer.class));
     }
 }
