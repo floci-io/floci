@@ -121,6 +121,21 @@ aws ec2 create-vpc-endpoint --vpc-id vpc-1 --vpc-endpoint-type Interface \
 
 The endpoints can be in another account, such as the owner's of a shared VPC, and the `PENDING` [event](#status-change-events) carries both service names, for a function that creates them. This works in mock mode too. The endpoints only gate the create: Airflow reaches its database without them, and deleting them later changes nothing. With `SERVICE`, the default, Floci neither creates endpoints in your VPC nor returns service names.
 
+### IAM Identity Center (`IdentityCenterConfiguration`)
+
+With an `IdentityCenterConfiguration`, an environment's users sign in to the Airflow UI with [IAM Identity Center](ssoadmin.md) instead of a web login token. It holds the URL of the access portal (`StartUrl`) and the identity store (`IdentityStoreId`), both required. As on AWS, it needs Airflow 3.3.1 or later and a `WebserverAccessMode` other than `PRIVATE_ONLY`, which Floci otherwise refuses with `ValidationException`, and `InvokeRestApi` then fails, with `ValidationException` too. `UpdateEnvironment` can add it or change its values, which replaces the containers, but cannot remove it.
+
+Opening the webserver URL leads to a **Sign in to Airflow** page. It shows a one-time code and a link to confirm it at, Floci's `/device` page, and goes on by itself once the code is confirmed. The user needs a Permission Set assigned for the environment's account, directly or through a group; one with several selects the role to use. The session lasts as long as the Permission Set's, or `aws_mwaa.session_duration_minutes` (720 unless set) if that is shorter, and a copy of its token stops working then too. After a restart of Floci everyone signs in again.
+
+Floci's `/device` page confirms every code as one user, the one whose ID `FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID` holds, so set it to a user of the identity store. Floci's own instance is in the default Region, and an environment in another Region cannot sign in with it, as on AWS.
+
+```bash
+aws mwaa update-environment --name my-environment \
+  --identity-center-configuration StartUrl=https://example.awsapps.com/start,IdentityStoreId=$STORE_ID
+```
+
+Everyone who signs in is an Airflow Admin, whichever role they select: the role's `airflow:AccessAirflowResource` permissions are not checked. Signing out of IAM Identity Center does not end a session in Airflow.
+
 ### AWS SDK calls from DAG code
 
 The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, the [execution role's](#execution-role-executionrolearn) credentials) using the same mechanism Lambda and ECS containers already use to reach the emulator, so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
@@ -324,6 +339,6 @@ The following are current, known gaps:
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
-- `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
-- The web login always signs in as an Airflow Admin.
+- `Teams` is accepted but neither stored nor returned.
+- The web login and the [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always sign in as an Airflow Admin.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

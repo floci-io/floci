@@ -133,7 +133,7 @@ class MwaaWebProxyLoginTest {
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion));
+                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
     }
@@ -260,7 +260,7 @@ class MwaaWebProxyLoginTest {
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, token) -> "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"));
+                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort, SelfSignedCertificate.create("localhost").keyCertOptions());
         tlsClient = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)

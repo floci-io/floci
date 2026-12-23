@@ -63,6 +63,9 @@ public class CreateEnvironmentRequest {
     @JsonProperty("AirflowVersion")
     private String airflowVersion;
 
+    @JsonProperty("IdentityCenterConfiguration")
+    private IdentityCenterConfiguration identityCenterConfiguration;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -148,6 +151,11 @@ public class CreateEnvironmentRequest {
 
     public String getWebserverAccessMode() { return webserverAccessMode; }
     public void setWebserverAccessMode(String webserverAccessMode) { this.webserverAccessMode = webserverAccessMode; }
+
+    public IdentityCenterConfiguration getIdentityCenterConfiguration() { return identityCenterConfiguration; }
+    public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
+        this.identityCenterConfiguration = identityCenterConfiguration;
+    }
 
     public Integer getMaxWorkers() { return maxWorkers; }
     public void setMaxWorkers(Integer maxWorkers) { this.maxWorkers = maxWorkers; }

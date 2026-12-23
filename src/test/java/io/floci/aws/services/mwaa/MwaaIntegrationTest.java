@@ -523,6 +523,27 @@ class MwaaIntegrationTest {
                 .then().statusCode(400).body("__type", equalTo("ValidationException"));
     }
 
+    @Test
+    void identityCenterConfigurationIsReturnedAndChangedButNotRemoved() {
+        String name = "mwaa-it-identity-center";
+        String portal = "https://example.awsapps.com/start";
+        given().contentType(JSON).body(createBody("\"AirflowVersion\":\"3.3.1\",\"IdentityCenterConfiguration\":"
+                        + "{\"StartUrl\":\"" + portal + "\",\"IdentityStoreId\":\"d-1234567890\"}"))
+                .when().put("/environments/" + name).then().statusCode(200);
+        try {
+            given().contentType(JSON).body("{\"IdentityCenterConfiguration\":{\"IdentityStoreId\":\"d-0987654321\"}}")
+                    .when().patch("/environments/" + name).then().statusCode(200);
+            given().when().get("/environments/" + name).then().statusCode(200)
+                    .body("Environment.IdentityCenterConfiguration.StartUrl", equalTo(portal))
+                    .body("Environment.IdentityCenterConfiguration.IdentityStoreId", equalTo("d-0987654321"));
+            given().contentType(JSON).body("{\"WebserverAccessMode\":\"PRIVATE_ONLY\"}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
     /** As the user guide's Lambda function does it: the PENDING event names the services to create endpoints to. */
     @Test
     void anEnvironmentGoesOnOnceTheEndpointsItsPendingEventNamesAreCreated() {

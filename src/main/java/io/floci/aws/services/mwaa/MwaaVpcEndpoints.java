@@ -21,7 +21,7 @@ public class MwaaVpcEndpoints {
 
     static final String SERVICE = "SERVICE";
     private static final String CUSTOMER = "CUSTOMER";
-    private static final String PRIVATE_WEB_SERVER = "PRIVATE_ONLY";
+    static final String PRIVATE_WEB_SERVER = "PRIVATE_ONLY";
 
     private final Ec2Service ec2Service;
 
