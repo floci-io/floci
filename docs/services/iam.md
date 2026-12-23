@@ -5234,6 +5234,12 @@ floci populates:
   `PutObject`, `CompleteMultipartUpload` and `CopyObject`, which the page says must carry, or fail
   without, a conditional header, and which its policy denies with the key `true`. A browser POST,
   which the page names neither way, carries none.
+- `s3:InventoryAccessibleOptionalFields`: each optional field a `PutBucketInventoryConfiguration`
+  lists, its `OptionalFields`' `Field` elements. The S3 user guide's
+  [example bucket policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html)
+  name the key for `s3:PutInventoryConfiguration` and link that member of the operation's request.
+  `DeleteBucketInventoryConfiguration`, also checked as `s3:PutInventoryConfiguration`, lists no
+  fields, so a `ForAllValues` Deny on the key refuses it, as the page warns.
 - `s3:authType`, `s3:signatureversion`, `s3:signatureAge`, `s3:x-amz-content-sha256` and
   `s3:TlsVersion`, which no request member holds: how the request was signed and sent, as AWS's
   pages say, for each S3 action the Service Reference gives the key. The S3 developer guide's table

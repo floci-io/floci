@@ -252,6 +252,71 @@ class S3BucketPolicyEnforcementIntegrationTest {
                 .post("/" + bucket + "/big.bin");
     }
 
+    /**
+     * The S3 user guide's example bucket policies on {@code s3:InventoryAccessibleOptionalFields}, the optional fields
+     * an inventory configuration lists: a ForAllValues Allow admits a configuration listing only the fields it names, a
+     * ForAnyValue Deny refuses one listing any field it names and leaves the deletion alone, and, as the page warns, a
+     * ForAllValues Deny blocks the deletion, which lists no fields.
+     */
+    @Test
+    void theGuidesInventoryPoliciesReadTheOptionalFieldsAConfigurationLists() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userName = "inventory-ana-" + suffix;
+        String bucket = "inventory-fields-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                userName));
+        Credentials ana = createUserWithCredentials(userName);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        String allow = """
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s"%s}""";
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(allow.formatted(ana.userArn(), bucket, """
+                ,"Condition":{"ForAllValues:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["Size","StorageClass"]}}""")));
+        putInventory(bucket, "sized", ana.signer(), "Size", "StorageClass").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        String deny = """
+                {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s","Condition":{"%s:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["ObjectOwner","ObjectAccessControlList"]}}}""";
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAnyValue")));
+        putInventory(bucket, "versioned", ana.signer(), "Size", "ETag").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "ObjectAccessControlList")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=versioned").then().statusCode(204);
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAllValues")));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=sized")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    private static Response putInventory(String bucket, String id, S3RequestSigner signer, String... fields) {
+        StringBuilder optional = new StringBuilder("<OptionalFields>");
+        for (String field : fields) {
+            optional.append("<Field>").append(field).append("</Field>");
+        }
+        optional.append("</OptionalFields>");
+        return given().filter(signer).contentType("application/xml")
+                .body("<InventoryConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>" + id
+                        + "</Id><IsEnabled>true</IsEnabled><Destination><S3BucketDestination><Format>CSV</Format>"
+                        + "<Bucket>arn:aws:s3:::" + bucket + "</Bucket></S3BucketDestination></Destination>"
+                        + "<Schedule><Frequency>Daily</Frequency></Schedule>"
+                        + "<IncludedObjectVersions>All</IncludedObjectVersions>" + optional
+                        + "</InventoryConfiguration>")
+                .put("/" + bucket + "?inventory&id=" + id);
+    }
+
     /** S3 offers {@code aws:ResourceAccount}, the bucket owner's account, to the bucket policy it evaluates. */
     @Test
     void aCrossAccountGrantConditionedOnTheResourceAccountMatches() {
