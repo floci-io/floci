@@ -8,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.Base64;
@@ -314,6 +316,49 @@ class DynamoDbPartiQLDocumentedSyntaxIntegrationTest {
             .statusCode(400)
             .body("message", equalTo(
                     "ExecuteTransaction API does not support both read and write operations in the same request."));
+    }
+
+    @Test
+    @Order(13)
+    void setsADefaultWhereThePathReadsNothing() {
+        putItem("defaults", "\"n\":{\"N\":\"1\"},\"s\":{\"S\":\"x\"},\"l\":{\"L\":[{\"N\":\"1\"}]},\"m\":{\"M\":{}}");
+
+        update("defaults", "SET n = if_not_exists(n, 5), a = if_not_exists(a, 'y'), b = if_not_exists(q.r, s)");
+        update("defaults", "SET m.c = IF_NOT_EXISTS(m.c, 0) + 1, d = 10 - if_not_exists(d, 1)");
+        update("defaults", "SET m.c = if_not_exists(m.c, 0) + 1");
+        update("defaults", "SET l = list_append(if_not_exists(l, []), [2]), e = list_append(if_not_exists(e, []), [3])");
+        update("defaults", "SET f = if_not_exists(f, if_not_exists(g, 7)), h = if_not_exists(h, list_append(l, [4]))");
+        transaction("UPDATE \"" + TABLE + "\" SET t = if_not_exists(t, 8) WHERE pk='defaults' AND sk='1'")
+            .statusCode(200);
+
+        getItem("defaults")
+            .body("Item.n.N", equalTo("1"))
+            .body("Item.a.S", equalTo("y"))
+            .body("Item.b.S", equalTo("x"))
+            .body("Item.m.M.c.N", equalTo("2"))
+            .body("Item.d.N", equalTo("9"))
+            .body("Item.l.L.N", equalTo(List.of("1", "2")))
+            .body("Item.e.L.N", equalTo(List.of("3")))
+            .body("Item.f.N", equalTo("7"))
+            .body("Item.h.L.N", equalTo(List.of("1", "2", "4")))
+            .body("Item.t.N", equalTo("8"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            if_not_exists(n, absent)               | The provided expression refers to an attribute that does not exist in the item
+            if_not_exists(n, list_append(n, [1]))  | An operand in the update expression has an incorrect data type
+            if_not_exists(absent, 'x') + 1         | An operand in the update expression has an incorrect data type
+            list_append(if_not_exists(n, []), [1]) | An operand in the update expression has an incorrect data type
+            """)
+    @Order(14)
+    void refusesADefaultTheItemCannotUse(String value, String message) {
+        putItem("bad-default", "\"n\":{\"N\":\"1\"}");
+
+        statement("UPDATE \"" + TABLE + "\" SET a = " + value + " WHERE pk='bad-default' AND sk='1'")
+            .statusCode(400)
+            .body("message", equalTo(message));
+        getItem("bad-default").body("Item.a", nullValue());
     }
 
     private void assertKeys(String where, String... pks) {

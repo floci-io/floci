@@ -885,6 +885,31 @@ class DynamoDbPartiQLParserTest {
                 e.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            if_not_exists()                           | Incorrect number of operands for operator or function; operator or function: if_not_exists, number of operands: 0
+            if_not_exists(1)                          | Incorrect number of operands for operator or function; operator or function: if_not_exists, number of operands: 1
+            if_not_exists(a, 1, 2)                    | Incorrect number of operands for operator or function; operator or function: if_not_exists, number of operands: 3
+            if_not_exists(1, 2)                       | Operator or function requires a document path; operator or function: if_not_exists
+            IF_NOT_EXISTS('a', 2)                     | Operator or function requires a document path; operator or function: if_not_exists
+            if_not_exists(list_append(b, b), 2)       | Operator or function requires a document path; operator or function: if_not_exists
+            if_not_exists(if_not_exists(a, 1), 2)     | Operator or function requires a document path; operator or function: if_not_exists
+            if_not_exists(a, a)                       | The first operand must be distinct from the remaining operands for this operator or function; operator: if_not_exists, first operand: [a]
+            if_not_exists(1, 2), b = list_append(c)   | Operator or function requires a document path; operator or function: if_not_exists
+            if_not_exists(a), b = if_not_exists(1, 2) | Incorrect number of operands for operator or function; operator or function: if_not_exists, number of operands: 1
+            if_not_exists(1, 2), b = foo(1)           | Unrecognized function: foo at 1:45:3
+            if_not_exists(a, <<>>)                    | Empty bags are not supported
+            if_not_exists(a, size(b))                 | The function is not allowed in an update expression; function: size
+            if_not_exists(a, 1).b                     | Unexpected path component at 1:20:13
+            1 WHERE pk = if_not_exists(a, 1)          | The function is not allowed in a condition expression; function: if_not_exists
+            """)
+    void refusesAMisusedIfNotExists(String value, String message) {
+        String statement = "UPDATE \"t\" SET a = " + value + (value.contains("WHERE") ? "" : " WHERE pk = 1");
+        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+
+        assertEquals(message, e.getMessage());
+    }
+
     @Test
     void checksAParameterAsTheOperandOfAnUpdateFunction() {
         List<JsonNode> string = List.of(json("{\"S\":\"x\"}"));

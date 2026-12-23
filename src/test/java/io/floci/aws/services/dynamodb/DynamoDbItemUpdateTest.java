@@ -64,6 +64,7 @@ class DynamoDbItemUpdateTest {
             SET nope.a = missing, z = mp + :n   | An operand in the update expression has an incorrect data type
             SET z = missing REMOVE nope.a       | The provided expression refers to an attribute that does not exist in the item
             REMOVE nope.a SET z = missing       | The provided expression refers to an attribute that does not exist in the item
+            SET z = if_not_exists(word, missing) | The provided expression refers to an attribute that does not exist in the item
             SET nope.a = missing                | The document path provided in the update expression is invalid for update
             ADD word :n REMOVE nope.a           | The document path provided in the update expression is invalid for update
             ADD word :n                         | An operand in the update expression has an incorrect data type
