@@ -4230,8 +4230,7 @@ public class DynamoDbService {
             throw invalidParameter("sourceTableArn is not a valid ARN");
         }
         String tableName = arn.resource().substring("table/".length());
-        if (tableName.length() < 3 || 255 < tableName.length()
-                || !DynamoDbTableNames.TABLE_NAME_CHARS.matcher(tableName).matches()) {
+        if (!DynamoDbTableNames.isValidName(tableName)) {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
         }
         if (!arn.accountId().equals(regionResolver.getAccountId())) {

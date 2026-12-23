@@ -5067,7 +5067,8 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode s = stmts.get(i);
                 List<JsonNode> parameters = toPartiQLParams(s.path("Parameters"));
                 statements.add(inTransactStatement(i,
-                        () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true)));
+                        () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true,
+                                DynamoDbPartiQLHandler::requireValidNames)));
             }
             long reads = statements.stream().filter(DynamoDbPartiQLParser.Stmt.Select.class::isInstance).count();
             if (reads > 0 && reads < statements.size()) {
@@ -5300,7 +5301,10 @@ public class NativeDynamoDbJsonHandler {
     private DynamoDbPartiQLParser.Stmt parsePartiQLStatement(String statement, List<JsonNode> parameters,
                                                              String region) {
         return DynamoDbPartiQLParser.parse(statement, parameters, false,
-                parsed -> partiQLHandler.requireReadableIndex(parsed, region));
+                parsed -> {
+                    DynamoDbPartiQLHandler.requireValidNames(parsed);
+                    partiQLHandler.requireReadableIndex(parsed, region);
+                });
     }
 
     private List<JsonNode> toPartiQLParams(JsonNode node) {

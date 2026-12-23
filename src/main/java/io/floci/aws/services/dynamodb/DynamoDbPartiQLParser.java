@@ -1075,7 +1075,9 @@ public class DynamoDbPartiQLParser {
 
     private String expectTableName() {
         String table = expectIdent();
-        requireNonEmptyPathComponent(table);
+        if (table.isEmpty()) {
+            fromClauseError = INVALID_TABLE_NAME;
+        }
         return table;
     }
 
@@ -1166,13 +1168,10 @@ public class DynamoDbPartiQLParser {
             "where", "with", "work", "write", "zone"
     );
 
-    private static final String EMPTY_PATH_COMPONENT = "Path component cannot be an empty string";
+    static final String INVALID_TABLE_NAME = "Table name should be within the length [3, 255] and only contain "
+            + "'a-z', 'A-Z', '0-9', '-', '_', '.'.";
 
-    private static void requireNonEmptyPathComponent(String component) {
-        if (component.isEmpty()) {
-            throw validationEx(EMPTY_PATH_COMPONENT);
-        }
-    }
+    private static final String EMPTY_PATH_COMPONENT = "Path component cannot be an empty string";
 
     private Returning parseReturning() {
         if (peek().type() != TType.RETURNING) {
