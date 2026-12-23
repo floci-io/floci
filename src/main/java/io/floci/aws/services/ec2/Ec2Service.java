@@ -1863,6 +1863,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         String volumeId = volume.getVolumeId();
+        long epoch = ebsDataCopyEpoch.get();
         // One copy per volume at a time, outside the volume's lock: a second caller (the startup restore, the
         // restarted container's callback, an AttachVolume) waits for the first, then finds the data copied. The lock
         // is counted, so it is dropped only once no caller holds or waits on it.
@@ -1879,8 +1880,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             try {
                 restored = volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, restoredSize, true);
             } catch (RuntimeException e) {
-                endRestoreHold(volumeId, false);
+                if (!ebsDataCopyStale(epoch)) {
+                    endRestoreHold(volumeId, false);
+                }
                 throw e;
+            }
+            // Cut short by a reset, which removed the helper and the volume: nothing is left to settle, and a
+            // cleanup here would start the helper again.
+            if (ebsDataCopyStale(epoch)) {
+                return null;
             }
             endRestoreHold(volumeId, restored);
             if (!restored && shuttingDown.get()) {
@@ -13656,12 +13664,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Stands for the copy into snapshot {@code snapshotId} from before the snapshot is stored until the copy starts, so
-     * a CopySnapshot of it in between waits for that copy rather than finding none and failing; the caller ends it.
+     * Stands for the copy into snapshot or volume {@code resourceId} from before it is stored until the copy starts, so
+     * a CopySnapshot or an AttachVolume of it in between waits for that copy rather than finding none; the copy, or the
+     * caller, ends it.
      */
-    private CompletableFuture<Void> gateEbsDataCopy(String region, String snapshotId) {
+    private CompletableFuture<Void> gateEbsDataCopy(String region, String resourceId) {
         CompletableFuture<Void> gate = new CompletableFuture<>();
-        trackEbsDataCopy(callerAccountId(), region, snapshotId, gate);
+        trackEbsDataCopy(callerAccountId(), region, resourceId, gate);
         return gate;
     }
 
@@ -20342,6 +20351,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (restores) {
             vol.setState("creating");
             vol.setRestoreSnapshotId(snapshotId);
+            // Stands for the copy until it starts, once the image lock is released, so an AttachVolume of the
+            // creating volume in between waits for the copy rather than finding none.
+            gateEbsDataCopy(region, volumeId);
         }
         volumes.put(key(region, volumeId), vol);
         // Where the storage allows no pin, the snapshot's file is held for the volume until its copy reads it.
@@ -20362,15 +20374,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String snapshotId = volume.getRestoreSnapshotId();
         int size = volume.getSize();
         long epoch = ebsDataCopyEpoch.get();
-        trackEbsDataCopy(accountId, region, volumeId, runEbsDataCopy(() -> {
+        // CreateVolume's stand-in for this copy, if any, ends with it.
+        CompletableFuture<Void> gate = ebsDataCopiesByResource.get(ebsDataCopyKey(accountId, region, volumeId));
+        CompletableFuture<Void> copy = runEbsDataCopy(() -> {
             boolean restored = copiedWithoutThrowing("volume " + volumeId,
                     () -> volumeBlockDeviceManager.restoreVolume(snapshotId, volumeId, size, false));
-            endRestoreHold(volumeId, restored);
             if (ebsDataCopyStale(epoch)) {
                 return;
             }
+            endRestoreHold(volumeId, restored);
             RequestScopes.runAs(accountId, region, () -> finishVolumeRestore(region, volumeId, size, restored));
-        }));
+        });
+        if (gate != null) {
+            trackEbsDataCopy(accountId, region, volumeId, gate, copy);
+        } else {
+            trackEbsDataCopy(accountId, region, volumeId, copy);
+        }
     }
 
     private void finishVolumeRestore(String region, String volumeId, int restoredSize, boolean restored) {

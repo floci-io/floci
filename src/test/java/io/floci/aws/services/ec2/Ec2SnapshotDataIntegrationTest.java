@@ -374,6 +374,47 @@ class Ec2SnapshotDataIntegrationTest {
         }
     }
 
+    /**
+     * An AttachVolume of a volume CreateVolume has stored but whose copy has yet to start (its data is being pinned)
+     * waits for that copy, rather than finding none and refusing the volume as creating.
+     */
+    @Test
+    void aVolumeAttachedBeforeItsCopyStartsWaitsForIt() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)).instances().getFirst();
+            try {
+                String snapshotId = completedSnapshot(ec2, 1);
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("running",
+                        ec2.describeInstances(r -> r.instanceIds(instance.instanceId())).reservations().getFirst()
+                                .instances().getFirst().state().nameAsString()));
+                String account = lastAccount();
+                CompletableFuture<String> attach = new CompletableFuture<>();
+                doAnswer(invocation -> {
+                    String volumeId = invocation.getArgument(1);
+                    Thread attacher = new Thread(() -> attach.complete(RequestScopes.callAs(account, REGION,
+                            () -> ec2Service.attachVolume(REGION, volumeId, instance.instanceId(), "/dev/xvdf"))
+                            .getVolumeId()));
+                    attacher.start();
+                    ThreadStates.awaitWaitingIn(attacher, Ec2Service.class, "awaitVolumeRestore",
+                            Duration.ofSeconds(10));
+                    return true;
+                }).when(blockDevices).pinForRestore(eq(snapshotId), anyString());
+
+                String volumeId = ec2.createVolume(r -> r.availabilityZone(instance.placement().availabilityZone())
+                        .snapshotId(snapshotId)).volumeId();
+
+                assertEquals(volumeId, attach.get(30, TimeUnit.SECONDS));
+                InOrder order = inOrder(blockDevices);
+                order.verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+                order.verify(blockDevices).attachVolume(any(), any(), eq("/dev/xvdf"));
+            } finally {
+                ec2Service.awaitEbsDataCopies();
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
     @Test
     void aVolumeStillCreatingIsAttachedOnceItsDataIsCopied() throws Exception {
         try (Ec2Client ec2 = client()) {
@@ -966,6 +1007,38 @@ class Ec2SnapshotDataIntegrationTest {
                     order.verify(blockDevices).deleteVolume(deletedId);
                     order.verify(blockDevices).deleteSnapshotData(snapshotId);
                 });
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    /**
+     * A launch volume's copy a reset cut short settles nothing once it ends: the reset removed the helper and the
+     * volume, and a cleanup would start the helper again.
+     */
+    @Test
+    void aLaunchVolumeCopyAResetCutShortSettlesNothing() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            when(blockDevices.restoreVolume(eq(sourceId), anyString(), anyInt(), eq(true))).thenAnswer(invocation -> {
+                // The reset: its teardown first, then the store it clears.
+                ec2Service.stopManagedContainers();
+                ec2Service.deleteVolumeForTest(REGION, invocation.getArgument(1));
+                return false;
+            });
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            try {
+                String volumeId = attachedVolume(ec2, instance, "/dev/sdf");
+
+                ec2Service.restoreLaunchVolumeDataForTest(lastAccount(), REGION, volumeId);
+
+                verify(blockDevices).restoreVolume(sourceId, volumeId, 1, true);
+                verify(blockDevices, never()).deleteVolume(volumeId);
+                verify(blockDevices, never()).resizeVolume(eq(volumeId), anyInt());
             } finally {
                 ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
             }
