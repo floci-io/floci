@@ -104,6 +104,12 @@ class PiReadIntegrationTest {
 
         pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId))
                 .statusCode(200).body("Dimensions[0].Value", equalTo(LOCK_SQL));
+        for (String dimension : List.of("db.sql.statement", "statement")) {
+            pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId,
+                    "RequestedDimensions", List.of(dimension))).statusCode(200)
+                    .body("Dimensions[0].Dimension", equalTo("db.sql.statement"))
+                    .body("Dimensions[0].Value", equalTo(LOCK_SQL));
+        }
         pi(ROOT, createInstance(), "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId))
                 .statusCode(200).body("Dimensions[0].Status", equalTo("UNAVAILABLE"));
 
@@ -228,9 +234,11 @@ class PiReadIntegrationTest {
                 .statusCode(200).extract().path("Keys[0].Dimensions.'db.sql.id'");
         pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId))
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId,
-                "RequestedDimensions", List.of("db.sql.statement")))
-                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        for (String dimension : List.of("db.sql.statement", "statement")) {
+            pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId,
+                    "RequestedDimensions", List.of(dimension)))
+                    .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
         describe.put("PartitionBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
         describe.remove("PartitionBy");

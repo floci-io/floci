@@ -209,7 +209,9 @@ public class PiService implements Resettable {
             throw invalid("GetDimensionKeyDetails requires db.sql and a SQL ID");
         }
         if (request.hasNonNull("RequestedDimensions") && !PiDimensions.strings(
-                request.get("RequestedDimensions"), "RequestedDimensions").equals(List.of(PiDimensions.STATEMENT))) {
+                request.get("RequestedDimensions"), "RequestedDimensions").stream()
+                .map(dimension -> "statement".equals(dimension) ? PiDimensions.STATEMENT : dimension)
+                .allMatch(PiDimensions.STATEMENT::equals)) {
             throw invalid("The available detail dimension is " + PiDimensions.STATEMENT);
         }
         String statement = history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(),
