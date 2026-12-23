@@ -48,7 +48,9 @@ public class DynamoDbJsonHandler {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
                     scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
         }
-        if ("BatchWriteItem".equals(action) && request != null) {
+        // Null writes make DynamoDB check the account ahead of the request's other faults.
+        if ("BatchWriteItem".equals(action) && request != null
+                && DynamoDbBatchRequestItems.holdsNullWrites(request.path("RequestItems"))) {
             Collection<String> tables = request.path("RequestItems").propertyNames();
             DynamoDbTableNames.requireOneAccount(tables, scope.accountId());
             for (String table : tables) {
