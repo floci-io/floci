@@ -119,6 +119,22 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The value each key {@code entry} takes holds on a request of one API, by key and by API, its protocol and API
+     * version as {@link #memberApis} names one, whatever the request's members hold: the SES developer guide gives
+     * {@code ses:ApiVersion} {@code 2} on "the SES actions of API version 2", whose client it names {@code sesv2}, so
+     * a request of {@code rest-json/2019-09-27} holds it. Empty when none.
+     */
+    static Map<String, Map<String, String>> apiValues(String entry) {
+        Map<String, Map<String, String>> values = new LinkedHashMap<>();
+        TABLE.path("apiValues").path(entry).properties().forEach(key -> {
+            Map<String, String> byApi = new LinkedHashMap<>();
+            key.getValue().properties().forEach(api -> byApi.put(api.getKey(), JsonNodes.asText(api.getValue())));
+            values.put(key.getKey(), byApi);
+        });
+        return values;
+    }
+
+    /**
      * The keys {@code action} takes that the Service Reference lists on some of the resource types the action acts on,
      * neither on all of them nor on the action itself, each with those types: such a key is in the context of a check
      * on a resource of those types alone ({@code ec2:ModifyInstanceAttribute}'s {@code ec2:Attribute/InstanceType}, on

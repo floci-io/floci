@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -470,10 +471,24 @@ public final class IamAuthorizedActions {
 
     /**
      * Where a companion's condition key takes its value from: the request's {@code member}, as the request carries it
-     * ({@code ?duration} for the {@code duration} query parameter, as in the request condition key table), or else the
-     * one {@code value} every request gives it.
+     * ({@code ?duration} for the {@code duration} query parameter, as in the request condition key table), the one
+     * {@code value} every request gives it, or else, with {@code region}, the Region the request is sent to: a replica
+     * identity's {@code ses:ReplicaRegion}, "the region where the replica domain identity will be created".
      */
-    public record CompanionKey(String member, String value) {
+    public record CompanionKey(String member, String value, boolean region) {
+
+        /** A key read from the request's {@code member}, or as the one {@code value}. */
+        public CompanionKey(String member, String value) {
+            this(member, value, false);
+        }
+
+        /**
+         * The values the key takes for a request sent to {@code requestRegion} whose {@code member} holds what
+         * {@code values} reads; none where it holds nothing.
+         */
+        public List<String> valuesFor(Function<String, List<String>> values, String requestRegion) {
+            return region ? List.of(requestRegion) : value != null ? List.of(value) : values.apply(member);
+        }
     }
 
     /**
@@ -692,12 +707,29 @@ public final class IamAuthorizedActions {
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
+     *
+     * <p>With {@code regions}, a value the request gives the member at the path names a Region ({@link #regionsNamed}),
+     * and the action is checked on the operation's resource of {@code types} in that Region, with each condition key
+     * the request carries for it ({@code keys}): an SES CreateEmailIdentity replicating a parent identity's DKIM
+     * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
+     * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, String keyResource) {
+                            String held, String keyResource, Map<String, String> regions) {
+
+        /** A companion checked in the Region the request is sent to, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, Map.of());
+        }
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -775,6 +807,14 @@ public final class IamAuthorizedActions {
          */
         public boolean namesEachTag() {
             return key != null && key.contains(TAG_KEY);
+        }
+
+        /**
+         * The Regions the values a request gives the companion's member name ({@code regions}), each once, in the order
+         * given; none for a value naming none.
+         */
+        public List<String> regionsNamed(List<String> given) {
+            return given.stream().map(regions::get).filter(Objects::nonNull).distinct().toList();
         }
 
         /** The SAML attribute or token claim the companion reads, its {@code {TagKey}} placeholder left off. */
@@ -2656,6 +2696,30 @@ public final class IamAuthorizedActions {
                             List.of(), held, null));
                     continue;
                 }
+                if (companion.has("regions")) {
+                    // One a value of a path into the request's body calls for, checked on the operation's resource of
+                    // its types in the Region the value names, with the keys the request carries for it.
+                    Map<String, String> regions = new LinkedHashMap<>();
+                    companion.path("regions").properties().forEach(region -> regions.put(region.getKey(),
+                            JsonNodes.asText(region.getValue(), "")));
+                    List<String> types = texts(companion.path("types"));
+                    if (member == null || member.indexOf('.') < 0 || member.startsWith("/") || regions.isEmpty()
+                            || regions.containsKey("") || regions.containsValue("") || types.isEmpty()
+                            || attribute != null || claim != null || key != null || carried != null || always
+                            || anyResource || companion.has("header") || companion.has("values")
+                            || companion.has("on") || !companion.has("keys")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked in the Region a value names that names "
+                                + "no path, Regions, types or keys");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            member, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, types, null,
+                            List.copyOf(regions.keySet()), false, null, false, false,
+                            companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys")),
+                            List.of(), null, null, Map.copyOf(regions)));
+                    continue;
+                }
                 if (always) {
                     if (member != null || attribute != null || claim != null || key != null || carried != null
                             || !anyResource && companion.has("keys")) {
@@ -2816,8 +2880,8 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The condition keys a companion of {@code operation} is checked with, each from a member of the request or a
-     * value; refused unless each names exactly one of them.
+     * The condition keys a companion of {@code operation} is checked with, each from a member of the request, a value
+     * or the Region the request is sent to; refused unless each names exactly one of them.
      */
     private static Map<String, CompanionKey> companionKeys(String operation, JsonNode keys) {
         if (!keys.isObject()) {
@@ -2828,14 +2892,15 @@ public final class IamAuthorizedActions {
         keys.properties().forEach(entry -> {
             String member = JsonNodes.asText(entry.getValue().path("member"), null);
             String value = JsonNodes.asText(entry.getValue().path("value"), null);
+            JsonNode region = entry.getValue().path("region");
             int colon = entry.getKey().indexOf(':');
             if (colon < 1 || colon == entry.getKey().length() - 1 || entry.getValue().size() != 1
-                    || (member == null) == (value == null)
-                    || (member != null ? member : value).isBlank()) {
+                    || (region.isMissingNode() ? (member == null) == (value == null)
+                    || (member != null ? member : value).isBlank() : !region.isBoolean() || !region.booleanValue())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " a companion key "
-                        + entry.getKey() + " not read from one member or one value");
+                        + entry.getKey() + " not read from one member, one value or the request's Region");
             }
-            found.put(entry.getKey(), new CompanionKey(member, value));
+            found.put(entry.getKey(), new CompanionKey(member, value, !region.isMissingNode()));
         });
         return found;
     }

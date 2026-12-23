@@ -90,6 +90,15 @@ it. Two readings say which, and where:
   - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
     `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
     the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
+  - `ses`: a CreateIngressPoint or UpdateIngressPoint request is checked with the ARNs of the traffic policy and the
+    rule set it attaches as `ses:MailManagerTrafficPolicyArn` and `ses:MailManagerRuleSetArn`, read from its
+    `TrafficPolicyId` and `RuleSetId`, which give them by their IDs, and a CreateIngressPoint request with the type it
+    selects as `ses:MailManagerIngressPointType`, read from its `Type`: the developer guide pairs each key with the
+    words of what it restricts, the API reference gives the member of those words, and the Service Reference the
+    resource type whose ARN ends in it (`resources`, `arnKeyResources`). A v2 SendEmail or SendBulkEmail request is
+    checked with the multi-region endpoint it sends through as `ses:MultiRegionEndpointId`, read from its
+    `EndpointId`: the guide's table of sending keys gives the key as what endpoint ID is used, and its page on global
+    endpoints the parameter of those APIs taking the endpoint ID, which botocore spells as that member.
   - `ecs`: a request naming the Cloud Map namespace of its Service Connect configuration, or the one whose services it
     lists, is checked with that namespace's ARN as `ecs:namespace`, read from the member botocore names as the key
     is, which gives the namespace by its name or its ARN: the page gives the key a resource type of another service
@@ -213,6 +222,9 @@ import fetch_lambda_function_url_permissions
 import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3tables_conditions
+import fetch_ses_api_versions
+import fetch_ses_endpoint_conditions
+import fetch_ses_mail_manager_conditions
 import fetch_ses_sending_conditions
 import fetch_stepfunctions_version_permissions
 import fetch_sts_source_identity
@@ -319,7 +331,17 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # recipients and Return-Path, which each of its handlers passes from the members of its request, and from the header
 # lines of a raw message where they hold none; AWS's evaluation suite records `ses:FromAddress` read from a SendEmail's
 # `Source` on real AWS; tools/aws/fetch_ses_sending_conditions.py vendors both and `vendored_service` reads them
-# (`forms`, `headers`).
+# (`forms`, `headers`). SES's developer guide pairs its Mail Manager keys with the words of what each restricts,
+# which the Mail Manager API reference gives a member of, read in the `mailmanager` client's model;
+# tools/aws/fetch_ses_mail_manager_conditions.py vendors them (`resources`). Its table of sending keys gives
+# `ses:MultiRegionEndpointId` as what endpoint ID a send uses, and its page on global endpoints the parameter of those
+# APIs taking the endpoint ID, read in the `sesv2` client's model as the member botocore spells as it;
+# tools/aws/fetch_ses_endpoint_conditions.py vendors both. Its page on controlling access gives `ses:ApiVersion` the
+# value `2` in a policy allowing "the SES actions of API version 2", and names version 1 by "the aws ses CLI commands";
+# its page on configuration sets names "the Amazon SES API v2" by "the aws sesv2 create-configuration-set command";
+# a measurement on AWS, published with the calls it made, has a SendEmail through the `sesv2` client pass that policy
+# and one through `ses` refused; tools/aws/fetch_ses_api_versions.py vendors them and `vendored_service` reads the
+# value each version's client takes (`apiValues`), in the `sesv2` client's model.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -357,7 +379,13 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],
     "ses": [{"model": "ses", "source": REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json",
-             "fetcher": fetch_ses_sending_conditions}],
+             "fetcher": fetch_ses_sending_conditions},
+            {"model": "mailmanager", "source": REPO_ROOT / "tools/aws/sources/ses-mail-manager-condition-keys.json",
+             "fetcher": fetch_ses_mail_manager_conditions},
+            {"model": "sesv2", "source": REPO_ROOT / "tools/aws/sources/ses-endpoint-condition-keys.json",
+             "fetcher": fetch_ses_endpoint_conditions},
+            {"model": "sesv2", "source": REPO_ROOT / "tools/aws/sources/ses-api-versions.json",
+             "fetcher": fetch_ses_api_versions}],
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -431,7 +459,8 @@ def vendored_service(namespace: str) -> dict:
     whose version's place, and the separator before it, a version the page names (`unversioned`) leaves out (`omitted`):
     `{guardrailIdentifier}:{guardrailVersion}`, the identifier alone for `DRAFT`. The page gives what a request carries,
     so a key is read from an action's request only where the reference lists it on that action, not only on a resource
-    type, whose key is the stored resource's value (`vendored`). A key the page gives the caller's account is read from
+    type, whose key is the stored resource's value (`vendored`), or where the page names the action's operation for it:
+    SES's guide gives CreateIngressPoint the type it selects, a key the reference lists on the ingress point. A key the page gives the caller's account is read from
     no member (`caller`), nor is one it gives the key of each pair another key holds the key and value of (`keysOf`),
     which is read from that key's members, its variable's name in place of its value. A key the page gives the name of
     each of some members the request has (`names`) is read from the structure holding them; one holding a name a member
@@ -458,10 +487,13 @@ def vendored_service(namespace: str) -> dict:
     resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`). A key
     the page gives a value on each of some operations (`operation_values`) is read from no member: it holds that
     value on each, S3's `s3:ObjectCreationOperation` `false` on the multipart operations the page on enforcing
-    conditional writes exempts and `true` on the creations it says must carry a conditional header."""
+    conditional writes exempts and `true` on the creations it says must carry a conditional header. A key the page gives
+    a value on each request of one SDK client's API (`api_values`), the client being the page's model, is read from no
+    member either: it holds that value on each action AWS authorizes a request of that API as, SES's `ses:ApiVersion`
+    `2` on a request of the `sesv2` client's."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
-    qualifiers, operation_values, forms, headers = {}, {}, {}, {}
+    qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for key in {entry["key"] for entry in document["keys"]}:
@@ -472,19 +504,19 @@ def vendored_service(namespace: str) -> dict:
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
-                           "headers": headers})
+                           "headers": headers, "apiValues": api_values})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
-            "operationValues": operation_values, "forms": forms, "headers": headers}
+            "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
     `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths`, `qualifiers`,
-    `operationValues`, `forms` and `headers`."""
+    `operationValues`, `forms`, `headers` and `apiValues`."""
     for entry in document["keys"]:
         if "request" in entry:
             # A source giving, for each operation it names, the members of the request holding the key's value
@@ -518,6 +550,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             continue
         if "operationValues" in entry:
             readings["operationValues"][entry["key"]] = dict(entry["operationValues"])
+            continue
+        if "apiValue" in entry:
+            readings["apiValues"][entry["key"]] = entry["apiValue"]
             continue
         if entry.get("same"):
             readings["same"][entry["key"]] = frozenset(entry["operations"])
@@ -574,7 +609,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
-              "operationValues": {}, "forms": {}, "headers": {}}
+              "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -592,6 +627,9 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
         return operation in service["operations"][key]
     if key in service.get("operationValues", {}):
         return operation in service["operationValues"][key]
+    if key in service.get("apiValues", {}):
+        # A key a request takes by the API it is of is the page's on every operation, read from no member.
+        return True
     if key not in service["request"] and key not in service["stored"]:
         return False
     named = service.get("operations", {}).get(key)
@@ -681,7 +719,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     resources are the same one where the action lists
     it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
     resource's record where the action lists it and the page names its operation, as is one a page gives a value on
-    each of some operations (`operationValues`)."""
+    each of some operations (`operationValues`), and one a page gives a value on each request of one SDK client's API
+    (`apiValues`) where the action lists it and the reference authorizes some operation of that client as the action
+    (`client_actions`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -693,7 +733,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         own = set(action.get("ActionConditionKeys") or ())
         name = f"{namespace}:{action['Name']}"
         keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
-                if key not in vendored or key in own or key in service["stored"]}
+                if key not in vendored or key in own or key in service["stored"]
+                or action["Name"] in service["operations"].get(key, ())}
         candidates = set(named_candidates(namespace, action, frozenset(types))) \
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
@@ -707,12 +748,24 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key, given in service["since"].items() if key in own and action["Name"] in given["operations"]}
         keys |= {key for key, valued in service["operationValues"].items() if key in own and action["Name"] in valued}
+        keys |= {key for key in service["apiValues"]
+                 if key in own and action["Name"] in client_actions(namespace, reference, service["models"][key])}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
         if keys:
             found[name] = sorted(keys)
     return found
+
+
+def client_actions(namespace: str, reference: dict, client: str) -> frozenset[str]:
+    """The actions of the namespace the reference authorizes an operation of `client`, an SDK client, as: SES's v2
+    SendEmail as `ses:SendEmail`, `ses:SendRawEmail` and `ses:SendTemplatedEmail`, its CreateEmailIdentity as
+    `ses:CreateEmailIdentity` and `ses:TagResource`."""
+    return frozenset(authorized["Name"] for operation in reference.get("Operations") or ()
+                     if any(sdk.get("Name") == client for sdk in operation.get("SDK") or ())
+                     for authorized in operation.get("AuthorizedActions") or ()
+                     if authorized.get("Service") == namespace)
 
 
 def named_type(action: str, member: tuple[str, str], models: dict[str, dict]) -> str | None:
@@ -1881,6 +1934,10 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                 continue
             keys = []
             for key in sorted(set(actions[action]) | (candidates or {}).get(action, set())):
+                if key in service.get("apiValues", {}):
+                    # A key a request takes by the API it is of is the operation's as it is the action's.
+                    keys.append(key)
+                    continue
                 valued = service.get("operationValues", {})
                 if key in valued:
                     if operation in valued[key]:
@@ -2373,12 +2430,14 @@ def _apis_of_protocols(protocols: dict[str, str | None], read_apis: dict[str, di
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`, `elapsedKeys` and
-    `uploadKeys` sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a
-    member is read for where another API serves the operation too (`available_keys`), each its protocol and API version.
+    `memberDefaults`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`,
+    `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and botocore's provenance.
+    `memberApis` gives the APIs a member is read for where another API serves the operation too (`available_keys`),
+    each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
+    `apiValues` the value it takes on a request of one API, its protocol and API version, whatever its members hold,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
@@ -2525,6 +2584,16 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             if unread:
                 raise ValueError(f"a vendored page gives {key} a value on {unread}, whose requests no entry of the "
                                  f"table is read for: the Service Reference lists the key on none of their actions")
+    api_values: dict[str, dict[str, dict[str, str]]] = {}
+    for action, keys in actions.items():
+        service = SERVICES.get(action.split(":", 1)[0], NO_SERVICE)
+        for key in keys:
+            if key in service["apiValues"]:
+                # A key a page gives a value on each request of one client's API holds it on a request of that API,
+                # its protocol and API version, as `memberApis` names one.
+                metadata = _model(data, service["models"][key])["metadata"]
+                api_values.setdefault(action, {})[key] = {
+                    f"{metadata['protocol']}/{metadata['apiVersion']}": service["apiValues"][key]}
     # An operation a vendored source gives the parameters of is read in no protocol botocore names.
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
@@ -2535,6 +2604,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "callerAccountKeys": caller,
             "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
+            "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
             "memberNames": {key: names for namespace in sorted(SERVICES)
                             for key, names in sorted(SERVICES[namespace]["names"].items())
                             if any(key in keys for keys in actions.values())},

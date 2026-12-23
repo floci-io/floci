@@ -149,8 +149,8 @@ class IamConditionContextResolverTest {
     /**
      * A v1 send's Query form gives ses:FromAddress and ses:FromDisplayName its Source's address and display name,
      * ses:Recipients every address of its Destination and ses:FeedbackAddress its ReturnPath's, as the AWS emulator
-     * reads them; a TenantName member, v2's, gives none. A v2 send's JSON body gives its TenantName, and no v1 member
-     * it carries gives anything.
+     * reads them; a TenantName or EndpointId member, v2's, gives none. A v2 send's JSON body gives its TenantName and
+     * its EndpointId as ses:MultiRegionEndpointId, and no v1 member it carries gives anything.
      */
     @Test
     void aSendIsReadForTheAddressesItsOwnApiCarries() {
@@ -161,15 +161,17 @@ class IamConditionContextResolverTest {
         form.put("Destination.BccAddresses.member.1", "bcc@example.com");
         form.put("ReturnPath", "bounce@example.com");
         form.put("TenantName", "t1");
+        form.put("EndpointId", "abcdef12.g3h");
         assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"), "ses:FromDisplayName", List.of("Me"),
                         "ses:Recipients", List.of("to@example.com", "bcc@example.com"),
                         "ses:FeedbackAddress", List.of("bounce@example.com")),
                 resolver.requestConditions("ses:SendEmail", new SentRequest(null, form), "us-east-1",
                         "000000000000"));
-        assertEquals(Map.of("ses:TenantName", List.of("t1")), resolver.requestConditions("ses:SendEmail",
-                SentRequest.json(json("""
+        assertEquals(Map.of("ses:TenantName", List.of("t1"), "ses:MultiRegionEndpointId", List.of("abcdef12.g3h")),
+                resolver.requestConditions("ses:SendEmail", SentRequest.json(json("""
                         {"FromEmailAddress":"me@example.com","Source":"me@example.com","ReturnPath":"b@example.com",
-                         "Destination":{"ToAddresses":["to@example.com"]},"TenantName":"t1"}""")),
+                         "Destination":{"ToAddresses":["to@example.com"]},"TenantName":"t1",
+                         "EndpointId":"abcdef12.g3h"}""")),
                 "us-east-1", "000000000000"));
     }
 
@@ -1537,6 +1539,40 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * SES's Mail Manager keys, which its developer guide pairs with what each restricts: a CreateIngressPoint request
+     * holds the type it selects as {@code ses:MailManagerIngressPointType}, and the ARNs of the traffic policy and the
+     * rule set it attaches by their IDs as {@code ses:MailManagerTrafficPolicyArn} and
+     * {@code ses:MailManagerRuleSetArn}; an UpdateIngressPoint request holds those of what it supplies alone, as the
+     * guide says a key is "included in the request context only when the corresponding value is supplied".
+     */
+    @Test
+    void aMailManagerIngressPointRequestHoldsTheTypeItSelectsAndTheArnsOfWhatItAttaches() throws Exception {
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ses";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        String prefix = "arn:aws:ses:us-east-1:123456789012:mailmanager-";
+
+        assertEquals(Map.of("ses:MailManagerIngressPointType", List.of("OPEN"),
+                        "ses:MailManagerRuleSetArn", List.of(prefix + "rule-set/rs-1"),
+                        "ses:MailManagerTrafficPolicyArn", List.of(prefix + "traffic-policy/tp-1")),
+                reading.resolve("ses", "ses:CreateIngressPoint", webRequest("POST",
+                        "/service/MailManagerSvc/operation/CreateIngressPoint", "{\"IngressPointName\":\"in\","
+                                + "\"Type\":\"OPEN\",\"RuleSetId\":\"rs-1\",\"TrafficPolicyId\":\"tp-1\"}")));
+        assertEquals(Map.of("ses:MailManagerTrafficPolicyArn", List.of(prefix + "traffic-policy/tp-2")),
+                reading.resolve("ses", "ses:UpdateIngressPoint", webRequest("POST",
+                        "/service/MailManagerSvc/operation/UpdateIngressPoint",
+                        "{\"IngressPointId\":\"inp-1\",\"TrafficPolicyId\":\"tp-2\"}")));
+    }
+
+    /**
      * A key holding the ARN of another service's resource the request names by its name holds the ARN that service
      * finds it by: {@code ecs:namespace} the ARN of the Cloud Map namespace of that name a Service Connect
      * configuration names, or ListServicesByNamespace lists the services of; in a request a service makes for a
@@ -1708,7 +1744,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(49, read);
+        assertEquals(53, read);
         assertEquals(6, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
