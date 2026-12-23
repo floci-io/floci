@@ -69,11 +69,15 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, String> encryption = encryption(props, ctx);
 
-        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())) {
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        if (ctx.isUpdate() && !stub) {
             updateBucketInPlace(r, props, ctx, name, tags, encryption);
             return;
         }
         recordBucket(r, service.createTableBucket(name, encryption, null, tags, ctx.region()));
+        if (stub) {
+            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
+        }
     }
 
     /**
@@ -105,7 +109,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         String namespace = required(ctx.resolveOptional(props, "Namespace"), "Namespace", NAMESPACE_TYPE);
         String id = bucketArn + NAMESPACE_SEPARATOR + namespace;
 
-        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())) {
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        if (ctx.isUpdate() && !stub) {
             if (!ctx.reusesPriorEntity(id)) {
                 throw replacementNotSupported("Namespace and TableBucketARN");
             }
@@ -114,6 +119,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             service.createNamespace(bucketArn, List.of(namespace), ctx.region());
         }
         r.setPhysicalId(id);
+        if (stub) {
+            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
+        }
     }
 
     /**
@@ -211,17 +219,23 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the bucket settings the update started from. Nothing is written without a snapshot, and
-     * an update never writes to a namespace, so without one there is nothing to restore. The snapshot is
-     * spent only once the restore succeeded.
+     * Puts back the bucket settings the update started from, or deletes what an update from a stub
+     * created. Nothing is written without a snapshot, so without one there is nothing to undo. The
+     * snapshot is spent only once the undo succeeded.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot != null) {
-            restore(snapshot);
-            resource.getAttributes().remove(SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return true;
         }
+        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null,
+                (createdId, region) -> delete(resource.getResourceType(), createdId, region))) {
+            resource.getAttributes().remove("TableBucketARN");
+            return true;
+        }
+        restore(snapshot);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
 

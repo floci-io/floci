@@ -271,6 +271,23 @@ class S3TablesCfnProvisionerTest {
     }
 
     @Test
+    void rollbackDeletesABucketThatAnUpdateCreatedFromAStub() throws Exception {
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+        String stubId = "Resource-0123abcd";
+        StackResource resource = resource("TableBucket");
+        resource.setPhysicalId(stubId);
+        resource.getAttributes().put("Arn", "arn:aws:stub:::Resource");
+        provisioner.provision(resource, props("{\"TableBucketName\":\"analytics\"}"), context(stubId));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).deleteTableBucket(BUCKET_ARN, REGION);
+        assertEquals(stubId, resource.getPhysicalId());
+        assertEquals(Set.of("Arn"), resource.getAttributes().keySet());
+    }
+
+    @Test
     void deleteKeepsAPipeInTheNamespaceName() {
         provisioner.delete("AWS::S3Tables::Namespace", BUCKET_ARN + "|raw|archive", REGION);
 
