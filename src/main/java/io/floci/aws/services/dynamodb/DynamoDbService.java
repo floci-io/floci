@@ -6789,7 +6789,7 @@ public class DynamoDbService {
                 }
                 desc.setProcessedItemCount(desc.getProcessedItemCount() + 1);
                 try {
-                    JsonNode item = objectMapper.readTree(line).path("Item");
+                    JsonNode item = DynamoDbLoneSurrogates.replace(objectMapper.readTree(line)).path("Item");
                     if (!item.isObject()) {
                         throw new IOException("line has no Item object");
                     }
