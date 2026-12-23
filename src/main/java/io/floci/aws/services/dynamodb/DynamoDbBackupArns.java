@@ -53,8 +53,8 @@ final class DynamoDbBackupArns {
     }
 
     /**
-     * AWS answers "Invalid Backup ARN" when it cannot split the input into the ARN fields. It checks
-     * the account right after this, before the rest of the ARN.
+     * AWS answers "Invalid Backup ARN", "Invalid Export ARN" or "Invalid Import ARN" when it cannot split
+     * the input into the ARN fields. It checks the account right after this, before the rest of the ARN.
      */
     static AwsArnUtils.Arn split(String input, Kind kind) {
         AwsArnUtils.Arn arn;
@@ -73,7 +73,7 @@ final class DynamoDbBackupArns {
         return parse(input, Kind.BACKUP);
     }
 
-    /** AWS answers "Invalid Backup ARN" when the resource is not a table and an id of that kind. */
+    /** AWS gives the same answer as in {@link #split} when the resource is not a table and an id of that kind. */
     static BackupArn parse(String input, Kind kind) {
         AwsArnUtils.Arn arn = split(input, kind);
         Matcher resource = RESOURCE.matcher(arn.resource());
