@@ -548,7 +548,8 @@ class SamTransformProcessor {
                     ? objectMapper.missingNode() : authorizers.path(defaultAuthorizerName);
             if (mergeHttpApiRouteIntoDefinitionBody(apiProps.path("Body"), route,
                     defaultAuthorizerName, defaultAuthorizer)) {
-                expandHttpApiPermission(logicalId, route, resources);
+                addLambdaPermission(route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
+                        ref(route.functionLogicalId()), "apigateway", null, null, resources);
                 continue;
             }
             expandHttpApiRoute(logicalId, route, defaultAuthorizerLogicalId, resources);
@@ -784,20 +785,33 @@ class SamTransformProcessor {
         routeDef.set("Properties", routeProps);
         resources.set(routeLogicalId, routeDef);
 
-        expandHttpApiPermission(apiLogicalId, route, resources);
+        addLambdaPermission(route.functionLogicalId() + "HttpApiPermission" + sanitize(apiLogicalId),
+                ref(route.functionLogicalId()), "apigateway", null, null, resources);
     }
 
-    private void expandHttpApiPermission(String apiLogicalId, HttpApiRoute route, ObjectNode resources) {
-        String permissionLogicalId = uniqueId(
-                route.functionLogicalId() + "HttpApiPermission" + sanitize(apiLogicalId), resources);
+    /**
+     * The {@code AWS::Lambda::Permission} SAM generates so a service can invoke a function:
+     * {@code FunctionName} as given (a {@code Ref} to the function or an ARN node copied from
+     * the template), the service principal, and a {@code SourceArn} when the permission is
+     * scoped to one resource. {@code passthrough} carries the function's resource attributes
+     * (such as {@code Condition}) when the permission is generated from a function event.
+     */
+    private void addLambdaPermission(String logicalId, JsonNode functionName, String principalService,
+                                     JsonNode sourceArn, ObjectNode passthrough, ObjectNode resources) {
         ObjectNode perm = objectMapper.createObjectNode();
         perm.put("Type", "AWS::Lambda::Permission");
+        if (passthrough != null) {
+            perm.setAll(passthrough.deepCopy());
+        }
         ObjectNode permProps = objectMapper.createObjectNode();
-        permProps.set("FunctionName", ref(route.functionLogicalId()));
+        permProps.set("FunctionName", functionName.deepCopy());
         permProps.put("Action", "lambda:InvokeFunction");
-        permProps.put("Principal", ServicePrincipals.of("apigateway"));
+        permProps.put("Principal", ServicePrincipals.of(principalService));
+        if (sourceArn != null) {
+            permProps.set("SourceArn", sourceArn.deepCopy());
+        }
         perm.set("Properties", permProps);
-        resources.set(permissionLogicalId, perm);
+        resources.set(uniqueId(logicalId, resources), perm);
     }
 
     private Map<String, String> expandImplicitRestApiAuthorizers(String apiId, JsonNode auth,
@@ -876,14 +890,8 @@ class SamTransformProcessor {
             logicalIds.put(name, logicalId);
 
             if (!JsonNodes.asBoolean(config.path("DisableFunctionDefaultPermissions"), false)) {
-                ObjectNode permission = objectMapper.createObjectNode();
-                permission.put("Type", "AWS::Lambda::Permission");
-                ObjectNode permissionProps = objectMapper.createObjectNode();
-                permissionProps.set("FunctionName", functionArn.deepCopy());
-                permissionProps.put("Action", "lambda:InvokeFunction");
-                permissionProps.put("Principal", ServicePrincipals.of("apigateway"));
-                permission.set("Properties", permissionProps);
-                resources.set(uniqueId(logicalId + "Permission", resources), permission);
+                addLambdaPermission(logicalId + "Permission", functionArn, "apigateway",
+                        null, null, resources);
             }
         }
         return logicalIds;
@@ -1008,14 +1016,7 @@ class SamTransformProcessor {
         }
 
         for (String fn : permissionFns) {
-            ObjectNode perm = objectMapper.createObjectNode();
-            perm.put("Type", "AWS::Lambda::Permission");
-            ObjectNode pp = objectMapper.createObjectNode();
-            pp.set("FunctionName", ref(fn));
-            pp.put("Action", "lambda:InvokeFunction");
-            pp.put("Principal", ServicePrincipals.of("apigateway"));
-            perm.set("Properties", pp);
-            resources.set(uniqueId(fn + "ApiPermission", resources), perm);
+            addLambdaPermission(fn + "ApiPermission", ref(fn), "apigateway", null, null, resources);
         }
 
         String deploymentId = uniqueId(apiId + "Deployment", resources);
@@ -1211,7 +1212,7 @@ class SamTransformProcessor {
             Iterator<Map.Entry<String, JsonNode>> eventFields = events.properties().iterator();
             while (eventFields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = eventFields.next();
-                expandFunctionEvent(logicalId, entry.getKey(), entry.getValue(), resources);
+                expandFunctionEvent(logicalId, entry.getKey(), entry.getValue(), passthrough, resources);
             }
         }
         return aliasLogicalId;
@@ -2154,13 +2155,16 @@ class SamTransformProcessor {
     }
 
     private void expandFunctionEvent(String functionLogicalId, String eventName,
-                                     JsonNode eventDef, ObjectNode resources) {
+                                     JsonNode eventDef, ObjectNode passthrough, ObjectNode resources) {
         String eventType = JsonNodes.asText(eventDef.path("Type"), "");
         JsonNode eventProps = eventDef.path("Properties");
 
         switch (eventType) {
             case "SQS", "Kinesis", "DynamoDB" ->
                     expandEventSourceMapping(functionLogicalId, eventName, eventProps, resources);
+            case "SNS" -> expandSnsEvent(functionLogicalId, eventName, eventProps, passthrough, resources);
+            case "EventBridgeRule", "CloudWatchEvent" ->
+                    expandEventBridgeEvent(functionLogicalId, eventName, eventProps, passthrough, resources);
             case "Api" ->
                     LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
                             functionLogicalId, eventName);
@@ -2203,6 +2207,182 @@ class SamTransformProcessor {
         esmDef.set("DependsOn", dependsOn);
 
         resources.set(esmLogicalId, esmDef);
+    }
+
+    /**
+     * Expands an {@code SNS} function event as SAM's translator does: an
+     * {@code AWS::SNS::Subscription} delivering the topic to the function, plus the
+     * {@code AWS::Lambda::Permission} letting SNS invoke it. Without this the event was
+     * silently dropped and the stack still reported CREATE_COMPLETE, so the function was
+     * never invoked. The topic node is copied as written (a literal ARN or an intrinsic
+     * such as {@code Ref} to a topic in the same template). SAM names the subscription
+     * {@code <Function><Event>}, with no suffix, and templates reference it by that id.
+     */
+    private void expandSnsEvent(String functionLogicalId, String eventName,
+                                JsonNode eventProps, ObjectNode passthrough, ObjectNode resources) {
+        String base = functionLogicalId + sanitize(eventName);
+        requireUnused(resources, functionLogicalId, base, "AWS::SNS::Subscription");
+        ObjectNode subDef = objectMapper.createObjectNode();
+        subDef.put("Type", "AWS::SNS::Subscription");
+        // Generated resources must carry the function's Condition (and deletion policies):
+        // without it a false condition excludes the function but leaves the subscription
+        // and permission referencing it, which CloudFormation rejects.
+        subDef.setAll(passthrough.deepCopy());
+        ObjectNode subProps = objectMapper.createObjectNode();
+        copyRenamed(eventProps, "Topic", subProps, "TopicArn");
+        subProps.put("Protocol", "lambda");
+        subProps.set("Endpoint", getAtt(functionLogicalId, "Arn"));
+        copyIfPresent(eventProps, "FilterPolicy", subProps);
+        copyIfPresent(eventProps, "FilterPolicyScope", subProps);
+        copyIfPresent(eventProps, "RedrivePolicy", subProps);
+        subDef.set("Properties", subProps);
+        resources.set(base, subDef);
+
+        JsonNode topic = eventProps.path("Topic");
+        addLambdaPermission(base + "Permission", ref(functionLogicalId), "sns",
+                isPropertyPresent(topic) ? topic : null, passthrough, resources);
+    }
+
+    /**
+     * Expands an {@code EventBridgeRule} or {@code CloudWatchEvent} function event as SAM's
+     * translator does: an {@code AWS::Events::Rule} targeting the function, plus the
+     * {@code AWS::Lambda::Permission} letting EventBridge invoke it. {@code Pattern} becomes
+     * the rule's {@code EventPattern} and the input-shaping properties move onto the target,
+     * where CloudFormation expects them. SAM names the rule {@code <Function><Event>}, with
+     * no suffix, and its target {@code <Function><Event>LambdaTarget} unless
+     * {@code Target.Id} is set; templates reference the rule by that id.
+     */
+    private void expandEventBridgeEvent(String functionLogicalId, String eventName,
+                                        JsonNode eventProps, ObjectNode passthrough, ObjectNode resources) {
+        String base = functionLogicalId + sanitize(eventName);
+        requireUnused(resources, functionLogicalId, base, "AWS::Events::Rule");
+        ObjectNode ruleDef = objectMapper.createObjectNode();
+        ruleDef.put("Type", "AWS::Events::Rule");
+        ruleDef.setAll(passthrough.deepCopy());
+        ObjectNode ruleProps = objectMapper.createObjectNode();
+        copyRenamed(eventProps, "Pattern", ruleProps, "EventPattern");
+        copyRenamed(eventProps, "RuleName", ruleProps, "Name");
+        copyIfPresent(eventProps, "EventBusName", ruleProps);
+        ruleProps.set("State", ruleState(eventProps));
+
+        ObjectNode target = objectMapper.createObjectNode();
+        JsonNode targetId = eventProps.path("Target").path("Id");
+        if (isPropertyPresent(targetId)) {
+            target.set("Id", targetId.deepCopy());
+        } else {
+            target.put("Id", base + "LambdaTarget");
+        }
+        target.set("Arn", getAtt(functionLogicalId, "Arn"));
+        copyIfPresent(eventProps, "Input", target);
+        copyIfPresent(eventProps, "InputPath", target);
+        copyIfPresent(eventProps, "InputTransformer", target);
+        JsonNode deadLetter = deadLetterConfig(functionLogicalId, base,
+                eventProps.path("DeadLetterConfig"), passthrough, resources);
+        if (deadLetter != null) {
+            target.set("DeadLetterConfig", deadLetter);
+        }
+        copyIfPresent(eventProps, "RetryPolicy", target);
+        ArrayNode targets = objectMapper.createArrayNode();
+        targets.add(target);
+        ruleProps.set("Targets", targets);
+        ruleDef.set("Properties", ruleProps);
+        resources.set(base, ruleDef);
+
+        addLambdaPermission(base + "Permission", ref(functionLogicalId), "events",
+                getAtt(base, "Arn"), passthrough, resources);
+    }
+
+    /**
+     * The generated rule's {@code State}: an explicit SAM {@code State} wins as written;
+     * otherwise it derives from {@code Enabled}, preserving an {@code Fn::If} expression
+     * by mapping its branches instead of collapsing it to the boolean default.
+     */
+    private JsonNode ruleState(JsonNode eventProps) {
+        JsonNode state = eventProps.path("State");
+        if (isPropertyPresent(state)) {
+            return state.deepCopy();
+        }
+        return enabledState(eventProps.path("Enabled"));
+    }
+
+    private JsonNode enabledState(JsonNode enabled) {
+        if (enabled.isObject() && enabled.size() == 1) {
+            JsonNode fnIf = enabled.path("Fn::If");
+            if (fnIf.isArray() && fnIf.size() == 3) {
+                ArrayNode branches = objectMapper.createArrayNode();
+                branches.add(fnIf.get(0).deepCopy());
+                branches.add(enabledState(fnIf.get(1)));
+                branches.add(enabledState(fnIf.get(2)));
+                ObjectNode result = objectMapper.createObjectNode();
+                result.set("Fn::If", branches);
+                return result;
+            }
+        }
+        return StringNode.valueOf(JsonNodes.asBoolean(enabled, true) ? "ENABLED" : "DISABLED");
+    }
+
+    /**
+     * Translates SAM's {@code DeadLetterConfig} into the native target shape, which carries
+     * only the dead-letter {@code Arn}. An {@code Arn} is used as written. With
+     * {@code Type: SQS} SAM creates the queue itself, named by {@code QueueLogicalId} or else
+     * {@code <rule>Queue}, plus a {@code <rule>QueuePolicy} letting the rule send to it.
+     */
+    private JsonNode deadLetterConfig(String functionLogicalId, String ruleLogicalId, JsonNode config,
+                                      ObjectNode passthrough, ObjectNode resources) {
+        if (!isPropertyPresent(config)) {
+            return null;
+        }
+        JsonNode arn = config.path("Arn");
+        if (isPropertyPresent(arn)) {
+            ObjectNode translated = objectMapper.createObjectNode();
+            translated.set("Arn", arn.deepCopy());
+            return translated;
+        }
+        if (!"SQS".equals(JsonNodes.asText(config.path("Type"), null))) {
+            LOG.warnv("SAM DeadLetterConfig for rule {0} has neither Arn nor Type SQS: ignored",
+                    ruleLogicalId);
+            return null;
+        }
+
+        String queueLogicalId = JsonNodes.asText(config.path("QueueLogicalId"), null);
+        if (queueLogicalId == null) {
+            queueLogicalId = ruleLogicalId + "Queue";
+        }
+        requireUnused(resources, functionLogicalId, queueLogicalId, "AWS::SQS::Queue");
+        ObjectNode queueDef = objectMapper.createObjectNode();
+        queueDef.put("Type", "AWS::SQS::Queue");
+        queueDef.setAll(passthrough.deepCopy());
+        queueDef.set("Properties", objectMapper.createObjectNode());
+        resources.set(queueLogicalId, queueDef);
+
+        String policyLogicalId = ruleLogicalId + "QueuePolicy";
+        requireUnused(resources, functionLogicalId, policyLogicalId, "AWS::SQS::QueuePolicy");
+        ObjectNode statement = objectMapper.createObjectNode();
+        statement.put("Effect", "Allow");
+        ObjectNode principal = objectMapper.createObjectNode();
+        principal.put("Service", ServicePrincipals.of("events"));
+        statement.set("Principal", principal);
+        statement.put("Action", "sqs:SendMessage");
+        statement.set("Resource", getAtt(queueLogicalId, "Arn"));
+        ObjectNode condition = objectMapper.createObjectNode();
+        ObjectNode arnEquals = objectMapper.createObjectNode();
+        arnEquals.set("aws:SourceArn", getAtt(ruleLogicalId, "Arn"));
+        condition.set("ArnEquals", arnEquals);
+        statement.set("Condition", condition);
+        ObjectNode document = objectMapper.createObjectNode();
+        document.set("Statement", objectMapper.createArrayNode().add(statement));
+        ObjectNode policyProps = objectMapper.createObjectNode();
+        policyProps.set("Queues", objectMapper.createArrayNode().add(ref(queueLogicalId)));
+        policyProps.set("PolicyDocument", document);
+        ObjectNode policyDef = objectMapper.createObjectNode();
+        policyDef.put("Type", "AWS::SQS::QueuePolicy");
+        policyDef.setAll(passthrough.deepCopy());
+        policyDef.set("Properties", policyProps);
+        resources.set(policyLogicalId, policyDef);
+
+        ObjectNode translated = objectMapper.createObjectNode();
+        translated.set("Arn", getAtt(queueLogicalId, "Arn"));
+        return translated;
     }
 
     private void expandServerlessSimpleTable(String logicalId, JsonNode properties, ObjectNode resources) {
