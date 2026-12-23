@@ -8,6 +8,7 @@ import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import org.h2.Driver;
+import org.h2.api.Trigger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -272,6 +273,32 @@ class RedshiftChangeApplierTest {
         assertEquals(null, applier.appliedThrough(run, target));
 
         assertEquals(0, count("\"public\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\""));
+    }
+
+    @Test
+    void aControlTableWithoutThisTasksPositionIsLeftAlone() throws Exception {
+        execute("CREATE SCHEMA \"other\"");
+        execute("CREATE TABLE \"other\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE
+                + "\" (\"task_arn\" VARCHAR(2048), \"checkpoint\" VARCHAR(64))");
+        execute("INSERT INTO \"other\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE
+                + "\" VALUES ('arn:aws:dms:us-east-1:000000000000:task:OTHER', '0/9000')");
+        // Another task's table, which this task can read but not change.
+        execute("CREATE TRIGGER \"read_only\" BEFORE DELETE ON \"other\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE
+                + "\" FOR EACH ROW CALL \"" + ReadOnly.class.getName() + "\"");
+
+        assertEquals(null, applier.appliedThrough(run, target));
+        run.resumed = true;
+        assertEquals(null, applier.appliedThrough(run, target));
+
+        assertEquals(1, count("\"other\".\"" + RedshiftChangeApplier.CHECKPOINT_TABLE + "\""));
+    }
+
+    /** Refuses every change, as a table the target user may only read does. */
+    public static class ReadOnly implements Trigger {
+        @Override
+        public void fire(Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
+            throw new SQLException("permission denied");
+        }
     }
 
     @Test

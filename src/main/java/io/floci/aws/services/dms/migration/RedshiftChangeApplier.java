@@ -21,6 +21,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -98,15 +99,36 @@ public class RedshiftChangeApplier {
     String appliedThrough(DmsMigrationRun run, RedshiftTarget target) throws SQLException {
         try (Connection connection = tableLoader.openConnection(target)) {
             String table = createCheckpointTable(connection, run);
-            List<String> tables = checkpointTables(connection);
-            connection.setAutoCommit(false);
-            try {
-                String through = null;
-                for (String saved : tables) {
-                    String found = run.resumed() ? savedPosition(connection, saved, run) : null;
-                    if (found != null && (through == null || PostgresChangeSource.isBefore(through, found))) {
+            // Only the tables that hold this task's position are touched; another task's may be read-only to us.
+            Map<String, String> holding = new LinkedHashMap<>();
+            for (String saved : checkpointTables(connection)) {
+                try {
+                    String found = savedPosition(connection, saved, run);
+                    if (found != null) {
+                        holding.put(saved, found);
+                    }
+                } catch (SQLException e) {
+                    if (saved.equalsIgnoreCase(table)) {
+                        throw e;
+                    }
+                    LOG.debugv(e, "Skipping the control table {0}, which this task cannot read", saved);
+                }
+            }
+            String through = null;
+            if (run.resumed()) {
+                for (String found : holding.values()) {
+                    if (through == null || PostgresChangeSource.isBefore(through, found)) {
                         through = found;
                     }
+                }
+            }
+            if (holding.isEmpty() || holding.size() == 1 && through != null
+                    && through.equals(holding.get(table))) {
+                return through;
+            }
+            connection.setAutoCommit(false);
+            try {
+                for (String saved : holding.keySet()) {
                     forget(connection, saved, run);
                 }
                 if (through != null) {
