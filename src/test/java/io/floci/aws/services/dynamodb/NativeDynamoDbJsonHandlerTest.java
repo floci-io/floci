@@ -2339,6 +2339,7 @@ class NativeDynamoDbJsonHandlerTest {
             Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
             Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
             GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"#x","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            SearchVectors | "IndexName":"vix","SearchVector":[{"N":"1"}],"TopK":1,"ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
             Query      | "KeyConditionExpression":"a = :v","Select":"X","ExpressionAttributeNames":{"#u":"u"},"ExpressionAttributeValues":{":v":{"S":"x"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}
             """)
     void readsTheItemAndTheValuesInFullBeforeThePlaceholderKeys(String action, String members, String message) {
