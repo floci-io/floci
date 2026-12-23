@@ -14,6 +14,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +32,7 @@ class CognitoCustomDomainFilterTest {
 
     private static final String DOMAIN = "auth.example.localhost.floci.io";
     private static final String ACCOUNT = "111122223333";
+    private static final List<String> MANAGED_LOGIN_PATHS = List.of("/login", "/signup", "/confirm", "/logout");
 
     private final CognitoService cognitoService = mock(CognitoService.class);
     private final CognitoCustomDomainFilter filter = new CognitoCustomDomainFilter(cognitoService);
@@ -61,7 +63,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void rewritesManagedLoginPathsOnACustomDomainAndPinsThePool() {
         when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
-        for (String path : new String[] {"/login", "/signup", "/confirm", "/logout"}) {
+        for (String path : MANAGED_LOGIN_PATHS) {
             String query = "?client_id=c&state=a%2525%26b%2F";
             ContainerRequestContext request = request("GET", "https://" + DOMAIN + path + query, DOMAIN);
 
@@ -91,7 +93,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void leavesManagedLoginPathsOfOtherHostsAlone() {
         when(cognitoService.findCustomDomain("localhost")).thenReturn(Optional.empty());
-        for (String path : new String[] {"/login", "/signup", "/confirm", "/logout"}) {
+        for (String path : MANAGED_LOGIN_PATHS) {
             ContainerRequestContext request = request("GET", "http://localhost:4566" + path, "localhost:4566");
 
             filter.filter(request);

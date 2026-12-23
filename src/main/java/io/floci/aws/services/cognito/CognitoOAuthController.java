@@ -144,7 +144,7 @@ public class CognitoOAuthController {
             return redirectWithCode(request, code.get());
         }
         return Response.status(Response.Status.FOUND)
-                .header(HttpHeaders.LOCATION, pagePath(requestContext, "/login") + "?" + formEncode(request.parameters()))
+                .header(HttpHeaders.LOCATION, pageUrl(requestContext, "/login", request.parameters()))
                 .build();
     }
 
@@ -345,7 +345,7 @@ public class CognitoOAuthController {
             }
             client = check.client();
             redirect = Response.status(Response.Status.FOUND)
-                    .header(HttpHeaders.LOCATION, pagePath(requestContext, "/login") + "?" + formEncode(request.parameters()))
+                    .header(HttpHeaders.LOCATION, pageUrl(requestContext, "/login", request.parameters()))
                     .build();
         } else {
             return oauthError("invalid_request", "logout_uri or redirect_uri is required");
@@ -971,6 +971,10 @@ public class CognitoOAuthController {
         return context.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null ? path : "/cognito-idp" + path;
     }
 
+    private static String pageUrl(ContainerRequestContext context, String path, Map<String, String> parameters) {
+        return pagePath(context, path) + "?" + formEncode(parameters);
+    }
+
     /** Only offer a form when it can collect every required attribute and confirm by email code. */
     private record Registration(boolean nameRequired) {
         static Registration forPool(UserPool pool) {
@@ -1061,7 +1065,7 @@ public class CognitoOAuthController {
                     Map<String, String> query = request.parameters();
                     query.put("username", email);
                     return Response.status(Response.Status.SEE_OTHER)
-                            .header(HttpHeaders.LOCATION, pagePath(context, "/confirm") + "?" + formEncode(query))
+                            .header(HttpHeaders.LOCATION, pageUrl(context, "/confirm", query))
                             .build();
                 }
             }
@@ -1200,9 +1204,10 @@ public class CognitoOAuthController {
         return managedPage(requestContext, request, status, error, fields, "/login", "Sign in");
     }
 
-    private static String pageLink(ContainerRequestContext context, AuthorizationRequest request, String path, String text) {
-        return "    <p><a href=\"" + CognitoHtml.escape(pagePath(context, path) + "?" + formEncode(request.parameters()))
-                + "\">" + text + "</a></p>";
+    private static String pageLink(ContainerRequestContext context, String path, Map<String, String> parameters,
+                                   String text) {
+        return "    <p><a href=\"" + CognitoHtml.escape(pageUrl(context, path, parameters))
+                + "\">" + CognitoHtml.escape(text) + "</a></p>";
     }
 
     private Response managedPage(ContainerRequestContext requestContext, AuthorizationRequest request,
@@ -1211,23 +1216,20 @@ public class CognitoOAuthController {
         if (client.getSupportedIdentityProviders().isEmpty() && error == null) {
             error = "No sign-in providers are enabled for this application. Contact your administrator.";
         }
-        String authorizePath = requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null
-                ? "/oauth2/authorize" : "/cognito-idp/oauth2/authorize";
         List<String> providerLinks = new ArrayList<>();
         for (String provider : client.getSupportedIdentityProviders()) {
             if (COGNITO_PROVIDER.equals(provider)) {
                 continue;
             }
-            Map<String, String> parameters = new LinkedHashMap<>(request.parameters());
+            Map<String, String> parameters = request.parameters();
             parameters.put("identity_provider", provider);
-            providerLinks.add("    <p><a href=\"" + CognitoHtml.escape(authorizePath + "?" + formEncode(parameters))
-                    + "\">Sign in with " + CognitoHtml.escape(provider) + "</a></p>");
+            providerLinks.add(pageLink(requestContext, "/oauth2/authorize", parameters, "Sign in with " + provider));
         }
         if (client.getSupportedIdentityProviders().contains(COGNITO_PROVIDER)) {
             if (!"/login".equals(path)) {
-                providerLinks.add(pageLink(requestContext, request, "/login", "Back to sign in"));
+                providerLinks.add(pageLink(requestContext, "/login", request.parameters(), "Back to sign in"));
             } else if (Registration.forPool(cognitoService.describeUserPool(client.getUserPoolId())) != null) {
-                providerLinks.add(pageLink(requestContext, request, "/signup", "Create account"));
+                providerLinks.add(pageLink(requestContext, "/signup", request.parameters(), "Create account"));
             }
         }
         String csrfToken = stateStore.generateOpaqueKey();
