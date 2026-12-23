@@ -218,4 +218,50 @@ class WafV2Test {
 
         waf.deleteWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id).lockToken(resp.lockToken()));
     }
+
+    @Test
+    @Order(13)
+    void webAclKeepsEveryConfigurationMember() {
+        String name = TestFixtures.uniqueName("waf-cfg");
+        DefaultAction allow = DefaultAction.builder().allow(AllowAction.builder().build()).build();
+        VisibilityConfig visibility = VisibilityConfig.builder()
+                .sampledRequestsEnabled(true).cloudWatchMetricsEnabled(true).metricName("cfg").build();
+        OnSourceDDoSProtectionConfig ddos = OnSourceDDoSProtectionConfig.builder()
+                .albLowReputationMode(LowReputationMode.ALWAYS_ON).build();
+        ApplicationConfig application = ApplicationConfig.builder()
+                .attributes(ApplicationAttribute.builder().name("category").values("retail").build())
+                .build();
+        MonetizationConfig monetization = MonetizationConfig.builder()
+                .currencyMode(CurrencyMode.TEST).build();
+        AnalyticsConfig analytics = AnalyticsConfig.builder().mode(AnalyticsMode.CROSS_REGION).build();
+        String id = waf.createWebACL(r -> r
+                .name(name).scope(Scope.REGIONAL)
+                .defaultAction(allow).visibilityConfig(visibility)
+                .onSourceDDoSProtectionConfig(ddos)
+                .applicationConfig(application)
+                .monetizationConfig(monetization)
+                .analyticsConfig(analytics)).summary().id();
+
+        GetWebAclResponse created = waf.getWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id));
+        assertThat(created.webACL().onSourceDDoSProtectionConfig()).isEqualTo(ddos);
+        assertThat(created.webACL().applicationConfig()).isEqualTo(application);
+        assertThat(created.webACL().monetizationConfig()).isEqualTo(monetization);
+        assertThat(created.webACL().analyticsConfig()).isEqualTo(analytics);
+
+        AnalyticsConfig disabled = AnalyticsConfig.builder().mode(AnalyticsMode.DISABLED).build();
+        waf.updateWebACL(r -> r
+                .name(name).scope(Scope.REGIONAL).id(id).lockToken(created.lockToken())
+                .defaultAction(allow).visibilityConfig(visibility)
+                .onSourceDDoSProtectionConfig(ddos)
+                .monetizationConfig(monetization)
+                .analyticsConfig(disabled));
+
+        GetWebAclResponse updated = waf.getWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id));
+        assertThat(updated.webACL().onSourceDDoSProtectionConfig()).isEqualTo(ddos);
+        assertThat(updated.webACL().applicationConfig()).isEqualTo(application);
+        assertThat(updated.webACL().monetizationConfig()).isEqualTo(monetization);
+        assertThat(updated.webACL().analyticsConfig()).isEqualTo(disabled);
+
+        waf.deleteWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id).lockToken(updated.lockToken()));
+    }
 }

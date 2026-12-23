@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
@@ -532,6 +533,64 @@ class WafV2IntegrationTest {
 
         call("DeleteWebACL", "{" + key + ",\"LockToken\":\""
                 + created.jsonPath().getString("Summary.LockToken") + "\"}")
+                .then().statusCode(200);
+    }
+
+    @Test
+    @Order(25)
+    void webAclKeepsEveryConfigurationMember() {
+        String base = "\"DefaultAction\":{\"Allow\":{}},\"VisibilityConfig\":{\"SampledRequestsEnabled\":true,"
+                + "\"CloudWatchMetricsEnabled\":true,\"MetricName\":\"cfg\"}";
+        String application = "\"ApplicationConfig\":{\"Attributes\":[{\"Name\":\"category\",\"Values\":[\"retail\"]}]}";
+        Response created = call("CreateWebACL",
+                "{\"Name\":\"floci-waf-cfg\",\"Scope\":\"REGIONAL\"," + base + "," + application + ","
+                        + "\"OnSourceDDoSProtectionConfig\":{\"ALBLowReputationMode\":\"ALWAYS_ON\"},"
+                        + "\"MonetizationConfig\":{\"CurrencyMode\":\"TEST\"},"
+                        + "\"AnalyticsConfig\":{\"Mode\":\"CROSS_REGION\"}}");
+        created.then().statusCode(200);
+        String key = "\"Name\":\"floci-waf-cfg\",\"Scope\":\"REGIONAL\",\"Id\":\""
+                + created.jsonPath().getString("Summary.Id") + "\"";
+
+        Response read = call("GetWebACL", "{" + key + "}");
+        read.then().statusCode(200)
+                .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("retail"))
+                .body("WebACL.OnSourceDDoSProtectionConfig.ALBLowReputationMode", equalTo("ALWAYS_ON"))
+                .body("WebACL.MonetizationConfig.CurrencyMode", equalTo("TEST"))
+                .body("WebACL.AnalyticsConfig.Mode", equalTo("CROSS_REGION"));
+
+        Response updated = call("UpdateWebACL", "{" + key + "," + base + ","
+                + "\"OnSourceDDoSProtectionConfig\":{\"ALBLowReputationMode\":\"ACTIVE_UNDER_DDOS\"},"
+                + "\"MonetizationConfig\":{\"CurrencyMode\":\"REAL\"},"
+                + "\"AnalyticsConfig\":{\"Mode\":\"DISABLED\"},"
+                + "\"LockToken\":\"" + read.jsonPath().getString("LockToken") + "\"}");
+        updated.then().statusCode(200);
+
+        call("GetWebACL", "{" + key + "}")
+                .then().statusCode(200)
+                .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("retail"))
+                .body("WebACL.OnSourceDDoSProtectionConfig.ALBLowReputationMode", equalTo("ACTIVE_UNDER_DDOS"))
+                .body("WebACL.MonetizationConfig.CurrencyMode", equalTo("REAL"))
+                .body("WebACL.AnalyticsConfig.Mode", equalTo("DISABLED"));
+
+        String lockToken = updated.jsonPath().getString("NextLockToken");
+        call("UpdateWebACL", "{" + key + "," + base + "," + application.replace("retail", "media") + ","
+                + "\"LockToken\":\"" + lockToken + "\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("WAFInvalidParameterException"));
+
+        Response resent = call("UpdateWebACL", "{" + key + "," + base + "," + application + ","
+                + "\"LockToken\":\"" + lockToken + "\"}");
+        resent.then().statusCode(200);
+
+        call("GetWebACL", "{" + key + "}")
+                .then().statusCode(200)
+                .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("retail"))
+                .body("WebACL", not(hasKey("OnSourceDDoSProtectionConfig")))
+                .body("WebACL", not(hasKey("MonetizationConfig")))
+                .body("WebACL", not(hasKey("AnalyticsConfig")));
+
+        call("DeleteWebACL", "{" + key + ",\"LockToken\":\""
+                + resent.jsonPath().getString("NextLockToken") + "\"}")
                 .then().statusCode(200);
     }
 }

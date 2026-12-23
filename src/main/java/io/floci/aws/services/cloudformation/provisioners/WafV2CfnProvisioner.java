@@ -334,6 +334,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         acl.setChallengeConfig(raw(props, "ChallengeConfig"));
         acl.setAssociationConfig(raw(props, "AssociationConfig"));
         acl.setDataProtectionConfig(raw(props, "DataProtectionConfig"));
+        acl.setOnSourceDDoSProtectionConfig(raw(props, "OnSourceDDoSProtectionConfig"));
+        acl.setApplicationConfig(raw(props, "ApplicationConfig"));
+        acl.setMonetizationConfig(raw(props, "MonetizationConfig"));
+        acl.setAnalyticsConfig(raw(props, "AnalyticsConfig"));
         List<String> tokenDomains = new ArrayList<>();
         JsonNode tokens = props.path("TokenDomains");
         if (tokens.isArray()) {
