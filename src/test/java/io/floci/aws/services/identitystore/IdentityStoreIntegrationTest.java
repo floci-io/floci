@@ -116,6 +116,26 @@ class IdentityStoreIntegrationTest {
     }
 
     @Test
+    void createdUserIsEnabledAndUpdateUserCanDisableIt() {
+        String store = "d-2222222222";
+        String user = json("AWSIdentityStore.CreateUser",
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"status@example.com\"}")
+                .statusCode(200).extract().path("UserId");
+        String describe = "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}";
+        json("AWSIdentityStore.DescribeUser", describe)
+                .statusCode(200).body("UserStatus", equalTo("ENABLED"));
+        json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
+                .statusCode(200).body("Users[0].UserStatus", equalTo("ENABLED"));
+
+        json("AWSIdentityStore.UpdateUser",
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user
+                        + "\",\"Operations\":[{\"AttributePath\":\"userStatus\",\"AttributeValue\":\"DISABLED\"}]}")
+                .statusCode(200);
+        json("AWSIdentityStore.DescribeUser", describe)
+                .statusCode(200).body("UserStatus", equalTo("DISABLED"));
+    }
+
+    @Test
     void duplicateUserReturnsConflict() {
         String body = "{\"IdentityStoreId\":\"d-1111111111\",\"UserName\":\"duplicate@example.com\"}";
         json("AWSIdentityStore.CreateUser", body).statusCode(200);
