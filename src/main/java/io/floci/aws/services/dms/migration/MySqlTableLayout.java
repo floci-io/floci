@@ -2,6 +2,8 @@ package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -22,10 +24,11 @@ import java.util.Set;
  */
 record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
                         Map<String, List<String>> enumOrSetMembers,
-                        Map<String, Boolean> unsignedColumns) {
+                        Map<String, Boolean> unsignedColumns,
+                        Map<String, Charset> columnCharsets) {
 
     private static final String LAYOUT_SQL = "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, "
-            + "DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS "
+            + "DATA_TYPE, COLUMN_TYPE, CHARACTER_SET_NAME FROM information_schema.COLUMNS "
             + "WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') "
             + "ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION";
 
@@ -47,6 +50,7 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
                 int index = result.getInt(4) - 1;
                 String dataType = result.getString(5).toLowerCase(Locale.ROOT);
                 String columnType = result.getString(6);
+                String charsetName = result.getString(7);
                 Builder builder = builders.computeIfAbsent(name, ignored -> new Builder());
                 builder.columnNamesByIndex.put(index, columnName);
                 if (columnType != null && columnType.toLowerCase(Locale.ROOT).contains("unsigned")) {
@@ -54,6 +58,9 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
                 }
                 if ("enum".equals(dataType) || "set".equals(dataType)) {
                     builder.enumOrSetMembers.put(columnName, parseMembers(columnType));
+                }
+                if (charsetName != null && !charsetName.isBlank()) {
+                    builder.columnCharsets.put(columnName, mysqlCharset(charsetName));
                 }
             }
         }
@@ -70,6 +77,28 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
 
     List<String> membersOf(String columnName) {
         return enumOrSetMembers.getOrDefault(columnName, List.of());
+    }
+
+    Charset charsetOf(String columnName) {
+        return columnCharsets.getOrDefault(columnName, StandardCharsets.UTF_8);
+    }
+
+    /** Maps a MySQL {@code CHARACTER_SET_NAME} to its Java {@link Charset}, defaulting to UTF-8 when unknown. */
+    static Charset mysqlCharset(String mysqlName) {
+        if (mysqlName == null || mysqlName.isBlank()) {
+            return StandardCharsets.UTF_8;
+        }
+        String normalized = mysqlName.toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "utf8", "utf8mb3", "utf8mb4" -> StandardCharsets.UTF_8;
+            case "latin1", "cp1252" -> Charset.forName("windows-1252");
+            case "ascii" -> StandardCharsets.US_ASCII;
+            case "latin2" -> Charset.forName("ISO-8859-2");
+            case "ucs2", "utf16" -> StandardCharsets.UTF_16BE;
+            case "utf16le" -> StandardCharsets.UTF_16LE;
+            case "utf32" -> Charset.forName("UTF-32BE");
+            default -> Charset.isSupported(normalized) ? Charset.forName(normalized) : StandardCharsets.UTF_8;
+        };
     }
 
     /**
@@ -124,12 +153,14 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
         final Map<Integer, String> columnNamesByIndex = new LinkedHashMap<>();
         final Map<String, List<String>> enumOrSetMembers = new LinkedHashMap<>();
         final Map<String, Boolean> unsignedColumns = new LinkedHashMap<>();
+        final Map<String, Charset> columnCharsets = new LinkedHashMap<>();
 
         MySqlTableLayout build() {
             return new MySqlTableLayout(
                     Map.copyOf(columnNamesByIndex),
                     Map.copyOf(enumOrSetMembers),
-                    Map.copyOf(unsignedColumns));
+                    Map.copyOf(unsignedColumns),
+                    Map.copyOf(columnCharsets));
         }
     }
 }

@@ -77,8 +77,10 @@ final class MySqlChangeValues {
             case "date" -> formatDate(value);
             case "datetime", "timestamp" -> formatDateTime(value);
             case "time" -> formatTime(value);
-            case "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> formatText(value);
-            default -> value instanceof byte[] bytes ? new String(bytes, StandardCharsets.UTF_8) : value.toString();
+            case "char", "varchar", "tinytext", "text", "mediumtext", "longtext" ->
+                    formatText(value, column.name(), layout);
+            default -> value instanceof byte[] bytes
+                    ? formatText(bytes, column.name(), layout) : value.toString();
         };
     }
 
@@ -117,7 +119,7 @@ final class MySqlChangeValues {
 
     private static String formatEnum(String columnName, Serializable value, MySqlTableLayout layout) {
         if (!(value instanceof Number number)) {
-            return formatText(value);
+            return formatText(value, columnName, layout);
         }
         int index = number.intValue();
         if (index <= 0) {
@@ -133,7 +135,7 @@ final class MySqlChangeValues {
 
     private static String formatSet(String columnName, Serializable value, MySqlTableLayout layout) {
         if (!(value instanceof Number number)) {
-            return formatText(value);
+            return formatText(value, columnName, layout);
         }
         long mask = number.longValue();
         if (mask == 0) {
@@ -227,9 +229,9 @@ final class MySqlChangeValues {
         return Instant.ofEpochSecond(seconds, remainderMicros * 1000L);
     }
 
-    private static String formatText(Serializable value) {
+    private static String formatText(Serializable value, String columnName, MySqlTableLayout layout) {
         if (value instanceof byte[] bytes) {
-            return new String(bytes, StandardCharsets.UTF_8);
+            return new String(bytes, layout == null ? StandardCharsets.UTF_8 : layout.charsetOf(columnName));
         }
         return value.toString();
     }

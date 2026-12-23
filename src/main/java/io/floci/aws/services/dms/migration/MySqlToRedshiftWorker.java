@@ -81,20 +81,21 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
     public MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,
                                  RedshiftTableLoader tableLoader, RedshiftChangeApplier changeApplier) {
         this(endpointResolver, stager, tableLoader, changeApplier, MySqlSourceCatalog::readTables,
-                (conn, table, lobMaxSizeKb) -> out -> MySqlSourceCatalog.copyRows(conn, table, lobMaxSizeKb, out),
-                MySqlTableLayout::readTableLayouts,
-                MySqlBinlogChangeSource::requireRowBinlog,
-                MySqlBinlogChangeSource::currentPosition,
-                MySqlBinlogChangeSource::availableBinlogs,
-                (database, taskArn, startPosition, layouts) -> new MySqlBinlogChangeSource(
-                        endpointResolver.openSourceEndpoint(database), database, taskArn, startPosition, layouts));
+                (conn, table, lobMaxSizeKb) -> out -> MySqlSourceCatalog.copyRows(conn, table, lobMaxSizeKb, out));
     }
 
     MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,
                           RedshiftTableLoader tableLoader, CatalogReader catalogReader,
                           RowStreamerFactory rowStreamerFactory) {
         this(endpointResolver, stager, tableLoader, new RedshiftChangeApplier(stager, tableLoader), catalogReader,
-                rowStreamerFactory, MySqlTableLayout::readTableLayouts,
+                rowStreamerFactory);
+    }
+
+    private MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,
+                                  RedshiftTableLoader tableLoader, RedshiftChangeApplier changeApplier,
+                                  CatalogReader catalogReader, RowStreamerFactory rowStreamerFactory) {
+        this(endpointResolver, stager, tableLoader, changeApplier, catalogReader, rowStreamerFactory,
+                MySqlTableLayout::readTableLayouts,
                 MySqlBinlogChangeSource::requireRowBinlog,
                 MySqlBinlogChangeSource::currentPosition,
                 MySqlBinlogChangeSource::availableBinlogs,
@@ -183,6 +184,7 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
             if (run.resumed() && run.recoveryCheckpoint() != null) {
                 startPosition = MySqlBinlogPosition.parse(run.recoveryCheckpoint());
                 requireBinlogPresent(available, startPosition.file(), true);
+                startTime = configuredStartTime(run);
             } else if (run.cdcStartPosition() != null) {
                 StartPoint startPoint = MySqlBinlogPosition.parseStartPosition(run.cdcStartPosition());
                 if (startPoint.position() != null) {
@@ -206,6 +208,16 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
         return new MySqlChangeFeed(run, tables, layouts,
                 position -> changeSourceFactory.open(database, run.taskArn(), position, layouts),
                 changeApplier, target, options, stop, initial, effectiveStartTime, run.settings().lobMaxSizeKb());
+    }
+
+    private static Instant configuredStartTime(DmsMigrationRun run) {
+        if (run.cdcStartPosition() != null) {
+            return MySqlBinlogPosition.parseStartPosition(run.cdcStartPosition()).startTime();
+        }
+        if (run.cdcStartTime() != null) {
+            return Instant.ofEpochMilli(EpochSeconds.toMillis(run.cdcStartTime()));
+        }
+        return null;
     }
 
     private static void requireBinlogPresent(List<String> available, String file, boolean resuming) {

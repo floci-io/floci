@@ -5,14 +5,20 @@ import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeFeed;
+import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
+import io.floci.aws.services.dms.migration.MySqlChangeSource.MySqlTransaction;
+import io.floci.aws.services.dms.migration.MySqlChangeSource.RowEvent;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -132,6 +138,42 @@ class MySqlToRedshiftChangesTest {
         }
         assertEquals(new MySqlBinlogPosition("mysql-bin.000001", 120), openedAt.get());
         assertEquals(List.of("mysql-bin.000001:120"), run.checkpoints);
+    }
+
+    @Test
+    void resumingFromCheckpointPreservesTimestampStartFilter() throws Exception {
+        run.resumed = true;
+        run.recoveryCheckpoint = "mysql-bin.000001:100";
+        run.cdcStartPosition = "2026-01-01T10:00:00";
+
+        MySqlChangeSource fakeSource = mock(MySqlChangeSource.class);
+        when(fakeSource.pollTransactions(any(Integer.class), any(Duration.class))).thenReturn(List.of(
+                new MySqlTransaction(new MySqlBinlogPosition("mysql-bin.000001", 150),
+                        Instant.parse("2026-01-01T09:59:59Z"),
+                        List.of(new RowEvent.Insert(ORDERS,
+                                Map.of("id", 1L, "note", "too-early".getBytes(StandardCharsets.UTF_8)))))));
+
+        DmsEndpointResolver resolver = mock(DmsEndpointResolver.class);
+        when(resolver.resolveMySqlSource(any())).thenReturn(
+                new SourceDatabase("rds-src", DatabaseEngine.MYSQL, "", "admin", "secret"));
+        when(resolver.resolveRedshiftTarget(any())).thenReturn(new RedshiftTarget(
+                new Backend("cluster dw", "127.0.0.1", 5439, "dev", "admin"), "dev", "admin", "secret"));
+        when(resolver.openSource(any())).thenAnswer(invocation -> new BackendConnection(mock(Connection.class), null));
+        List<SourceTable> catalog = List.of(new SourceTable(ORDERS, false, 0, List.of(
+                new SourceColumn("id", "bigint", DmsDataType.of(Name.UINT8), false, 1),
+                new SourceColumn("note", "varchar", DmsDataType.wstring(100), true, 0))));
+        RedshiftChangeApplier applier = mock(RedshiftChangeApplier.class);
+        when(applier.appliedThrough(any(), any(), any())).thenReturn(null);
+
+        MySqlToRedshiftWorker testWorker = new MySqlToRedshiftWorker(resolver, mock(RedshiftCsvStager.class),
+                mock(RedshiftTableLoader.class), applier, (conn, mappings) -> catalog,
+                (conn, table, lob) -> out -> 0L, (conn, tables) -> Map.of(), conn -> { },
+                conn -> currentPosition, conn -> availableBinlogs, (db, taskArn, pos, layouts) -> fakeSource);
+
+        try (ChangeFeed feed = testWorker.openChanges(run)) {
+            assertEquals(ChangeStep.IDLE, feed.applyNext());
+            assertEquals(List.of("mysql-bin.000001:150"), run.checkpoints);
+        }
     }
 
     @Test

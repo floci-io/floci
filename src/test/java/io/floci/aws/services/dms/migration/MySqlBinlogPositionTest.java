@@ -62,4 +62,14 @@ class MySqlBinlogPositionTest {
         assertTrue(MySqlBinlogPosition.isBefore("mysql-bin.999999:999", "mysql-bin.1000000:4"));
         assertFalse(MySqlBinlogPosition.isBefore("mysql-bin.1000000:4", "mysql-bin.999999:999"));
     }
+
+    @Test
+    void parsesTruncateWithEscapedBackticks() {
+        assertEquals(new DmsMigrationRun.TableName("shop", "odd`name"),
+                MySqlBinlogChangeSource.parseTruncate("TRUNCATE TABLE `shop`.`odd``name`;", "other"));
+        assertEquals(new DmsMigrationRun.TableName("shop", "odd`name"),
+                MySqlBinlogChangeSource.parseTruncate("TRUNCATE `odd``name`", "shop"));
+        assertEquals(new DmsMigrationRun.TableName("my`db", "orders"),
+                MySqlBinlogChangeSource.parseTruncate("TRUNCATE TABLE `my``db`.`orders`", "shop"));
+    }
 }

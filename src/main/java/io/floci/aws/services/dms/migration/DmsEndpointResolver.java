@@ -103,13 +103,20 @@ public class DmsEndpointResolver {
     }
 
     /**
-     * Opens a source connection. A MySQL connection requires TLS, so the endpoint's password travels encrypted rather
-     * than through the unauthenticated RSA key exchange {@code caching_sha2_password} falls back to without it.
-     * MariaDB signs in with {@code mysql_native_password}, which never sends the password.
+     * Whether connections to {@code engine} require TLS so the endpoint's password travels encrypted rather than
+     * through the unauthenticated RSA key exchange {@code caching_sha2_password} falls back to without it. MariaDB
+     * signs in with {@code mysql_native_password}, which never sends the password.
+     */
+    static boolean requiresTls(DatabaseEngine engine) {
+        return engine == DatabaseEngine.MYSQL;
+    }
+
+    /**
+     * Opens a source connection. A MySQL connection requires TLS; see {@link #requiresTls(DatabaseEngine)}.
      */
     static Connection open(DatabaseEngine engine, EndpointInfo endpoint, String database, String username,
                            String password) throws SQLException {
-        if (engine != DatabaseEngine.MYSQL) {
+        if (!requiresTls(engine)) {
             return RdsBackendConnector.open(engine, endpoint, database, username, password);
         }
         return JdbcConnections.open(

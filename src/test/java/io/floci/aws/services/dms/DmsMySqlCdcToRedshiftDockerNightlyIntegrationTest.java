@@ -18,7 +18,7 @@ import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -65,13 +65,18 @@ class DmsMySqlCdcToRedshiftDockerNightlyIntegrationTest {
     private final String suffix = UUID.randomUUID().toString().substring(0, 8);
     private final String myId = "dms-cdc-my-" + suffix;
 
+    private boolean started;
     private DbInstance source;
     private DmsRedshiftTargetFixture fixture;
 
-    @BeforeAll
+    @BeforeEach
     void start() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for RDS and Redshift");
         RestAssuredJsonUtils.configureAwsContentTypes();
+        if (started) {
+            return;
+        }
+        started = true;
 
         source = RequestScopes.callAs(ACCOUNT, REGION, () -> {
             rds.createDbInstance(myId, "mysql", "8.0", MY_USER, MY_PASSWORD, "shop", "db.t3.micro", 20, false,

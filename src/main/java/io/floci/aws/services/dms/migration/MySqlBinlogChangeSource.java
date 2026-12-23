@@ -17,7 +17,6 @@ import com.github.shyiko.mysql.binlog.network.SSLMode;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceEndpoint;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
-import io.floci.aws.services.rds.model.DatabaseEngine;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -36,9 +35,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -53,16 +52,18 @@ import java.util.zip.CRC32;
  */
 final class MySqlBinlogChangeSource implements MySqlChangeSource {
 
+    static final int MAX_QUEUED_TRANSACTIONS = 256;
     private static final Logger LOG = Logger.getLogger(MySqlBinlogChangeSource.class);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
     private static final Pattern TRUNCATE_PATTERN = Pattern.compile(
-            "^TRUNCATE\\s+(?:TABLE\\s+)?(?:`([^`]+)`|([A-Za-z0-9_$-]+))(?:\\s*\\.\\s*(?:`([^`]+)`|([A-Za-z0-9_$-]+)))?\\s*;?$",
+            "^TRUNCATE\\s+(?:TABLE\\s+)?(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$-]+))"
+                    + "(?:\\s*\\.\\s*(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$-]+)))?\\s*;?$",
             Pattern.CASE_INSENSITIVE);
 
     private final SourceEndpoint endpoint;
     private final BinaryLogClient client;
     private final Map<TableName, MySqlTableLayout> layouts;
-    private final BlockingQueue<MySqlTransaction> queue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<MySqlTransaction> queue = new ArrayBlockingQueue<>(MAX_QUEUED_TRANSACTIONS);
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final Map<Long, TableMapEventData> tableMaps = new HashMap<>();
     private final List<RowEvent> currentEvents = new ArrayList<>();
@@ -80,7 +81,8 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
                 endpoint.endpoint().port(),
                 database.username(),
                 database.password());
-        this.client.setSSLMode(database.engine() == DatabaseEngine.MYSQL ? SSLMode.REQUIRED : SSLMode.DISABLED);
+        this.client.setSSLMode(DmsEndpointResolver.requiresTls(database.engine())
+                ? SSLMode.REQUIRED : SSLMode.DISABLED);
         this.client.setServerId(serverIdFor(taskArn));
         this.client.setBinlogFilename(startPosition.file());
         this.client.setBinlogPosition(startPosition.position());
@@ -97,6 +99,10 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
         this.client.registerLifecycleListener(new BinaryLogClient.LifecycleListener() {
             @Override
             public void onConnect(BinaryLogClient ignored) {
+                if (connected.getCount() == 0) {
+                    // Clear a transient communication failure once keep-alive reconnect succeeds.
+                    failure.set(null);
+                }
                 connected.countDown();
             }
 
@@ -174,6 +180,7 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     @Override
     public void close() {
         closed = true;
+        queue.clear();
         try {
             client.disconnect();
         } catch (IOException e) {
@@ -266,8 +273,8 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
         if (!matcher.matches()) {
             return null;
         }
-        String first = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
-        String second = matcher.group(3) != null ? matcher.group(3) : matcher.group(4);
+        String first = matcher.group(1) != null ? matcher.group(1).replace("``", "`") : matcher.group(2);
+        String second = matcher.group(3) != null ? matcher.group(3).replace("``", "`") : matcher.group(4);
         if (second != null) {
             return new TableName(first, second);
         }
@@ -288,6 +295,14 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
             }
             case TABLE_MAP -> {
                 TableMapEventData tableMap = (TableMapEventData) data;
+                TableName name = new TableName(tableMap.getDatabase(), tableMap.getTable());
+                MySqlTableLayout layout = layouts.get(name);
+                if (layout != null && tableMap.getColumnTypes().length != layout.columnNamesByIndex().size()) {
+                    recordFailure(new IllegalStateException("The structure of source table " + name.schema() + "."
+                            + name.table() + " changed (" + tableMap.getColumnTypes().length
+                            + " columns in binary log, expected " + layout.columnNamesByIndex().size()
+                            + "). Start the task with reload-target."));
+                }
                 tableMaps.put(tableMap.getTableId(), tableMap);
             }
             case QUERY -> handleQuery((QueryEventData) data, header);
@@ -314,7 +329,7 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
             if (table != null && layouts.containsKey(table)) {
                 MySqlBinlogPosition end = new MySqlBinlogPosition(currentFile, header.getNextPosition());
                 Instant commitTime = Instant.ofEpochMilli(header.getTimestamp());
-                queue.add(new MySqlTransaction(end, commitTime, List.of(new RowEvent.Truncate(table))));
+                enqueue(new MySqlTransaction(end, commitTime, List.of(new RowEvent.Truncate(table))));
             }
         }
     }
@@ -357,8 +372,21 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     private void commitTransaction(EventHeaderV4 header) {
         MySqlBinlogPosition end = new MySqlBinlogPosition(currentFile, header.getNextPosition());
         Instant commitTime = Instant.ofEpochMilli(header.getTimestamp());
-        queue.add(new MySqlTransaction(end, commitTime, List.copyOf(currentEvents)));
+        enqueue(new MySqlTransaction(end, commitTime, List.copyOf(currentEvents)));
         currentEvents.clear();
+    }
+
+    private void enqueue(MySqlTransaction transaction) {
+        while (!closed) {
+            try {
+                if (queue.offer(transaction, 100, TimeUnit.MILLISECONDS)) {
+                    return;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     private TableName trackedTable(long tableId) {

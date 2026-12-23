@@ -4,6 +4,7 @@ import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.BitSet;
@@ -23,7 +24,8 @@ class MySqlChangeValuesTest {
         MySqlTableLayout layout = new MySqlTableLayout(
                 Map.of(0, "t", 1, "s", 2, "m", 3, "i", 4, "b"),
                 Map.of(),
-                Map.of("t", true, "s", true, "m", true, "i", true, "b", true));
+                Map.of("t", true, "s", true, "m", true, "i", true, "b", true),
+                Map.of());
 
         assertEquals("255", MySqlChangeValues.staged(col("t", "tinyint", DmsDataType.of(Name.UINT1)),
                 (byte) -1, layout, 32));
@@ -46,6 +48,7 @@ class MySqlChangeValuesTest {
                 Map.of(
                         "size", MySqlTableLayout.parseMembers("enum('small','it''s','large')"),
                         "flags", MySqlTableLayout.parseMembers("set('a','b','c')")),
+                Map.of(),
                 Map.of());
 
         BitSet one = BitSet.valueOf(new byte[]{1});
@@ -101,6 +104,25 @@ class MySqlChangeValuesTest {
                 col("elapsed", "time", DmsDataType.string(17)), timeMicros, null, 32));
         assertEquals("05:00:00", MySqlChangeValues.staged(
                 col("elapsed", "time", DmsDataType.string(17)), 5L * 3600L * 1_000_000L, null, 32));
+    }
+
+    @Test
+    void decodesNonUtf8TextUsingColumnCharset() {
+        MySqlTableLayout layout = new MySqlTableLayout(
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(
+                        "latin", MySqlTableLayout.mysqlCharset("latin1"),
+                        "wide", MySqlTableLayout.mysqlCharset("utf16")));
+
+        byte[] latinBytes = "café".getBytes(Charset.forName("windows-1252"));
+        assertEquals("café", MySqlChangeValues.staged(
+                col("latin", "varchar", DmsDataType.wstring(20)), latinBytes, layout, 32));
+
+        byte[] utf16Bytes = "hi".getBytes(StandardCharsets.UTF_16BE);
+        assertEquals("hi", MySqlChangeValues.staged(
+                col("wide", "varchar", DmsDataType.wstring(20)), utf16Bytes, layout, 32));
     }
 
     @Test
