@@ -6,8 +6,13 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
+import io.floci.aws.testing.ParallelLocks;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -127,6 +132,47 @@ class Ec2MetadataServerTest {
         instance.setTags(List.of(new Tag("Environment", "dev")));
 
         assertTrue(Ec2MetadataServer.instanceTagValue(instance, "Missing").isEmpty());
+    }
+
+    @Test
+    @ResourceLock(ParallelLocks.PORTS)
+    void identityDocumentIncludesLaunchTimeAndNullableFields() throws Exception {
+        try (Ec2MetadataTestFixture imds = new Ec2MetadataTestFixture()) {
+            Instance instance = imds.instance();
+            instance.setOwnerId("111122223333");
+            instance.setRegion("us-west-2");
+            instance.setPlacement(new Placement("us-west-2b"));
+            instance.setLaunchTime(Instant.parse("2026-01-02T03:04:05.678Z"));
+            instance.setArchitecture("arm64");
+            instance.setImageId("ami-0123456789abcdef0");
+            instance.setInstanceType("t4g.micro");
+            instance.setPrivateIpAddress("10.0.0.10");
+            imds.start();
+            String token = imds.putToken("60").body();
+
+            HttpResponse<String> response = imds.get("/latest/dynamic/instance-identity/document", token);
+
+            assertEquals(200, response.statusCode());
+            assertEquals(new JsonObject("""
+                    {
+                      "accountId": "111122223333",
+                      "architecture": "arm64",
+                      "availabilityZone": "us-west-2b",
+                      "billingProducts": null,
+                      "devpayProductCodes": null,
+                      "imageId": "ami-0123456789abcdef0",
+                      "instanceId": "i-0123456789abcdef0",
+                      "instanceType": "t4g.micro",
+                      "kernelId": null,
+                      "marketplaceProductCodes": null,
+                      "pendingTime": "2026-01-02T03:04:05Z",
+                      "privateIp": "10.0.0.10",
+                      "ramdiskId": null,
+                      "region": "us-west-2",
+                      "version": "2017-09-30"
+                    }
+                    """), new JsonObject(response.body()));
+        }
     }
 
     @Test
