@@ -3,6 +3,7 @@ package io.floci.aws.services.sns;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -101,7 +102,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SnsService implements Resettable, ResourceProvider {
+public class SnsService implements Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SnsService.class);
     private static final Duration FIFO_DEDUP_WINDOW = Duration.ofMinutes(5);
@@ -217,6 +218,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
     // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
     private final AtomicLong deliveryEpoch = new AtomicLong();
+    // Accounts purged since the last reset, whose deliveries still in flight are dropped the same way.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -444,6 +447,25 @@ public class SnsService implements Resettable, ResourceProvider {
         pushCapture.clear();
         fifoDeduplicationCache.clear();
         cancelPendingRetries();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Drops the account's captured pushes, the deduplication ids of its topics and its HTTP and HTTPS retries, those
+     * its deliveries still in flight would schedule included.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        pushCapture.removeIf(push -> accountId.equals(AwsArnUtils.accountOrDefault(push.endpointArn(), null)));
+        // A key is a topic ARN with the deduplication id after it, so it parses as an ARN of the topic's account.
+        fifoDeduplicationCache.keySet()
+                .removeIf(key -> accountId.equals(AwsArnUtils.accountOrDefault(key, null)));
+        purgedAccounts.add(accountId);
+        for (PendingRetry retry : pendingRetries) {
+            if (accountId.equals(retry.delivery.accountId())) {
+                retry.cancel();
+            }
+        }
     }
 
     @PreDestroy
@@ -3637,8 +3659,8 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /**
      * Schedules a retry. Like AWS, retries are bounded only per message, by the delivery policy; a reset, a
-     * shutdown or deleting the subscription cancels them. A scheduler already shut down drops the retry, as the
-     * emulator is stopping.
+     * shutdown, deleting the subscription or purging its account cancels them. A scheduler already shut down drops
+     * the retry, as the emulator is stopping.
      */
     private void scheduleRetry(HttpDelivery delivery, int retriesDone, Duration delay) {
         PendingRetry retry = new PendingRetry(delivery, retriesDone);
@@ -3651,7 +3673,7 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private boolean current(HttpDelivery delivery) {
-        return delivery.epoch() == deliveryEpoch.get();
+        return delivery.epoch() == deliveryEpoch.get() && !purgedAccounts.contains(delivery.accountId());
     }
 
     // A retry stops once its subscription is deleted, with the subscription or with its topic.

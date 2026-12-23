@@ -239,6 +239,31 @@ class SnsServiceTest {
     }
 
     @Test
+    void purgingAnAccountForgetsOnlyTheDeduplicationIdsOfItsTopics() {
+        SqsService sqs = mock(SqsService.class);
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), sqs, null);
+        String topicArn = service.createTopic("purged.fifo", Map.of("FifoTopic", "true"), null, REGION).getTopicArn();
+        service.subscribe(topicArn, "sqs", "arn:aws:sqs:us-east-1:000000000000:purged-queue.fifo", REGION, Map.of());
+        Runnable publish = () -> service.publish(topicArn, null, null, "payload", null, null, "group", "same-id",
+                REGION);
+        publish.run();
+
+        service.purgeAccount("111111111111");
+        publish.run();
+        verifyDeliveries(sqs, 1);
+        service.purgeAccount(ACCOUNT);
+        publish.run();
+
+        verifyDeliveries(sqs, 2);
+    }
+
+    private static void verifyDeliveries(SqsService sqs, int deliveries) {
+        verify(sqs, times(deliveries)).sendMessage(eq(BASE_URL + "/" + ACCOUNT + "/purged-queue.fifo"), anyString(),
+                isNull(), eq("group"), eq("same-id"), anyMap(), isNull(), eq(ServicePrincipals.of("sns")), eq(REGION));
+    }
+
+    @Test
     void listTopics_returnsCreatedTopics() {
         snsService.createTopic("topic-a", null, null, REGION);
         snsService.createTopic("topic-b", null, null, REGION);

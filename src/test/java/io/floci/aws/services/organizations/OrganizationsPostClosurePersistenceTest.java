@@ -1,6 +1,8 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurge;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -99,7 +102,10 @@ class OrganizationsPostClosurePersistenceTest {
                                                 List<AccountPlacementListener> placementListeners) {
         Instance<AccountPlacementListener> listeners = mock(Instance.class);
         when(listeners.iterator()).thenAnswer(invocation -> placementListeners.iterator());
+        Instance<AccountPurgeable> purgeables = mock(Instance.class);
+        when(purgeables.iterator()).thenReturn(Collections.emptyIterator());
         return new OrganizationsService(storageFactory, JacksonConfig.jsonMapper(), config,
-                new RegionResolver("us-east-1", MANAGEMENT_ACCOUNT), AccountAccessRoleProvisioner.NOOP, listeners);
+                new RegionResolver("us-east-1", MANAGEMENT_ACCOUNT), AccountAccessRoleProvisioner.NOOP, listeners,
+                new AccountPurge(purgeables, storageFactory));
     }
 }

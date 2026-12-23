@@ -414,7 +414,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
             if (AccountResolver.isAccountId(akid)) {
                 return akid;
             }
-            Optional<String> credentialAccount = sessionAccountLookup.resolveAccountId(akid);
+            Optional<String> credentialAccount = sessionAccountLookup.requestAccountOf(akid);
             if (credentialAccount.isPresent()) {
                 return credentialAccount.get();
             }
