@@ -15,7 +15,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -56,11 +57,7 @@ class DynamoDbVectorSearchResultsIntegrationTest {
     }
 
     private static JsonNode call(String action, String body) {
-        return MAPPER.readTree(given()
-                .header("X-Amz-Target", "DynamoDB_20120810." + action)
-                .contentType("application/x-amz-json-1.0")
-                .body(body)
-            .when().post("/").then().statusCode(200).extract().asString());
+        return MAPPER.readTree(ddb(action, body).statusCode(200).extract().asString());
     }
 
     private static void put(String key, int distance, String attributes) {
@@ -128,6 +125,19 @@ class DynamoDbVectorSearchResultsIntegrationTest {
 
         assertEquals(List.of("q1"), keys("serial = :s AND price = :p", "20", "20.000000000000001"));
         assertEquals(List.of("q2"), keys("serial = :s AND price = :p", "20.000000000000001", "20.000000000000001"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"abc", "not-a-number-here"})
+    void searchVectors_refusesAValueThatIsNotANumber(String price) {
+        ddb("SearchVectors", """
+            {"TableName": "%s", "IndexName": "filters", "TopK": 1,
+             "SearchVector": [{"N": "1"}, {"N": "0"}, {"N": "0"}],
+             "SearchConditionExpression": "serial = :s AND price = :p",
+             "ExpressionAttributeValues": {":s": {"N": "1"}, ":p": {"N": "%s"}}}
+            """.formatted(TABLE, price))
+                .statusCode(400)
+                .body("message", is("The parameter cannot be converted to a numeric value: " + price));
     }
 
     private static List<String> keys(String condition, String serial, String price) {

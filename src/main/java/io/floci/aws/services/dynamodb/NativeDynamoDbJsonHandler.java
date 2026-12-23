@@ -1941,6 +1941,7 @@ public class NativeDynamoDbJsonHandler {
             }
             requireAbsentWithoutExpression(exprAttrValues, "ExpressionAttributeValues");
         }
+        requireReadableValues(exprAttrValues, "");
         DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         DynamoDbExpressionSize.checkRead(searchCondition, "SearchConditionExpression");
