@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.arc.ClientProxy;
@@ -16,7 +17,10 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -450,8 +454,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", oldGroup).contains(arn));
         assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
         assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
-        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v1</DefaultVersionId>"));
-        assertEquals("v1", stackResource(stackName, "SessionPolicy")
+        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v3</DefaultVersionId>"));
+        assertEquals("v3", stackResource(stackName, "SessionPolicy")
                 .getAttributes().get("DefaultVersionId"));
     }
 
@@ -487,7 +491,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", oldGroup).contains(arn));
         assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
         assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
-        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v1</DefaultVersionId>"));
+        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v3</DefaultVersionId>"));
     }
 
     @Test
@@ -597,7 +601,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void failedRoleAttachOnUpdateRestoresThePriorVersionAndDetachedRoles() {
+    void failedRoleAttachOnUpdateRestoresThePriorDocumentAndDetachedRoles() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-partial-" + suffix;
         String policyName = "mp-partial-" + suffix;
@@ -623,8 +627,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject", badRole));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
-        // The default version reverted to the original document (v1), not left on the stray v2
-        // that was published before the attach failure.
+        // The original document is published again as v3 rather than the policy being left on the
+        // v2 that was published before the attach failure.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -634,7 +638,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v3</DefaultVersionId>"));
 
         // The old role, detached mid-update as "obsolete", is reattached rather than left orphaned.
         given()
@@ -650,7 +654,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void nonNoSuchEntityDetachFailureDuringUpdateStillRestoresThePriorVersion()
+    void nonNoSuchEntityDetachFailureDuringUpdateStillRestoresThePriorDocument()
             throws ReflectiveOperationException {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-detachfail-" + suffix;
@@ -674,9 +678,10 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         // tries to detach the now-obsolete oldRole and hits the non-NoSuchEntity failure above.
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(iamService.getPolicyVersion(policyArn(policyName), "v3").getDocument().contains("s3:GetObject"));
 
-        // The default version reverted to the original document (v1), not left on the stray v2
-        // published before the detach failure escaped the version/attachment restore.
+        // The original document is published again as v3 rather than the policy being left on the
+        // v2 published before the detach failure.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -686,7 +691,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v3</DefaultVersionId>"));
     }
 
     @Test
@@ -720,7 +725,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void prunedPolicyVersionContentSurvivesRollbackAfterUpdateFailure() {
+    void failedUpdateAtTheVersionLimitPublishesThePriorDocumentWithinIt() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-prunefail-" + suffix;
         String policyName = "mp-prunefail-" + suffix;
@@ -752,7 +757,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
                 literalRoleManagedPolicyTemplate(policyName, "s3:AbortMultipartUpload", badRole));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
-        // The default version correctly reverted to v5, the version active before this attempt.
+        // The document of v5, the version active before this attempt, is the new default.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -762,16 +767,12 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v5</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v7</DefaultVersionId>"));
 
-        // v1's content ("s3:GetObject") — pruned to make room for v6 before the failure — must
-        // still be recoverable as some surviving version. A rollback that reports
-        // UPDATE_ROLLBACK_COMPLETE while having permanently destroyed it is exactly the bug
-        // under test: the stack claims a clean restore of state that predates this update, but
-        // that state is gone.
-        boolean prunedContentSurvives = iamService.listPolicyVersions(policyArn(policyName)).stream()
-                .anyMatch(v -> v.getDocument().contains("s3:GetObject"));
-        assertTrue(prunedContentSurvives,
-                "pruned v1 content (s3:GetObject) was permanently lost despite UPDATE_ROLLBACK_COMPLETE");
+        List<PolicyVersion> versions = iamService.listPolicyVersions(policyArn(policyName));
+        assertEquals(Set.of("v3", "v4", "v5", "v6", "v7"),
+                versions.stream().map(PolicyVersion::getVersionId).collect(Collectors.toSet()));
+        assertTrue(iamService.getPolicyVersion(policyArn(policyName), "v7").getDocument()
+                .contains("s3:GetBucketLocation"));
     }
 }
