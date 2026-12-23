@@ -958,8 +958,20 @@ public final class RequestResources {
         return RequestResourceMembers.table().responseActions().getOrDefault(operation, Map.of());
     }
 
-    static List<String> computedConditionKeys(String action) {
-        return RequestResourceMembers.table().computedConditionKeys().getOrDefault(action, List.of());
+    static JsonNode conditionValues(String action) {
+        return RequestResourceMembers.table().conditionValues().path(action);
+    }
+
+    /** The dimension groups the service supports, in the order of its service matrix. */
+    public static Map<String, List<String>> conditionValueGroups(String namespace) {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        RequestResourceMembers.table().conditionValueGroups().path(namespace).properties().forEach(group ->
+                groups.put(group.getKey(), group.getValue().valueStream().map(JsonNodes::asText).toList()));
+        return Collections.unmodifiableMap(groups);
+    }
+
+    static JsonNode conditionValueGroup(String namespace, String group) {
+        return RequestResourceMembers.table().conditionValueGroups().path(namespace).path(group);
     }
 
     /**

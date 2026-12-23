@@ -142,8 +142,6 @@ public class IamConditionContextResolver {
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
 
-    @Inject
-    Instance<ComputedRequestConditions> computedConditions;
     private final Instance<StoredResourceArns> storedResourceArns;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
@@ -576,27 +574,14 @@ public class IamConditionContextResolver {
         });
         Map<String, List<String>> members = withApiConditions(
                 requestMemberConditions(credentialScope, action, operation, ctx), action, operation, ctx);
-        List<String> keys = RequestResources.computedConditionKeys(action);
-        if (!keys.isEmpty() && computedConditions != null) {
-            Map<String, List<String>> conditions = new LinkedHashMap<>();
-            if (members != null) {
-                conditions.putAll(members);
+        JsonNode rules = RequestResources.conditionValues(action);
+        if (!rules.isMissingNode()) {
+            Map<String, List<String>> documented = ConditionValueReaders.values(rules, PassedRoles.jsonBody(ctx));
+            if (!documented.isEmpty()) {
+                Map<String, List<String>> conditions = new LinkedHashMap<>(members == null ? Map.of() : members);
+                conditions.putAll(documented);
+                members = conditions;
             }
-            JsonNode body = PassedRoles.jsonBody(ctx);
-            if (body != null) {
-                for (ComputedRequestConditions reader : computedConditions) {
-                    if (reader.namespace().equals(credentialScope)) {
-                        for (String key : keys) {
-                            List<String> values = reader.values(action.substring(action.indexOf(':') + 1),
-                                    key.substring(key.indexOf(':') + 1), body);
-                            if (!values.isEmpty()) {
-                                conditions.put(key, values);
-                            }
-                        }
-                    }
-                }
-            }
-            members = conditions;
         }
         if (own == null || members == null) {
             return own == null ? members : own;
