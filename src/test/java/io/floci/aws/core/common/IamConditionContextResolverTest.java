@@ -149,8 +149,10 @@ class IamConditionContextResolverTest {
     /**
      * A v1 send's Query form gives ses:FromAddress and ses:FromDisplayName its Source's address and display name,
      * ses:Recipients every address of its Destination and ses:FeedbackAddress its ReturnPath's, as the AWS emulator
-     * reads them; a TenantName or EndpointId member, v2's, gives none. A v2 send's JSON body gives its TenantName and
-     * its EndpointId as ses:MultiRegionEndpointId, and no v1 member it carries gives anything.
+     * reads them; a TenantName or EndpointId member, v2's, gives none. A v2 send's JSON body gives its TenantName, its
+     * EndpointId as ses:MultiRegionEndpointId, and the addresses of the members the SES API v2 reference gives as
+     * them, its FromEmailAddress's, its Destination's and its FeedbackForwardingEmailAddress's, and no v1 member it
+     * carries gives anything.
      */
     @Test
     void aSendIsReadForTheAddressesItsOwnApiCarries() {
@@ -167,11 +169,20 @@ class IamConditionContextResolverTest {
                         "ses:FeedbackAddress", List.of("bounce@example.com")),
                 resolver.requestConditions("ses:SendEmail", new SentRequest(null, form), "us-east-1",
                         "000000000000"));
-        assertEquals(Map.of("ses:TenantName", List.of("t1"), "ses:MultiRegionEndpointId", List.of("abcdef12.g3h")),
+        assertEquals(Map.of("ses:TenantName", List.of("t1"), "ses:MultiRegionEndpointId", List.of("abcdef12.g3h"),
+                        "ses:FromAddress", List.of("me@example.com"), "ses:Recipients", List.of("to@example.com")),
                 resolver.requestConditions("ses:SendEmail", SentRequest.json(json("""
-                        {"FromEmailAddress":"me@example.com","Source":"me@example.com","ReturnPath":"b@example.com",
-                         "Destination":{"ToAddresses":["to@example.com"]},"TenantName":"t1",
-                         "EndpointId":"abcdef12.g3h"}""")),
+                        {"FromEmailAddress":"me@example.com","Source":"Other <o@example.com>",
+                         "ReturnPath":"b@example.com","Destination":{"ToAddresses":["to@example.com"]},
+                         "TenantName":"t1","EndpointId":"abcdef12.g3h"}""")),
+                "us-east-1", "000000000000"));
+        assertEquals(Map.of("ses:FromAddress", List.of("me@example.com"), "ses:FromDisplayName", List.of("Me"),
+                        "ses:Recipients", List.of("to@example.com", "cc@example.com", "bcc@example.com"),
+                        "ses:FeedbackAddress", List.of("bounce@example.com")),
+                resolver.requestConditions("ses:SendEmail", SentRequest.json(json("""
+                        {"FromEmailAddress":"Me <me@example.com>","FeedbackForwardingEmailAddress":"bounce@example.com",
+                         "Destination":{"ToAddresses":["to@example.com"],"CcAddresses":["Cc <cc@example.com>"],
+                                        "BccAddresses":["bcc@example.com"]}}""")),
                 "us-east-1", "000000000000"));
     }
 

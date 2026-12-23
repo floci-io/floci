@@ -1,0 +1,203 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html",
+      "https://github.com/aws-samples/data-perimeter-policy-examples/blob/d37e551079736995e05252988f2e143504afc793/service_specific_guidance/sesv2-specific-guidance.md",
+      "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+      "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
+      "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
+    ],
+    "fetcher": "tools/aws/fetch_ses_address_conditions.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "retrieved": "2026-12-23",
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; and the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on."
+  },
+  "rows": [
+    {
+      "key": "ses:Recipients",
+      "description": "Restricts the recipient addresses, which include the To:, \"CC\", and \"BCC\" addresses.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:FromAddress",
+      "description": "Restricts the \"From\" address.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail",
+        "SendBounce"
+      ]
+    },
+    {
+      "key": "ses:FromDisplayName",
+      "description": "Restricts the \"From\" address that is used as the display name.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:FeedbackAddress",
+      "description": "Restricts the \"Return-Path\" address, which is the address where bounces and complaints can be sent to you by email feedback forwarding. For information about email feedback forwarding, see Receiving Amazon SES notifications through email.",
+      "apis": [
+        "SendEmail",
+        "SendRawEmail"
+      ]
+    },
+    {
+      "key": "ses:MultiRegionEndpointId",
+      "description": "Allows you to control what endpoint ID is used when sending email",
+      "apis": [
+        "SendEmail",
+        "SendBulkEmail"
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "key": "ses:FeedbackAddress",
+      "form": "addrSpec",
+      "client": "sesv2",
+      "request": {
+        "SendEmail": {
+          "paths": [
+            "FeedbackForwardingEmailAddress"
+          ]
+        }
+      },
+      "sentences": {
+        "SendEmail": {
+          "FeedbackForwardingEmailAddress": "The address that you want bounce and complaint notifications to be sent to."
+        }
+      }
+    },
+    {
+      "key": "ses:FromAddress",
+      "form": "addrSpec",
+      "client": "ses",
+      "request": {
+        "SendBounce": {
+          "paths": [
+            "BounceSender"
+          ]
+        }
+      },
+      "sentences": {
+        "SendBounce": {
+          "BounceSender": "The address to use in the \"From\" header of the bounce message. This must be an identity that you have verified with Amazon SES."
+        }
+      }
+    },
+    {
+      "key": "ses:FromAddress",
+      "form": "addrSpec",
+      "client": "sesv2",
+      "request": {
+        "SendEmail": {
+          "paths": [
+            "FromEmailAddress"
+          ]
+        }
+      },
+      "sentences": {
+        "SendEmail": {
+          "FromEmailAddress": "The email address to use as the \"From\" address for the email. The address that you specify has to be verified."
+        }
+      }
+    },
+    {
+      "key": "ses:FromDisplayName",
+      "form": "displayName",
+      "client": "sesv2",
+      "request": {
+        "SendEmail": {
+          "paths": [
+            "FromEmailAddress"
+          ]
+        }
+      },
+      "sentences": {
+        "SendEmail": {
+          "FromEmailAddress": "The email address to use as the \"From\" address for the email. The address that you specify has to be verified."
+        }
+      }
+    },
+    {
+      "key": "ses:Recipients",
+      "form": "addrSpec",
+      "client": "sesv2",
+      "request": {
+        "SendEmail": {
+          "paths": [
+            "Destination.ToAddresses",
+            "Destination.CcAddresses",
+            "Destination.BccAddresses"
+          ]
+        }
+      },
+      "sentences": {
+        "SendEmail": {
+          "Destination": "An object that contains the recipients of the email message.",
+          "Destination.ToAddresses": "An array that contains the email addresses of the \"To\" recipients for the email.",
+          "Destination.CcAddresses": "An array that contains the email addresses of the \"CC\" (carbon copy) recipients for the email.",
+          "Destination.BccAddresses": "An array that contains the email addresses of the \"BCC\" (blind carbon copy) recipients for the email."
+        }
+      }
+    }
+  ],
+  "stated": [
+    {
+      "key": "ses:FromAddress",
+      "sentence": "The From address is at your domain. This is the ses:FromAddress condition.",
+      "action": "ses:SendEmail",
+      "client": "sesv2",
+      "method": "send_email",
+      "member": "FromEmailAddress",
+      "operation": "SendEmail"
+    },
+    {
+      "operation": "SendEmail",
+      "member": "Destination",
+      "key": "ses:Recipients",
+      "client": "sesv2",
+      "sentence": "SendEmail allows you to specify an email address as the value for the `Destination` request parameter."
+    }
+  ],
+  "identity": {
+    "type": "identity",
+    "key": "ses:FromAddress"
+  },
+  "measured": {
+    "page": "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+    "operation": "SendEmail",
+    "client": "sesv2",
+    "member": "FromEmailAddress",
+    "action": "ses:SendEmail",
+    "type": "identity",
+    "calls": [
+      {
+        "label": "iam-2010-12-01-v2-simple",
+        "type": "identity",
+        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-2010-12-01' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+      },
+      {
+        "label": "iam-2019-09-27-v2-simple",
+        "type": "identity",
+        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-2019-09-27' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+      },
+      {
+        "label": "iam-1-v2-simple",
+        "type": "identity",
+        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-1' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+      },
+      {
+        "label": "iam-version-absent-v2-simple",
+        "type": "identity",
+        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-version-absent' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+      }
+    ]
+  }
+}

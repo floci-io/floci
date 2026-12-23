@@ -616,8 +616,11 @@ bare address of its `Source`, or of the first mailbox of its raw message's first
 `Source` or a blank one, as the AWS emulator checks one. `SourceArn` and its `X-SES-SOURCE-ARN` header cover the `Source`, and the `From` line read in
 its place; a raw send's `FromArn` and its `X-SES-FROM-ARN` header cover the `From` line alone, so a raw send with a
 `Source` is checked on the `Source`'s identity whatever identity its `FromArn` names. An ARN that names no SES
-identity names none, so such a send is checked on its From address's identity too. A v2 send that names
-no identity ARN is checked on `*`. A v1 send carries the developer guide's sending condition keys, each read
+identity names none, so such a send is checked on its From address's identity too. A v2 `SendEmail` that names
+no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
+measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
+giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
+gives the identity they are checked on. A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name
@@ -627,14 +630,28 @@ mailbox it is sent from, one naming no `Destinations` its
 recipients from every instance of each `To`, `Cc` and `Bcc` line, and its feedback address from its `Return-Path`;
 the addresses are read as the send reads them, so a key holds the recipients it delivers to, a line given twice
 included, as AWS's emulator of SES delivers to both. `ses:TenantName` is
-read from a v2 send's `TenantName` alone. A v2 send's addresses give no key, nor do `SendCustomVerificationEmail`
-and `SendBounce`: no AWS source reads them for one. A request of the SES API v2 holds `ses:ApiVersion` `2`, on
-every action it is checked as: the developer guide gives that value in a policy allowing "the SES actions of API
-version 2" and names that version by the `aws sesv2` commands, and a measurement on AWS, published with the calls it
-made, has that policy pass a SendEmail through the `sesv2` client and refuse one through `ses`. The guide gives
-version 1, the `aws ses` commands, no value, so a v1 request holds none, one declaring v2's API version in its form
-included. A request another service sends SES as a role, a state machine's `aws-sdk:sesv2` task among them, is not
-given the key yet. A v2 templated send
+read from a v2 send's `TenantName` alone. A v2 `SendEmail` carries the sending keys too, which the guide's table
+gives on `SendEmail` and AWS's emulator reads on v1's alone, each read in the form the emulator reads it in from the
+member the SES API v2 reference gives as that address: `ses:FromAddress` and `ses:FromDisplayName` from its
+`FromEmailAddress`, "the "From" address for the email"; `ses:Recipients` from its `Destination`'s `ToAddresses`,
+`CcAddresses` and `BccAddresses`, its "To", "CC" and "BCC" recipients; and `ses:FeedbackAddress` from its
+`FeedbackForwardingEmailAddress`, "the address that you want bounce and complaint notifications to be sent to", where
+the guide's row has "bounces and complaints" sent. The guide's page on sending transactional email grants a v2 send
+under `ses:FromAddress` on the address its code gives as `FromEmailAddress`, and AWS's data perimeter examples name
+`Destination` as the member `ses:Recipients` restricts. A v2 raw send giving no `FromEmailAddress` reads no key from
+its message's headers: no AWS source says how v2 reads them for one. A v1 `SendBounce` carries `ses:FromAddress` from
+its `BounceSender`, "the address to use in the "From" header of the bounce message", as the guide's example allowing
+SendBounce "only if the "From" address is bounce@example.com" does; Floci serves no SendBounce, so it waits in the
+generated table. `SendCustomVerificationEmail` carries none: the guide's keys apply only to the APIs its table names.
+A request of the SES API v2 holds `ses:ApiVersion` `2`, on every action it is checked as: the developer guide gives
+that value in a policy allowing "the SES actions of API version 2" and names that version by the `aws sesv2`
+commands, and a measurement on AWS, published with the calls it made, has that policy pass a SendEmail through the
+`sesv2` client and refuse one through `ses`. A request of the SES API v1, the `aws ses` commands, holds `1`: the
+measurement published as the file its probe wrote has a policy on `1` pass a SendEmail through the `ses` client and
+refuse one through `sesv2`, and one allowing them only where the key is absent refuse both. A Query request declaring
+v2's API version in its form, or none, holds `1`, as v1's handler runs it and its members are read as v1's. A request
+another service sends SES as a role, a state
+machine's `aws-sdk:sesv2` task among them, is not given the key yet. A v2 templated send
 is checked on the template its `Content.Template` (`DefaultContent.Template` for `SendBulkEmail`) names by
 `TemplateName` or `TemplateArn`; one with inline
 `TemplateContent` names none. A v2 send or bulk send carrying a tracking override

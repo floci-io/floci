@@ -1091,6 +1091,39 @@ def test_a_resource_a_source_names_by_a_keys_value_stands_unless_an_arn_member_n
         assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), unless
 
 
+def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_alone(isolated, tmp_path):
+    # SES's v2 sends are checked on the identity of their FromEmailAddress, read in the sesv2 model; a source's entry
+    # of another client's requests, as the v1 SendBounce's BounceSender, is not the one it names the resource by.
+    formats = {"thing": FORMATS["thing"]}
+    api = model({"SendThing": {"Source": "String", "SourceArn": "String", "ReturnPathArn": "String"}},
+                protocol="query")
+    covers = "<p>It is the ARN of the identity that is associated with the sending authorization policy that {0}</p>"
+    members = api["shapes"]["SendThingIn"]["members"]
+    members["SourceArn"]["documentation"] = covers.format(
+        "permits you to send for the email address specified in the <code>Source</code> parameter.")
+    members["ReturnPathArn"]["documentation"] = covers.format(
+        "permits you to use the email address specified in the <code>ReturnPath</code> parameter.")
+    write_models(tmp_path, {"svc": api})
+    vendored = tmp_path / "keys.json"
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "other",
+         "request": {"SendThing": {"paths": ["ReturnPath"]}}},
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "svc",
+         "request": {"SendThing": {"paths": ["Source"]}}}]}))
+    source = SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
+    document = r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+    assert document["keyResources"] == {"svc:SendThing": [
+        {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress", "apis": ["query/2020-01-01"],
+         "unless": [{"member": "SourceArn", "covers": "Source"}]}]}
+    # A source reading the key for no request of its own client's names nothing by it.
+    vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "client": "other",
+         "request": {"SendThing": {"paths": ["Source"]}}}]}))
+    with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
+        r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
                                                                                                         tmp_path):
     # SSM's SettingId gives an example ARN and lists the same setting's id with one more leading slash.
