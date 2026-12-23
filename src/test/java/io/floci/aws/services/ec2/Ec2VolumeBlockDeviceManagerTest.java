@@ -173,14 +173,16 @@ class Ec2VolumeBlockDeviceManagerTest {
      */
     @ParameterizedTest
     @CsvSource({
-            "true, 1, 0 /dev/loop3 1",
-            "true, 0, 0 /dev/loop3 0",
-            "true, missing, 0 /dev/loop3 0",
-            "false, 1, 1 /dev/loop3 0",
-            "false, missing, 1 /dev/loop3 0",
+            "true, 1, /dev/loop3, 0 /dev/loop3 1",
+            "true, 0, /dev/loop3, 0 /dev/loop3 0",
+            "true, missing, /dev/loop3, 0 /dev/loop3 0",
+            "false, 1, /dev/loop3, 1 /dev/loop3 0",
+            "false, missing, /dev/loop3, 1 /dev/loop3 0",
+            "false, missing, /dev/loop3 (lost), 1 /dev/loop3 0",
     })
     void helperReportsWhetherItAllocatedOrReusedTheLoopAndItsAutoclearMark(boolean reused, String autoclear,
-                                                                          String expected, @TempDir Path directory)
+                                                                          String freeDevice, String expected,
+                                                                          @TempDir Path directory)
             throws Exception {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
                 0, "1 /dev/loop3 0", "");
@@ -190,9 +192,9 @@ class Ec2VolumeBlockDeviceManagerTest {
         String fakeCommands = "losetup() {\n"
                 + "  case \"$1\" in\n"
                 + "    -j) " + (reused ? "echo \"/dev/loop3: 0 $2\"" : ":") + ";;\n"
-                + "    -f) echo /dev/loop3;;\n"
+                + "    -f) echo \"$FREE_DEVICE\";;\n"
                 + "    /dev/loop3) :;;\n"
-                + "    *) return 1;;\n"
+                + "    *) echo \"unexpected losetup argument: $1\" >&2; return 1;;\n"
                 + "  esac\n"
                 + "}\n"
                 + "mknod() { :; }\n"
@@ -204,7 +206,8 @@ class Ec2VolumeBlockDeviceManagerTest {
                 + "}\n";
         Path rawFile = Files.createFile(directory.resolve("volume.raw"));
         int exitCode = HelperShellFixture.run(
-                new String[]{"sh", "-c", fakeCommands + script, "helper", rawFile.toString(), "1"}, directory, Map.of());
+                new String[]{"sh", "-c", fakeCommands + script, "helper", rawFile.toString(), "1"},
+                directory, Map.of("FREE_DEVICE", freeDevice));
         String output = HelperShellFixture.output(directory).trim();
         assertEquals(0, exitCode, output);
         assertEquals(expected, output);

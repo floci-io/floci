@@ -679,6 +679,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "loop=$(find_loops \"$file\" | head -n1)\n"
                 + "if [ -z \"$loop\" ]; then\n"
                 + "  loop=$(losetup -f 2>/dev/null)\n"
+                // util-linux appends " (lost)" when the free device has no node inside the helper.
+                + "  loop=${loop%\" (lost)\"}\n"
                 + "  if [ -n \"$loop\" ]; then\n"
                 + "    minor=$(echo \"$loop\" | sed 's/[^0-9]*//g')\n"
                 + "    if [ -n \"$minor\" ] && [ ! -b \"$loop\" ]; then\n"
