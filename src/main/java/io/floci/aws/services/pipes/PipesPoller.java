@@ -3,6 +3,7 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
@@ -302,24 +303,44 @@ public class PipesPoller implements Resettable {
     /**
      * The next iterator of each shard being read, and the closed shards read to their end, by shard ID.
      * A stream recreated under the same name reuses the shard IDs of the one before it, so this holds
-     * only for the stream created at {@code streamCreated}.
+     * only for the stream created at {@code streamCreated}. {@code atStart} holds the shards the pipe found on
+     * its first poll, the ones a {@code LATEST} starting position applies to.
      */
-    private record KinesisProgress(Instant streamCreated, Map<String, String> iterators, Set<String> finished) {}
+    private record KinesisProgress(Instant streamCreated, Map<String, String> iterators, Set<String> finished,
+                                   Set<String> atStart) {}
 
     /**
      * Reads every readable shard once. A shard that a split or merge created waits until its parents are
-     * read to their end, so the records of a partition key stay in order.
+     * read to their end, so the records of a partition key stay in order. A {@code LATEST} pipe is pinned
+     * after the newest record of every shard it finds on its first poll, so only later writes are delivered;
+     * a shard that appears afterwards, and a stream recreated under the same name, is read from its oldest
+     * record. An {@code AT_TIMESTAMP} pipe reads every shard from its timestamp.
      */
     void pollKinesis(Pipe pipe, String region) {
         String streamName = kinesisStreamName(pipe.getSource());
         KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
         Instant streamCreated = stream.getStreamCreationTimestamp();
-        KinesisProgress progress = kinesisProgress.compute(pipeKey(pipe), (key, current) ->
-                current != null && Objects.equals(current.streamCreated(), streamCreated)
-                        ? current
-                        : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
         Set<String> listed = new HashSet<>();
         stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
+        KinesisStart start = KinesisStart.of(pipe.getSourceParameters());
+        KinesisProgress progress = kinesisProgress.compute(pipeKey(pipe), (key, current) -> {
+            if (current != null && Objects.equals(current.streamCreated(), streamCreated)) {
+                return current;
+            }
+            Set<String> atStart = ConcurrentHashMap.newKeySet();
+            if (current == null && "LATEST".equals(start.type())) {
+                atStart.addAll(listed);
+            }
+            return new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet(),
+                    atStart);
+        });
+        // Before any shard is read: a shard that waits for its parent is pinned now, not when its turn comes.
+        for (String shardId : progress.atStart()) {
+            if (!progress.finished().contains(shardId)) {
+                progress.iterators().computeIfAbsent(shardId, id ->
+                        initKinesisIterator(streamName, id, region, pipe.getAccountId(), start));
+            }
+        }
         for (KinesisShard shard : stream.getShards()) {
             String shardId = shard.getShardId();
             if (progress.finished().contains(shardId)
@@ -346,11 +367,16 @@ public class PipesPoller implements Resettable {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
         String iterator = progress.iterators().get(shardId);
+        boolean seeking = false;
         if (iterator == null) {
-            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId);
+            KinesisStart start = KinesisStart.of(pipe.getSourceParameters());
+            KinesisStart from = "AT_TIMESTAMP".equals(start.type()) || progress.atStart().contains(shardId)
+                    ? start : KinesisStart.TRIM_HORIZON;
+            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId, from);
             if (iterator == null) {
                 return;
             }
+            seeking = "AT_TIMESTAMP".equals(from.type());
         }
         try {
             Map<String, Object> result = (pipeAccountId != null)
@@ -362,7 +388,9 @@ public class PipesPoller implements Resettable {
             if (nextIterator == null) {
                 progress.iterators().remove(shardId);
                 progress.finished().add(shardId);
-            } else {
+            } else if (!seeking || (records != null && !records.isEmpty())) {
+                // Nothing at or after the timestamp yet: the next poll seeks by timestamp again, because
+                // the continuation would also deliver a record that arrives before a timestamp still ahead.
                 progress.iterators().put(shardId, nextIterator);
             }
             if (records == null || records.isEmpty()) {
@@ -389,17 +417,43 @@ public class PipesPoller implements Resettable {
     }
 
     /**
-     * Opens an iterator at the shard's oldest record. Floci reads the shards in turn and delivers one
+     * Where a Kinesis source starts reading: {@code KinesisStreamParameters.StartingPosition}, and for
+     * {@code AT_TIMESTAMP} its {@code StartingPositionTimestamp}, which the wire carries as epoch seconds.
+     * No position, and an {@code AT_TIMESTAMP} without a numeric timestamp, read from the oldest record.
+     */
+    private record KinesisStart(String type, Long timestampMillis) {
+        static final KinesisStart TRIM_HORIZON = new KinesisStart("TRIM_HORIZON", null);
+
+        static KinesisStart of(JsonNode sourceParameters) {
+            if (sourceParameters == null) {
+                return TRIM_HORIZON;
+            }
+            JsonNode params = sourceParameters.path("KinesisStreamParameters");
+            String position = JsonNodes.asText(params.path("StartingPosition"));
+            if ("LATEST".equals(position)) {
+                return new KinesisStart("LATEST", null);
+            }
+            JsonNode timestamp = params.path("StartingPositionTimestamp");
+            if ("AT_TIMESTAMP".equals(position) && timestamp.isNumber()) {
+                return new KinesisStart("AT_TIMESTAMP", EpochSeconds.toMillis(timestamp.asDouble()));
+            }
+            return TRIM_HORIZON;
+        }
+    }
+
+    /**
+     * Opens an iterator at {@code start}. Floci reads the shards in turn and delivers one
      * batch at a time from each, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
      * wire but not enforced here: see docs/services/pipes.md.
      */
-    private String initKinesisIterator(String streamName, String shardId, String region, String accountId) {
+    private String initKinesisIterator(String streamName, String shardId, String region, String accountId,
+                                       KinesisStart start) {
         try {
             return (accountId != null)
                     ? kinesisService.getShardIteratorForAccount(
-                            accountId, streamName, shardId, "TRIM_HORIZON", null, region)
+                            accountId, streamName, shardId, start.type(), null, start.timestampMillis(), region)
                     : kinesisService.getShardIterator(
-                            streamName, shardId, "TRIM_HORIZON", null, null, region);
+                            streamName, shardId, start.type(), null, start.timestampMillis(), region);
         } catch (Exception e) {
             LOG.warnv("Failed to get Kinesis shard iterator for {0} of {1}: {2}", shardId, streamName, e.getMessage());
             return null;
