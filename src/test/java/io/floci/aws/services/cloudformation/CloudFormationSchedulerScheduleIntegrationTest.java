@@ -966,7 +966,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     @Test
-    void literalEmptyDescriptionAndInputRemainPresent() throws Exception {
+    void literalEmptyDescriptionRemainsPresent() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-schedule-empty-allowed-" + suffix;
         String name = "empty-allowed-" + suffix;
@@ -975,15 +975,12 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         ObjectNode root = (ObjectNode) mapper.readTree(externalQueueTemplate("", queue));
         ObjectNode props = (ObjectNode) root.path("Resources").path("Schedule").path("Properties");
         props.put("Description", "");
-        ((ObjectNode) props.get("Target")).put("Input", "");
         try {
             cloudFormation(stack, "CreateStack", root.toString(), Map.of("Name", name));
             outputs(stack, "CREATE_COMPLETE");
             JsonNode schedule = mapper.readTree(getSchedule(name, "default").then().statusCode(200).extract().asString());
             assertTrue(schedule.has("Description"));
             assertEquals("", schedule.path("Description").asString());
-            assertTrue(schedule.path("Target").has("Input"));
-            assertEquals("", schedule.path("Target").path("Input").asString());
         } finally {
             deleteStack(stack);
             sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");

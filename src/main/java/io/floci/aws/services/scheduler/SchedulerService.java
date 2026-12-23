@@ -518,12 +518,12 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         String input = req.getTarget().getInput();
+        if (input != null && input.isEmpty()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.lengthTooShort("target.input", input, 1));
+        }
         String targetArn = req.getTarget().getArn();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
-            if (input != null && input.isEmpty()) {
-                throw SmithyValidationErrors.validationException(
-                        SmithyValidationErrors.lengthTooShort("target.input", input, 1));
-            }
             UniversalTargetInput.requireValid(targetArn, input);
         } else if (input != null && requiresJsonInput(targetArn) && !isWellFormedJson(input)) {
             throw SmithyValidationErrors.validationException(
@@ -558,8 +558,7 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     /**
-     * A blank value is rejected up front: {@code Input} has a minimum length of 1, and
-     * {@code readTree} returns a missing node for it instead of failing.
+     * A blank value is rejected up front: {@code readTree} returns a missing node for it instead of failing.
      */
     private static boolean isWellFormedJson(String value) {
         if (value.isBlank()) {

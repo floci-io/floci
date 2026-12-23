@@ -663,14 +663,15 @@ class SchedulerServiceTest {
     }
 
     @Test
-    void anEmptyUniversalInputIsTooShort() {
-        ScheduleRequest request = newRequest("empty", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
-                new Target("arn:aws:scheduler:::aws-sdk:sqs:sendMessage", "arn:aws:iam::000000000000:role/my-role",
-                        "", null));
-
-        assertEquals("1 validation error detected: Value '' at 'target.input' failed to satisfy constraint: "
-                + "Member must have length greater than or equal to 1", assertThrows(AwsException.class,
-                () -> service.createSchedule(request, REGION)).getMessage());
+    void anEmptyInputIsTooShortForEveryTarget() {
+        for (String arn : List.of("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                "arn:aws:sqs:us-east-1:000000000000:q", "arn:aws:lambda:us-east-1:000000000000:function:f")) {
+            ScheduleRequest request = newRequest("empty", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null),
+                    new Target(arn, "arn:aws:iam::000000000000:role/my-role", "", null));
+            assertEquals("1 validation error detected: Value '' at 'target.input' failed to satisfy constraint: "
+                    + "Member must have length greater than or equal to 1", assertThrows(AwsException.class,
+                    () -> service.createSchedule(request, REGION)).getMessage());
+        }
     }
 
     @Test
