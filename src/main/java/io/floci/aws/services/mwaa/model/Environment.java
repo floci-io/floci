@@ -135,6 +135,9 @@ public class Environment {
     /** The copy of the metadata database its containers' next start puts back; null when it starts on the one it has. */
     @JsonIgnore
     private String databaseSnapshot;
+    /** The access key of the role's session the Airflow container was last handed; null for one started without. */
+    @JsonIgnore
+    private String executionRoleKeyId;
     /** When the containers of the update in progress, or of going back from it, were started. */
     @JsonIgnore
     private Instant updateStartedAt;
@@ -260,6 +263,9 @@ public class Environment {
 
     public Environment getUpdatingFrom() { return updatingFrom; }
     public void setUpdatingFrom(Environment updatingFrom) { this.updatingFrom = updatingFrom; }
+
+    public String getExecutionRoleKeyId() { return executionRoleKeyId; }
+    public void setExecutionRoleKeyId(String executionRoleKeyId) { this.executionRoleKeyId = executionRoleKeyId; }
 
     public Instant getUpdateStartedAt() { return updateStartedAt; }
     public void setUpdateStartedAt(Instant updateStartedAt) { this.updateStartedAt = updateStartedAt; }

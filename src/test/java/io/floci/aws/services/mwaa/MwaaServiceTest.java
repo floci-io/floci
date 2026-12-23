@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -48,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1556,6 +1558,7 @@ class MwaaServiceTest {
         void startingTheServiceAsksNothingOfDocker() {
             storedEnvironment("untouched-env", EnvironmentStatus.AVAILABLE);
 
+            when(environmentManager.executionRoleRenewalSeconds()).thenReturn(30L);
             realModeService.init();
             try {
                 verify(environmentManager, Mockito.never()).reclaimVpcAddress(any());
@@ -2443,6 +2446,44 @@ class MwaaServiceTest {
             assertEquals(EnvironmentStatus.AVAILABLE, polled(environment));
             assertEquals("2.10.5", stored("unrecorded-env").getAirflowVersion());
             assertNull(stored("unrecorded-env").getLastUpdate());
+        }
+
+        @Test
+        void anotherExecutionRoleReplacesTheContainers() {
+            updatable("role-env");
+            UpdateEnvironmentRequest request = new UpdateEnvironmentRequest();
+            request.setExecutionRoleArn("arn:aws:iam::000000000000:role/other");
+
+            realModeService.updateEnvironment("role-env", request);
+
+            awaitStarts(1);
+            assertEquals("arn:aws:iam::000000000000:role/other", stored("role-env").getExecutionRoleArn());
+            assertEquals(EnvironmentStatus.UPDATING, stored("role-env").getStatus());
+        }
+
+        @ParameterizedTest
+        @EnumSource(EnvironmentStatus.class)
+        void theSessionIsRenewedWhileTheEnvironmentHasContainers(EnvironmentStatus status) {
+            Environment environment = storedEnvironment("renew-env", status);
+            boolean gone = Set.of(EnvironmentStatus.CREATE_FAILED, EnvironmentStatus.UNAVAILABLE,
+                    EnvironmentStatus.DELETING, EnvironmentStatus.DELETED).contains(status);
+
+            realModeService.renewExecutionRoleSessions();
+
+            verify(environmentManager, Mockito.times(gone ? 0 : 1)).renewExecutionRoleSession(environment);
+        }
+
+        @Test
+        void aSessionThatCannotBeRenewedDoesNotKeepTheOthersFromIt() {
+            Environment first = updatable("renew-a");
+            Environment second = updatable("renew-b");
+            Mockito.doThrow(new IllegalStateException("Docker is gone"))
+                    .when(environmentManager).renewExecutionRoleSession(any());
+
+            realModeService.renewExecutionRoleSessions();
+
+            verify(environmentManager).renewExecutionRoleSession(first);
+            verify(environmentManager).renewExecutionRoleSession(second);
         }
 
         @Test

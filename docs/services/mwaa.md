@@ -77,6 +77,12 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 `plugins.zip` is fetched from S3 when the environment is created and unpacked into `/usr/local/airflow/plugins`, Airflow's plugins folder, before the startup script and `requirements.txt` run. Both can use what is in it, for example `--find-links /usr/local/airflow/plugins` for Python wheels, and files keep the permissions the archive holds. A file that is not in S3 or is not a zip archive fails the environment's creation. When Floci starts the containers again and the file is gone from S3, the environment comes back without its plugins.
 
+### Execution role (`ExecutionRoleArn`)
+
+DAG code, the startup script and the plugins call AWS as the environment's execution role, with no code change: `GetCallerIdentity` answers `assumed-role/<role>/AmazonMWAA-airflow`, as on AWS, and with [IAM enforcement](iam.md) on, the role's policies decide what they may do. The Airflow container serves the role's session on its own loopback address, which `AWS_CONTAINER_CREDENTIALS_FULL_URI` names and the AWS SDKs and CLI read; Amazon MWAA serves it at `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. Floci replaces the session before it ends (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 6 hours by default), also in containers that ran on while Floci restarted. Keys that DAG code or the startup script sets itself come first, as on AWS.
+
+The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
+
 ### S3 object versions
 
 `PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes the path of a file drops that file's version.
@@ -98,7 +104,7 @@ A line is sent when its level is `LogLevel` or above, and one that names no leve
 
 ### AWS SDK calls from DAG code
 
-The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, placeholder credentials, region) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
+The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, the [execution role's](#execution-role-executionrolearn) credentials) using the same mechanism Lambda and ECS containers already use to reach the emulator, so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
 
 ### VPC (`NetworkConfiguration`)
 
@@ -145,7 +151,7 @@ Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` pre
 
 ## Updates
 
-An `UpdateEnvironment` that changes `AirflowVersion`, `AirflowConfigurationOptions`, whether a log type is at `DEBUG`, or the bucket, path or version of the requirements, startup script or plugins file replaces the environment's containers, as on AWS. The call returns at once and the environment is `UPDATING` until Airflow is healthy with the new settings, then `AVAILABLE`. Its web server does not answer meanwhile, and running tasks are stopped. The metadata database, the DAGs and the webserver URL stay. Any other change, or a request that names the values the environment already has, takes effect at once and leaves the containers running. In mock mode every change does.
+An `UpdateEnvironment` that changes `AirflowVersion`, `AirflowConfigurationOptions`, `ExecutionRoleArn`, whether a log type is at `DEBUG`, or the bucket, path or version of the requirements, startup script or plugins file replaces the environment's containers, as on AWS. The call returns at once and the environment is `UPDATING` until Airflow is healthy with the new settings, then `AVAILABLE`. Its web server does not answer meanwhile, and running tasks are stopped. The metadata database, the DAGs and the webserver URL stay. Any other change, or a request that names the values the environment already has, takes effect at once and leaves the containers running. In mock mode every change does.
 
 A version change goes to any supported version of the same major version, up or down. Between Airflow 2 and 3 it goes through 2.11, as on AWS: 2.10.3 to 3.0.6 fails with `ValidationException`, 2.10.3 to 2.11.2 and then to 3.0.6 works. The environment is `CREATING_SNAPSHOT` while Floci copies the metadata database, beside the original on the same volume.
 
@@ -266,6 +272,5 @@ The following are current, known gaps:
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
 - `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
-- DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
 - No CloudWatch metrics and no EventBridge status change events.
