@@ -177,9 +177,9 @@ class DynamoDbGsiKeyRangeTest {
                 start.set("r", bound.value());
             }
             AtomicInteger evaluated = new AtomicInteger();
-            DynamoDbGsiRows.Page page = rows.read(
+            DynamoDbPage page = DynamoDbPage.read(rows.range(
                     rows.position(start, bound == null ? direction : bound.inclusive() == direction),
-                    rows.position(partitionKey, !direction), direction,
+                    rows.position(partitionKey, !direction), direction),
                     item -> {
                         evaluated.incrementAndGet();
                         return ExpressionEvaluator.evaluate(parsed, item, null, values);

@@ -6,14 +6,11 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.TreeMap;
-import java.util.function.Predicate;
-import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
 
 /**
@@ -30,10 +27,6 @@ final class DynamoDbGsiRows {
         static Key of(DynamoDbAccessPath accessPath) {
             return new Key(accessPath.partitionKeyNames(), accessPath.sortKeyNames(), accessPath.keyTypes());
         }
-    }
-
-    /** The rows of a page, their size, and the row after them, null at the end of the range. */
-    record Page(List<DynamoDbScanRows.Row> rows, int bytes, DynamoDbScanRows.Row next, boolean nextMatches) {
     }
 
     private final DynamoDbAccessPath accessPath;
@@ -95,28 +88,9 @@ final class DynamoDbGsiRows {
         return rowKey(exclusiveStartKey).position(!forward);
     }
 
-    /**
-     * Reads from one position towards another until the page holds {@code maxRows} rows, or rows of {@code maxBytes}.
-     * The rows that match a key condition follow {@code from} without a gap, so the first other row ends the read.
-     */
-    Page read(String from, String to, boolean forward, Predicate<JsonNode> matches, ToIntFunction<JsonNode> sizeOf,
-              int maxRows, int maxBytes) {
-        List<DynamoDbScanRows.Row> page = new ArrayList<>();
-        int bytes = 0;
-        NavigableMap<String, JsonNode> range = forward ? rows.subMap(from, false, to, false)
-                : rows.subMap(to, false, from, false).descendingMap();
-        for (Map.Entry<String, JsonNode> entry : range.entrySet()) {
-            JsonNode item = entry.getValue();
-            DynamoDbScanRows.Row row =
-                    new DynamoDbScanRows.Row(entry.getKey().substring(0, DynamoDbKeyHash.HEX_LENGTH), item);
-            boolean matched = matches.test(item);
-            if (!matched || maxRows <= page.size() || maxBytes <= bytes) {
-                return new Page(page, bytes, row, matched);
-            }
-            page.add(row);
-            bytes += sizeOf.applyAsInt(item);
-        }
-        return new Page(page, bytes, null, false);
+    /** The rows between two positions, in the read direction from the first to the second. */
+    NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
+        return forward ? rows.subMap(from, true, to, false) : rows.subMap(to, true, from, false).descendingMap();
     }
 
     private DynamoDbSortableKey rowKey(JsonNode item) {
