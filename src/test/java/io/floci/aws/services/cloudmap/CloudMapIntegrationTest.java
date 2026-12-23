@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -344,4 +345,54 @@ class CloudMapIntegrationTest {
                 .then().statusCode(200)
                 .extract().jsonPath().getString("Service.Id");
     }
+    @Test
+    void instanceAndTagOperationsRejectForeignRegionsAndKeepTheOwnerState() {
+        String region = "eu-west-1";
+        String foreignRegion = "us-east-1";
+        String name = "regional-" + UUID.randomUUID();
+        String operationId = callIn(region, "CreateHttpNamespace", "{\"Name\":\"" + name + "\"}")
+                .then().statusCode(200).extract().jsonPath().getString("OperationId");
+        String namespaceId = callIn(region, "GetOperation", "{\"OperationId\":\"" + operationId + "\"}")
+                .then().statusCode(200).extract().jsonPath().getString("Operation.Targets.NAMESPACE");
+        Response created = callIn(region, "CreateService", "{\"Name\":\"api\",\"NamespaceId\":\"" + namespaceId
+                + "\",\"HealthCheckCustomConfig\":{\"FailureThreshold\":1}}");
+        created.then().statusCode(200);
+        String serviceId = created.jsonPath().getString("Service.Id");
+        String serviceArn = created.jsonPath().getString("Service.Arn");
+        String instance = "{\"ServiceId\":\"" + serviceId + "\",\"InstanceId\":\"owned\"}";
+        String registration = "{\"ServiceId\":\"" + serviceId + "\",\"InstanceId\":\"owned\","
+                + "\"Attributes\":{\"AWS_INSTANCE_IPV4\":\"10.0.0.7\"}}";
+        callIn(region, "RegisterInstance", registration).then().statusCode(200);
+        try {
+            for (String action : List.of("GetInstance", "DeregisterInstance")) {
+                callIn(foreignRegion, action, instance).then().statusCode(404)
+                        .body("__type", equalTo("ServiceNotFound"));
+            }
+            callIn(foreignRegion, "RegisterInstance", registration).then().statusCode(404)
+                    .body("__type", equalTo("ServiceNotFound"));
+            callIn(foreignRegion, "ListInstances", "{\"ServiceId\":\"" + serviceId + "\"}")
+                    .then().statusCode(404).body("__type", equalTo("ServiceNotFound"));
+            callIn(region, "GetInstance", instance).then().statusCode(200)
+                    .body("Instance.Attributes.AWS_INSTANCE_IPV4", equalTo("10.0.0.7"));
+            callIn(region, "ListInstances", "{\"ServiceId\":\"" + serviceId + "\"}")
+                    .then().statusCode(200).body("Instances", hasSize(1));
+            String tagRequest = "{\"ResourceARN\":\"" + serviceArn
+                    + "\",\"Tags\":[{\"Key\":\"owner\",\"Value\":\"original\"}]}";
+            callIn(region, "TagResource", tagRequest).then().statusCode(200);
+            callIn(foreignRegion, "TagResource", tagRequest).then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+            callIn(foreignRegion, "UntagResource", "{\"ResourceARN\":\"" + serviceArn
+                    + "\",\"TagKeys\":[\"owner\"]}").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+            callIn(foreignRegion, "ListTagsForResource", "{\"ResourceARN\":\"" + serviceArn + "\"}")
+                    .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+            callIn(region, "ListTagsForResource", "{\"ResourceARN\":\"" + serviceArn + "\"}")
+                    .then().statusCode(200).body("Tags", hasSize(1)).body("Tags[0].Value", equalTo("original"));
+        } finally {
+            callIn(region, "DeregisterInstance", instance).then().statusCode(200);
+            callIn(region, "DeleteService", "{\"Id\":\"" + serviceId + "\"}").then().statusCode(200);
+            callIn(region, "DeleteNamespace", "{\"Id\":\"" + namespaceId + "\"}").then().statusCode(200);
+        }
+    }
+
 }

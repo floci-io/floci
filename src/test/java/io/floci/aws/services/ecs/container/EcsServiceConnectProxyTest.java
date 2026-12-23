@@ -54,6 +54,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceConnectProxyTest {
 
+    private static final String TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/cluster/task";
     private static final List<ServiceConnectAlias> ALIASES = List.of(
             new ServiceConnectAlias("orders.shop", 8080, "127.255.0.1", "srv-orders"),
             new ServiceConnectAlias("payments.shop", 80, "127.255.0.2", "srv-payments"));
@@ -125,7 +126,7 @@ class EcsServiceConnectProxyTest {
         List<ServiceConnectAlias> aliases = EcsServiceConnectProxy.bridgeAliases(ALIASES);
         EcsServiceConnectProxy started = startedProxy();
 
-        assertEquals(List.of(61000, 61001), started.startBridge("task", "helper", "172.18.0.9", aliases));
+        assertEquals(List.of(61000, 61001), started.startBridge(TASK_ARN, "helper", "172.18.0.9", aliases));
 
         String script = listenerScripts(started, 2).getFirst();
         // Reachable on the task's network, it serves only the addresses of the task's containers, none at first.
@@ -140,7 +141,7 @@ class EcsServiceConnectProxyTest {
         when(firewallManager.runInNamespace(eq("app"), anyString(), anyInt()))
                 .thenReturn(new ContainerExec.Result(0, "", "", false));
         clearInvocations(started);
-        assertTrue(started.redirectBridge("task", "helper", "app", "172.18.0.5", aliases, "172.18.0.9",
+        assertTrue(started.redirectBridge(TASK_ARN, "helper", "app", "172.18.0.5", aliases, "172.18.0.9",
                 List.of(61000, 61001)));
         InOrder order = inOrder(started, firewallManager);
         order.verify(started).exec("helper", new String[]{"sh", "-c",
@@ -160,7 +161,7 @@ class EcsServiceConnectProxyTest {
                 .thenReturn(new ContainerExec.Result(1, "", "nft: no nat", false));
 
         EcsServiceConnectProxy started = startedProxy();
-        assertFalse(started.redirectBridge("task", "helper", "app", "172.18.0.5",
+        assertFalse(started.redirectBridge(TASK_ARN, "helper", "app", "172.18.0.5",
                 EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
     }
 
@@ -180,7 +181,7 @@ class EcsServiceConnectProxyTest {
     void aBridgeContainerWithoutAnAddressGetsNoRule(String address) {
         EcsServiceConnectProxy started = startedProxy();
 
-        assertFalse(started.redirectBridge("task", "helper", "app", address,
+        assertFalse(started.redirectBridge(TASK_ARN, "helper", "app", address,
                 EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
 
         verify(started, never()).exec(anyString(), any(), any());
@@ -193,7 +194,7 @@ class EcsServiceConnectProxyTest {
                 .thenReturn(new ContainerExec.Result(0, "", "", false));
         EcsServiceConnectProxy started = startedProxy();
 
-        started.start("task", "helper", ALIASES, Set.of(8080, 61000));
+        started.start(TASK_ARN, "helper", ALIASES, Set.of(8080, 61000));
 
         ArgumentCaptor<String> nat = ArgumentCaptor.forClass(String.class);
         verify(firewallManager).runInNamespace(eq("helper"), nat.capture(), anyInt());
@@ -211,7 +212,7 @@ class EcsServiceConnectProxyTest {
                 .thenReturn(new ContainerExec.Result(0, "", "", false));
         EcsServiceConnectProxy started = startedProxy();
 
-        started.start("task", "helper", oneAddress, Set.of());
+        started.start(TASK_ARN, "helper", oneAddress, Set.of());
 
         // 61000 is an alias port, which the rule sends to a listener: a listener there would be checked through it.
         InOrder order = inOrder(started, firewallManager);
@@ -228,7 +229,7 @@ class EcsServiceConnectProxyTest {
                 .thenReturn(new ContainerExec.Result(-1, "", "", true));
         EcsServiceConnectProxy started = startedProxy();
 
-        started.start("task", "helper", ALIASES, Set.of());
+        started.start(TASK_ARN, "helper", ALIASES, Set.of());
 
         InOrder order = inOrder(started, firewallManager);
         order.verify(firewallManager).runInNamespace("helper",
@@ -244,7 +245,7 @@ class EcsServiceConnectProxyTest {
                 .thenReturn(new ContainerExec.Result(1, "", "Error: Could not process rule: No such file", false));
         EcsServiceConnectProxy started = startedProxy();
 
-        started.start("task", "helper", ALIASES, Set.of());
+        started.start(TASK_ARN, "helper", ALIASES, Set.of());
 
         // nft -f failed as a whole, so no rule sends an alias port to the first listeners: they stop.
         assertEquals(EcsServiceConnectProxy.startScript(ALIASES, List.of(8080, 80), true),
@@ -262,7 +263,7 @@ class EcsServiceConnectProxyTest {
                     .thenReturn(new ContainerExec.Result(status, "", "", false));
             EcsServiceConnectProxy started = startedProxy();
 
-            started.start("task", "helper", ALIASES, Set.of());
+            started.start(TASK_ARN, "helper", ALIASES, Set.of());
 
             assertEquals(EcsServiceConnectProxy.startScript(ALIASES, List.of(8080, 80)),
                     listenerScripts(started, 3).get(1), "exit status " + status);
@@ -295,13 +296,13 @@ class EcsServiceConnectProxyTest {
                 .thenThrow(new IllegalStateException("helper image missing"));
         EcsServiceConnectProxy started = startedProxy();
 
-        started.start("task", "helper", ALIASES, Set.of());
+        started.start(TASK_ARN, "helper", ALIASES, Set.of());
 
         assertEquals(EcsServiceConnectProxy.startScript(ALIASES, List.of(8080, 80)), listenerScripts(started, 3).get(1));
     }
 
     private EcsServiceConnectProxy startedProxy() {
-        when(cloudMapService.listInstances(anyString())).thenReturn(List.of());
+        when(cloudMapService.listInstances(anyString(), anyString())).thenReturn(List.of());
         EcsServiceConnectProxy started = spy(proxy);
         doNothing().when(started).exec(anyString(), any(), any());
         return started;
@@ -322,28 +323,28 @@ class EcsServiceConnectProxyTest {
     void onlyATaskWhoseListenersStartedAndThatIsNotForgottenHasItsTargetsRewritten() {
         EcsServiceConnectProxy started = startedProxy();
 
-        started.refresh("task", "helper", ALIASES);
+        started.refresh(TASK_ARN, "helper", ALIASES);
         verify(started, never()).exec(anyString(), any(), any());
 
-        started.start("task", "helper", ALIASES, Set.of());
+        started.start(TASK_ARN, "helper", ALIASES, Set.of());
         clearInvocations(started);
-        started.refresh("task", "helper", ALIASES);
+        started.refresh(TASK_ARN, "helper", ALIASES);
         verify(started, times(1)).exec(eq("helper"), any(), any());
 
-        started.forget("task");
+        started.forget(TASK_ARN);
         clearInvocations(started);
-        started.refresh("task", "helper", ALIASES);
+        started.refresh(TASK_ARN, "helper", ALIASES);
         verify(started, never()).exec(anyString(), any(), any());
     }
 
     @Test
     void aRefreshRewritesEveryAliasSoALaterWriteReplacesAnEarlierOneWhole() {
         EcsServiceConnectProxy started = startedProxy();
-        started.start("task", "helper", ALIASES, Set.of());
+        started.start(TASK_ARN, "helper", ALIASES, Set.of());
         clearInvocations(started);
 
-        started.refresh("task", "helper", ALIASES);
-        started.refresh("task", "helper", ALIASES);
+        started.refresh(TASK_ARN, "helper", ALIASES);
+        started.refresh(TASK_ARN, "helper", ALIASES);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
@@ -392,7 +393,7 @@ class EcsServiceConnectProxyTest {
 
     @Test
     void aTargetIsEachInstanceWithAnIpv4AddressAndAPort() {
-        when(cloudMapService.listInstances("srv-orders")).thenReturn(List.of(
+        when(cloudMapService.listInstances("srv-orders", "us-east-1")).thenReturn(List.of(
                 instance("172.31.0.5", "80"),
                 // On the Docker host's loopback, as a bridge task is when Floci runs on the host: no task reaches it.
                 instance("127.0.0.1", "49153"),
@@ -401,28 +402,28 @@ class EcsServiceConnectProxyTest {
                 instance("172.31.0.7", null),
                 instance("172.31.0.8 1.2.3.4", "80")));
 
-        assertEquals(List.of("172.31.0.5 80"), proxy.targets("srv-orders"));
+        assertEquals(List.of("172.31.0.5 80"), proxy.targets("srv-orders", "us-east-1"));
     }
 
     @Test
     void anEndpointThatIsGoneHasNoTargets() {
-        when(cloudMapService.listInstances("srv-gone"))
+        when(cloudMapService.listInstances("srv-gone", "us-east-1"))
                 .thenThrow(new AwsException("ServiceNotFound", "Service not found: srv-gone", 404));
 
-        assertEquals(List.of(), proxy.targets("srv-gone"));
+        assertEquals(List.of(), proxy.targets("srv-gone", "us-east-1"));
     }
 
     @Test
     void anEndpointWhoseInstancesCantBeReadIsAWarningAndOneThatIsGoneIsNot() {
         AwsException throttled = new AwsException("ThrottlingException", "Rate exceeded", 400);
-        when(cloudMapService.listInstances("srv-busy")).thenThrow(throttled);
-        when(cloudMapService.listInstances("srv-gone"))
+        when(cloudMapService.listInstances("srv-busy", "us-east-1")).thenThrow(throttled);
+        when(cloudMapService.listInstances("srv-gone", "us-east-1"))
                 .thenThrow(new AwsException("ServiceNotFound", "Service not found: srv-gone", 404));
 
         List<LogRecord> busy = LogCapture.captureFromThisThread(EcsServiceConnectProxy.class,
-                () -> assertEquals(List.of(), proxy.targets("srv-busy")));
+                () -> assertEquals(List.of(), proxy.targets("srv-busy", "us-east-1")));
         List<LogRecord> gone = LogCapture.captureFromThisThread(EcsServiceConnectProxy.class,
-                () -> assertEquals(List.of(), proxy.targets("srv-gone")));
+                () -> assertEquals(List.of(), proxy.targets("srv-gone", "us-east-1")));
 
         List<LogRecord> warnings = busy.stream()
                 .filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue()).toList();
@@ -443,4 +444,15 @@ class EcsServiceConnectProxyTest {
         instance.setAttributes(attributes);
         return instance;
     }
+    @Test
+    void targetsAreRefreshedInTheTaskArnsRegion() {
+        EcsServiceConnectProxy started = startedProxy();
+        String taskArn = "arn:aws:ecs:eu-west-1:000000000000:task/cluster/regional";
+        started.start(taskArn, "helper", ALIASES, Set.of());
+        started.refresh(taskArn, "helper", ALIASES);
+        verify(cloudMapService, times(2)).listInstances("srv-orders", "eu-west-1");
+        verify(cloudMapService, never()).listInstances("srv-orders", "us-east-1");
+        started.forget(taskArn);
+    }
+
 }

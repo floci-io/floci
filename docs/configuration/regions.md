@@ -75,9 +75,6 @@ See [Storage Modes](./storage.md) for persistence and restart behavior.
 - **SSO OIDC:** registered clients, device authorizations, authorization codes and token sessions
   are not Region-scoped. Unsigned calls and the browser flow do not currently preserve a
   per-flow Region selector. Changing the SDK Region does not create an independent OIDC store.
-- **Cloud Map integrations:** some CloudFormation, ECS service-discovery cleanup and HTTP API
-  integration paths still use lookups without a Region. Regional Cloud Map API behavior does
-  not establish isolation for all of those callers.
 - **Custom Region labels:** with `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS=true`, services using
   the shared regional storage view can interpret an unrecognized Region prefix as an older
   unprefixed key. Default-Region listings and all-Region worker attribution can then include

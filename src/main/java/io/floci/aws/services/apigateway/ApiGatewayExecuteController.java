@@ -3477,7 +3477,7 @@ public class ApiGatewayExecuteController {
                 }
                 CloudMapInstanceResolver.Endpoint instance;
                 try {
-                    instance = cloudMapInstanceResolver.pickInstance(integrationUri).orElse(null);
+                    instance = cloudMapInstanceResolver.pickInstance(integrationUri, region).orElse(null);
                 } catch (AwsException e) {
                     LOG.warnv("Cloud Map service unresolvable for v2 integration: {0}: {1}",
                             integrationUri, e.getMessage());

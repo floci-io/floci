@@ -245,9 +245,16 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public void updateNamespace(String id, String description) {
-        Namespace ns = requireNamespace(id);
+        updateNamespace(requireNamespace(id), description);
+    }
+
+    public void updateNamespace(String id, String description, String region) {
+        updateNamespace(requireNamespace(id, region), description);
+    }
+
+    private void updateNamespace(Namespace ns, String description) {
         ns.setDescription(description);
-        namespaceStore.put(id, ns);
+        namespaceStore.put(ns.getId(), ns);
     }
 
     public Operation deleteNamespace(String id, String region) {
@@ -381,7 +388,14 @@ public class CloudMapService implements StoredResourceArns {
      * or health check config clears it, as AWS UpdateService does.
      */
     public void updateService(String id, String description, String dnsConfig, String healthCheckConfig) {
-        Service service = requireService(id);
+        updateService(requireService(id), description, dnsConfig, healthCheckConfig);
+    }
+
+    public void updateService(String id, String description, String dnsConfig, String healthCheckConfig, String region) {
+        updateService(requireService(id, region), description, dnsConfig, healthCheckConfig);
+    }
+
+    private void updateService(Service service, String description, String dnsConfig, String healthCheckConfig) {
         if (dnsConfig != null) {
             if (!withoutTtls(parseDnsConfig(dnsConfig)).equals(withoutTtls(dnsConfigNode(service)))) {
                 throw new AwsException("InvalidInput",
@@ -391,7 +405,7 @@ public class CloudMapService implements StoredResourceArns {
         }
         service.setDescription(description);
         service.setHealthCheckConfig(healthCheckConfig);
-        serviceStore.put(id, service);
+        serviceStore.put(service.getId(), service);
     }
 
     public void deleteService(String id) {
@@ -411,8 +425,7 @@ public class CloudMapService implements StoredResourceArns {
         }
         serviceStore.delete(service.getId());
         if (service.getNamespaceId() != null) {
-            namespaceStore.get(service.getNamespaceId())
-                    .filter(n -> answeredIn(n.getRegion(), service.getRegion())).ifPresent(n -> {
+            namespaceStore.get(service.getNamespaceId()).ifPresent(n -> {
                 n.setServiceCount(Math.max(0, n.getServiceCount() - 1));
                 namespaceStore.put(n.getId(), n);
             });
@@ -513,7 +526,7 @@ public class CloudMapService implements StoredResourceArns {
                                             String healthFilter, Map<String, String> queryParameters,
                                             Integer maxResults, String region) {
         Service service = resolveService(namespaceName, serviceName, region);
-        List<Instance> filtered = filterInstances(service.getId(), healthFilter, queryParameters);
+        List<Instance> filtered = filterInstances(service.getId(), healthFilter, queryParameters, region);
         if (maxResults != null && maxResults > 0 && filtered.size() > maxResults) {
             filtered = filtered.subList(0, maxResults);
         }
@@ -522,7 +535,17 @@ public class CloudMapService implements StoredResourceArns {
 
     public List<Instance> filterInstances(String serviceId, String healthFilter,
                                           Map<String, String> queryParameters) {
-        List<Instance> filtered = applyHealthFilter(listInstances(serviceId), healthFilter);
+        return filterInstances(listInstances(serviceId), healthFilter, queryParameters);
+    }
+
+    public List<Instance> filterInstances(String serviceId, String healthFilter,
+                                          Map<String, String> queryParameters, String region) {
+        return filterInstances(listInstances(serviceId, region), healthFilter, queryParameters);
+    }
+
+    private List<Instance> filterInstances(List<Instance> instances, String healthFilter,
+                                            Map<String, String> queryParameters) {
+        List<Instance> filtered = applyHealthFilter(instances, healthFilter);
         if (queryParameters != null && !queryParameters.isEmpty()) {
             filtered = filtered.stream()
                     .filter(i -> queryParameters.entrySet().stream()
