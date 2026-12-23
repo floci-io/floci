@@ -1255,6 +1255,9 @@ public class MwaaEnvironmentManager {
      * the whole chain (as in {@code "migrate && scheduler & exec webserver"}) would let the webserver
      * start racing the migration instead of after it, since {@code &} has lower precedence than
      * {@code &&} and would apply to the entire left-hand chain.
+     *
+     * <p>The admin's password is joined to its option with {@code =}: Airflow would read one that starts with
+     * {@code -}, as a generated one can, as an option of its own and create no user.
      */
     static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled) {
         List<String> protectedVars = protectedEnvVars(airflowVersion);
@@ -1282,7 +1285,7 @@ public class MwaaEnvironmentManager {
                 + " || echo 'pip install -r requirements.txt failed' >&2; fi\n"
                 + "airflow db migrate && "
                 + "(airflow users create --username \"$_AIRFLOW_WWW_USER_USERNAME\" "
-                + "--password \"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
+                + "--password=\"$_AIRFLOW_WWW_USER_PASSWORD\" --firstname Admin --lastname User "
                 + "--role Admin --email admin@example.com || true); "
                 + (triggererEnabled ? restartedInBackground("triggerer") : "")
                 + (airflow3 ? restartedInBackground("dag-processor") : "")

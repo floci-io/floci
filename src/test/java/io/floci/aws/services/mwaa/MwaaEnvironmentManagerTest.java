@@ -542,6 +542,16 @@ class MwaaEnvironmentManagerTest {
         assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler; "));
     }
 
+    /** Airflow reads {@code --password -secret} as two options, and then creates no admin. */
+    @Test
+    void theAdminPasswordMayStartWithADash() {
+        for (String version : List.of("2.10.5", "3.0.6")) {
+            String script = MwaaEnvironmentManager.airflowBootstrapScript(version, true);
+
+            assertTrue(script.contains(" --password=\"$_AIRFLOW_WWW_USER_PASSWORD\" "), script);
+        }
+    }
+
     @Test
     void bootstrapScriptInstallsRequirementsAfterTheStartupScriptAndBeforeAirflowStarts() {
         String script = MwaaEnvironmentManager.airflowBootstrapScript("2.10.5", true);
