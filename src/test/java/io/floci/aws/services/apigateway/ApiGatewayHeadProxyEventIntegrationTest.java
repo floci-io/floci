@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -84,6 +85,42 @@ class ApiGatewayHeadProxyEventIntegrationTest {
                 eq(InvocationType.RequestResponse));
         for (byte[] event : events.getAllValues()) {
             assertEquals("HEAD", MAPPER.readTree(event).path("httpMethod").asString());
+        }
+    }
+
+    /**
+     * The WebSocket {@code @connections} path is a management API, not a route, so a {@code HEAD} there
+     * stays on the connection list. Dispatched as a method of its own it would match the API's
+     * {@code $default} route, which is the catch-all every path falls back to, and call that integration
+     * for a URL AWS never routes from.
+     */
+    @Test
+    void headToTheConnectionsApiAnswersTheConnectionListInsteadOfAnIntegration() {
+        String wsApiId = given().contentType(ContentType.JSON)
+                .body(Map.of("name", "head-connections", "protocolType", "WEBSOCKET",
+                        "routeSelectionExpression", "$request.body.action"))
+                .post("/v2/apis").then().statusCode(201).extract().path("apiId");
+        try {
+            String integrationId = given().contentType(ContentType.JSON)
+                    .body(Map.of("integrationType", "AWS_PROXY", "integrationMethod", "POST",
+                            "integrationUri", "arn:aws:lambda:us-east-1:000000000000:function:"
+                                    + "head-method-echo/invocations"))
+                    .post("/v2/apis/" + wsApiId + "/integrations").then().statusCode(201)
+                    .extract().path("integrationId");
+            given().contentType(ContentType.JSON)
+                    .body(Map.of("routeKey", "$default", "target", "integrations/" + integrationId))
+                    .post("/v2/apis/" + wsApiId + "/routes").then().statusCode(201);
+            given().contentType(ContentType.JSON).body(Map.of("stageName", "test"))
+                    .post("/v2/apis/" + wsApiId + "/stages").then().statusCode(201);
+
+            String connections = "/execute-api/" + wsApiId + "/test/@connections/";
+            // The list a GET answers, so the status the HEAD gets back can only come from that branch.
+            given().when().get(connections).then().statusCode(200);
+            given().when().head(connections).then().statusCode(200);
+            verify(lambdaService, never()).invokeTarget(anyString(), anyString(), any(byte[].class),
+                    any(InvocationType.class));
+        } finally {
+            given().delete("/v2/apis/" + wsApiId).then().statusCode(204);
         }
     }
 }

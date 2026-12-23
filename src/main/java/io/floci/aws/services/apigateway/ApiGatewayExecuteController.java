@@ -440,7 +440,9 @@ public class ApiGatewayExecuteController {
      * defined for {@code HEAD} matches, an {@code AWS_IAM} signature is verified against
      * {@code HEAD}, and a proxy integration is called with it. Left without a handler, JAX-RS answers
      * it by running the {@code @GET} one, which does all three as {@code GET}. The {@code @connections}
-     * branch above stays a {@code GET} path, as it is the connection list AWS serves there.
+     * API is not a route a verb can be declared on, so it keeps going through the {@code @GET} handler,
+     * which is the branch that serves the connection list; dispatched as a route it would reach the
+     * API's {@code $default} route and call an integration for a path AWS never routes from.
      */
     @HEAD
     @Blocking
@@ -449,6 +451,9 @@ public class ApiGatewayExecuteController {
                                @PathParam("apiId") String apiId,
                                @PathParam("stageName") String stageName,
                                @PathParam("proxy") String proxy) {
+        if (isWebSocketConnectionRequest(apiId, proxy)) {
+            return handleGet(headers, uriInfo, apiId, stageName, proxy);
+        }
         return dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
