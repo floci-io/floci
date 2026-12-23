@@ -484,6 +484,38 @@ public class NativeDynamoDbJsonHandler {
                 JsonNodes.asText(node.path("DistanceFunction"), null));
     }
 
+    private static void requireValidNewIndexKeys(String indexName, List<KeySchemaElement> keySchema,
+                                                 boolean definitionsGiven, List<AttributeDefinition> definitions) {
+        if (!definitionsGiven) {
+            throw invalidParameterValues("AttributeDefinitions is not specified for index: " + indexName);
+        }
+        if (keySchema.size() > definitions.size()) {
+            throw new AwsException("ValidationException",
+                    "Invalid KeySchema: Some index key attribute have no definition", 400);
+        }
+        List<String> keyNames = keySchema.stream().map(KeySchemaElement::getAttributeName).toList();
+        if (new HashSet<>(keyNames).size() < keyNames.size()) {
+            throw new AwsException("ValidationException",
+                    "Both the Hash Key and the Range Key element in the KeySchema have the same name", 400);
+        }
+        Set<String> definedNames = new LinkedHashSet<>();
+        for (AttributeDefinition definition : definitions) {
+            if (!definedNames.add(definition.getAttributeName())) {
+                throw new AwsException("ValidationException",
+                        "Attribute Name is duplicated: " + definition.getAttributeName(), 400);
+            }
+        }
+        if (!definedNames.containsAll(keyNames)) {
+            throw invalidParameterValues("Some index key attributes are not defined in AttributeDefinitions. Keys: ["
+                    + String.join(", ", keyNames) + "], AttributeDefinitions: ["
+                    + String.join(", ", definedNames) + "]");
+        }
+        if (!keySchema.isEmpty() && !"HASH".equals(keySchema.get(0).getKeyType())) {
+            throw new AwsException("ValidationException",
+                    "Invalid KeySchema: The first KeySchemaElement is not a HASH key type", 400);
+        }
+    }
+
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
     private static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes.isEmpty()) {
@@ -2278,6 +2310,16 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        List<AttributeDefinition> newAttrDefs = new ArrayList<>();
+        JsonNode attrDefsNode = request.path("AttributeDefinitions");
+        if (!attrDefsNode.isMissingNode() && attrDefsNode.isArray()) {
+            for (JsonNode ad : attrDefsNode) {
+                newAttrDefs.add(new AttributeDefinition(
+                        JsonNodes.asText(ad.path("AttributeName")),
+                        JsonNodes.asText(ad.path("AttributeType"))));
+            }
+        }
+
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
@@ -2306,8 +2348,11 @@ public class NativeDynamoDbJsonHandler {
                     }
                     rejectEmptyNonKeyAttributes(nonKeyAttrArray,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                    requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
+                            newAttrDefs);
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
+                    newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
                     if (!newGsiPt.isMissingNode()) {
                         newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
@@ -2422,16 +2467,6 @@ public class NativeDynamoDbJsonHandler {
                 if (deleteNode.isObject()) {
                     vectorDeletes.add(JsonNodes.asText(deleteNode.path("IndexName"), null));
                 }
-            }
-        }
-
-        List<AttributeDefinition> newAttrDefs = new ArrayList<>();
-        JsonNode attrDefsNode = request.path("AttributeDefinitions");
-        if (!attrDefsNode.isMissingNode() && attrDefsNode.isArray()) {
-            for (JsonNode ad : attrDefsNode) {
-                newAttrDefs.add(new AttributeDefinition(
-                        JsonNodes.asText(ad.path("AttributeName")),
-                        JsonNodes.asText(ad.path("AttributeType"))));
             }
         }
 
