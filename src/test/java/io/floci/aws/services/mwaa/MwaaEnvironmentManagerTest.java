@@ -43,6 +43,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import java.io.Closeable;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -79,6 +80,8 @@ class MwaaEnvironmentManagerTest {
     private EmulatorConfig.MwaaServiceConfig mwaaConfig;
     private Ec2Service ec2Service;
     private EmulatorConfig config;
+    private MwaaLogShipper logShipper;
+    private final Closeable logReader = () -> { };
 
     @BeforeEach
     void setUp() {
@@ -127,8 +130,11 @@ class MwaaEnvironmentManagerTest {
             invocation.getArgument(1, Runnable.class).run();
             return null;
         }).when(ec2Service).runWithSubnetReferencesHeld(any(), any());
+        logShipper = Mockito.mock(MwaaLogShipper.class);
+        when(logShipper.follow(any(), any())).thenReturn(logReader);
+        when(logShipper.followSince(any(), any(), any(), any())).thenReturn(logReader);
         manager = new MwaaEnvironmentManager(containerBuilder, lifecycleManager, containerDetector, config,
-                new RegionResolver("us-east-1", "000000000000"), awsEnv, ec2Service);
+                new RegionResolver("us-east-1", "000000000000"), awsEnv, ec2Service, logShipper);
     }
 
     private static DockerClient dockerTakingCopies() {
@@ -202,7 +208,7 @@ class MwaaEnvironmentManagerTest {
         order.verify(ec2Service).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "airflow-container-id",
                 "172.31.0.20");
         order.verify(lifecycleManager).startCreated(eq("airflow-container-id"), any());
-        order.verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
+        order.verify(lifecycleManager).stopAndRemove("airflow-container-id", logReader);
         order.verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.20");
     }
 
@@ -711,7 +717,7 @@ class MwaaEnvironmentManagerTest {
     /** A manager over {@code namingConfig} and {@code regionResolver}, for naming its containers. */
     private MwaaEnvironmentManager namingManager(EmulatorConfig namingConfig, RegionResolver regionResolver) {
         return new MwaaEnvironmentManager(null, lifecycleManager, containerDetector, namingConfig, regionResolver,
-                null, ec2Service);
+                null, ec2Service, logShipper);
     }
 
     @Test
@@ -752,7 +758,7 @@ class MwaaEnvironmentManagerTest {
         assertFalse(script.contains("airflow triggerer"), script);
         assertTrue(script.contains("(while true; do airflow dag-processor; "), script);
         assertTrue(script.contains("(while true; do airflow scheduler; "), script);
-        assertTrue(script.endsWith("& exec airflow api-server"), script);
+        assertTrue(script.endsWith("; echo '[floci-step] webserver'\nexec airflow api-server"), script);
     }
 
     @ParameterizedTest
@@ -857,7 +863,7 @@ class MwaaEnvironmentManagerTest {
     void airflow3RunsItsApiServerAndADagProcessorInsteadOfTheWebserver() {
         String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true);
 
-        assertTrue(script.endsWith("& exec airflow api-server"), script);
+        assertTrue(script.endsWith("; echo '[floci-step] webserver'\nexec airflow api-server"), script);
         assertTrue(script.contains("(while true; do airflow scheduler; "));
         assertTrue(script.contains("(while true; do airflow triggerer; "));
         assertTrue(script.contains("(while true; do airflow dag-processor; "));
@@ -1475,6 +1481,29 @@ class MwaaEnvironmentManagerTest {
         }
 
         @Test
+        void theRestOfAFollowedLogIsReadBeforeARestartRemovesItsContainer() throws Exception {
+            withSavedSecrets();
+            airflowContainerStarts();
+            Closeable reader = Mockito.mock(Closeable.class);
+            when(logShipper.follow(any(), eq("airflow-container-id"))).thenReturn(reader);
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null, null);
+            survivor(airflowName(), "airflow-container-id", false);
+            Mockito.doThrow(new IllegalStateException("Failed to remove container")).doNothing()
+                    .when(lifecycleManager).stopAndRemoveStrict("airflow-container-id", reader);
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThrows(IllegalStateException.class,
+                        () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+            }
+
+            // The reader is left to the removal, which closes it once the container is gone, on the second attempt too.
+            verify(lifecycleManager, times(2)).stopAndRemoveStrict("airflow-container-id", reader);
+            verify(lifecycleManager, never()).removeIfExistsStrict("airflow-container-id");
+            verify(reader, never()).close();
+        }
+
+        @Test
         void aRestartDoesNotStartBesideAContainerDockerWillNotRemove() {
             withSavedSecrets();
             survivor(legacy(dbName()), "stuck-db", true);
@@ -1564,6 +1593,28 @@ class MwaaEnvironmentManagerTest {
             assertEquals("running-admin-pw", environment.getAirflowAdminPassword());
             assertEquals("localhost", environment.getAirflowInternalHost());
             assertEquals(32768, environment.getAirflowInternalPort());
+        }
+
+        @Test
+        void theLogOfAContainerTakenOverIsReadOnFromTheStepItsScriptIsAt() throws Exception {
+            survivor(airflowName(), "running-airflow", true, SECRETS);
+            survivor(dbName(), "running-db", true);
+            when(docker.inspectContainerCmd(airflowName()).exec().getConfig().getCmd()).thenReturn(
+                    new String[] {"-c", MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true)});
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "running-airflow", 0,
+                    "requirements\n", "");
+            Closeable reader = Mockito.mock(Closeable.class);
+            when(logShipper.followSince(eq(environment), eq("running-airflow"), any(), eq("requirements")))
+                    .thenReturn(reader);
+
+            assertTrue(manager.adoptRunningEnvironment(environment));
+
+            assertTrue(commands.contains(List.of("cat", "/tmp/floci-step")), commands::toString);
+            manager.stopOwnContainers(environment);
+            verify(lifecycleManager).stopAndRemove("running-airflow", reader);
+            verify(reader).close();
         }
 
         @ParameterizedTest
@@ -1776,7 +1827,7 @@ class MwaaEnvironmentManagerTest {
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
                     () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
-            verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
+            verify(lifecycleManager).stopAndRemove("airflow-container-id", logReader);
             verify(lifecycleManager).stopAndRemove("db-container-id", null);
         }
 
