@@ -178,7 +178,7 @@ public class StreamBatchFailures {
                 byte[] body = invocationRecord(esm, batch, invokeResult, invokeCount, condition, true)
                         .getBytes(StandardCharsets.UTF_8);
                 RequestScopes.runAs(esm.getAccountId(), () -> {
-                    bucketAccess.writeRefusal(roleArn, arn.resource(), key, esm.getRegion()).ifPresent(refusal -> {
+                    bucketAccess.writeRefusal(roleArn, destinationArn, key, esm.getRegion()).ifPresent(refusal -> {
                         throw new AwsException("AccessDenied", refusal, 403);
                     });
                     s3Service.putObject(arn.resource(), key, body, "application/json", Map.of());

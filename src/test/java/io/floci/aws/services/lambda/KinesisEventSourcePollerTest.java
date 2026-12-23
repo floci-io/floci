@@ -659,7 +659,7 @@ class KinesisEventSourcePollerTest {
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, times(1)).putObject(eq("k-failures"), key.capture(), body.capture(),
                 eq("application/json"), eq(Map.of()));
-        verify(bucketAccess).writeRefusal(ROLE_ARN, "k-failures", key.getValue(), REGION);
+        verify(bucketAccess).writeRefusal(ROLE_ARN, "arn:aws:s3:::k-failures", key.getValue(), REGION);
         assertTrue(key.getValue().matches("aws/lambda/k-esm/shardId-000000000000/\\d{4}/\\d{2}/\\d{2}/"
                         + "\\d{4}-\\d{2}-\\d{2}T\\d{2}\\.\\d{2}\\.\\d{2}-" + UUID_PATTERN),
                 "unexpected S3 key " + key.getValue());

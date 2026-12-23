@@ -22,9 +22,6 @@ import java.util.Optional;
 @ApplicationScoped
 public class FailedBatchBucketAccess {
 
-    private static final String NAMESPACE = "s3";
-    private static final String BUCKET = "bucket";
-
     private final EmulatorConfig config;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final S3Service s3Service;
@@ -38,23 +35,28 @@ public class FailedBatchBucketAccess {
     }
 
     /**
-     * Returns why {@code roleArn} may not write {@code key} to {@code bucket}, or nothing when it may or IAM
-     * enforcement is off: each action the guide lists for an S3 destination first, on the bucket or the object as the
-     * action is on, then the KMS key the bucket's default encryption writes the object under, as the role's own
-     * PutObject is checked. The request is made in the bucket's Region, or in {@code region} for a bucket S3 does not
-     * hold. Runs in the request scope of the mapping's account, which S3 looks the bucket up from.
+     * Returns why {@code roleArn} may not write {@code key} to the bucket {@code destinationArn} names, or nothing
+     * when it may or IAM enforcement is off: each action the guide lists for a destination of that ARN's service first,
+     * on the bucket or the object as the action's ARN formats describe it, then the KMS key the bucket's default
+     * encryption writes the object under, as the role's own PutObject is checked. The request is made in the bucket's
+     * Region, or in {@code region} for a bucket S3 does not hold. Runs in the request scope of the mapping's account, which S3 looks the bucket up from.
      */
-    Optional<String> writeRefusal(String roleArn, String bucket, String key, String region) {
+    Optional<String> writeRefusal(String roleArn, String destinationArn, String key, String region) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
+        AwsArnUtils.Arn destination = AwsArnUtils.parse(destinationArn);
+        String bucket = destination.resource();
         String calledIn = s3Service.findBucketRegion(bucket).orElse(region);
         String partition = s3Service.bucketPartition(bucket);
+        // The bucket first: the format of a bucket's ARN describes an object's too, its name taking any value.
+        List<String> written = List.of(S3ResourceArns.bucket(partition, bucket),
+                S3ResourceArns.object(partition, bucket, key));
         List<IamAuthorizedActions.DestinationAction> actions =
-                IamAuthorizedActions.onFailureDestinationRoleActions(NAMESPACE);
+                IamAuthorizedActions.onFailureDestinationRoleActions(destination.service());
         for (IamAuthorizedActions.DestinationAction needed : actions) {
-            String resource = needed.types().contains(BUCKET)
-                    ? S3ResourceArns.bucket(partition, bucket) : S3ResourceArns.object(partition, bucket, key);
+            String resource = written.stream().filter(needed::describes).findFirst()
+                    .orElseThrow(() -> new IllegalStateException(needed.action() + " is on neither of " + written));
             Optional<String> refusal = roleAccess.resourceRefusal(roleArn, needed.action(), resource, calledIn);
             if (refusal.isPresent()) {
                 return refusal;

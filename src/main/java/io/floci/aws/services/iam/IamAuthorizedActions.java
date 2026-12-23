@@ -155,10 +155,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * An action a function's execution role needs on an OnFailure destination, with the resource types the reference
-     * puts it on.
+     * An action a function's execution role needs on an OnFailure destination, with the ARN formats of the resources
+     * the reference puts it on.
      */
-    public record DestinationAction(String action, List<String> types) {
+    public record DestinationAction(String action, List<String> arnFormats) {
+
+        /** Whether {@code arn} is one of a resource this action is on. */
+        public boolean describes(String arn) {
+            return describedBy(arnFormats, arn);
+        }
     }
 
     /**
@@ -2410,7 +2415,7 @@ public final class IamAuthorizedActions {
 
     /**
      * The actions an event source mapping's execution role needs on its OnFailure destination, by the destination's
-     * namespace, each read as {@link #roleActions} reads one and with the resource types it is on.
+     * namespace, each read as {@link #roleActions} reads one and with the ARN formats of what it is on.
      */
     private static Map<String, List<DestinationAction>> destinationRoleActions(JsonNode document) {
         String section = "onFailureDestinationRoleActions";
@@ -2422,12 +2427,12 @@ public final class IamAuthorizedActions {
         }).keySet().forEach(namespace -> {
             List<DestinationAction> actions = new ArrayList<>();
             document.path(section).path(namespace).forEach(entry -> {
-                List<String> types = texts(entry.path("types"));
-                if (types.isEmpty()) {
+                List<String> formats = texts(entry.path("arnFormats"));
+                if (formats.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + namespace + " " + entry
-                            + ", which names no resource type");
+                            + ", which gives no ARN format");
                 }
-                actions.add(new DestinationAction(JsonNodes.asText(entry.path("action"), ""), types));
+                actions.add(new DestinationAction(JsonNodes.asText(entry.path("action"), ""), formats));
             });
             found.put(namespace, List.copyOf(actions));
         });

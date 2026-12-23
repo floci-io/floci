@@ -296,7 +296,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
   `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
   its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
-  each namespace its own actions, each once, the latter's with their resource types; and `authTokens` gives
+  each namespace its own actions, each once, the latter's with their ARN formats; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -1870,16 +1870,21 @@ def event_source_mapping_role_actions(documents: list[dict], source: dict | None
 def on_failure_destination_role_actions(documents: list[dict], source: dict | None) -> dict:
     """The actions a function's execution role must be allowed on the OnFailure destination of an event source mapping,
     by the namespace of the destination, from the Lambda developer guide (`source`, `load_sqs_mapping_permissions`), in
-    the guide's order ("For an S3 destination: s3:PutObject and s3:ListBucket"), each with the resource types the
-    reference puts it on, which tell s3:ListBucket's bucket from s3:PutObject's object. None where the source is missing,
+    the guide's order ("For an S3 destination: s3:PutObject and s3:ListBucket"), each with the ARN formats of
+    the resources the reference puts it on, which tell s3:ListBucket's bucket from s3:PutObject's object. None where the source is missing,
     and no destination whose service `documents` do not hold; an action its service's reference puts on no resource, or a
     destination whose actions are of several namespaces or of another destination's, fails the generation: the sources
     no longer say one thing."""
     if not source:
         return {}
-    types = {reference.get("Name"): {f"{reference.get('Name')}:{action.get('Name')}":
-                                     sorted(each["Name"] for each in action.get("Resources") or [])
-                                     for action in reference.get("Actions") or []} for reference in documents}
+    formats = {}
+    for reference in documents:
+        by_type = {resource.get("Name"): resource.get("ARNFormats") or []
+                   for resource in reference.get("Resources") or []}
+        formats[reference.get("Name")] = {
+            f"{reference.get('Name')}:{action.get('Name')}": sorted(
+                {arn_format for each in action.get("Resources") or [] for arn_format in by_type.get(each["Name"], [])})
+            for action in reference.get("Actions") or []}
     found = {}
     for destination in source["destinations"]:
         actions = destination["actions"]
@@ -1889,13 +1894,13 @@ def on_failure_destination_role_actions(documents: list[dict], source: dict | No
                              f"{destination['destination']} destination, not of one namespace of its own")
         namespace = next(iter(namespaces))
         found[namespace] = []
-        if namespace not in types:
+        if namespace not in formats:
             continue
-        unlisted = [action for action in actions if not types[namespace].get(action)]
+        unlisted = [action for action in actions if not formats[namespace].get(action)]
         if unlisted:
             raise ValueError(f"the Lambda developer guide gives {unlisted} on an {destination['destination']} "
                              f"destination, which the reference puts on no resource")
-        found[namespace] = [{"action": action, "types": types[namespace][action]} for action in actions]
+        found[namespace] = [{"action": action, "arnFormats": formats[namespace][action]} for action in actions]
     return {namespace: actions for namespace, actions in sorted(found.items()) if actions}
 
 
@@ -5797,8 +5802,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "to the actions of its own the function's execution role needs, each once")
     if not _destination_role_actions_hold(document.get("onFailureDestinationRoleActions")):
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
-                        "to the actions of its own the function's execution role needs, each once with its resource "
-                        "types")
+                        "to the actions of its own the function's execution role needs, each once with its ARN "
+                        "formats")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -5934,13 +5939,14 @@ def _event_source_mapping_role_actions_hold(roles: object) -> bool:
 
 
 def _destination_role_actions_hold(roles: object) -> bool:
-    """Whether the OnFailure destination section gives each namespace its own actions, each once with the resource types
-    it is on, as `_event_source_mapping_role_actions_hold` reads the actions."""
+    """Whether the OnFailure destination section gives each namespace its own actions, each once with the ARN formats of
+    the resources it is on, as `_event_source_mapping_role_actions_hold` reads the actions."""
     return isinstance(roles, dict) and all(
         isinstance(entries, list) and all(
-            isinstance(entry, dict) and set(entry) == {"action", "types"} and isinstance(entry["action"], str)
-            and isinstance(entry["types"], list) and entry["types"]
-            and all(isinstance(kind, str) and kind for kind in entry["types"]) for entry in entries)
+            isinstance(entry, dict) and set(entry) == {"action", "arnFormats"} and isinstance(entry["action"], str)
+            and isinstance(entry["arnFormats"], list) and entry["arnFormats"]
+            and all(isinstance(each, str) and each.startswith("arn:${Partition}:") for each in entry["arnFormats"])
+            for entry in entries)
         for entries in roles.values()) and _event_source_mapping_role_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
 

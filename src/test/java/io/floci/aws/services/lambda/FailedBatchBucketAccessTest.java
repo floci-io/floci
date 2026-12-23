@@ -23,7 +23,7 @@ class FailedBatchBucketAccessTest {
         S3Service s3Service = mock(S3Service.class);
 
         Optional<String> refusal = new FailedBatchBucketAccess(config, roleAccess, s3Service).writeRefusal(
-                "arn:aws:iam::000000000000:role/unknown", "failures", "aws/lambda/esm-1/record", "us-east-1");
+                "arn:aws:iam::000000000000:role/unknown", "arn:aws:s3:::failures", "aws/lambda/esm-1/record", "us-east-1");
 
         assertEquals(Optional.empty(), refusal);
         verifyNoInteractions(roleAccess, s3Service);

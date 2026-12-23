@@ -6041,40 +6041,40 @@
     "kafka-cluster": [
       {
         "action": "kafka-cluster:WriteData",
-        "types": [
-          "topic"
+        "arnFormats": [
+          "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
         ]
       }
     ],
     "s3": [
       {
         "action": "s3:PutObject",
-        "types": [
-          "accesspointobject",
-          "object"
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+          "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
         ]
       },
       {
         "action": "s3:ListBucket",
-        "types": [
-          "accesspoint",
-          "bucket"
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+          "arn:${Partition}:s3:::${BucketName}"
         ]
       }
     ],
     "sns": [
       {
         "action": "sns:Publish",
-        "types": [
-          "topic"
+        "arnFormats": [
+          "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
         ]
       }
     ],
     "sqs": [
       {
         "action": "sqs:SendMessage",
-        "types": [
-          "queue"
+        "arnFormats": [
+          "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
         ]
       }
     ]

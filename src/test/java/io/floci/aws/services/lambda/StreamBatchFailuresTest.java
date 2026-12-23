@@ -209,7 +209,7 @@ class StreamBatchFailuresTest {
     void s3RecordTheFunctionsRoleMayNotWriteIsLoggedAndNotStored() {
         EventSourceMapping esm = esm(0, null);
         esm.setDestinationConfig(destination("arn:aws:s3:::failures"));
-        when(bucketAccess.writeRefusal(eq(ROLE_ARN), eq("failures"), startsWith("aws/lambda/esm-1/"), eq("us-east-1")))
+        when(bucketAccess.writeRefusal(eq(ROLE_ARN), eq("arn:aws:s3:::failures"), startsWith("aws/lambda/esm-1/"), eq("us-east-1")))
                 .thenReturn(Optional.of("not authorized to perform: s3:PutObject"));
 
         List<LogRecord> records = LogCapture.capture(StreamBatchFailures.class, () ->

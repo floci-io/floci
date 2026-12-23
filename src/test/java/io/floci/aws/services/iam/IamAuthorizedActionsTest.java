@@ -1312,13 +1312,15 @@ class IamAuthorizedActionsTest {
     /** What a mapping's execution role needs on its OnFailure destination as the file gives it. */
     private static final String DESTINATION_ROLE = """
             "onFailureDestinationRoleActions": {"s3": [
-                {"action": "s3:PutObject", "types": ["accesspointobject", "object"]},
-                {"action": "s3:ListBucket", "types": ["accesspoint", "bucket"]}]}""";
+                {"action": "s3:PutObject", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"]},
+                {"action": "s3:ListBucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"]}]}""";
 
     /** What {@link #DESTINATION_ROLE} is read as. */
     private static final List<IamAuthorizedActions.DestinationAction> BUCKET_WRITES = List.of(
-            new IamAuthorizedActions.DestinationAction("s3:PutObject", List.of("accesspointobject", "object")),
-            new IamAuthorizedActions.DestinationAction("s3:ListBucket", List.of("accesspoint", "bucket")));
+            new IamAuthorizedActions.DestinationAction("s3:PutObject",
+                    List.of("arn:${Partition}:s3:::${BucketName}/${ObjectName}")),
+            new IamAuthorizedActions.DestinationAction("s3:ListBucket",
+                    List.of("arn:${Partition}:s3:::${BucketName}")));
 
     /** What a mapping's execution role needs on its queue as the file gives it. */
     private static final String QUEUE_ROLE = """
@@ -1518,11 +1520,11 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "onFailureDestinationRoleActions": %s}""";
-        String put = "{\"action\": \"s3:PutObject\", \"types\": [\"object\"]}";
+        String put = "{\"action\": \"s3:PutObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}";
         for (String malformed : List.of("[" + put + "]", "{\"s3\": []}", "{\"s3\": [\"s3:PutObject\"]}",
                 "{\"sqs\": [" + put + "]}", "{\"s3\": [" + put + ", " + put + "]}",
                 "{\"s3\": [{\"action\": \"s3:PutObject\"}]}",
-                "{\"s3\": [{\"action\": \"s3:PutObject\", \"types\": []}]}")) {
+                "{\"s3\": [{\"action\": \"s3:PutObject\", \"arnFormats\": []}]}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1533,8 +1535,14 @@ class IamAuthorizedActionsTest {
     /** The Lambda guide's list: "For an S3 destination: s3:PutObject and s3:ListBucket". */
     @Test
     void theShippedFileGivesWhatEachOnFailureDestinationNeeds() {
-        assertEquals(BUCKET_WRITES, IamAuthorizedActions.onFailureDestinationRoleActions("s3"));
-        assertEquals(List.of(new IamAuthorizedActions.DestinationAction("sqs:SendMessage", List.of("queue"))),
+        List<IamAuthorizedActions.DestinationAction> s3 = IamAuthorizedActions.onFailureDestinationRoleActions("s3");
+        assertEquals(List.of("s3:PutObject", "s3:ListBucket"),
+                s3.stream().map(IamAuthorizedActions.DestinationAction::action).toList());
+        assertTrue(s3.getFirst().describes("arn:aws:s3:::failures/aws/lambda/record"));
+        assertFalse(s3.getFirst().describes("arn:aws:s3:::failures"));
+        assertTrue(s3.getLast().describes("arn:aws:s3:::failures"));
+        assertEquals(List.of(new IamAuthorizedActions.DestinationAction("sqs:SendMessage",
+                        List.of("arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"))),
                 IamAuthorizedActions.onFailureDestinationRoleActions("sqs"));
         assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }

@@ -973,7 +973,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
-        verify(bucketAccess).writeRefusal(eq(ROLE_ARN), eq("my-failed-events"), startsWith("aws/lambda/esm-f/"),
+        verify(bucketAccess).writeRefusal(eq(ROLE_ARN), eq("arn:aws:s3:::my-failed-events"), startsWith("aws/lambda/esm-f/"),
                 eq("us-east-1"));
 
         return new S3OnFailureDelivery(s3Service, objects);

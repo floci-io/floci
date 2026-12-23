@@ -2234,14 +2234,20 @@ def test_malformed_mapping_role_actions_are_rejected(roles):
 # --------------------------------------------------------------------------- #
 # on_failure_destination_role_actions: what sending a discarded batch's record needs on its destination
 # --------------------------------------------------------------------------- #
+QUEUE_FORMAT = "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
+SNS_TOPIC_FORMAT = "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+KAFKA_TOPIC_FORMAT = "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+BUCKET_FORMAT = "arn:${Partition}:s3:::${BucketName}"
+OBJECT_FORMAT = "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
 DESTINATION_SERVICES = [
-    acting_on(service("sqs", {}, ["SendMessage"]), ["SendMessage"], "queue"),
-    acting_on(service("sns", {}, ["Publish"]), ["Publish"], "topic"),
-    acting_on(acting_on(service("s3", {}, ["PutObject", "ListBucket", "ListAllMyBuckets"]), ["PutObject"], "object"),
-              ["ListBucket"], "bucket"),
-    acting_on(service("kafka-cluster", {}, ["WriteData"]), ["WriteData"], "topic")]
-QUEUE_SEND = [{"action": "sqs:SendMessage", "types": ["queue"]}]
-BUCKET_WRITE = [{"action": "s3:PutObject", "types": ["object"]}, {"action": "s3:ListBucket", "types": ["bucket"]}]
+    with_resource(service("sqs", {}, ["SendMessage"]), "SendMessage", "queue", QUEUE_FORMAT),
+    with_resource(service("sns", {}, ["Publish"]), "Publish", "topic", SNS_TOPIC_FORMAT),
+    with_resource(with_resource(service("s3", {}, ["PutObject", "ListBucket", "ListAllMyBuckets"]),
+                                "PutObject", "object", OBJECT_FORMAT), "ListBucket", "bucket", BUCKET_FORMAT),
+    with_resource(service("kafka-cluster", {}, ["WriteData"]), "WriteData", "topic", KAFKA_TOPIC_FORMAT)]
+QUEUE_SEND = [{"action": "sqs:SendMessage", "arnFormats": [QUEUE_FORMAT]}]
+BUCKET_WRITE = [{"action": "s3:PutObject", "arnFormats": [OBJECT_FORMAT]},
+                {"action": "s3:ListBucket", "arnFormats": [BUCKET_FORMAT]}]
 
 
 def destination_permissions(**actions: list[str]) -> dict:
@@ -2276,10 +2282,20 @@ def test_destination_sources_that_no_longer_say_one_thing_fail_the_generation(pe
         r.on_failure_destination_role_actions(DESTINATION_SERVICES, permissions)
 
 
+def test_an_action_on_several_resources_carries_the_formats_of_each():
+    s3 = with_resource(service("s3", {}, ["PutObject"]), "PutObject", "object", OBJECT_FORMAT)
+    s3["Actions"][0]["Resources"].append({"Name": "accesspointobject"})
+    access_point = "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}"
+    s3["Resources"].append({"Name": "accesspointobject", "ARNFormats": [access_point]})
+    assert r.on_failure_destination_role_actions([s3], destination_permissions(S3=["s3:PutObject"])) == {
+        "s3": [{"action": "s3:PutObject", "arnFormats": [access_point, OBJECT_FORMAT]}]}
+
+
 def test_the_vendored_destinations_give_the_guides_actions():
     assert r.on_failure_destination_role_actions(DESTINATION_SERVICES, r.load_sqs_mapping_permissions()) == {
-        "kafka-cluster": [{"action": "kafka-cluster:WriteData", "types": ["topic"]}], "s3": BUCKET_WRITE,
-        "sns": [{"action": "sns:Publish", "types": ["topic"]}], "sqs": QUEUE_SEND}
+        "kafka-cluster": [{"action": "kafka-cluster:WriteData", "arnFormats": [KAFKA_TOPIC_FORMAT]}],
+        "s3": BUCKET_WRITE,
+        "sns": [{"action": "sns:Publish", "arnFormats": [SNS_TOPIC_FORMAT]}], "sqs": QUEUE_SEND}
 
 
 @pytest.mark.parametrize("roles", [
@@ -2289,7 +2305,8 @@ def test_the_vendored_destinations_give_the_guides_actions():
     {"s3": ["s3:PutObject"]},
     {"s3": QUEUE_SEND},
     {"s3": BUCKET_WRITE + BUCKET_WRITE},
-    {"s3": [{"action": "s3:PutObject", "types": []}]},
+    {"s3": [{"action": "s3:PutObject", "arnFormats": []}]},
+    {"s3": [{"action": "s3:PutObject", "arnFormats": ["object"]}]},
     {"s3": [{"action": "s3:PutObject"}]},
 ])
 def test_malformed_destination_role_actions_are_rejected(roles):
