@@ -56,7 +56,10 @@ When a later resource fails an update of an `AWS::IAM::Role`, the rollback also 
 policy the update attached is detached, and one it detached is attached again. A policy that was
 attached outside the stack before the update stays, also when the update declared it. If a policy
 to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`.
+the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when an inline
+policy, the trust policy or the boundary that the update changed was changed again afterwards: the
+later change stays. An edit to anything the update did not change also stays, and does not fail the
+rollback.
 
 ## Supported Actions
 

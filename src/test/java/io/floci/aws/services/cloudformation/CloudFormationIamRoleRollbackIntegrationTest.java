@@ -33,8 +33,9 @@ class CloudFormationIamRoleRollbackIntegrationTest {
     private static final String POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
     private static final String ADMIN = "arn:aws:iam::aws:policy/AdministratorAccess";
     private static final String OUTSIDE = "arn:aws:iam::aws:policy/SecurityAudit";
-    private static final String BASE = properties(managed(READ_ONLY, POWER_USER), inline("kept", "s3:GetObject")
-            + ", " + inline("dropped", "s3:ListBucket"), "lambda", READ_ONLY);
+    private static final String MANAGED = managed(READ_ONLY, POWER_USER);
+    private static final String INLINE = inline("kept", "s3:GetObject") + ", " + inline("dropped", "s3:ListBucket");
+    private static final String BASE = properties(MANAGED, INLINE, "lambda", READ_ONLY);
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-role-rollback");
@@ -63,38 +64,36 @@ class CloudFormationIamRoleRollbackIntegrationTest {
     }
 
     private static Stream<Arguments> inPlaceChanges() {
-        String inline = inline("kept", "s3:GetObject") + ", " + inline("dropped", "s3:ListBucket");
-        String managed = managed(READ_ONLY, POWER_USER);
         Set<String> inlineNames = Set.of("kept", "dropped");
         Set<String> attached = Set.of(READ_ONLY, POWER_USER, OUTSIDE);
         return Stream.of(
                 Arguments.of("managed policy added",
-                        properties(managed(READ_ONLY, POWER_USER, ADMIN), inline, "lambda", READ_ONLY),
+                        properties(managed(READ_ONLY, POWER_USER, ADMIN), INLINE, "lambda", READ_ONLY),
                         Set.of(READ_ONLY, POWER_USER, ADMIN, OUTSIDE), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("managed policy removed",
-                        properties(managed(READ_ONLY), inline, "lambda", READ_ONLY),
+                        properties(managed(READ_ONLY), INLINE, "lambda", READ_ONLY),
                         Set.of(READ_ONLY, OUTSIDE), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("managed policy added and removed",
-                        properties(managed(READ_ONLY, ADMIN), inline, "lambda", READ_ONLY),
+                        properties(managed(READ_ONLY, ADMIN), INLINE, "lambda", READ_ONLY),
                         Set.of(READ_ONLY, ADMIN, OUTSIDE), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("managed policies dropped from the template",
-                        properties("", inline, "lambda", READ_ONLY),
+                        properties("", INLINE, "lambda", READ_ONLY),
                         Set.of(OUTSIDE), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("managed policy attached outside the stack declared as well",
-                        properties(managed(OUTSIDE, ADMIN), inline, "lambda", READ_ONLY),
+                        properties(managed(OUTSIDE, ADMIN), INLINE, "lambda", READ_ONLY),
                         Set.of(OUTSIDE, ADMIN), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("inline policy added, changed and removed",
-                        properties(managed, inline("kept", "s3:*") + ", " + inline("added", "iam:*"),
+                        properties(MANAGED, inline("kept", "s3:*") + ", " + inline("added", "iam:*"),
                                 "lambda", READ_ONLY),
                         attached, Set.of("kept", "added"), "lambda", READ_ONLY),
                 Arguments.of("trust policy changed",
-                        properties(managed, inline, "events", READ_ONLY),
+                        properties(MANAGED, INLINE, "events", READ_ONLY),
                         attached, inlineNames, "events", READ_ONLY),
                 Arguments.of("permissions boundary changed",
-                        properties(managed, inline, "lambda", ADMIN),
+                        properties(MANAGED, INLINE, "lambda", ADMIN),
                         attached, inlineNames, "lambda", ADMIN),
                 Arguments.of("permissions boundary removed",
-                        properties(managed, inline, "lambda", null),
+                        properties(MANAGED, INLINE, "lambda", null),
                         attached, inlineNames, "lambda", null));
     }
 

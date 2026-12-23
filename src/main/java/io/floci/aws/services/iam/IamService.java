@@ -2181,6 +2181,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Runs several changes to one role as one step: the role is verified by its ID, and neither it
+     * nor a policy can be deleted and recreated under the same name until {@code operation} returns.
+     */
+    public <T> T withVerifiedRole(String roleName, String expectedRoleId, Function<IamRole, T> operation) {
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            requireSameRole(role, roleName, expectedRoleId);
+            return operation.apply(role);
+        }
+    }
+
+    /**
      * Modifies only a role's description. AWS documents UpdateRoleDescription as performing "the
      * same function as the Description parameter in the UpdateRole operation", so it is that path
      * with nothing else touched, and it answers the modified role. A service-linked role takes it:
