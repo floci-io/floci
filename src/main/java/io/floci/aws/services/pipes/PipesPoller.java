@@ -3,6 +3,7 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
@@ -434,7 +435,7 @@ public class PipesPoller implements Resettable {
             }
             JsonNode timestamp = params.path("StartingPositionTimestamp");
             if ("AT_TIMESTAMP".equals(position) && timestamp.isNumber()) {
-                return new KinesisStart("AT_TIMESTAMP", Math.round(timestamp.asDouble() * 1000.0));
+                return new KinesisStart("AT_TIMESTAMP", EpochSeconds.toMillis(timestamp.asDouble()));
             }
             return TRIM_HORIZON;
         }

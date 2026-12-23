@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
@@ -2498,7 +2499,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         // Lambda speaks restJson1, whose timestamps are (possibly fractional) epoch seconds - the
         // same convention buildEsmResponse already uses for LastModified on the way back out.
-        return new StartingPositionSpec(position, Math.round(timestamp.doubleValue() * 1000.0));
+        return new StartingPositionSpec(position, EpochSeconds.toMillis(timestamp.doubleValue()));
     }
 
     /**
