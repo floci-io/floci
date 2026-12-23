@@ -113,7 +113,8 @@ public final class IamAuthorizedActions {
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
      * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
      * for with the ARN format of a WebSocket route it is checked on, null where the file gives none, what an event
-     * source mapping's execution role needs on the resource it reads, keyed by that resource's namespace, what an IAM
+     * source mapping's execution role needs on the resource it reads and on its OnFailure destination, each keyed by
+     * that resource's namespace, what an IAM
      * authentication token needs and carries to connect, keyed by its namespace, and what a call made with a bearer
      * token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
@@ -128,7 +129,8 @@ public final class IamAuthorizedActions {
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
-                 Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
+                 Map<String, List<String>> eventSourceMappingRoleActions,
+                 Map<String, List<DestinationAction>> onFailureDestinationRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
@@ -153,6 +155,18 @@ public final class IamAuthorizedActions {
      * {@code sts:AssumeRole} with {@code sts:ExternalId} the scraper's ARN.
      */
     public record ResourceRequest(String action, Map<String, ArnOfType> keys) {
+    }
+
+    /**
+     * An action a function's execution role needs on an OnFailure destination, with the ARN formats of the resources
+     * the reference puts it on.
+     */
+    public record DestinationAction(String action, List<String> arnFormats) {
+
+        /** Whether {@code arn} is one of a resource this action is on ({@link RequestResources#describesOwn}). */
+        public boolean describes(String arn) {
+            return RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
+        }
     }
 
     /**
@@ -898,6 +912,9 @@ public final class IamAuthorizedActions {
         if (table.eventSourceMappingRoleActions().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no eventSourceMappingRoleActions");
         }
+        if (table.onFailureDestinationRoleActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no onFailureDestinationRoleActions");
+        }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
@@ -1506,6 +1523,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions a function's execution role must be allowed for the record of a discarded batch to be sent to an
+     * OnFailure destination of {@code namespace}, in the order the Lambda developer guide lists them ("Your execution
+     * role must have permissions for the destination", "For an S3 destination: s3:PutObject and s3:ListBucket"). None
+     * where the file gives none.
+     */
+    public static List<DestinationAction> onFailureDestinationRoleActions(String namespace) {
+        return Holder.TABLE.onFailureDestinationRoleActions().getOrDefault(namespace, List.of());
+    }
+
+    /**
      * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
      * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
      * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
@@ -1696,7 +1723,8 @@ public final class IamAuthorizedActions {
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
                 executeApiInvocation(document.path("executeApiInvocation")),
-                eventSourceMappingRoleActions(document.path("eventSourceMappingRoleActions")),
+                roleActions(document, "eventSourceMappingRoleActions", IamAuthorizedActions::texts),
+                destinationRoleActions(document),
                 authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
@@ -2510,28 +2538,55 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The actions an event source mapping's execution role needs on the resource it reads, by that resource's
-     * namespace, each an action of that namespace named once.
+     * The actions {@code section} says an event source mapping's execution role needs on a resource, by that
+     * resource's namespace, each an action of that namespace named once.
      */
-    private static Map<String, List<String>> eventSourceMappingRoleActions(JsonNode namespaces) {
+    private static Map<String, List<String>> roleActions(JsonNode document, String section,
+                                                         Function<JsonNode, List<String>> read) {
+        JsonNode namespaces = document.path(section);
         if (namespaces.isMissingNode()) {
             return Map.of();
         }
         if (!namespaces.isObject()) {
-            throw new IllegalStateException(RESOURCE_NAME + " has eventSourceMappingRoleActions as something other "
-                    + "than a map");
+            throw new IllegalStateException(RESOURCE_NAME + " has " + section + " as something other than a map");
         }
         Map<String, List<String>> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> {
-            List<String> actions = texts(namespace.getValue());
+            List<String> actions = read.apply(namespace.getValue());
             String prefix = namespace.getKey() + ":";
             if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
                     .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives eventSourceMappingRoleActions."
-                        + namespace.getKey() + " " + namespace.getValue()
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + namespace.getKey() + " "
+                        + namespace.getValue()
                         + ", which is not actions of its own namespace, each named once");
             }
             found.put(namespace.getKey(), actions);
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The actions an event source mapping's execution role needs on its OnFailure destination, by the destination's
+     * namespace, each read as {@link #roleActions} reads one and with the ARN formats of what it is on.
+     */
+    private static Map<String, List<DestinationAction>> destinationRoleActions(JsonNode document) {
+        String section = "onFailureDestinationRoleActions";
+        Map<String, List<DestinationAction>> found = new LinkedHashMap<>();
+        roleActions(document, section, entries -> {
+            List<String> actions = new ArrayList<>();
+            entries.forEach(entry -> actions.add(JsonNodes.asText(entry.path("action"), "")));
+            return actions;
+        }).keySet().forEach(namespace -> {
+            List<DestinationAction> actions = new ArrayList<>();
+            document.path(section).path(namespace).forEach(entry -> {
+                List<String> formats = texts(entry.path("arnFormats"));
+                if (formats.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + namespace + " " + entry
+                            + ", which gives no ARN format");
+                }
+                actions.add(new DestinationAction(JsonNodes.asText(entry.path("action"), ""), formats));
+            });
+            found.put(namespace, List.copyOf(actions));
         });
         return Map.copyOf(found);
     }
