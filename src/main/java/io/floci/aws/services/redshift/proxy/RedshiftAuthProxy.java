@@ -23,6 +23,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
@@ -39,6 +40,7 @@ import java.util.function.BooleanSupplier;
 public class RedshiftAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(RedshiftAuthProxy.class);
+    private static final Duration ACCEPT_RETIREMENT_TIMEOUT = Duration.ofSeconds(5);
 
     private final String clusterKey;
     private final String backendHost;
@@ -71,6 +73,7 @@ public class RedshiftAuthProxy {
 
     private volatile boolean running;
     private ServerSocket serverSocket;
+    private Thread acceptThread;
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
                              String masterUsername, String masterPassword, String dbName,
@@ -173,7 +176,8 @@ public class RedshiftAuthProxy {
     public void start(int proxyPort) throws IOException {
         serverSocket = bindListener(proxyPort);
         running = true;
-        Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(this::acceptLoop);
+        acceptThread = Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).unstarted(this::acceptLoop);
+        acceptThread.start();
         LOG.infov("Redshift proxy started for cluster {0} on port {1} -> {2}:{3}",
                 clusterKey, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -181,10 +185,8 @@ public class RedshiftAuthProxy {
     /**
      * Bind the listener, retrying briefly on {@link BindException}. A reboot keeps the
      * cluster's proxy port fixed so the advertised endpoint is stable, which means the
-     * old listener is closed and the same port rebound milliseconds later; under load
-     * the kernel may not have released it yet and {@code SO_REUSEADDR} does not help
-     * while the previous accept loop is still tearing down. ~1s of retry absorbs that
-     * window; any other {@link IOException} propagates immediately.
+     * same port must be rebound. Retry transient bind conflicts for up to a second.
+     * Any other {@link IOException} propagates immediately.
      */
     private ServerSocket bindListener(int proxyPort) throws IOException {
         BindException lastFailure = null;
@@ -247,6 +249,18 @@ public class RedshiftAuthProxy {
         } catch (IOException e) {
             LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
             throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, e);
+        }
+        // A listener closed during accept can retain its descriptor until the accept thread exits.
+        Thread accepting = acceptThread;
+        if (accepting != null && accepting != Thread.currentThread() && accepting.isAlive()) {
+            try {
+                if (!accepting.join(ACCEPT_RETIREMENT_TIMEOUT)) {
+                    throw new IllegalStateException("Redshift proxy accept loop did not stop for cluster " + clusterKey);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while stopping Redshift proxy for cluster " + clusterKey, e);
+            }
         }
     }
 

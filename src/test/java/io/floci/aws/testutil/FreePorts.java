@@ -102,15 +102,15 @@ public final class FreePorts {
         }
     }
 
-    /** Waits up to ten seconds for a wildcard listener port to become available. */
+    /** Waits up to 500 ms for a wildcard listener port to become available. */
     public static void assertPortAvailable(int port) {
         assertAddressAvailable(new InetSocketAddress(port));
     }
 
-    /** Retries bind conflicts for up to ten seconds while the listener releases this address. */
+    /** Retries bind conflicts while the listener releases this address. */
     public static void assertAddressAvailable(SocketAddress address) {
         await("release of listener " + address)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
                 .ignoreException(BindException.class)
                 .untilAsserted(() -> probeAddress(address));
     }

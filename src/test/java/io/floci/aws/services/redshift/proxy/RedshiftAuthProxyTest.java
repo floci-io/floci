@@ -23,14 +23,17 @@ import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -279,6 +282,44 @@ class RedshiftAuthProxyTest {
             Thread.sleep(25);
         }
         assertEquals(expected, proxy.activeConnections());
+    }
+
+    @Test
+    void stopWaitsForTheAcceptLoopToExitAfterClosingTheListener() throws Exception {
+        CountDownLatch accepting = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        CountDownLatch releaseAccept = new CountDownLatch(1);
+        ServerSocket listener = mock(ServerSocket.class);
+        when(listener.accept()).thenAnswer(call -> {
+            accepting.countDown();
+            releaseAccept.await();
+            throw new SocketException("Listener closed");
+        });
+        doAnswer(call -> {
+            closed.countDown();
+            return null;
+        }).when(listener).close();
+        proxy = new RedshiftAuthProxy("cluster", "localhost", 1, "admin", "password", "dev",
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                (user, password) -> PasswordValidator.AuthResult.REJECT,
+                mock(S3Service.class), mock(IamService.class), 5000, 5000, 1) {
+            @Override
+            ServerSocket listenSocket(int port, int backlog) {
+                return listener;
+            }
+        };
+
+        proxy.start(0);
+        FutureTask<Void> stopped = new FutureTask<>(proxy::stop, null);
+        try {
+            assertTrue(accepting.await(5, TimeUnit.SECONDS), "accept loop never entered accept");
+            Thread.ofVirtual().start(stopped);
+            assertTrue(closed.await(5, TimeUnit.SECONDS), "stop never closed the listener");
+            assertThrows(TimeoutException.class, () -> stopped.get(100, TimeUnit.MILLISECONDS));
+        } finally {
+            releaseAccept.countDown();
+        }
+        stopped.get(5, TimeUnit.SECONDS);
     }
 
     @Test
