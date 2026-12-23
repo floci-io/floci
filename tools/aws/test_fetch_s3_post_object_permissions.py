@@ -46,8 +46,8 @@ ACL = """<h3 id="acl-access-policy-permission-mapping">Mapping of ACL permission
 </tr>
 </table>"""
 
-TAGGING = """<ul><li><p>PUT Object and Initiate Multipart Upload &#8211; You can specify tags when you create objects. You
-specify tags using the <code class="code">x-amz-tagging</code> request header.</p></li>
+TAGGING = """<ul><li><p>PUT Object and Initiate Multipart Upload &#8211; You can specify tags when you create objects.
+You specify tags using the <code class="code">x-amz-tagging</code> request header.</p></li>
 <li><p>POST Object &#8211; You can specify tags in your POST request. If the tags you specify exceed the header size
 limit, you can use this POST method in which you include the tags in the body.</p></li></ul>"""
 
