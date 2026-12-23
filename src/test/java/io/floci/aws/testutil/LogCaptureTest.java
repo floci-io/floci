@@ -82,6 +82,25 @@ class LogCaptureTest {
     }
 
     @Test
+    void formattedReadsWhatEveryThreadLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formatted(LogCaptureTest.class, () -> {
+            logger.log(Level.INFO, "from {0}", "this thread");
+            Thread other = new Thread(() -> logger.log(Level.INFO, "from {0}", "another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(List.of("from this thread", "from another thread"), logged);
+    }
+
+    @Test
     void listenFromThisThreadHandsOverEachRecordAsItIsLoggedAndLeavesOutAnotherThread() {
         Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
         List<String> events = new ArrayList<>();

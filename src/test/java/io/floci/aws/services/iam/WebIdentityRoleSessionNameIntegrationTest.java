@@ -135,9 +135,9 @@ class WebIdentityRoleSessionNameIntegrationTest {
     void aTrustPolicysRefusalIsLoggedWithTheProviderAndSubject() {
         Role role = role(sessionNameCondition("deploy-42"));
 
-        List<String> logged = LogCapture.capture(StsQueryHandler.class,
+        List<String> logged = LogCapture.formatted(StsQueryHandler.class,
                 () -> assertThrows(StsException.class, () -> assume(role, "deploy-43"))).stream()
-                .map(LogCapture::formatted).filter(line -> line.contains(role.arn())).toList();
+                .filter(line -> line.contains(role.arn())).toList();
 
         assertEquals(List.of("IAM trust policy DENY: caller=" + providerArn + " subject=" + SUBJECT
                 + " action=sts:AssumeRoleWithWebIdentity role=" + role.arn()), logged);

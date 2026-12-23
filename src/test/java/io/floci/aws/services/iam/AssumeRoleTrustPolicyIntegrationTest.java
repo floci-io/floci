@@ -1,9 +1,12 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -52,6 +55,25 @@ class AssumeRoleTrustPolicyIntegrationTest {
             .header("Authorization", auth(accountId, "iam"))
         .when().post("/")
         .then().statusCode(200);
+    }
+
+    /** AssumeRole of {@code roleArn}, signed by {@code account}'s root. */
+    private static ValidatableResponse assumeRole(String account, String roleArn) {
+        return assumeRequest(account, roleArn).when().post("/").then();
+    }
+
+    private static RequestSpecification assumeRequest(String account, String roleArn) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "AssumeRole")
+            .formParam("RoleArn", roleArn)
+            .formParam("RoleSessionName", SESSION)
+            .header("Authorization", auth(account, "sts"));
+    }
+
+    /** The lines {@code source} logs naming {@code roleArn} while {@code request} runs. */
+    private static List<String> loggedFor(Class<?> source, String roleArn, Runnable request) {
+        return LogCapture.formatted(source, request).stream().filter(line -> line.contains(roleArn)).toList();
     }
 
     @Test
@@ -157,7 +179,7 @@ class AssumeRoleTrustPolicyIntegrationTest {
     /**
      * A caller of another account the trust policy does not name is refused, and logged, by IAM enforcement before
      * STS reads the trust policy; the role's own account root, which enforcement lets act in its account, is refused
-     * by STS.
+     * and logged by STS.
      */
     @Test
     void aTrustPolicysRefusalIsLogged() {
@@ -165,17 +187,15 @@ class AssumeRoleTrustPolicyIntegrationTest {
         String roleArn = "arn:aws:iam::" + ACCOUNT_B + ":role/" + role;
         createRoleInB(role);
 
-        List<String> logged = LogCapture.capture(StsQueryHandler.class, () -> given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "AssumeRole")
-            .formParam("RoleArn", roleArn)
-            .formParam("RoleSessionName", SESSION)
-            .header("Authorization", auth(ACCOUNT_B, "sts"))
-        .when().post("/")
-        .then().statusCode(403)).stream().map(LogCapture::formatted).filter(line -> line.contains(roleArn)).toList();
+        List<String> anotherAccount = loggedFor(IamEnforcementFilter.class, roleArn,
+                () -> assumeRole(ACCOUNT_C, roleArn).statusCode(403));
+        List<String> theRolesAccount = loggedFor(StsQueryHandler.class, roleArn,
+                () -> assumeRole(ACCOUNT_B, roleArn).statusCode(403));
 
+        assertEquals(List.of("IAM enforcement DENY: akid=" + ACCOUNT_C + " caller=arn:aws:iam::" + ACCOUNT_C
+                + ":root action=sts:AssumeRole resource=" + roleArn), anotherAccount);
         assertEquals(List.of("IAM trust policy DENY: caller=arn:aws:iam::" + ACCOUNT_B
-                + ":root action=sts:AssumeRole role=" + roleArn), logged);
+                + ":root action=sts:AssumeRole role=" + roleArn), theRolesAccount);
     }
 
     /**
@@ -189,18 +209,12 @@ class AssumeRoleTrustPolicyIntegrationTest {
         createRole(ACCOUNT_B, role, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT_B + ":root\"},\"Action\":\"sts:AssumeRole\"}]}");
 
-        List<String> logged = LogCapture.capture(StsQueryHandler.class, () -> given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "AssumeRole")
-            .formParam("RoleArn", roleArn)
-            .formParam("RoleSessionName", SESSION)
+        List<String> logged = loggedFor(StsQueryHandler.class, roleArn, () -> assumeRequest(ACCOUNT_B, roleArn)
             .formParam("Tags.member.1.Key", "Project")
             .formParam("Tags.member.1.Value", "blue")
-            .header("Authorization", auth(ACCOUNT_B, "sts"))
         .when().post("/")
         .then().statusCode(403)
-            .body(containsString("is not authorized to perform: sts:TagSession on resource: " + roleArn)))
-                .stream().map(LogCapture::formatted).filter(line -> line.contains(roleArn)).toList();
+            .body(containsString("is not authorized to perform: sts:TagSession on resource: " + roleArn)));
 
         assertEquals(List.of("IAM trust policy DENY: caller=arn:aws:iam::" + ACCOUNT_B
                 + ":root action=sts:TagSession role=" + roleArn), logged);
