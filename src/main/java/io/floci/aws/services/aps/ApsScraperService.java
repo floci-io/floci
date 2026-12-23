@@ -1,6 +1,8 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -14,6 +16,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.ScraperLoggingConfiguration;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.quarkus.runtime.ShutdownEvent;
@@ -187,9 +190,10 @@ public class ApsScraperService {
             scraper.setScraperId(scraperId);
             scraper.setArn(regionResolver.buildArn("aps", region, ApsScraperStore.SCRAPER_PREFIX + scraperId));
             scraper.setAlias(text(request, "alias"));
-            scraper.setRoleArn(iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
-                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH),
-                    null).getArn());
+            IamRole role = iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
+                    scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH), null);
+            scraper.setRoleArn(role.getArn());
+            scraper.setRoleId(role.getRoleId());
             scraper.setStatus(CREATING);
             scraper.setCreatedAt(now);
             scraper.setLastModifiedAt(now);
@@ -481,10 +485,10 @@ public class ApsScraperService {
     }
 
     /**
-     * Stops the scraper's collector, then deletes the access entry of its role on its EKS cluster, the scraper, its
-     * logging configuration and the receipts of its updates and logging requests. The receipts of the create and delete
-     * outlive it, as CreateWorkspace's do. A collector Docker did not remove, or an access entry not deleted, keeps the
-     * scraper DELETING, and the next tick tries again.
+     * Stops the scraper's collector, then deletes the access entry of its role on its EKS cluster, its service-linked
+     * role, the scraper, its logging configuration and the receipts of its updates and logging requests. The
+     * receipts of the create and delete outlive it, as CreateWorkspace's do. A collector Docker did not remove, or an
+     * access entry or role not deleted, keeps the scraper DELETING, and the next tick tries again.
      */
     private void remove(String accountId, String region, String scraperId) {
         Scraper scraper = store.scraperIn(accountId, region, scraperId).orElse(null);
@@ -499,8 +503,17 @@ public class ApsScraperService {
         }
         try {
             accessEntries.revoke(accountId, region, scraper);
+            // "Amazon Managed Service for Prometheus cleans up the resources and deletes the service-linked role for
+            // you" once every collector of the role is deleted, and each scraper has its own. Only the role its create
+            // got is deleted: a role the account deleted already, or one made since under the same name, is left as
+            // it is, as is the role of a scraper stored before its role's id was kept.
+            if (scraper.getRoleId() != null && AwsArnUtils.isArn(scraper.getRoleArn())) {
+                AwsArnShapes.roleName(AwsArnUtils.parse(scraper.getRoleArn()))
+                        .ifPresent(name -> iam.deleteServiceLinkedRoleIfPresent(name, scraper.getRoleId()));
+            }
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not delete the access entry of AMP scraper {0}; its delete is tried again", scraperId);
+            LOG.warnv(e, "Could not delete the access entry or the service-linked role of AMP scraper {0}; its delete "
+                    + "is tried again", scraperId);
             return;
         }
         synchronized (store.lock()) {
@@ -760,6 +773,7 @@ public class ApsScraperService {
         copy.setArn(source.getArn());
         copy.setAlias(source.getAlias());
         copy.setRoleArn(source.getRoleArn());
+        copy.setRoleId(source.getRoleId());
         copy.setStatus(source.getStatus());
         copy.setStatusReason(source.getStatusReason());
         copy.setCreatedAt(source.getCreatedAt());

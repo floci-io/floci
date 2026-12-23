@@ -137,17 +137,29 @@ class ApsScraperIntegrationTest {
     }
 
     @Test
-    void theScrapersServiceLinkedRoleIsCreatedInIam() {
+    void theScrapersServiceLinkedRoleIsCreatedInIamAndDeletedWithIt() {
         String scraperId = createScraper(clusterArn);
+        String role = roleName(scraperId);
 
-        given()
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "GetRole")
-                .formParam("RoleName", "AWSServiceRoleForAmazonPrometheusScraper_" + scraperId.substring(2, 17))
-                .when().post("/")
-                .then().statusCode(200)
+        getRole(role).statusCode(200)
                 .body("GetRoleResponse.GetRoleResult.Role.Path",
                         equalTo("/aws-service-role/scraper.aps.amazonaws.com/"));
+
+        awaitStatus(scraperId, "ACTIVE");
+        given().when().delete("/scrapers/" + scraperId)
+                .then().statusCode(202);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> describe(scraperId).statusCode(404));
+        getRole(role).statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
+    }
+
+    private ValidatableResponse getRole(String name) {
+        return given()
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "GetRole")
+                .formParam("RoleName", name)
+                .when().post("/")
+                .then();
     }
 
     @Test
@@ -165,7 +177,7 @@ class ApsScraperIntegrationTest {
             scraperId = createScraper(arn);
             String id = scraperId;
             awaitStatus(id, "ACTIVE");
-            String name = "AWSServiceRoleForAmazonPrometheusScraper_" + id.substring(2, 17);
+            String name = roleName(id);
             String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/" + name;
 
             given().when().get("/clusters/" + cluster + "/access-entries")
@@ -323,6 +335,11 @@ class ApsScraperIntegrationTest {
                 + subnetId + "\"]}},"
                 + "\"destination\":{\"ampConfiguration\":{\"workspaceArn\":\"" + workspaceArn + "\"}},"
                 + "\"tags\":{\"team\":\"metrics\"}}";
+    }
+
+    /** The service-linked role a scraper's create gets: AMP's role name with the scraper's id as its suffix. */
+    private static String roleName(String scraperId) {
+        return "AWSServiceRoleForAmazonPrometheusScraper_" + scraperId.substring(2, 17);
     }
 
     private static ValidatableResponse describe(String scraperId) {
