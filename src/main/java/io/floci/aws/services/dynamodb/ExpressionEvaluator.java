@@ -552,7 +552,10 @@ final class ExpressionEvaluator {
             case FunctionOperand function -> {
                 function.args().forEach(arg -> checkOperand(arg, exprType, names, values, requireDefined));
                 requireKnownFunction(function.functionName(), exprType);
-                if ("size".equals(function.functionName().toLowerCase()) && !isSearchCondition(exprType)) {
+                if (!isSearchCondition(exprType)) {
+                    if (!"size".equals(function.functionName())) {
+                        throw functionNotAllowed(exprType, function.functionName());
+                    }
                     validateSizeOperand(function, exprType, values);
                 }
             }
@@ -590,6 +593,11 @@ final class ExpressionEvaluator {
         if (!CONDITION_FUNCTIONS.contains(name)) {
             throw invalidExpression(exprType, DynamoDbPartiQLParser.invalidFunctionName(name));
         }
+    }
+
+    private static AwsException functionNotAllowed(String exprType, String function) {
+        return invalidExpression(exprType,
+                "The function is not allowed to be used this way in an expression; function: " + function);
     }
 
     private static void requireOrderedOperands(String operator, String exprType, JsonNode values,
@@ -674,8 +682,7 @@ final class ExpressionEvaluator {
         String name = f.functionName().toLowerCase();
         boolean searchCondition = isSearchCondition(exprType);
         if (name.equals("size") && !searchCondition) {
-            throw invalidExpression(exprType,
-                    "The function is not allowed to be used this way in an expression; function: " + f.functionName());
+            throw functionNotAllowed(exprType, f.functionName());
         }
         if (name.equals("attribute_exists") || name.equals("attribute_not_exists")) {
             requireOperandCount(f.functionName(), f.args(), 1, exprType);
@@ -706,12 +713,13 @@ final class ExpressionEvaluator {
     }
 
     private static void requireAttributeTypeName(Operand operand, String exprType, JsonNode values) {
+        String type = operandValueType(operand, values);
+        if (type != null && !type.equals("S")) {
+            throw incorrectOperandType(exprType, "attribute_type", type);
+        }
         JsonNode value = placeholderValue(operand, values);
         if (value == null) {
             return;
-        }
-        if (!value.has("S")) {
-            throw incorrectOperandType(exprType, "attribute_type", operandValueType(operand, values));
         }
         String typeName = JsonNodes.asText(value.get("S"));
         if (!DynamoDbPartiQLParser.ATTRIBUTE_TYPE_NAMES.contains(typeName)) {
@@ -729,9 +737,12 @@ final class ExpressionEvaluator {
         return false;
     }
 
-    // The DynamoDB type code (S, N, B, ...) of a placeholder value operand, or null
+    // The DynamoDB type code (S, N, B, ...) of a value or size() operand, or null
     // when the operand is a document path whose type can only be known at runtime.
     private static String operandValueType(Operand operand, JsonNode values) {
+        if (operand instanceof FunctionOperand function && "size".equals(function.functionName())) {
+            return "N";
+        }
         if (operand instanceof PlaceholderOperand p && values != null) {
             JsonNode v = values.get(p.name());
             if (v != null && v.isObject() && v.propertyNames().iterator().hasNext()) {
@@ -1031,9 +1042,30 @@ final class ExpressionEvaluator {
         return false;
     }
 
+    // Knuth-Morris-Pratt: both values come from the request or the item, so the search must stay linear.
     private static boolean containsBytes(byte[] bytes, byte[] part) {
-        return IntStream.rangeClosed(0, bytes.length - part.length)
-                .anyMatch(from -> Arrays.equals(bytes, from, from + part.length, part, 0, part.length));
+        if (part.length == 0) {
+            return true;
+        }
+        int[] fallback = new int[part.length];
+        for (int i = 1, matched = 0; i < part.length; i++) {
+            while (matched > 0 && part[i] != part[matched]) {
+                matched = fallback[matched - 1];
+            }
+            if (part[i] == part[matched]) {
+                matched++;
+            }
+            fallback[i] = matched;
+        }
+        for (int i = 0, matched = 0; i < bytes.length; i++) {
+            while (matched > 0 && bytes[i] != part[matched]) {
+                matched = fallback[matched - 1];
+            }
+            if (bytes[i] == part[matched] && ++matched == part.length) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ── Operand resolution ──

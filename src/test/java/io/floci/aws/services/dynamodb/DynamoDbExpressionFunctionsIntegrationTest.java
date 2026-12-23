@@ -18,6 +18,7 @@ import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 
 /** Functions and operands of filter and condition expressions. */
@@ -107,7 +108,13 @@ class DynamoDbExpressionFunctionsIntegrationTest {
             "NOT size(a)              | ''                        | not allowed to be used this way in an expression; function: size",
             "size(:v) = :v            | \":v\":{\"N\":\"1\"}      | operator or function: size, operand type: N",
             "NOT attribute_type(a, :v) | \":v\":{\"S\":\"number\"} | Invalid attribute type name found; type: number",
-            "attribute_type(a, :v)    | \":v\":{\"N\":\"1\"}      | operator or function: attribute_type, operand type: N"
+            "attribute_type(a, :v)    | \":v\":{\"N\":\"1\"}      | operator or function: attribute_type, operand type: N",
+            "contains(a) <> :v        | \":v\":{\"BOOL\":false}   | not allowed to be used this way in an expression; function: contains",
+            "attribute_type(a) = :v   | \":v\":{\"S\":\"S\"}       | not allowed to be used this way in an expression; function: attribute_type",
+            "begins_with(a, :v) <> :v | \":v\":{\"S\":\"x\"}       | not allowed to be used this way in an expression; function: begins_with",
+            "size(size(a)) = :v       | \":v\":{\"N\":\"1\"}       | operator or function: size, operand type: N",
+            "begins_with(a, size(a))  | ''                        | operator or function: begins_with, operand type: N",
+            "attribute_type(a, size(a)) | ''                      | operator or function: attribute_type, operand type: N"
     })
     void malformedExpressionIsRefused(String expression, String values, String message) {
         assertRefused(expression, values, message);
@@ -118,6 +125,11 @@ class DynamoDbExpressionFunctionsIntegrationTest {
                 .statusCode(400)
                 .body("__type", endsWith("ValidationException"))
                 .body("message", containsString(message));
+        ddb("GetItem", """
+                {"TableName":"%s","Key":{"pk":{"S":"str"}}}
+                """.formatted(table))
+                .statusCode(200)
+                .body("Item.a.S", equalTo("x"));
     }
 
     @Test

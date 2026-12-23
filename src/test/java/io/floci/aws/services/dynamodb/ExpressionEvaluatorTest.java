@@ -9,8 +9,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -994,6 +998,29 @@ class ExpressionEvaluatorTest {
                     () -> ExpressionEvaluator.validateSyntax("((a = :v)) $", "ConditionExpression"));
             assertEquals("Invalid ConditionExpression: The expression has redundant parentheses;", e.getMessage());
         }
+    }
+
+    @Test
+    void binaryContainsStaysFastWhenEveryOffsetNearlyMatches() {
+        JsonNode attribute = binary(new byte[2_000_000]);
+        byte[] search = new byte[1_000_000];
+        search[search.length - 1] = 1;
+        JsonNode missing = binary(search);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertFalse(ExpressionEvaluator.contains(attribute, missing)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aaab, aab, true", "abababc, ababc, true", "aabaaabaaac, aabaaac, true",
+            "abcabd, abd, true", "ababab, abb, false", "aaaa, aaaaa, false", "abc, '', true", "'', a, false"})
+    void binaryContainsFindsAPartAfterAPartialMatch(String bytes, String part, boolean found) {
+        assertEquals(found, ExpressionEvaluator.contains(binary(bytes.getBytes(StandardCharsets.UTF_8)),
+                binary(part.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    private static JsonNode binary(byte[] bytes) {
+        return JsonNodeFactory.instance.objectNode().put("B", Base64.getEncoder().encodeToString(bytes));
     }
 
     @ParameterizedTest
