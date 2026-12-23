@@ -3634,15 +3634,12 @@ public class DynamoDbService {
         boolean onDemand = "PAY_PER_REQUEST".equals(table.getBillingMode());
         for (GlobalSecondaryIndex create : gsiCreates) {
             if (onDemand && Boolean.TRUE.equals(create.getThroughputGiven())) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Neither ReadCapacityUnits nor "
-                        + "WriteCapacityUnits can be specified for index: " + create.getIndexName()
-                        + " when BillingMode is PAY_PER_REQUEST", 400);
+                throw invalidParameter("Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: "
+                        + create.getIndexName() + " when BillingMode is PAY_PER_REQUEST");
             }
             if (!onDemand && Boolean.FALSE.equals(create.getThroughputGiven())) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Both ReadCapacityUnits and "
-                        + "WriteCapacityUnits must be specified for index: " + create.getIndexName(), 400);
+                throw invalidParameter("Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: "
+                        + create.getIndexName());
             }
         }
     }
