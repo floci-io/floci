@@ -172,8 +172,9 @@ public class SqsEventSourcePoller implements Resettable {
     }
 
     /**
-     * Starts one tick's work for a mapping. Package-private (not private) only so unit tests can drive
-     * a single poll directly and wait for it to finish through the returned future.
+     * Starts one tick's work for a mapping. The returned future completes once every batch the tick
+     * started has been delivered. Package-private (not private) only so unit tests can drive a single
+     * poll directly and wait for it to finish through the returned future.
      */
     Future<?> pollAndInvoke(EventSourceMapping esm) {
         return pollAndInvoke(esm, maximumConcurrency(esm));
@@ -184,7 +185,7 @@ public class SqsEventSourcePoller implements Resettable {
      * {@code batches} of them. A tick's batches are bounded so that invocations which end at once, as
      * throttled ones do, cannot run through the whole queue.
      */
-    private Future<?> pollAndInvoke(EventSourceMapping esm, int batches) {
+    private CompletableFuture<Void> pollAndInvoke(EventSourceMapping esm, int batches) {
         String uuid = esm.getUuid();
         if (activePolls.putIfAbsent(uuid, Boolean.TRUE) != null) {
             return CompletableFuture.completedFuture(null);
@@ -195,32 +196,45 @@ public class SqsEventSourcePoller implements Resettable {
             activePolls.remove(uuid);
             return CompletableFuture.completedFuture(null);
         }
-        return pollExecutor.submit(() -> {
-            ReceivedBatch batch = null;
-            try {
-                batch = receiveBatch(esm);
-                if (batch != null) {
-                    activeInvocations.merge(uuid, 1, Integer::sum);
+        CompletableFuture<Void> tick = new CompletableFuture<>();
+        try {
+            pollExecutor.execute(() -> {
+                CompletableFuture<Void> later = CompletableFuture.completedFuture(null);
+                try {
+                    ReceivedBatch batch = null;
+                    try {
+                        batch = receiveBatch(esm);
+                        if (batch != null) {
+                            activeInvocations.merge(uuid, 1, Integer::sum);
+                        }
+                    } catch (Exception e) {
+                        logPollError(esm, e);
+                    } finally {
+                        activePolls.remove(uuid);
+                    }
+                    if (batch == null) {
+                        return;
+                    }
+                    try {
+                        if (batches > 1 && timerIds.containsKey(uuid)) {
+                            later = pollAndInvoke(esm, batches - 1);
+                        }
+                        deliverBatch(esm, batch);
+                    } catch (Exception e) {
+                        logPollError(esm, e);
+                    } finally {
+                        activeInvocations.computeIfPresent(uuid, (key, running) -> running > 1 ? running - 1 : null);
+                    }
+                } finally {
+                    // The tick ends with the last of the batches it chained, not with its own.
+                    later.whenComplete((done, failure) -> tick.complete(null));
                 }
-            } catch (Exception e) {
-                logPollError(esm, e);
-            } finally {
-                activePolls.remove(uuid);
-            }
-            if (batch == null) {
-                return;
-            }
-            try {
-                if (batches > 1 && timerIds.containsKey(uuid)) {
-                    pollAndInvoke(esm, batches - 1);
-                }
-                deliverBatch(esm, batch);
-            } catch (Exception e) {
-                logPollError(esm, e);
-            } finally {
-                activeInvocations.computeIfPresent(uuid, (key, running) -> running > 1 ? running - 1 : null);
-            }
-        });
+            });
+        } catch (RuntimeException e) {
+            activePolls.remove(uuid);
+            throw e;
+        }
+        return tick;
     }
 
     /** A mapping with no MaximumConcurrency invokes one batch at a time: see docs/services/lambda.md. */
@@ -335,7 +349,7 @@ public class SqsEventSourcePoller implements Resettable {
             for (Message m : messages) {
                 if (!keep.contains(m)) {
                     try {
-                        sqsService.deleteMessage(esm.getQueueUrl(), m.getReceiptHandle(), esm.getRegion());
+                        sqsService.deleteMessage(esm.getQueueUrl(), receivedHandle(m, receivedById), esm.getRegion());
                     } catch (Exception e) {
                         LOG.warnv("ESM {0}: failed to delete filtered-out message {1}: {2}",
                                 esm.getUuid(), m.getMessageId(), e.getMessage());
@@ -376,7 +390,7 @@ public class SqsEventSourcePoller implements Resettable {
             for (Message msg : toDelete) {
                 try {
                     sqsService.deleteMessage(esm.getQueueUrl(),
-                            msg.getReceiptHandle(), esm.getRegion());
+                            receivedHandle(msg, receivedById), esm.getRegion());
                 } catch (Exception e) {
                     LOG.warnv("Failed to delete message {0}: {1}",
                             msg.getMessageId(), e.getMessage());
@@ -437,6 +451,16 @@ public class SqsEventSourcePoller implements Resettable {
                         esm.getUuid(), msg.getMessageId(), e.getMessage());
             }
         }
+    }
+
+    /**
+     * The receipt handle this mapping received the message under. The live message's handle is the
+     * newest delivery's, which a later receive replaces while an earlier invocation still runs, so a
+     * delete with it would remove a delivery this batch does not own.
+     */
+    private static String receivedHandle(Message msg, Map<String, ReceivedMessage> receivedById) {
+        ReceivedMessage receipt = receivedById.get(msg.getMessageId());
+        return receipt == null ? msg.getReceiptHandle() : receipt.receiptHandle();
     }
 
     /**

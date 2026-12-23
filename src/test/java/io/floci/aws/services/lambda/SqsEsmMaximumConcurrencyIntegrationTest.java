@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,12 @@ class SqsEsmMaximumConcurrencyIntegrationTest {
 
     @InjectMock
     LambdaExecutorService executorService;
+
+    @Inject
+    SqsEventSourcePoller poller;
+
+    @Inject
+    EsmStore esmStore;
 
     private final List<String> started = new CopyOnWriteArrayList<>();
     private final Map<String, Integer> running = new ConcurrentHashMap<>();
@@ -83,7 +91,7 @@ class SqsEsmMaximumConcurrencyIntegrationTest {
     }
 
     @Test
-    void aStandardQueueIsDeliveredUpToTheConfiguredBatchesAtOnce() {
+    void aStandardQueueIsDeliveredUpToTheConfiguredBatchesAtOnce() throws Exception {
         createQueue("esm-maximum-concurrency", Map.of());
         for (int i = 1; i <= 5; i++) {
             send("m" + i, Map.of());
@@ -91,8 +99,11 @@ class SqsEsmMaximumConcurrencyIntegrationTest {
         createMapping("esm-maximum-concurrency", 3);
 
         await().atMost(Duration.ofSeconds(10)).until(() -> started.size() == 3);
-        // Two more poll intervals pass with every slot taken.
-        await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(4)).until(() -> started.size() == 3);
+        // Every slot is taken: one more poll, awaited to its end, leaves the other two on the queue.
+        pollOnce();
+        assertEquals(3, started.size());
+        assertEquals("2", queueAttribute("ApproximateNumberOfMessages"));
+        assertEquals("3", queueAttribute("ApproximateNumberOfMessagesNotVisible"));
 
         release.countDown();
         await().atMost(Duration.ofSeconds(10)).until(() -> started.size() == 5 && running.isEmpty());
@@ -100,7 +111,7 @@ class SqsEsmMaximumConcurrencyIntegrationTest {
     }
 
     @Test
-    void aFifoQueueDeliversOneBatchPerMessageGroupAtOnce() {
+    void aFifoQueueDeliversOneBatchPerMessageGroupAtOnce() throws Exception {
         createQueue("esm-maximum-concurrency.fifo",
                 Map.of("Attribute.1.Name", "FifoQueue", "Attribute.1.Value", "true"));
         for (String body : List.of("a1", "a2", "b1", "b2")) {
@@ -109,12 +120,34 @@ class SqsEsmMaximumConcurrencyIntegrationTest {
         createMapping("esm-maximum-concurrency.fifo", 4);
 
         await().atMost(Duration.ofSeconds(10)).until(() -> started.size() == 2);
-        await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(4)).until(() -> started.size() == 2);
+        // Slots are free, but both groups are in flight: one more poll, awaited to its end, starts nothing.
+        pollOnce();
         assertEquals(List.of("a1", "b1"), started.stream().sorted().toList());
+        assertEquals("2", queueAttribute("ApproximateNumberOfMessagesNotVisible"));
 
         release.countDown();
         await().atMost(Duration.ofSeconds(10)).until(() -> started.size() == 4 && running.isEmpty());
         assertEquals(List.of("a2", "b2"), started.subList(2, 4).stream().sorted().toList());
+    }
+
+    /** Drives one poll of the mapping and waits for every batch it starts to be delivered. */
+    private void pollOnce() throws Exception {
+        EventSourceMapping esm = esmStore.getForAccount("000000000000", mappingId).orElseThrow();
+        poller.pollAndInvoke(esm).get(10, TimeUnit.SECONDS);
+    }
+
+    private String queueAttribute(String name) {
+        return given()
+            .contentType(SQS_CONTENT_TYPE)
+            .formParam("Action", "GetQueueAttributes")
+            .formParam("QueueUrl", queueUrl)
+            .formParam("AttributeName.1", name)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath()
+            .getString("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value");
     }
 
     private void createQueue(String name, Map<String, String> attributes) {

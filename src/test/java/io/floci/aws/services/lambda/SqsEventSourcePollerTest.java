@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -46,11 +47,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -594,12 +593,16 @@ class SqsEventSourcePollerTest {
         verify(sqsService, times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
 
         invocations.release.countDown();
+        // The tick's future covers both of its batches, so their deletes are done once it is.
         awaitPoll(firstTick);
-        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
-        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
 
-        pollUntilStarted(esm, invocations, 4);
-        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m4", "us-east-1");
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(4, invocations.started.get());
+        verify(sqsService, times(4)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m3", "us-east-1");
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m4", "us-east-1");
         assertEquals(2, invocations.mostAtOnce.get());
     }
 
@@ -613,12 +616,16 @@ class SqsEventSourcePollerTest {
 
         Future<?> firstTick = poller.pollAndInvoke(esm);
         invocations.awaitStarted(1);
+        // The one slot is taken, so a later tick receives nothing.
         awaitPoll(poller.pollAndInvoke(esm));
         assertEquals(1, invocations.started.get());
+        verify(sqsService, times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
 
         invocations.release.countDown();
         awaitPoll(firstTick);
-        pollUntilStarted(esm, invocations, 2);
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(2, invocations.started.get());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
         assertEquals(1, invocations.mostAtOnce.get());
     }
 
@@ -636,7 +643,7 @@ class SqsEventSourcePollerTest {
 
         awaitPoll(poller.pollAndInvoke(esm));
 
-        verify(sqsService, after(300).times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService, times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
     }
 
     @Test
@@ -655,7 +662,7 @@ class SqsEventSourcePollerTest {
 
         awaitPoll(poller.pollAndInvoke(esm));
 
-        verify(sqsService, after(300).times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService, times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
         verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
     }
 
@@ -669,19 +676,10 @@ class SqsEventSourcePollerTest {
                 });
     }
 
-    private void pollUntilStarted(EventSourceMapping esm, BlockingInvocations invocations, int count)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (invocations.started.get() < count && System.nanoTime() < deadline) {
-            awaitPoll(poller.pollAndInvoke(esm));
-            Thread.sleep(10);
-        }
-        assertEquals(count, invocations.started.get());
-    }
-
     /** Invocations that run until released, with the most that ever ran at once. */
     private final class BlockingInvocations {
         private final AtomicInteger started = new AtomicInteger();
+        private final Semaphore startSignals = new Semaphore(0);
         private final AtomicInteger running = new AtomicInteger();
         private final AtomicInteger mostAtOnce = new AtomicInteger();
         private final CountDownLatch release = new CountDownLatch(1);
@@ -691,6 +689,7 @@ class SqsEventSourcePollerTest {
                     .thenAnswer(inv -> {
                         mostAtOnce.accumulateAndGet(running.incrementAndGet(), Math::max);
                         started.incrementAndGet();
+                        startSignals.release();
                         try {
                             assertTrue(release.await(5, TimeUnit.SECONDS), "the test never released the invocation");
                             return new InvokeResult();
@@ -701,12 +700,29 @@ class SqsEventSourcePollerTest {
         }
 
         private void awaitStarted(int count) throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (started.get() < count && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(count, started.get());
+            assertTrue(startSignals.tryAcquire(count, 5, TimeUnit.SECONDS),
+                    "expected " + count + " invocations to start, saw " + started.get());
         }
+    }
+
+    @Test
+    void aSuccessfulBatchDeletesWithTheReceiptItWasReceivedUnder() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        Message msg = message("m1");
+        stubReceive(esm, List.of(msg));
+        // A later receive of the same message, while this invocation still runs, replaces the handle
+        // on the queue's live instance. The earlier batch must not delete that newer delivery.
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(inv -> {
+                    msg.setReceiptHandle("rh-m1-received-again");
+                    return new InvokeResult();
+                });
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+        verify(sqsService, never()).deleteMessage(esm.getQueueUrl(), "rh-m1-received-again", "us-east-1");
     }
 
     @Test
