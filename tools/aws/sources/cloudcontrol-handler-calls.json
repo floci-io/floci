@@ -1,0 +1,661 @@
+{
+  "_source": {
+    "emulator": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/state/native",
+    "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
+    "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
+    "retrieved": "2026-12-23",
+    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties and primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
+  },
+  "types": {
+    "AWS::ApiGateway::RestApi": {
+      "calls": {
+        "create": [
+          "apigateway:POST"
+        ],
+        "update": [
+          "apigateway:PATCH"
+        ],
+        "delete": [
+          "apigateway:DELETE"
+        ]
+      },
+      "identifier": [
+        "RestApiId"
+      ],
+      "properties": [
+        "ApiKeySourceType",
+        "BinaryMediaTypes",
+        "Body",
+        "BodyS3Location",
+        "CloneFrom",
+        "Description",
+        "DisableExecuteApiEndpoint",
+        "EndpointAccessMode",
+        "EndpointConfiguration",
+        "FailOnWarnings",
+        "MinimumCompressionSize",
+        "Mode",
+        "Name",
+        "Parameters",
+        "Policy",
+        "RestApiId",
+        "RootResourceId",
+        "SecurityPolicy",
+        "Tags",
+        "Version"
+      ]
+    },
+    "AWS::AppConfig::Application": {
+      "calls": {
+        "create": [
+          "appconfig:CreateApplication"
+        ],
+        "update": [
+          "appconfig:UpdateApplication"
+        ],
+        "delete": [
+          "appconfig:DeleteApplication"
+        ]
+      },
+      "identifier": [
+        "ApplicationId"
+      ],
+      "properties": [
+        "ApplicationId",
+        "Description",
+        "Name",
+        "Tags"
+      ]
+    },
+    "AWS::AppConfig::ConfigurationProfile": {
+      "calls": {
+        "create": [
+          "appconfig:CreateConfigurationProfile"
+        ],
+        "update": [
+          "appconfig:UpdateConfigurationProfile"
+        ],
+        "delete": [
+          "appconfig:DeleteConfigurationProfile"
+        ]
+      },
+      "identifier": [
+        "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "properties": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "DeletionProtectionCheck",
+        "Description",
+        "KmsKeyArn",
+        "KmsKeyIdentifier",
+        "LocationUri",
+        "Name",
+        "RetrievalRoleArn",
+        "Tags",
+        "Type",
+        "Validators"
+      ]
+    },
+    "AWS::AppConfig::Environment": {
+      "calls": {
+        "create": [
+          "appconfig:CreateEnvironment"
+        ],
+        "update": [
+          "appconfig:UpdateEnvironment"
+        ],
+        "delete": [
+          "appconfig:DeleteEnvironment"
+        ]
+      },
+      "identifier": [
+        "ApplicationId",
+        "EnvironmentId"
+      ],
+      "properties": [
+        "ApplicationId",
+        "DeletionProtectionCheck",
+        "Description",
+        "EnvironmentId",
+        "Monitors",
+        "Name",
+        "Tags"
+      ]
+    },
+    "AWS::AppConfig::HostedConfigurationVersion": {
+      "calls": {
+        "create": [
+          "appconfig:CreateHostedConfigurationVersion"
+        ],
+        "delete": [
+          "appconfig:DeleteHostedConfigurationVersion"
+        ]
+      },
+      "identifier": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "VersionNumber"
+      ],
+      "properties": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "Content",
+        "ContentType",
+        "Description",
+        "LatestVersionNumber",
+        "VersionLabel",
+        "VersionNumber"
+      ]
+    },
+    "AWS::CloudWatch::Alarm": {
+      "calls": {
+        "create": [
+          "cloudwatch:PutMetricAlarm"
+        ],
+        "update": [
+          "cloudwatch:PutMetricAlarm"
+        ],
+        "delete": [
+          "cloudwatch:DeleteAlarms"
+        ]
+      },
+      "identifier": [
+        "AlarmName"
+      ],
+      "properties": [
+        "ActionConfiguration",
+        "ActionsEnabled",
+        "AlarmActions",
+        "AlarmDescription",
+        "AlarmName",
+        "Arn",
+        "ComparisonOperator",
+        "DatapointsToAlarm",
+        "Dimensions",
+        "EvaluateLowSampleCountPercentile",
+        "EvaluationCriteria",
+        "EvaluationInterval",
+        "EvaluationPeriods",
+        "EvaluationWindow",
+        "ExtendedStatistic",
+        "InsufficientDataActions",
+        "MetricName",
+        "Metrics",
+        "Namespace",
+        "OKActions",
+        "Period",
+        "Statistic",
+        "Tags",
+        "Threshold",
+        "ThresholdMetricId",
+        "TreatMissingData",
+        "Unit",
+        "WarmUpConfiguration"
+      ]
+    },
+    "AWS::DynamoDB::Table": {
+      "calls": {
+        "create": [
+          "dynamodb:CreateTable"
+        ],
+        "update": [
+          "dynamodb:UpdateTable"
+        ],
+        "delete": [
+          "dynamodb:DeleteTable"
+        ]
+      },
+      "identifier": [
+        "TableName"
+      ],
+      "properties": [
+        "Arn",
+        "AttributeDefinitions",
+        "BillingMode",
+        "ContributorInsightsSpecification",
+        "DeletionProtectionEnabled",
+        "GlobalSecondaryIndexes",
+        "ImportSourceSpecification",
+        "KeySchema",
+        "KinesisStreamSpecification",
+        "LocalSecondaryIndexes",
+        "OnDemandThroughput",
+        "PointInTimeRecoverySpecification",
+        "ProvisionedThroughput",
+        "ResourcePolicy",
+        "SSESpecification",
+        "StreamArn",
+        "StreamSpecification",
+        "TableClass",
+        "TableName",
+        "Tags",
+        "TimeToLiveSpecification",
+        "VectorIndexes",
+        "WarmThroughput"
+      ]
+    },
+    "AWS::EC2::KeyPair": {
+      "calls": {
+        "create": [
+          "ec2:CreateKeyPair",
+          "ec2:ImportKeyPair"
+        ],
+        "delete": [
+          "ec2:DeleteKeyPair"
+        ]
+      },
+      "identifier": [
+        "KeyName"
+      ],
+      "properties": [
+        "KeyFingerprint",
+        "KeyFormat",
+        "KeyName",
+        "KeyPairId",
+        "KeyType",
+        "PublicKeyMaterial",
+        "Tags"
+      ]
+    },
+    "AWS::IAM::ManagedPolicy": {
+      "calls": {
+        "create": [
+          "iam:CreatePolicy"
+        ],
+        "update": [
+          "iam:CreatePolicyVersion"
+        ],
+        "delete": [
+          "iam:DeletePolicy"
+        ]
+      },
+      "identifier": [
+        "PolicyArn"
+      ],
+      "properties": [
+        "AttachmentCount",
+        "CreateDate",
+        "DefaultVersionId",
+        "Description",
+        "Groups",
+        "IsAttachable",
+        "ManagedPolicyName",
+        "Path",
+        "PermissionsBoundaryUsageCount",
+        "PolicyArn",
+        "PolicyDocument",
+        "PolicyId",
+        "Roles",
+        "UpdateDate",
+        "Users"
+      ]
+    },
+    "AWS::Kinesis::Stream": {
+      "calls": {
+        "create": [
+          "kinesis:CreateStream",
+          "kinesis:IncreaseStreamRetentionPeriod",
+          "kinesis:StartStreamEncryption",
+          "kinesis:AddTagsToStream"
+        ],
+        "update": [
+          "kinesis:AddTagsToStream",
+          "kinesis:RemoveTagsFromStream",
+          "kinesis:IncreaseStreamRetentionPeriod",
+          "kinesis:DecreaseStreamRetentionPeriod"
+        ],
+        "delete": [
+          "kinesis:DeleteStream"
+        ]
+      },
+      "identifier": [
+        "Name"
+      ],
+      "properties": [
+        "Arn",
+        "DesiredShardLevelMetrics",
+        "MaxRecordSizeInKiB",
+        "Name",
+        "RecordDistributionStrategy",
+        "RetentionPeriodHours",
+        "ShardCount",
+        "StreamEncryption",
+        "StreamModeDetails",
+        "Tags",
+        "WarmThroughputMiBps",
+        "WarmThroughputObject"
+      ]
+    },
+    "AWS::Kinesis::StreamConsumer": {
+      "calls": {
+        "create": [
+          "kinesis:RegisterStreamConsumer"
+        ],
+        "delete": [
+          "kinesis:DeregisterStreamConsumer"
+        ]
+      },
+      "identifier": [
+        "ConsumerARN"
+      ],
+      "properties": [
+        "ConsumerARN",
+        "ConsumerCreationTimestamp",
+        "ConsumerName",
+        "ConsumerStatus",
+        "StreamARN",
+        "Tags"
+      ]
+    },
+    "AWS::Logs::Destination": {
+      "calls": {
+        "create": [
+          "logs:PutDestination"
+        ],
+        "update": [
+          "logs:PutDestination"
+        ],
+        "delete": [
+          "logs:DeleteDestination"
+        ]
+      },
+      "identifier": [
+        "DestinationName"
+      ],
+      "properties": [
+        "Arn",
+        "DestinationName",
+        "DestinationPolicy",
+        "RoleArn",
+        "Tags",
+        "TargetArn"
+      ]
+    },
+    "AWS::Logs::LogGroup": {
+      "calls": {
+        "create": [
+          "logs:CreateLogGroup"
+        ],
+        "delete": [
+          "logs:DeleteLogGroup"
+        ],
+        "read": [
+          "logs:DescribeLogGroups"
+        ],
+        "list": [
+          "logs:DescribeLogGroups"
+        ]
+      },
+      "identifier": [
+        "LogGroupName"
+      ],
+      "properties": [
+        "Arn",
+        "BearerTokenAuthenticationEnabled",
+        "DataProtectionPolicy",
+        "DeletionProtectionEnabled",
+        "FieldIndexPolicies",
+        "KmsKeyId",
+        "LogGroupArn",
+        "LogGroupClass",
+        "LogGroupName",
+        "ResourcePolicyDocument",
+        "RetentionInDays",
+        "Tags"
+      ]
+    },
+    "AWS::Logs::LogStream": {
+      "calls": {
+        "create": [
+          "logs:CreateLogStream"
+        ],
+        "delete": [
+          "logs:DeleteLogStream"
+        ],
+        "read": [
+          "logs:DescribeLogStreams"
+        ],
+        "list": [
+          "logs:DescribeLogStreams"
+        ]
+      },
+      "identifier": [
+        "LogGroupName",
+        "LogStreamName"
+      ],
+      "properties": [
+        "LogGroupName",
+        "LogStreamName"
+      ]
+    },
+    "AWS::S3::Bucket": {
+      "calls": {
+        "create": [
+          "s3:CreateBucket"
+        ],
+        "delete": [
+          "s3:DeleteBucket"
+        ]
+      },
+      "identifier": [
+        "BucketName"
+      ],
+      "properties": [
+        "AbacStatus",
+        "AccelerateConfiguration",
+        "AccessControl",
+        "AnalyticsConfigurations",
+        "Arn",
+        "BucketEncryption",
+        "BucketName",
+        "BucketNamePrefix",
+        "BucketNamespace",
+        "CorsConfiguration",
+        "DefaultStorageClass",
+        "DomainName",
+        "DualStackDomainName",
+        "IntelligentTieringConfigurations",
+        "InventoryConfigurations",
+        "LifecycleConfiguration",
+        "LoggingConfiguration",
+        "MetadataConfiguration",
+        "MetadataTableConfiguration",
+        "MetricsConfigurations",
+        "NotificationConfiguration",
+        "ObjectLockConfiguration",
+        "ObjectLockEnabled",
+        "OwnershipControls",
+        "PublicAccessBlockConfiguration",
+        "RegionalDomainName",
+        "ReplicationConfiguration",
+        "Tags",
+        "VersioningConfiguration",
+        "WebsiteConfiguration",
+        "WebsiteURL"
+      ]
+    },
+    "AWS::SNS::Topic": {
+      "calls": {
+        "create": [
+          "sns:CreateTopic"
+        ],
+        "update": [
+          "sns:SetTopicAttributes"
+        ],
+        "delete": [
+          "sns:DeleteTopic"
+        ]
+      },
+      "identifier": [
+        "TopicArn"
+      ],
+      "properties": [
+        "ArchivePolicy",
+        "ContentBasedDeduplication",
+        "DataProtectionPolicy",
+        "DeliveryStatusLogging",
+        "DisplayName",
+        "FifoThroughputScope",
+        "FifoTopic",
+        "KmsMasterKeyId",
+        "MaximumMessageSize",
+        "SignatureVersion",
+        "Subscription",
+        "Tags",
+        "TopicArn",
+        "TopicName",
+        "TracingConfig"
+      ]
+    },
+    "AWS::SQS::Queue": {
+      "calls": {
+        "create": [
+          "sqs:CreateQueue"
+        ],
+        "update": [
+          "sqs:SetQueueAttributes"
+        ],
+        "delete": [
+          "sqs:DeleteQueue"
+        ]
+      },
+      "client": "Sqs",
+      "identifier": [
+        "QueueUrl"
+      ],
+      "properties": [
+        "Arn",
+        "ContentBasedDeduplication",
+        "DeduplicationScope",
+        "DelaySeconds",
+        "FifoQueue",
+        "FifoThroughputLimit",
+        "KmsDataKeyReusePeriodSeconds",
+        "KmsMasterKeyId",
+        "MaximumMessageSize",
+        "MessageRetentionPeriod",
+        "QueueName",
+        "QueueUrl",
+        "ReceiveMessageWaitTimeSeconds",
+        "RedriveAllowPolicy",
+        "RedrivePolicy",
+        "SqsManagedSseEnabled",
+        "Tags",
+        "VisibilityTimeout"
+      ]
+    },
+    "AWS::SSM::Parameter": {
+      "calls": {
+        "create": [
+          "ssm:PutParameter"
+        ],
+        "update": [
+          "ssm:PutParameter"
+        ],
+        "delete": [
+          "ssm:DeleteParameter"
+        ]
+      },
+      "identifier": [
+        "Name"
+      ],
+      "properties": [
+        "AllowedPattern",
+        "Arn",
+        "DataType",
+        "Description",
+        "Name",
+        "Policies",
+        "Tags",
+        "Tier",
+        "Type",
+        "Value"
+      ]
+    },
+    "AWS::Scheduler::ScheduleGroup": {
+      "calls": {
+        "create": [
+          "scheduler:CreateScheduleGroup"
+        ],
+        "delete": [
+          "scheduler:DeleteScheduleGroup"
+        ]
+      },
+      "identifier": [
+        "Name"
+      ],
+      "properties": [
+        "Arn",
+        "CreationDate",
+        "LastModificationDate",
+        "Name",
+        "State",
+        "Tags"
+      ]
+    },
+    "AWS::SecretsManager::Secret": {
+      "calls": {
+        "create": [
+          "secretsmanager:CreateSecret"
+        ],
+        "update": [
+          "secretsmanager:UpdateSecret"
+        ],
+        "delete": [
+          "secretsmanager:DeleteSecret"
+        ]
+      },
+      "identifier": [
+        "Id"
+      ],
+      "properties": [
+        "Description",
+        "GenerateSecretString",
+        "Id",
+        "KmsKeyId",
+        "Name",
+        "ReplicaRegions",
+        "SecretString",
+        "Tags",
+        "Type"
+      ]
+    },
+    "AWS::StepFunctions::StateMachine": {
+      "calls": {
+        "create": [
+          "states:CreateStateMachine"
+        ],
+        "update": [
+          "states:UpdateStateMachine"
+        ],
+        "delete": [
+          "states:DeleteStateMachine"
+        ]
+      },
+      "identifier": [
+        "Arn"
+      ],
+      "properties": [
+        "Arn",
+        "Definition",
+        "DefinitionS3Location",
+        "DefinitionString",
+        "DefinitionSubstitutions",
+        "EncryptionConfiguration",
+        "LoggingConfiguration",
+        "Name",
+        "RoleArn",
+        "StateMachineName",
+        "StateMachineRevisionId",
+        "StateMachineType",
+        "Tags",
+        "TracingConfiguration"
+      ]
+    }
+  },
+  "unread": [
+    "queue_policies.rs QueuePolicyProvider"
+  ]
+}
