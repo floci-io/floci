@@ -1352,9 +1352,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * Gives each version of a replica being rebuilt the key the stored replica records for it, where that has the same
-     * {@code KmsKeyId}: rewriting a replica for a change to its primary does not encrypt its values again.
+     * {@code KmsKeyId}, and none otherwise, never its primary's, which is a key of another Region: rewriting a replica
+     * for a change to its primary does not encrypt its values again.
      */
     private void keepEncryptionKeys(Secret replica) {
+        replica.getVersions().values().forEach(version -> version.setEncryptionKeyArn(null));
         Secret stored = storedByArn(replica.getArn()).orElse(null);
         if (stored == null || stored.getVersions() == null
                 || !Objects.equals(stored.getKmsKeyId(), replica.getKmsKeyId())) {
@@ -1374,6 +1376,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         copy.setSecretString(source.getSecretString());
         copy.setSecretBinary(source.getSecretBinary());
         copy.setCreatedDate(source.getCreatedDate());
+        copy.setEncryptionKeyArn(source.getEncryptionKeyArn());
         copy.setVersionStages(source.getVersionStages() != null
                 ? new ArrayList<>(source.getVersionStages()) : null);
         return copy;
