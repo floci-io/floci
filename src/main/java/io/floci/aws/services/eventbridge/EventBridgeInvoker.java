@@ -101,6 +101,7 @@ public class EventBridgeInvoker {
     private final AppSyncTargetInvoker appSyncTargetInvoker;
     private final EventBridgeV2Service eventBridgeV2Service;
     private final ServiceRoleAuthorizer serviceRoles;
+    private final EmulatorConfig config;
     private final ServiceRegistry serviceRegistry;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -217,6 +218,7 @@ public class EventBridgeInvoker {
         this.appSyncTargetInvoker = appSyncTargetInvoker;
         this.eventBridgeV2Service = eventBridgeV2Service;
         this.serviceRoles = serviceRoles;
+        this.config = config;
         this.serviceRegistry = serviceRegistry;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
@@ -694,6 +696,9 @@ public class EventBridgeInvoker {
      * EventBridge for the rule. What the role's and the target's policies allow is not checked here.
      */
     private void requireTargetRole(Target target, String ruleArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return;
+        }
         String ruleAccount = AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).accountId()
                 : regionResolver.getAccountId();
         serviceRoles.refusal(target.getRoleArn(), ruleAccount, EVENTS_PRINCIPAL, ruleArn, List.of())
