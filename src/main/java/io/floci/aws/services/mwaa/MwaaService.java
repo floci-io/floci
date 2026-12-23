@@ -139,6 +139,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     private final ScheduledExecutorService readinessPoller = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService dagSyncPoller = Executors.newSingleThreadScheduledExecutor();
+    /** Apart from the DAG sync, whose interval is the user's to set and whose S3 reads can be slow. */
+    private final ScheduledExecutorService roleSessionPoller = Executors.newSingleThreadScheduledExecutor();
 
     /** CreateCliToken tokens and the instant each one expires, per environment. In-memory only. */
     private final Map<String, Map<String, Instant>> cliTokensByEnvironment = new ConcurrentHashMap<>();
@@ -207,6 +209,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (!config.services().mwaa().mock()) {
             startReadinessPoller();
             startDagSyncPoller();
+            startRoleSessionPoller();
         }
     }
 
@@ -248,6 +251,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public void shutdown() {
         readinessPoller.shutdownNow();
         dagSyncPoller.shutdownNow();
+        roleSessionPoller.shutdownNow();
         if (requirementsInstaller instanceof ExecutorService installer) {
             installer.shutdownNow();
         }
@@ -1000,11 +1004,12 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 + environment.getStatus() + " status and cannot be updated.", 400);
     }
 
-    /** Whether containers started with either settings run the same Airflow, options, log level and files. */
+    /** Whether containers started with either settings run the same Airflow, options, log level, role and files. */
     private static boolean startsAlike(Environment left, Environment right) {
         return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
                 && optionsOf(left).equals(optionsOf(right))
                 && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
+                && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
                 && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
                         .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
                 && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
@@ -1740,6 +1745,37 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 LOG.error("Error in MWAA DAG-sync poller", e);
             }
         }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+    }
+
+    private void startRoleSessionPoller() {
+        long intervalSeconds = Math.max(1, environmentManager.executionRoleRenewalSeconds());
+        roleSessionPoller.scheduleAtFixedRate(() -> {
+            try {
+                renewExecutionRoleSessions();
+            } catch (Exception e) {
+                LOG.warn("MWAA execution role session renewal failed", e);
+            }
+        }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Hands each environment with containers its role's session again once that has rotated. That includes one still
+     * starting, whose startup script or package install can outlast a short session. One that fails is tried again at
+     * the next pass, before the session it has ends.
+     */
+    void renewExecutionRoleSessions() {
+        for (Environment environment : allEnvironments()) {
+            if (!isUp(environment) && !STARTING_STATUSES.contains(environment.getStatus())
+                    && environment.getStatus() != EnvironmentStatus.CREATING_SNAPSHOT) {
+                continue;
+            }
+            try {
+                environmentManager.renewExecutionRoleSession(environment);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not renew the execution role''s session of MWAA environment {0}",
+                        environment.getName());
+            }
+        }
     }
 
     /**

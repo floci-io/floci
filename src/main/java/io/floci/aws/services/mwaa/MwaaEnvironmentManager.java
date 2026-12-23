@@ -17,6 +17,8 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
+import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.core.docker.ContainerDetector;
@@ -135,6 +137,49 @@ public class MwaaEnvironmentManager {
     private static final String INSTALL_SCRIPT_PATH = REQUIREMENTS_DIR + "/" + INSTALL_SCRIPT_FILE;
     private static final String INSTALL_EXIT_CODE_PATH = REQUIREMENTS_DIR + "/mwaa-requirements.exit";
     private static final String STARTUP_ENV_PATH = REQUIREMENTS_DIR + "/mwaa-startup.env";
+    private static final String ROLE_SESSION_FILE = "mwaa-role-session.json";
+    /** Written once the session is served, which the startup script waits for. */
+    private static final String ROLE_SESSION_SERVED = REQUIREMENTS_DIR + "/mwaa-role-session.served";
+    /** Where the container serves its role's session, on its own loopback address, which the AWS SDKs accept. */
+    private static final int ROLE_SESSION_PORT = 51679;
+    private static final String ROLE_SESSION_URI = "http://127.0.0.1:" + ROLE_SESSION_PORT + "/";
+    private static final List<String> KEY_VARS = List.of("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN");
+    /**
+     * Answers the AWS SDKs with the session in the file its first argument names, on the port of its second, and writes
+     * the file of its third once it does. The session is read for each request, as Floci replaces it when it rotates,
+     * and again when that is under way.
+     */
+    private static final String ROLE_SESSION_SERVER = """
+            import json, sys, time
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+            class Session(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    for attempt in range(10):
+                        try:
+                            with open(sys.argv[1], "rb") as file:
+                                session = file.read()
+                            json.loads(session)
+                            break
+                        except (OSError, ValueError):
+                            time.sleep(0.1)
+                    else:
+                        self.send_error(503)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(session)))
+                    self.end_headers()
+                    self.wfile.write(session)
+
+                def log_message(self, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Session)
+            open(sys.argv[3], "w").close()
+            server.serve_forever()
+            """;
     /** A first {@code pip install} of a real requirements file can take minutes. */
     private static final int REQUIREMENTS_INSTALL_TIMEOUT_SECONDS = 900;
     private static final String FAB_AUTH_MANAGER =
@@ -179,6 +224,7 @@ public class MwaaEnvironmentManager {
     private final LaunchedContainerAwsEnv awsEnv;
     private final Ec2Service ec2Service;
     private final MwaaLogShipper logShipper;
+    private final MwaaExecutionRole executionRole;
     /** What reads each Airflow container's log, by container ID. */
     private final Map<String, Closeable> logReaders = new ConcurrentHashMap<>();
     /** The VPC address each Airflow container holds, returned once the container is gone. */
@@ -201,7 +247,8 @@ public class MwaaEnvironmentManager {
                                   RegionResolver regionResolver,
                                   LaunchedContainerAwsEnv awsEnv,
                                   Ec2Service ec2Service,
-                                  MwaaLogShipper logShipper) {
+                                  MwaaLogShipper logShipper,
+                                  MwaaExecutionRole executionRole) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -210,6 +257,7 @@ public class MwaaEnvironmentManager {
         this.awsEnv = awsEnv;
         this.ec2Service = ec2Service;
         this.logShipper = logShipper;
+        this.executionRole = executionRole;
         this.vpcLeases = new VpcContainerLeases(ec2Service, "MWAA environment",
                 () -> lifecycleManager.getDockerClient());
     }
@@ -508,6 +556,9 @@ public class MwaaEnvironmentManager {
         environment.setDbContainerId(db.get().getId());
         environment.setAirflowContainerId(info.containerId());
         applyAirflowEndpoint(environment, info);
+        // Which session it holds is not recorded, and one Floci did not store ended with the Floci that minted it.
+        environment.setExecutionRoleKeyId(airflowEnv.containsKey(ContainerCredentialsEndpoint.FULL_URI) ? "" : null);
+        renewExecutionRoleSession(environment);
         if (!AIRFLOW_HOME.equals(airflowEnv.get("AIRFLOW_HOME"))) {
             linkAirflowHomeInOlderContainer(environment);
         }
@@ -518,6 +569,47 @@ public class MwaaEnvironmentManager {
         }
         LOG.infov("Took over the running containers of MWAA environment {0}", environment.getName());
         return true;
+    }
+
+    /**
+     * Serves the role's session from now on, and waits until it is there, 30 seconds at most: the startup script may
+     * call AWS at once.
+     */
+    private static String serveRoleSessionCommand() {
+        return "rm -f " + ROLE_SESSION_SERVED + "\n"
+                + "(while true; do python3 -c '" + ROLE_SESSION_SERVER + "' " + REQUIREMENTS_DIR + "/"
+                + ROLE_SESSION_FILE + " " + ROLE_SESSION_PORT + " " + ROLE_SESSION_SERVED + "; sleep 5; done) &\n"
+                + "_FLOCI_WAITED=0\n"
+                + "while [ ! -f " + ROLE_SESSION_SERVED + " ] && [ $_FLOCI_WAITED -lt 300 ]; do\n"
+                + "sleep 0.1; _FLOCI_WAITED=$((_FLOCI_WAITED + 1))\ndone\n";
+    }
+
+    /** How often {@link #renewExecutionRoleSession} has to run. */
+    public long executionRoleRenewalSeconds() {
+        return executionRole.renewalIntervalSeconds();
+    }
+
+    /**
+     * Hands the Airflow container its role's session once that has rotated. A container started without one keeps the
+     * credentials it has, and one whose role is gone the session that ended with it.
+     */
+    public void renewExecutionRoleSession(Environment environment) {
+        if (environment.getExecutionRoleKeyId() == null) {
+            return;
+        }
+        // Read first: an update can replace the container meanwhile, and the new one has the new role's session.
+        String containerId = environment.getAirflowContainerId();
+        Optional<SessionCredential> session = executionRole.current(environment);
+        if (session.isPresent() && !session.get().getAccessKeyId().equals(environment.getExecutionRoleKeyId())
+                && copyRoleSession(containerId, session.get())
+                && containerId.equals(environment.getAirflowContainerId())) {
+            environment.setExecutionRoleKeyId(session.get().getAccessKeyId());
+        }
+    }
+
+    private boolean copyRoleSession(String containerId, SessionCredential session) {
+        return copyFileIntoContainer(containerId, REQUIREMENTS_DIR, ROLE_SESSION_FILE,
+                ContainerCredentialsEndpoint.asJson(session).getBytes(StandardCharsets.UTF_8));
     }
 
     /** Whether the container's log says what each line is from, which one an older Floci started does not. */
@@ -700,7 +792,18 @@ public class MwaaEnvironmentManager {
         // Points DAG code's own AWS SDK calls (boto3, botocore) at Floci itself, the same way
         // Lambda/ECS containers already do via LaunchedContainerAwsEnv — otherwise a real DAG's
         // boto3.client("s3") etc. would target real AWS instead of this emulator.
-        List<String> env = new ArrayList<>(awsEnv.sdkBaselineEnv(regionOf(environment), Optional.empty()));
+        List<String> env = new ArrayList<>(awsEnv.sdkBaselineEnv(regionOf(environment), Optional.empty(),
+                Optional.empty(), environmentAccount(environment)));
+        // As on AWS, the role's session comes from the container credentials provider, behind any keys the DAG code or
+        // the startup script brings. A role Floci does not know leaves the environment's account, as for a Lambda function.
+        Optional<SessionCredential> session = executionRole.current(environment);
+        if (session.isPresent()) {
+            env.removeIf(entry -> KEY_VARS.contains(entry.substring(0, entry.indexOf('='))));
+            env.add(ContainerCredentialsEndpoint.FULL_URI + "=" + ROLE_SESSION_URI);
+        } else {
+            LOG.warnv("MWAA environment {0}: no role {1} in its account, so its DAG code runs with its account''s "
+                    + "placeholder credentials", name, environment.getExecutionRoleArn());
+        }
         env.addAll(List.of(
                 "AIRFLOW__CORE__EXECUTOR=LocalExecutor",
                 "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=" + sqlAlchemyConn,
@@ -726,10 +829,13 @@ public class MwaaEnvironmentManager {
                 // API server) as PID 1 so container signals reach it directly.
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of(airflowBootstrapScript(airflowVersion,
-                        isTriggererEnabled(environment.getAirflowConfigurationOptions()))))
+                        isTriggererEnabled(environment.getAirflowConfigurationOptions()), session.isPresent())))
                 .withNamedVolume(dagsVolume, DAGS_MOUNT)
                 .withNamedVolume(logsVolume, LOGS_MOUNT)
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
+                // Both, so the host of AWS_ENDPOINT_URL resolves wherever Floci itself runs.
+                .withHostDockerInternalOnLinux()
+                .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "mwaa", name, environmentAccount(environment), regionOf(environment)));
@@ -759,6 +865,10 @@ public class MwaaEnvironmentManager {
             // skipped, just that "sudo" lines in a startup script won't work.
             copyFileIntoContainer(containerId, "/etc/sudoers.d", "floci-airflow-nopasswd",
                     (CONTAINER_OS_USER + " ALL=(ALL) NOPASSWD:ALL\n").getBytes(StandardCharsets.UTF_8));
+            if (session.isPresent()) {
+                requireInjected(copyRoleSession(containerId, session.get()), "execution role's session", containerId,
+                        environment);
+            }
             if (startupScriptContent != null && startupScriptContent.length > 0) {
                 // Unlike the sudoers grant (best-effort infra) or DAG-file sync (a bad DAG must never
                 // fail the environment), a *configured* startup script is the user's explicit request —
@@ -784,6 +894,7 @@ public class MwaaEnvironmentManager {
             throw e;
         }
         environment.setAirflowContainerId(info.containerId());
+        environment.setExecutionRoleKeyId(session.map(SessionCredential::getAccessKeyId).orElse(null));
         applyAirflowEndpoint(environment, info);
         logReaders.put(info.containerId(), logShipper.follow(environment, info.containerId()));
 
@@ -913,6 +1024,7 @@ public class MwaaEnvironmentManager {
      */
     public void stopEnvironment(Environment environment) {
         stopContainers(environment);
+        executionRole.revoke(environment);
         for (String volume : allVolumeNames(environment)) {
             lifecycleManager.removeVolume(volume);
         }
@@ -1479,6 +1591,9 @@ public class MwaaEnvironmentManager {
      * or otherwise — can't actually corrupt the environment Floci just set up, matching real MWAA
      * restoring reserved variables to their managed values.
      *
+     * <p>When the environment has its role's session ({@code servesRole}), the container serves it to its own
+     * processes first of all, since the startup script may call AWS.
+     *
      * <p>The migrate + user-create steps are joined with {@code &&} (each blocks until the
      * previous succeeds) and only "airflow scheduler" is backgrounded with {@code &} — backgrounding
      * the whole chain (as in {@code "migrate && scheduler & exec webserver"}) would let the webserver
@@ -1488,8 +1603,13 @@ public class MwaaEnvironmentManager {
      * <p>The admin's password is joined to its option with {@code =}: Airflow would read one that starts with
      * {@code -}, as a generated one can, as an option of its own and create no user.
      */
-    static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled) {
-        List<String> protectedVars = protectedEnvVars(airflowVersion);
+    static String airflowBootstrapScript(String airflowVersion, boolean triggererEnabled, boolean servesRole) {
+        List<String> protectedVars = new ArrayList<>(protectedEnvVars(airflowVersion));
+        if (servesRole) {
+            // No keys to restore: ones the startup script exports are its own to use, as on AWS.
+            protectedVars.removeAll(KEY_VARS);
+            protectedVars.add(ContainerCredentialsEndpoint.FULL_URI);
+        }
         boolean airflow3 = isAirflow3(airflowVersion);
         String snapshot = protectedVars.stream()
                 .map(v -> "_FLOCI_ORIG_" + v + "=\"$" + v + "\"")
@@ -1506,6 +1626,7 @@ public class MwaaEnvironmentManager {
         // would bring them back.
         // One stream, so that each line keeps its place after the mark of the step it is from.
         return "exec 2>&1\n"
+                + (servesRole ? serveRoleSessionCommand() : "")
                 + "if [ -f " + PLUGINS_PATH + " ]; then " + unpackPluginsCommand(PLUGINS_PATH, PLUGINS_FOLDER)
                 + " || exit 1; fi\n"
                 + snapshot

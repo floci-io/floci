@@ -6863,15 +6863,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * The stored sessions minted for a workload under {@link #registerEcsTaskRoleSession}, those of a previous
+     * process included, the one that lasts longest last.
+     */
+    public List<SessionCredential> containerWorkloadSessions(String accountId, String workloadArn) {
+        return AccountAwareStorageBackend.scanInAccount(sessions, accountId, key -> true).stream()
+                .filter(session -> workloadArn.equals(session.getEcsTaskArn()))
+                .sorted(Comparator.comparing(SessionCredential::getExpiration))
+                .toList();
+    }
+
+    /**
      * No ECS task or CodeBuild build survives a Floci restart; discard credentials from the
-     * previous process.
+     * previous process. A session whose workload can is kept until it expires.
      */
     public int sweepOrphanedEcsTaskRoleSessions() {
         List<SessionCredential> stored = sessions instanceof AccountAwareStorageBackend<SessionCredential> aware
                 ? aware.scanAllAccounts() : sessions.scan(key -> true);
         int removed = 0;
         for (SessionCredential session : stored) {
-            if (session.getEcsTaskArn() != null) {
+            if (session.getEcsTaskArn() != null && !(session.isWorkloadOutlivesFloci()
+                    && session.getExpiration().isAfter(clock.instant()))) {
                 deleteSession(session.getAccessKeyId(), session);
                 removed++;
             }

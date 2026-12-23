@@ -44,6 +44,11 @@ public class SessionCredential {
      * build's service-role session.
      */
     private String ecsTaskArn;
+    /**
+     * True when that workload's containers can run on while Floci restarts, as an Amazon MWAA environment's can: the
+     * session then stays good until it expires, for the clients that hold it.
+     */
+    private boolean workloadOutlivesFloci;
     /** Exact object action and ARN for an internally generated S3 presigned URL. */
     private String presignedAction;
     private String presignedResourceArn;
@@ -215,6 +220,9 @@ public class SessionCredential {
 
     public String getEcsTaskArn() { return ecsTaskArn; }
     public void setEcsTaskArn(String ecsTaskArn) { this.ecsTaskArn = ecsTaskArn; }
+
+    public boolean isWorkloadOutlivesFloci() { return workloadOutlivesFloci; }
+    public void setWorkloadOutlivesFloci(boolean workloadOutlivesFloci) { this.workloadOutlivesFloci = workloadOutlivesFloci; }
 
     public String getPresignedAction() { return presignedAction; }
     public void setPresignedAction(String presignedAction) { this.presignedAction = presignedAction; }
