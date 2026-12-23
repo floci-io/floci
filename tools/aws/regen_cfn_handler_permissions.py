@@ -143,9 +143,9 @@ def render(document: dict) -> str:
     return "\n".join([*lines, "  }", "}"]) + "\n"
 
 
-def validate(document: dict, provisioned: list[str]) -> list[str]:
+def validate(document: object, provisioned: list[str]) -> list[str]:
     """Problems that make the vendored file unusable, rather than merely out of date."""
-    types = document.get("types")
+    types = document.get("types") if isinstance(document, dict) else None
     if not isinstance(types, dict):
         return ["types is missing"]
     problems = [f"{resource_type} is missing" for resource_type in provisioned if resource_type not in types]

@@ -90,7 +90,7 @@ public final class CfnHandlerPermissions {
             }
             JsonNode tagging = type.getValue().path("tagging");
             found.put(type.getKey(), new ResourceType(handlers, tagging.isMissingNode() ? null
-                    : new Tagging(tagging.path("property").asString(null),
+                    : new Tagging(tagProperty(type.getKey(), tagging.path("property")),
                             actions(type.getKey(), tagging.path("permissions")))));
         }
         return Map.copyOf(found);
@@ -103,6 +103,16 @@ public final class CfnHandlerPermissions {
             }
         }
         throw new IllegalStateException(RESOURCE_NAME + " gives " + resourceType + " the unknown handler " + name);
+    }
+
+    private static String tagProperty(String resourceType, JsonNode property) {
+        if (property.isMissingNode()) {
+            return null;
+        }
+        if (!property.isString()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + resourceType + " a tag property that is no text");
+        }
+        return property.stringValue();
     }
 
     private static List<String> actions(String resourceType, JsonNode listed) {

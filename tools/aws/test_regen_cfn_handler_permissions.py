@@ -129,6 +129,15 @@ def test_check_names_what_is_wrong(run, capsys):
     assert "AWS::Test::Tagging's tagging does not have a property and a list of actions" in problems
 
 
+@pytest.mark.parametrize("flag", ["--check", "--verify"])
+@pytest.mark.parametrize("content", ["[]", "null", "{}", '{"types": []}'])
+def test_a_file_without_types_is_refused(run, capsys, flag, content):
+    run.output.write_text(content, encoding="utf-8")
+
+    assert run([THING], flag) == 1
+    assert "types is missing" in capsys.readouterr().err
+
+
 def test_check_refuses_a_file_that_is_not_json(run, capsys):
     run.output.write_text("{", encoding="utf-8")
 

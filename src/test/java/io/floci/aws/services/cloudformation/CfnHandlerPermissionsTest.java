@@ -65,6 +65,8 @@ class CfnHandlerPermissionsTest {
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {\"create\": \"test:CreateThing\"}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {\"create\": [1]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {}, "
+                    + "\"tagging\": {\"property\": 1, \"permissions\": []}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {}, "
                     + "\"tagging\": {\"property\": \"/properties/Tags\"}}}}"})
     void aMalformedTableFailsToLoad(String table) {
         assertThrows(IllegalStateException.class, () -> CfnHandlerPermissions.vendored(
