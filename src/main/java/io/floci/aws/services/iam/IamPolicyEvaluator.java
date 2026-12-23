@@ -1951,7 +1951,7 @@ public class IamPolicyEvaluator {
     }
 
     private static String lowercase(String value) {
-        return value == null ? null : value.toLowerCase();
+        return value == null ? null : value.toLowerCase(Locale.ROOT);
     }
 
     // -----------------------------------------------------------------------
@@ -2316,7 +2316,7 @@ public class IamPolicyEvaluator {
         }
         return caseSensitive
                 ? globMatchesHelper(pattern, value, escapes)
-                : globMatchesHelper(pattern.toLowerCase(), value.toLowerCase(), escapes);
+                : globMatchesHelper(pattern.toLowerCase(Locale.ROOT), value.toLowerCase(Locale.ROOT), escapes);
     }
 
     public static boolean matchesArnCondition(String pattern, String value) {
@@ -2599,7 +2599,7 @@ public class IamPolicyEvaluator {
     private static List<String> lowercaseAll(List<String> values) {
         List<String> lowered = new ArrayList<>(values.size());
         for (String value : values) {
-            lowered.add(value.toLowerCase());
+            lowered.add(value.toLowerCase(Locale.ROOT));
         }
         return lowered;
     }

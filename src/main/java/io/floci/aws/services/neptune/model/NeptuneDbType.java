@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune.model;
 
+import java.util.Locale;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Optional;
@@ -47,7 +48,7 @@ public enum NeptuneDbType {
         if (value == null || value.isBlank()) {
             return Optional.of(GREMLIN);
         }
-        return switch (value.trim().toLowerCase()) {
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
             case "gremlin", "tinkerpop" -> Optional.of(GREMLIN);
             case "neo4j", "opencypher", "cypher", "bolt" -> Optional.of(NEO4J);
             default -> Optional.empty();

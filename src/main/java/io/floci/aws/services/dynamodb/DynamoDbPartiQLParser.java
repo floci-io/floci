@@ -440,7 +440,7 @@ public class DynamoDbPartiQLParser {
                 int start = i;
                 while (i < n && (startsName(input.charAt(i)) || isDigit(input.charAt(i)))) i++;
                 String word = input.substring(start, i);
-                TType type = switch (word.toUpperCase()) {
+                TType type = switch (word.toUpperCase(Locale.ROOT)) {
                     case "SELECT"        -> TType.SELECT;
                     case "FROM"          -> TType.FROM;
                     case "WHERE"         -> TType.WHERE;

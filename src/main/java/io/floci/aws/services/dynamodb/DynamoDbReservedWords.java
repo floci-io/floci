@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import java.util.Locale;
 import io.floci.aws.core.common.AwsException;
 
 import java.util.ArrayList;
@@ -120,7 +121,7 @@ final class DynamoDbReservedWords {
     }
 
     static boolean isReserved(String ident) {
-        String upper = ident.toUpperCase();
+        String upper = ident.toUpperCase(Locale.ROOT);
         return !CLAUSE_KEYWORDS.contains(upper) && RESERVED.contains(upper);
     }
 

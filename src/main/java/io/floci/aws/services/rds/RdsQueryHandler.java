@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import java.util.Locale;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -1209,7 +1210,7 @@ public class RdsQueryHandler {
         if (engine != null && engine.regionMatches(true, 0, "sqlserver", 0, 9)) {
             return "license-included";
         }
-        if (engine != null && (engine.toLowerCase().contains("mysql") || engine.equalsIgnoreCase("mariadb"))) {
+        if (engine != null && (engine.toLowerCase(Locale.ROOT).contains("mysql") || engine.equalsIgnoreCase("mariadb"))) {
             return "general-public-license";
         }
         return "postgresql-license";
@@ -3617,7 +3618,7 @@ public class RdsQueryHandler {
         XmlBuilder xml = new XmlBuilder()
                 .elem("DBInstanceIdentifier", i.getDbInstanceIdentifier())
                 .elem("DBInstanceStatus", statusStr)
-                .elem("Engine", engineStr.toLowerCase())
+                .elem("Engine", engineStr.toLowerCase(Locale.ROOT))
                 .elem("EngineVersion", i.getEngineVersion())
                 .elem("LicenseModel", i.getLicenseModel() != null ? i.getLicenseModel() : licenseModel(engineStr))
                 .elem("MasterUsername", i.getMasterUsername());
@@ -3914,7 +3915,7 @@ public class RdsQueryHandler {
         XmlBuilder xml = new XmlBuilder()
                 .elem("DBClusterIdentifier", c.getDbClusterIdentifier())
                 .elem("Status", statusStr)
-                .elem("Engine", engineStr.toLowerCase())
+                .elem("Engine", engineStr.toLowerCase(Locale.ROOT))
                 .elem("EngineVersion", c.getEngineVersion())
                 .elem("EngineMode", c.getEngineMode() != null ? c.getEngineMode() : "provisioned")
                 .elem("MasterUsername", c.getMasterUsername());
@@ -4275,7 +4276,7 @@ public class RdsQueryHandler {
         String engine = c.getEngineIdentifier() != null
                 ? c.getEngineIdentifier()
                 : c.getEngine() != null ? c.getEngine().name() : "";
-        return engine.toLowerCase();
+        return engine.toLowerCase(Locale.ROOT);
     }
 
     /**
