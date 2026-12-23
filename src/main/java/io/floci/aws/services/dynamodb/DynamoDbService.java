@@ -3403,9 +3403,10 @@ public class DynamoDbService {
         for (GlobalSecondaryIndex newGsi : gsiCreates) {
             if (table.findGsi(newGsi.getIndexName()).isPresent()) {
                 throw new AwsException("ValidationException",
-                        "GSI " + newGsi.getIndexName() + " already exists", 400);
+                        "Attempting to create an index which already exists", 400);
             }
         }
+        requireIndexThroughputToMatchBilling(table, gsiCreates);
 
         // A new index's key attributes must all appear in the request's own AttributeDefinitions.
         // The definitions already stored on the table do not satisfy this, even for an attribute
@@ -3626,6 +3627,24 @@ public class DynamoDbService {
                 + "resource allocation phase. Retry deletion during backfilling phase or "
                 + "when the index is active. Table: " + table.getTableName()
                 + " Index: " + indexName, 400);
+    }
+
+    private static void requireIndexThroughputToMatchBilling(TableDefinition table,
+                                                             List<GlobalSecondaryIndex> gsiCreates) {
+        boolean onDemand = "PAY_PER_REQUEST".equals(table.getBillingMode());
+        for (GlobalSecondaryIndex create : gsiCreates) {
+            if (onDemand && Boolean.TRUE.equals(create.getThroughputGiven())) {
+                throw new AwsException("ValidationException",
+                        "One or more parameter values were invalid: Neither ReadCapacityUnits nor "
+                        + "WriteCapacityUnits can be specified for index: " + create.getIndexName()
+                        + " when BillingMode is PAY_PER_REQUEST", 400);
+            }
+            if (!onDemand && Boolean.FALSE.equals(create.getThroughputGiven())) {
+                throw new AwsException("ValidationException",
+                        "One or more parameter values were invalid: Both ReadCapacityUnits and "
+                        + "WriteCapacityUnits must be specified for index: " + create.getIndexName(), 400);
+            }
+        }
     }
 
     /**

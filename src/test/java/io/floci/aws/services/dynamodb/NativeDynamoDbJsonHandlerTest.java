@@ -2025,7 +2025,10 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = expectValidationException("UpdateTable", json("""
                 {
                     "TableName": "Users",
-                    "AttributeDefinitions": [{"AttributeName": "g3", "AttributeType": "S"}],
+                    "AttributeDefinitions": [
+                        {"AttributeName": "g3", "AttributeType": "S"},
+                        {"AttributeName": "g4", "AttributeType": "S"}
+                    ],
                     "GlobalSecondaryIndexUpdates": [{"Create": {
                         "IndexName": "gsiSharedPk",
                         "KeySchema": [
@@ -2036,7 +2039,88 @@ class NativeDynamoDbJsonHandlerTest {
                     }}]
                 }
                 """));
-        assertEquals("Attribute: userId is not defined in AttributeDefinitions", ex.getMessage());
+        assertEquals("One or more parameter values were invalid: Some index key attributes are not defined in "
+                + "AttributeDefinitions. Keys: [userId, g3], AttributeDefinitions: [g3, g4]", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '^', quoteCharacter = '`', textBlock = """
+            {"TableName":"absent","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: AttributeDefinitions is not specified for index: gsi2
+            {"TableName":"absent","AttributeDefinitions":null,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: AttributeDefinitions is not specified for index: gsi2
+            {"TableName":"absent","AttributeDefinitions":[],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: Some index key attribute have no definition
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: Some index key attribute have no definition
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Both the Hash Key and the Range Key element in the KeySchema have the same name
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"a","AttributeType":"N"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attribute Name is duplicated: a
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attribute Name is duplicated: c
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [b, a], AttributeDefinitions: [d, c]
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [c]
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ Attempting to create an index which already exists
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attempting to create an index which already exists
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: gsi2 when BillingMode is PAY_PER_REQUEST
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: gsi2
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":null}}]} ^ One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: gsi2
+            """)
+    void updateTableChecksANewIndexInOrder(String request, String message) throws Exception {
+        createTableWithIndex("onDemand", """
+                "BillingMode": "PAY_PER_REQUEST"
+                """, "");
+        createTableWithIndex("provisioned", """
+                "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}
+                """, """
+                , "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}
+                """);
+
+        AwsException ex = expectValidationException("UpdateTable", json(request));
+
+        assertEquals(message, ex.getMessage());
+    }
+
+    @Test
+    void updateTableAcceptsAMultiAttributeIndexKeyAndAnUnusedDefinition() throws Exception {
+        createTableWithIndex("onDemand", """
+                "BillingMode": "PAY_PER_REQUEST"
+                """, "");
+
+        handler.handle("UpdateTable", json("""
+                {
+                    "TableName": "onDemand",
+                    "AttributeDefinitions": [
+                        {"AttributeName": "a", "AttributeType": "S"},
+                        {"AttributeName": "b", "AttributeType": "S"},
+                        {"AttributeName": "c", "AttributeType": "S"},
+                        {"AttributeName": "unused", "AttributeType": "S"}
+                    ],
+                    "GlobalSecondaryIndexUpdates": [{"Create": {
+                        "IndexName": "gsi2",
+                        "KeySchema": [
+                            {"AttributeName": "a", "KeyType": "HASH"},
+                            {"AttributeName": "b", "KeyType": "HASH"},
+                            {"AttributeName": "c", "KeyType": "RANGE"}
+                        ],
+                        "Projection": {"ProjectionType": "ALL"}
+                    }}]
+                }
+                """), "eu-west-1");
+
+        assertTrue(service.describeTable("onDemand", "eu-west-1").findGsi("gsi2").isPresent());
+    }
+
+    private void createTableWithIndex(String tableName, String billing, String indexThroughput) throws Exception {
+        handler.handle("CreateTable", json("""
+                {
+                    "TableName": "%s",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "GlobalSecondaryIndexes": [{"IndexName": "gsi1",
+                        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                        "Projection": {"ProjectionType": "ALL"}%s}],
+                    %s
+                }
+                """.formatted(tableName, indexThroughput, billing)), "eu-west-1");
     }
 
     private List<String> sortedAttributeNames(JsonNode tableDescription) {
