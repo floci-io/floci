@@ -124,13 +124,16 @@ class DmsMySqlCdcToRedshiftDockerNightlyIntegrationTest {
                     "DELETE FROM shop.orders WHERE id = 2");
             awaitTargetRows(List.of("1:changed:medium", "3:third:small"));
 
-            Response stats = dms("DescribeTableStatistics", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}")
-                    .then().statusCode(200).extract().response();
-            assertEquals("Table completed", stats.path("TableStatistics[0].TableState"));
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedInserts")).longValue());
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedUpdates")).longValue());
-            assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedDeletes")).longValue());
-            assertEquals(2L, ((Number) stats.path("TableStatistics[0].FullLoadRows")).longValue());
+            Awaitility.await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(200))
+                    .untilAsserted(() -> {
+                        Response stats = dms("DescribeTableStatistics", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}")
+                                .then().statusCode(200).extract().response();
+                        assertEquals("Table completed", stats.path("TableStatistics[0].TableState"));
+                        assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedInserts")).longValue());
+                        assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedUpdates")).longValue());
+                        assertEquals(1L, ((Number) stats.path("TableStatistics[0].AppliedDeletes")).longValue());
+                        assertEquals(2L, ((Number) stats.path("TableStatistics[0].FullLoadRows")).longValue());
+                    });
 
             fixture.stopTask(taskArn);
             Response stopped = fixture.awaitTaskStatus(taskArn, "stopped");
