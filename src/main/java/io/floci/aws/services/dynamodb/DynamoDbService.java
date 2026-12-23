@@ -3407,23 +3407,7 @@ public class DynamoDbService {
             }
         }
         requireIndexThroughputToMatchBilling(table, gsiCreates);
-
-        // A new index's key attributes must all appear in the request's own AttributeDefinitions.
-        // The definitions already stored on the table do not satisfy this, even for an attribute
-        // the table key uses.
-        Set<String> requestAttrs = new HashSet<>();
-        if (newAttrDefs != null) {
-            newAttrDefs.forEach(ad -> requestAttrs.add(ad.getAttributeName()));
-        }
-        for (GlobalSecondaryIndex newGsi : gsiCreates) {
-            for (KeySchemaElement k : newGsi.getKeySchema()) {
-                if (!requestAttrs.contains(k.getAttributeName())) {
-                    throw new AwsException("ValidationException",
-                            "Attribute: " + k.getAttributeName() + " is not defined in AttributeDefinitions", 400);
-                }
-            }
-            validateGsiKeySchemaArity(newGsi);
-        }
+        gsiCreates.forEach(this::validateGsiKeySchemaArity);
 
         for (String gsiName : gsiDeletes) {
             if (table.findGsi(gsiName).isEmpty()) {
