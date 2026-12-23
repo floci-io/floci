@@ -95,7 +95,6 @@ final class DynamoDbVectorSearch {
 
     private static final int MIN_REQUEST_BYTES = 1024;
     private static final int RESULT_OVERHEAD_BYTES = 66;
-    private static final int BYTES_PER_DIMENSION = 4;
     private static final int LONG_VALUE_BYTES = 128;
 
     /**
@@ -104,7 +103,7 @@ final class DynamoDbVectorSearch {
      */
     static double requestBytes(TableDefinition table, VectorIndex index, List<Hit> hits,
                                String projectionExpression, JsonNode exprAttrNames) {
-        long vectorBytes = index.getDimensions() * BYTES_PER_DIMENSION;
+        long vectorBytes = index.getDimensions() * DynamoDbItemSize.VECTOR_COMPONENT_BYTES;
         long perResult = RESULT_OVERHEAD_BYTES
                 + (rendersVector(index, projectionExpression, exprAttrNames) ? vectorBytes + 1 : 0);
         Set<String> projected = "ALL".equals(index.getProjectionType()) ? null : projectedAttributeNames(table, index);
