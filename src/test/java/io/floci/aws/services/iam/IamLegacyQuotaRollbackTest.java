@@ -30,6 +30,7 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -92,6 +93,31 @@ class IamLegacyQuotaRollbackTest {
         assertEquals(original, get(kind, "first", "shared"));
         assertEquals("LimitExceeded", assertThrows(AwsException.class,
                 () -> put(kind, "first", "other", policy(200))).getErrorCode());
+    }
+
+    /** A later resource fails, so the update committed the smaller document before the rollback. */
+    @ParameterizedTest
+    @CsvSource({"User, 2048, false", "Group, 5120, false", "User, 2048, true", "Group, 5120, true"})
+    void stackRollbackRestoresAHistoricalOversizedDocument(String kind, int limit, boolean roomTaken) throws Exception {
+        create(kind, "first");
+        String original = policy(limit + 1);
+        saveHistoricalDocument(kind, original);
+        StackResource resource = resource("AWS::IAM::Policy", "shared");
+        resource.getAttributes().put("Inline" + kind + "Targets", "first");
+        JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
+                + policy(500) + ",\"" + kind + "s\":[\"first\"]}");
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
+        provisioner.provision(resource, props, context("shared"));
+        if (roomTaken) {
+            put(kind, "first", "other", policy(200));
+            assertEquals("ConcurrentModification", assertThrows(AwsException.class,
+                    () -> provisioner.rollbackUpdate(resource)).getErrorCode());
+            assertEquals(policy(500), get(kind, "first", "shared"));
+        } else {
+            assertTrue(provisioner.rollbackUpdate(resource));
+            reload();
+            assertEquals(original, get(kind, "first", "shared"));
+        }
     }
 
     @ParameterizedTest

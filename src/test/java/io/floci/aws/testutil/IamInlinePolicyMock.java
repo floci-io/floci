@@ -3,8 +3,6 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
-import io.floci.aws.services.iam.model.IamGroup;
-import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 
 import java.util.function.Consumer;
@@ -71,29 +69,9 @@ public final class IamInlinePolicyMock {
         });
     }
 
-    /** Every principal exists, with an ID made from its name. */
-    public static void configurePrincipals(IamService iam) {
-        lenient().when(iam.getValidatedRole(anyString())).thenAnswer(call -> {
-            IamRole role = new IamRole();
-            role.setRoleId("AROA" + call.getArgument(0));
-            return role;
-        });
-        lenient().when(iam.getGroup(anyString())).thenAnswer(call -> {
-            IamGroup group = new IamGroup();
-            group.setGroupId("AGPA" + call.getArgument(0));
-            return group;
-        });
-        lenient().when(iam.getUser(anyString())).thenAnswer(call -> {
-            IamUser user = new IamUser();
-            user.setUserId("AIDA" + call.getArgument(0));
-            return user;
-        });
-    }
-
     private static String userDocument(IamService iam, String principal, String name) {
         IamUser user = iam.getUser(principal);
-        return user == null || user.getInlinePolicies().isEmpty()
-                ? iam.getUserPolicy(principal, name) : user.getInlinePolicies().get(name);
+        return user == null ? iam.getUserPolicy(principal, name) : user.getInlinePolicies().get(name);
     }
 
     private static String previous(Supplier<String> read) {
@@ -108,7 +86,7 @@ public final class IamInlinePolicyMock {
     }
 
     private static InlinePolicyChange change(String previous, Runnable delete, Consumer<String> write) {
-        return new InlinePolicyChange(previous, () -> {
+        return new InlinePolicyChange(previous, "principal-id", 0, () -> {
             if (previous == null) {
                 delete.run();
             } else {

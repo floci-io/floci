@@ -692,6 +692,11 @@ the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
 
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
+policy with the document the update left. A document written since is kept and reported as a rollback
+failure, after the other principals got their previous policies back. A policy the update did not
+change is left as it is. `ContinueUpdateRollback` retries what is still owed.
+
 ### Instance Profiles
 
 | Action | Description |

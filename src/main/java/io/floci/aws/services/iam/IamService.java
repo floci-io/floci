@@ -57,6 +57,7 @@ import io.floci.aws.services.iam.model.VirtualMfaDevice;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.Startup;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -3280,6 +3281,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, String> inlinePolicies = policies.apply(original);
             synchronized (inlinePolicies) {
                 String previousDocument = inlinePolicies.get(policyName);
+                long previousSize = inlinePolicies.values().stream().mapToLong(IamService::nonWhitespaceLength).sum();
                 Map<String, String> previousSiblings = new LinkedHashMap<>(inlinePolicies);
                 previousSiblings.remove(policyName);
                 InlinePolicyKey candidateKey = new InlinePolicyKey(account, kind, principalId, policyName);
@@ -3290,7 +3292,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 inlinePolicyOwners.remove(key);
                 InlinePolicyOwner owner = new InlinePolicyOwner(key);
                 inlinePolicyOwners.put(key, new WeakReference<>(owner));
-                return new InlinePolicyChange(previousDocument, () -> {
+                return new InlinePolicyChange(previousDocument, principalId, previousSize, () -> {
                     synchronized (resourceNameLock) {
                         if (!account.equals(regionResolver.getAccountId())) {
                             throw inlinePolicyRollbackConflict(principal, policyName);
@@ -3344,7 +3346,73 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         inlinePolicyOwners.remove(new InlinePolicyKey(regionResolver.getAccountId(), kind, principalId, policyName));
     }
 
-    public record InlinePolicyChange(String previousDocument, Runnable rollback) {}
+    /** {@code previousSize} counts every inline policy the principal had, as its quota does. */
+    public record InlinePolicyChange(String previousDocument, String principalId, long previousSize,
+                                     Runnable rollback) {}
+
+    /**
+     * An {@link InlinePolicyChange} a caller stored, for an undo after its {@code rollback} is gone.
+     * {@code refused} is one that {@code rollback} refused already, because of a later write.
+     */
+    @RegisterForReflection
+    public record StoredInlinePolicyChange(String principalId, String before, String after, long previousSize,
+                                           boolean refused) {}
+
+    /**
+     * Undoes {@code change} while the policy is still the document the change left. A later write is kept
+     * and refused with ConcurrentModification. A policy that is as before already, one the change did not
+     * alter, and one added to a principal that is gone or was recreated since have nothing to undo.
+     * As in {@link InlinePolicyChange}, a document saved before the quotas were enforced can return, as
+     * long as the principal does not end up with more than it had.
+     */
+    public void undoInlinePolicyChange(String kind, String principal, String policyName,
+                                       StoredInlinePolicyChange change) {
+        switch (kind) {
+            case "User" -> undoInlinePolicyChange(users, principal, policyName, change, () -> getUser(principal),
+                    IamUser::getUserId, IamUser::getInlinePolicies, kind, USER_INLINE_POLICY_SIZE_LIMIT);
+            case "Group" -> undoInlinePolicyChange(groups, principal, policyName, change, () -> getGroup(principal),
+                    IamGroup::getGroupId, IamGroup::getInlinePolicies, kind, GROUP_INLINE_POLICY_SIZE_LIMIT);
+            case "Role" -> undoInlinePolicyChange(roles, principal, policyName, change, () -> getRole(principal),
+                    IamRole::getRoleId, IamRole::getInlinePolicies, kind, ROLE_INLINE_POLICY_SIZE_LIMIT);
+            default -> throw new IllegalArgumentException(kind);
+        }
+    }
+
+    private <T> void undoInlinePolicyChange(StorageBackend<String, T> store, String principal, String policyName,
+                                            StoredInlinePolicyChange change, Supplier<T> lookup,
+                                            Function<T, String> identity, Function<T, Map<String, String>> policies,
+                                            String kind, int limit) {
+        String before = change.before();
+        if (Objects.equals(before, change.after())) {
+            return;
+        }
+        synchronized (resourceNameLock) {
+            if (before == null && store.get(principal).isEmpty()) {
+                return;
+            }
+            T current = lookup.get();
+            boolean recreated = !change.principalId().equals(identity.apply(current));
+            Map<String, String> inlinePolicies = policies.apply(current);
+            synchronized (inlinePolicies) {
+                String live = inlinePolicies.get(policyName);
+                if (recreated ? before == null : Objects.equals(before, live)) {
+                    return;
+                }
+                if (recreated || change.refused() || !Objects.equals(change.after(), live)
+                        || (before != null && inlinePolicySize(inlinePolicies, policyName, before)
+                                > Math.max(limit, change.previousSize()))) {
+                    throw inlinePolicyRollbackConflict(principal, policyName);
+                }
+                if (before == null) {
+                    inlinePolicies.remove(policyName);
+                } else {
+                    inlinePolicies.put(policyName, before);
+                }
+                invalidateInlinePolicyOwner(kind, change.principalId(), policyName);
+                store.put(principal, current);
+            }
+        }
+    }
 
     private static AwsException inlinePolicyRollbackConflict(String principal, String policyName) {
         return new AwsException("ConcurrentModification",

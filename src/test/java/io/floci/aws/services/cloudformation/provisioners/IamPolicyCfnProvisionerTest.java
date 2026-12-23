@@ -50,7 +50,6 @@ class IamPolicyCfnProvisionerTest {
     @BeforeEach
     void configureInlinePolicyChanges() {
         IamInlinePolicyMock.configure(iam);
-        IamInlinePolicyMock.configurePrincipals(iam);
     }
 
     @Test
@@ -156,7 +155,7 @@ class IamPolicyCfnProvisionerTest {
         String original = realIam.getRolePolicy("first", "app");
         owner.provision(r, props(policy("renamed", "s3:*", "first", "third")), ctx("app"));
         doThrow(new AwsException("ServiceFailure", "put failed", 500))
-                .doCallRealMethod().when(realIam).restoreRolePolicy("second", "app", original);
+                .doCallRealMethod().when(realIam).undoInlinePolicyChange(eq("Role"), eq("second"), eq("app"), any());
 
         assertEquals("put failed", assertThrows(AwsException.class, () -> owner.rollbackUpdate(r)).getMessage());
         assertEquals(Map.of(), realIam.getRole("third").getInlinePolicies());
@@ -180,9 +179,12 @@ class IamPolicyCfnProvisionerTest {
         StackResource attempted = resource();
         attempted.setPhysicalId("app");
         attempted.getAttributes().putAll(originalAttributes);
-        doAnswer(call -> new InlinePolicyChange(((InlinePolicyChange) call.callRealMethod()).previousDocument(), () -> {
-            throw new AwsException("ServiceFailure", "undo failed", 500);
-        })).when(realIam).putRolePolicyWithRollback(eq("first"), eq("app"), any());
+        doAnswer(call -> {
+            InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
+            return new InlinePolicyChange(change.previousDocument(), change.principalId(), change.previousSize(), () -> {
+                throw new AwsException("ServiceFailure", "undo failed", 500);
+            });
+        }).when(realIam).putRolePolicyWithRollback(eq("first"), eq("app"), any());
 
         assertThrows(AwsException.class, () -> owner.provision(attempted,
                 props(policy("app", "s3:*", "first", "missing")), ctx("app")));
@@ -191,6 +193,46 @@ class IamPolicyCfnProvisionerTest {
         assertTrue(owner.rollbackUpdate(previous));
         assertEquals(original, realIam.getRolePolicy("first", "app"));
         assertEquals(originalAttributes, previous.getAttributes());
+    }
+
+    /** The same document written by someone else is theirs: the undo refuses it, and so does every retry. */
+    @Test
+    void retriedRollbackKeepsAPolicyItsFirstUndoRefused() throws Exception {
+        IamService realIam = realIam();
+        IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(realIam);
+        StackResource previous = resource();
+        owner.provision(previous, props(policy("app", "s3:GetObject", "first")), ctx(null));
+        StackResource attempted = resource();
+        attempted.setPhysicalId("app");
+        attempted.getAttributes().putAll(previous.getAttributes());
+        doAnswer(call -> {
+            realIam.putRolePolicy("first", "app", realIam.getRolePolicy("first", "app"));
+            throw new AwsException("ServiceFailure", "put failed", 500);
+        }).when(realIam).putRolePolicyWithRollback(eq("second"), eq("app"), any());
+
+        assertThrows(AwsException.class, () -> owner.provision(attempted,
+                props(policy("app", "s3:*", "first", "second")), ctx("app")));
+        String written = realIam.getRolePolicy("first", "app");
+        owner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals("ConcurrentModification",
+                assertThrows(AwsException.class, () -> owner.rollbackUpdate(previous)).getErrorCode());
+        assertEquals(written, realIam.getRolePolicy("first", "app"));
+    }
+
+    @Test
+    void rollbackToleratesARoleDeletedAfterTheUpdateAddedThePolicy() throws Exception {
+        IamService realIam = realIam();
+        IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, props(policy("app", "s3:GetObject", "first")), ctx(null));
+        owner.provision(r, props(policy("app", "s3:GetObject", "first", "second")), ctx("app"));
+        realIam.deleteRolePolicy("second", "app");
+        realIam.deleteRole("second");
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals("first", r.getAttributes().get("InlineRoleTargets"));
     }
 
     @Test
@@ -206,7 +248,7 @@ class IamPolicyCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
 
         assertEquals("ConcurrentModification", failure.getErrorCode());
-        assertEquals("Cannot restore inline policy app on first because the principal or its policy changed"
+        assertEquals("Cannot restore inline policy app on first because its rollback ownership or state changed"
                 + " after the update.", failure.getMessage());
         assertEquals(Map.of(), realIam.getRole("first").getInlinePolicies());
         assertEquals(Map.of(), realIam.getRole("second").getInlinePolicies());
@@ -227,6 +269,49 @@ class IamPolicyCfnProvisionerTest {
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(EMPTY_POLICY_DOCUMENT, realIam.getRolePolicy("second", "app"));
+    }
+
+    /** Policies written since the update are kept, and refusing them does not keep the other roles from theirs. */
+    @Test
+    void refusedPoliciesDoNotStopTheRollbackOfTheOthers() throws Exception {
+        IamService realIam = realIam();
+        createRole(realIam, "fourth");
+        IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, props(policy("app", "s3:GetObject", "first", "second")), ctx(null));
+        String original = realIam.getRolePolicy("second", "app");
+        owner.provision(r, props(policy("app", "s3:*", "first", "second", "third", "fourth")), ctx("app"));
+        realIam.putRolePolicy("first", "app", EMPTY_POLICY_DOCUMENT);
+        realIam.putRolePolicy("third", "app", EMPTY_POLICY_DOCUMENT);
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+
+        assertEquals("ConcurrentModification", failure.getErrorCode());
+        assertEquals(1, failure.getSuppressed().length);
+        assertEquals(EMPTY_POLICY_DOCUMENT, realIam.getRolePolicy("first", "app"));
+        assertEquals(original, realIam.getRolePolicy("second", "app"));
+        assertEquals(EMPTY_POLICY_DOCUMENT, realIam.getRolePolicy("third", "app"));
+        assertEquals(Map.of(), realIam.getRole("fourth").getInlinePolicies());
+
+        realIam.putRolePolicy("first", "app", original);
+        realIam.deleteRolePolicy("third", "app");
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("first\nsecond", r.getAttributes().get("InlineRoleTargets"));
+    }
+
+    @Test
+    void rollbackKeepsALaterWriteToAPolicyTheUpdateDidNotChange() throws Exception {
+        IamService realIam = realIam();
+        IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, props(policy("app", "s3:GetObject", "first")), ctx(null));
+        owner.provision(r, props(policy("app", "s3:GetObject", "first", "second")), ctx("app"));
+        realIam.putRolePolicy("first", "app", EMPTY_POLICY_DOCUMENT);
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(EMPTY_POLICY_DOCUMENT, realIam.getRolePolicy("first", "app"));
+        assertEquals(Map.of(), realIam.getRole("second").getInlinePolicies());
     }
 
     /** A rename over a policy from outside the stack: both documents fit only once the new one is undone. */

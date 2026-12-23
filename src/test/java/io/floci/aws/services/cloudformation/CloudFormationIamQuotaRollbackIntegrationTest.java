@@ -40,7 +40,8 @@ class CloudFormationIamQuotaRollbackIntegrationTest {
         if (restorationFails) {
             doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> {
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> {
                     throw new AwsException("AccessDenied", "injected compensation failure", 403);
                 });
             }).when(iam).deleteUserPolicyWithRollback(user, "owned");

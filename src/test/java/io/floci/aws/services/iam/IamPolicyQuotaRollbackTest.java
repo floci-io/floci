@@ -453,15 +453,18 @@ class IamPolicyQuotaRollbackTest {
         switch (kind) {
             case "User" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putUserPolicyWithRollback("first", "shared", policy(1100));
             case "Group" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putGroupPolicyWithRollback("first", "shared", policy(1100));
             case "Role" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putRolePolicyWithRollback("first", "shared", policy(1100));
             default -> throw new IllegalArgumentException(kind);
         }
