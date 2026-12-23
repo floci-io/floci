@@ -128,7 +128,10 @@ Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlrea
 `DELIVERY`); an omitted or `AWS::NoValue` class is `STANDARD`, and any other value, a blank included,
 fails resource creation. The class cannot be updated: an update that keeps the group's name but asks
 for another class fails before the retention or tags change, and the stack rolls back. A rename
-creates the new group with the class the template declares.
+creates the new group with the class the template declares. `KmsKeyId` is applied when the group is
+created; an update associates the key the template declares, or disassociates the current one when the
+template drops it, without replacing the group. A key set outside the stack stays when the template
+never declared one.
 
 ## CloudWatch Logs log streams
 
