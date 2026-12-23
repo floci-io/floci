@@ -2409,6 +2409,18 @@ class DynamoDbPartiQLParserTest {
         assertNotEquals("The IN operator is provided with too many operands; number of operands: 101", e.getMessage());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "abc", "\n", "\nab", "ab\n", "a\n\nb", "\n\nab\n\ncd\n\n\nefg\n"})
+    void namesTheSamePositionAsCountingTheLineBreaksBeforeIt(String text) {
+        DynamoDbPartiQLParser.LineIndex index = new DynamoDbPartiQLParser.LineIndex(text);
+
+        for (int start = 0; start <= text.length(); start++) {
+            int lineStart = text.lastIndexOf('\n', start - 1) + 1;
+            long line = text.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
+            assertEquals(line + ":" + (start - lineStart + 1) + ":7", index.position(start, 7), "offset " + start);
+        }
+    }
+
     private static String inValues(int count) {
         return IntStream.range(0, count).mapToObj(i -> "'v" + i + "'").collect(Collectors.joining(","));
     }

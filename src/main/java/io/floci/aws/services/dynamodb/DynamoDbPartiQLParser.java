@@ -11,6 +11,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public class DynamoDbPartiQLParser {
@@ -568,6 +570,8 @@ public class DynamoDbPartiQLParser {
     private int termDepth;
     private final List<NestedStatement> nestedStatements = new ArrayList<>();
     private int setOperators;
+    // Built when the first error names a position.
+    private LineIndex lineIndex;
 
     // shallow: inside one call or collection only.
     private record NestedStatement(Token keyword, boolean shallow) {}
@@ -2313,9 +2317,30 @@ public class DynamoDbPartiQLParser {
     }
 
     private String position(int start, int length) {
-        int lineStart = statement.lastIndexOf('\n', start - 1) + 1;
-        long line = statement.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
-        return line + ":" + (start - lineStart + 1) + ":" + length;
+        if (lineIndex == null) {
+            lineIndex = new LineIndex(statement);
+        }
+        return lineIndex.position(start, length);
+    }
+
+    /**
+     * The line breaks of a statement, found in one pass over it, so that naming a position takes a binary search
+     * instead of a scan from the start of the statement for every one named.
+     */
+    static final class LineIndex {
+        private final int[] lineBreaks;
+
+        LineIndex(String text) {
+            lineBreaks = IntStream.range(0, text.length()).filter(i -> text.charAt(i) == '\n').toArray();
+        }
+
+        /** {@code line:column:length} for a term at {@code start}, counting from 1. */
+        String position(int start, int length) {
+            int found = Arrays.binarySearch(lineBreaks, start);
+            int breaksBefore = found >= 0 ? found : -found - 1;
+            int lineStart = breaksBefore == 0 ? 0 : lineBreaks[breaksBefore - 1] + 1;
+            return (breaksBefore + 1) + ":" + (start - lineStart + 1) + ":" + length;
+        }
     }
 
     private static Operand listAppend(List<Argument> arguments) {
