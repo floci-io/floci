@@ -54,19 +54,18 @@ def discovery_memberships(samples: list[str]) -> dict[str, set[str]]:
     return memberships
 
 
-def dimension_memberships(groups: str, dimensions: str, api: str, policy: str) -> tuple[dict[str, list[str]], list[str]]:
+def dimension_memberships(groups: str, dimensions: str, api: str, policy: str) -> dict[str, list[str]]:
     sample = re.search(r"(?ms)^#### Sample Response.*?^```[^\n]*\n(.*?)^```", api)
     guide_samples = re.findall(r"(?ms)^// Response[ \t]*\n(.*?)^```", policy)
     if sample is None or not guide_samples:
         raise ValueError("the API reference and IAM guide must both show dimension discovery responses")
     memberships = discovery_memberships([sample[1], *guide_samples])
-    sampled_groups = sorted(memberships)
-
+    sampled = bool(memberships)
     for member, group in re.findall(r"Amazon RDS returns `([\w.]+)` from the `([\w.]+)` dimension group", dimensions):
         memberships.setdefault(group, set()).add(member)
-    if not sampled_groups or not memberships.keys() <= set(code_items(groups)):
+    if not sampled or not memberships.keys() <= set(code_items(groups)):
         raise ValueError("dimension discovery evidence has no members or names an unknown group")
-    return {group: sorted(members) for group, members in sorted(memberships.items())}, sampled_groups
+    return {group: sorted(members) for group, members in sorted(memberships.items())}
 
 
 def group_paths(pages: dict[str, str], page: str, path: tuple[str, ...] = ()) -> list[dict]:
@@ -121,12 +120,11 @@ def read_pages(pages: dict[str, str]) -> dict:
     paths = {name: group_paths(pages, name) for name in ("DescribeDimensionKeys", "GetResourceMetrics")}
     if not all({entry["type"] for entry in rows} == {"group", "keys"} for rows in paths.values()):
         raise ValueError("the API reference no longer documents grouping and filtering for each read")
-    members_by_group, sampled_groups = dimension_memberships(groups, dimensions, pages[discovery_page], policy)
+    members_by_group = dimension_memberships(groups, dimensions, pages[discovery_page], policy)
     return {
         "condition": key[1],
         "arnExample": {"arn": arn[1], "request": example_members},
-        "dimensions": {"group": group, "select": select,
-                       "membersByGroup": members_by_group, "sampledGroups": sampled_groups},
+        "dimensions": {"group": group, "select": select, "membersByGroup": members_by_group},
         "reads": paths,
         "details": {"operation": "GetDimensionKeyDetails", "group": selector,
                     "select": requested, "dimensions": detail_names},

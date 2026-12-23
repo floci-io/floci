@@ -96,7 +96,6 @@ def test_uses_only_explicit_memberships_from_the_discovery_examples_and_api_pros
         "db.sql": ["db.sql.tokenized_id"],
         "db.user": ["db.user.id", "db.user.name"],
     }
-    assert documented["dimensions"]["sampledGroups"] == ["db.application", "db.user"]
 
 
 def test_refuses_a_disagreement_between_the_example_policy_and_the_api():

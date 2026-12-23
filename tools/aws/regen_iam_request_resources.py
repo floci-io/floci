@@ -9148,8 +9148,7 @@ def dimension_rules(namespaces: dict[str, list[str]], data: Path) -> tuple[dict,
                     wanted.append((place, "map"))
                 else:
                     group, select = dimensions["group"], dimensions["select"]
-                    entries.append({"at": place, "group": group, "select": select, "groups": namespace,
-                                    "sampledGroups": dimensions["sampledGroups"]})
+                    entries.append({"at": place, "group": group, "select": select, "groups": namespace})
                     wanted.extend([([*place, group], "string"), ([*place, select, "*"], "string")])
             chosen = told_apart(models, name)
             if not chosen or any(request_shape_at(model, name, member)["type"] != kind

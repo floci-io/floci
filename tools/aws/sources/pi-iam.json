@@ -38,12 +38,7 @@
         "db.user.id",
         "db.user.name"
       ]
-    },
-    "sampledGroups": [
-      "db.application",
-      "db.sql_tokenized",
-      "db.user"
-    ]
+    }
   },
   "reads": {
     "DescribeDimensionKeys": [

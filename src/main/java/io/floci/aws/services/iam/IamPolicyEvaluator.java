@@ -1432,29 +1432,6 @@ public class IamPolicyEvaluator {
         return kept;
     }
 
-    /** Carries the values a request identifies when the evaluator lacks evidence for the full set. */
-    public static List<String> incompleteConditionValues(List<String> knownValues) {
-        return new IncompleteValues(knownValues);
-    }
-
-    private static final class IncompleteValues extends AbstractList<String> {
-        private final List<String> knownValues;
-
-        private IncompleteValues(List<String> knownValues) {
-            this.knownValues = List.copyOf(knownValues);
-        }
-
-        @Override
-        public String get(int index) {
-            return knownValues.get(index);
-        }
-
-        @Override
-        public int size() {
-            return knownValues.size();
-        }
-    }
-
     /**
      * The request context as a statement reads it: each key in lowercase, as condition key names are not case
      * sensitive. A key the request spells more than one way with different values, as KMS keeps the encryption
@@ -1464,18 +1441,13 @@ public class IamPolicyEvaluator {
         if (conditionCtx == null || conditionCtx.isEmpty()) {
             return Map.of();
         }
-        Map<String, List<String>> normalized = new LinkedHashMap<>();
         Map<String, List<List<String>>> spellings = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> entry : conditionCtx.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null) {
                 continue;
             }
-            String key = entry.getKey().toLowerCase(Locale.ROOT);
-            if (entry.getValue() instanceof IncompleteValues) {
-                normalized.put(key, entry.getValue());
-                continue;
-            }
-            List<List<String>> spelled = spellings.computeIfAbsent(key, ignored -> new ArrayList<>());
+            List<List<String>> spelled = spellings.computeIfAbsent(entry.getKey().toLowerCase(Locale.ROOT),
+                    key -> new ArrayList<>());
             // A context normalized once already holds a key's spellings in one entry.
             for (List<String> spelling : Spellings.of(entry.getValue())) {
                 List<String> values = spelling.stream()
@@ -1486,8 +1458,9 @@ public class IamPolicyEvaluator {
                 }
             }
         }
+        Map<String, List<String>> normalized = new LinkedHashMap<>();
         spellings.forEach((key, spelled) ->
-                normalized.putIfAbsent(key, spelled.size() == 1 ? spelled.getFirst() : new Spellings(spelled)));
+                normalized.put(key, spelled.size() == 1 ? spelled.getFirst() : new Spellings(spelled)));
         return normalized;
     }
 
@@ -1902,27 +1875,10 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
-        boolean inclusive = stmt.getResources() != null;
-        boolean variables = policyVariables(stmt);
-        boolean matchUncertain = inclusive == stmt.isDeny();
         String alias = logGroupResourceAlias(action, resource);
-        boolean matched = matchesAnyResource(patterns, resource, ctx, variables, matchUncertain)
-                || alias != null && matchesAnyResource(patterns, alias, ctx, variables, matchUncertain);
-        return inclusive ? matched : !matched;
-    }
-
-    private static boolean referencesIncompleteValue(String pattern, Map<String, List<String>> ctx) {
-        if (pattern == null || !pattern.contains("${")) {
-            return false;
-        }
-        Matcher matcher = POLICY_VARIABLE.matcher(pattern);
-        while (matcher.find()) {
-            String key = matcher.group(1).trim().toLowerCase(Locale.ROOT);
-            if (ctx.get(key) instanceof IncompleteValues) {
-                return true;
-            }
-        }
-        return false;
+        boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
+                || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
+        return stmt.getResources() != null ? matched : !matched;
     }
 
     /**
@@ -1961,8 +1917,7 @@ public class IamPolicyEvaluator {
      * pattern matching no resource excludes none, so the statement covers every resource.
      */
     private boolean matchesAnyResource(List<String> patterns, String resource,
-                                        Map<String, List<String>> ctx, boolean policyVariables,
-                                        boolean matchUncertain) {
+                                        Map<String, List<String>> ctx, boolean policyVariables) {
         if (!policyVariables) {
             return matchesAny(patterns, resource);
         }
@@ -1970,12 +1925,6 @@ public class IamPolicyEvaluator {
             return false;
         }
         for (String pattern : patterns) {
-            if (referencesIncompleteValue(pattern, ctx)) {
-                if (matchUncertain) {
-                    return true;
-                }
-                continue;
-            }
             String resolved = PolicyVariableResolver.resolveResourcePattern(pattern, ctx).orElse(null);
             if (resolved != null && globMatchesHelper(resolved, resource, true)) {
                 return true;
@@ -2048,22 +1997,9 @@ public class IamPolicyEvaluator {
                     .add(new KeyComparison(parsed, condValues, substitute)));
         }
         for (Map.Entry<String, List<KeyComparison>> key : comparisonsByKey.entrySet()) {
-            List<String> values = ctx.get(key.getKey());
-            // Only a potentially applicable Deny can rely on an incomplete key. The statement's other keys still apply.
-            if (values instanceof IncompleteValues) {
-                if (!deny) {
-                    return false;
-                }
-                continue;
-            }
-            Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison -> {
-                if (comparison.substitute() && comparison.condValues().stream()
-                        .anyMatch(pattern -> referencesIncompleteValue(pattern, ctx))) {
-                    return deny;
-                }
-                return keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx, comparison.substitute());
-            });
-            List<List<String>> spellings = Spellings.of(values);
+            Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison ->
+                    keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx, comparison.substitute()));
+            List<List<String>> spellings = Spellings.of(ctx.get(key.getKey()));
             if (deny ? spellings.stream().noneMatch(holds) : !spellings.stream().allMatch(holds)) {
                 return false;
             }

@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -23,15 +22,10 @@ final class ConditionValueReaders {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         rules.properties().forEach(key -> {
             Set<String> found = new LinkedHashSet<>();
-            boolean incomplete = false;
             for (JsonNode row : key.getValue()) {
-                for (JsonNode node : selectedNodes(row, body).toList()) {
-                    incomplete |= read(row, node, found);
-                }
+                selectedNodes(row, body).forEach(node -> read(row, node, found));
             }
-            if (incomplete) {
-                conditions.put(key.getKey(), IamPolicyEvaluator.incompleteConditionValues(List.copyOf(found)));
-            } else if (!found.isEmpty()) {
+            if (!found.isEmpty()) {
                 conditions.put(key.getKey(), List.copyOf(found));
             }
         });
@@ -49,10 +43,14 @@ final class ConditionValueReaders {
         return selected;
     }
 
-    private static boolean read(JsonNode row, JsonNode node, Set<String> found) {
+    /**
+     * The values {@code node} names: its map keys, or the members it selects from its group. A group selected whole
+     * gives the members the table lists for it, which are the ones AWS's pages show and may not be all it has.
+     */
+    private static void read(JsonNode row, JsonNode node, Set<String> found) {
         if (row.path("keys").asBoolean(false)) {
             found.addAll(node.propertyNames());
-            return false;
+            return;
         }
         String group = JsonNodes.asText(node.path(JsonNodes.asText(row.path("group"))), "");
         JsonNode values = node.path(JsonNodes.asText(row.path("select")));
@@ -65,14 +63,11 @@ final class ConditionValueReaders {
             } else {
                 aliases.valueStream().map(JsonNodes::asText).forEach(found::add);
             }
-            return false;
+            return;
         }
         JsonNode defaults = RequestResources.conditionValueGroup(JsonNodes.asText(row.path("groups")), group);
         (values.isArray() ? values : defaults).valueStream().filter(JsonNode::isString)
                 .map(JsonNodes::asText).forEach(found::add);
-        JsonNode sampledGroups = row.path("sampledGroups");
-        return !group.isBlank() && (values.isMissingNode() || values.isNull()) && sampledGroups.isArray()
-                && sampledGroups.valueStream().map(JsonNodes::asText).noneMatch(group::equals);
     }
 
     /** A selected action that lists its own choices can expose those values alone during discovery. */

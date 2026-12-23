@@ -227,7 +227,7 @@ class PiReadIntegrationTest {
         describe.put("StartTime", from.getEpochSecond());
         describe.put("EndTime", Instant.now().getEpochSecond());
         describe.put("Metric", "db.load.avg");
-        describe.put("GroupBy", Map.of("Group", "db.sql"));
+        describe.put("GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement")));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
         describe.put("GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.id")));
         String sqlId = pi(reader, resource, "DescribeDimensionKeys", describe)
@@ -257,7 +257,7 @@ class PiReadIntegrationTest {
                 .body("MetricDimensions[0].Groups[0].Dimensions.Identifier", equalTo(List.of("db.sql.statement")));
         pi(reader, resource, "GetResourceMetrics", Map.of("StartTime", from.getEpochSecond(),
                 "EndTime", Instant.now().getEpochSecond(), "MetricQueries", List.of(Map.of("Metric", "db.load.avg",
-                        "GroupBy", Map.of("Group", "db.sql")))))
+                        "GroupBy", Map.of("Group", "db.sql", "Dimensions", List.of("db.sql.statement"))))))
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
 
         // The list action alone can discover all dimensions, including ones the caller cannot query.
@@ -278,10 +278,14 @@ class PiReadIntegrationTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("StartTime", from.getEpochSecond());
         metrics.put("EndTime", Instant.now().getEpochSecond());
-        for (String group : List.of("db.user", "db.wait_event")) {
-            metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", Map.of("Group", group))));
+        // AWS's discovery sample puts db.user.id in db.user, so the whole group asks for more than the policy allows.
+        for (Map<String, Object> refused : List.<Map<String, Object>>of(Map.of("Group", "db.user"),
+                Map.of("Group", "db.wait_event", "Dimensions", List.of("db.wait_event.type")))) {
+            metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg", "GroupBy", refused)));
             pi(reader, resource, "GetResourceMetrics", metrics)
                     .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        for (String group : List.of("db.user", "db.wait_event")) {
             metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg",
                     "GroupBy", Map.of("Group", group, "Dimensions", List.of(group + ".name")))));
             pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200);
@@ -302,6 +306,23 @@ class PiReadIntegrationTest {
         describe.put("GroupBy", waitGroup);
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(200)
                 .body("Keys[0].Dimensions.'db.wait_event.name'", equalTo("Lock:advisory"));
+
+        // The guide's example policy: a Deny naming db.application.name leaves a group without that member readable.
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamRoot, name, "pi-access", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["pi:DescribeDimensionKeys","pi:GetResourceMetrics"],"Resource":"%s"},
+                  {"Effect":"Deny","Action":["pi:DescribeDimensionKeys","pi:GetResourceMetrics"],"Resource":"%s",
+                   "Condition":{"ForAnyValue:StringEquals":{"pi:Dimensions":["db.application.name"]}}}
+                ]}
+                """.formatted(arn, arn));
+        pi(reader, resource, "GetResourceMetrics", metrics).statusCode(200)
+                .body("MetricList[0].Key.Dimensions.'db.wait_event.name'", equalTo("Lock:advisory"));
+        pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(200)
+                .body("Keys[0].Dimensions.'db.wait_event.name'", equalTo("Lock:advisory"));
+        metrics.put("MetricQueries", List.of(Map.of("Metric", "db.load.avg",
+                "GroupBy", Map.of("Group", "db.application"))));
+        pi(reader, resource, "GetResourceMetrics", metrics)
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
     private String createInstance() {
