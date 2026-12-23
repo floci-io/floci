@@ -6,7 +6,10 @@ S3 and S3 Control authorization give an action each S3 key the S3 user guide equ
 the global key holds, rather than a request member's; each S3 key AWS's pages say holds a property of how the request
 was signed or sent; and `s3:ExistingObjectTag/<key>`, from the tags of the object version the request targets, when
 the action takes the key, as `fetch_s3_object_tag_keys.py` vendors the guide's bullet saying it verifies "that an
-existing object tag has the specific tag key and value" (`existingObjectTag`, the key and the start of each tag's key).
+existing object tag has the specific tag key and value" (`existingObjectTag`, the key and the start of each tag's key),
+and whether a check deciding an object's deletion or overwrite reads it (`onOverwriteOrDelete`), false where the
+bullet's note says "you cannot create a policy to grant or deny a user permissions to delete or overwrite an object
+based on its existing tags".
 `equatedKeys` gives each such S3 key with its global key, as
 `fetch_s3_equated_condition_keys.py` vendors the guide's sentences ("You can use either the aws:ResourceAccount or
 s3:ResourceAccount condition key"). `signingKeys` gives each signing key with what gives its value, as
@@ -71,22 +74,25 @@ def signing_keys(source: dict | None = None) -> dict[str, dict]:
             for entry in source["keys"] if entry["key"].split(":", 1)[0] == NAMESPACE}
 
 
-def existing_object_tag(source: dict | None = None) -> dict[str, str]:
+def existing_object_tag(source: dict | None = None) -> dict[str, str | bool]:
     """The key of the namespace the vendored S3 user guide bullet says holds the tags of the existing object, a key for
     each (`existingTags`), as the Service Reference spells it, with the start of each tag's key, the key up to its
-    placeholder: `s3:ExistingObjectTag/<key>` and `s3:ExistingObjectTag/`."""
+    placeholder: `s3:ExistingObjectTag/<key>` and `s3:ExistingObjectTag/`; and whether a check deciding an object's
+    deletion or overwrite reads it, false where the bullet's note says no policy decides those by it."""
     if source is None:
         source = json.loads(fetch_s3_object_tag_keys.OUTPUT.read_text(encoding="utf-8"))
-    found = [entry["key"] for entry in source["keys"]
+    found = [entry for entry in source["keys"]
              if entry["holds"] == "existingTags" and entry["key"].split(":", 1)[0] == NAMESPACE]
-    if len(found) != 1 or "/" not in found[0]:
-        raise ValueError(f"{fetch_s3_object_tag_keys.OUTPUT.name} gives {found} as the key of {NAMESPACE} holding an "
-                         f"existing object's tags, not one key for each tag")
-    return {"key": found[0], "prefix": found[0].partition("/")[0] + "/"}
+    if len(found) != 1 or "/" not in found[0]["key"]:
+        raise ValueError(f"{fetch_s3_object_tag_keys.OUTPUT.name} gives {[entry['key'] for entry in found]} as the key "
+                         f"of {NAMESPACE} holding an existing object's tags, not one key for each tag")
+    key = found[0]["key"]
+    return {"key": key, "prefix": key.partition("/")[0] + "/",
+            "onOverwriteOrDelete": "overwriteOrDeleteSentence" not in found[0].get("notSupported", {})}
 
 
 def keys_of(equated: dict[str, str], signing: dict[str, dict] | None = None,
-            existing: dict[str, str] | None = None) -> tuple[str, ...]:
+            existing: dict[str, str | bool] | None = None) -> tuple[str, ...]:
     """The keys the table gives the actions of: the equated and the signing ones, then the existing-object-tag key."""
     return (*sorted(set(equated) | set(signing or {})), (existing or existing_object_tag())["key"])
 
@@ -142,7 +148,8 @@ def validate(document: dict) -> list[str]:
     problems = [problem for key, facts in signing.items() for problem in _signing_key_problems(key, facts)]
     if problems:
         return problems
-    if not isinstance(existing, dict) or set(existing) != {"key", "prefix"} \
+    if not isinstance(existing, dict) or set(existing) != {"key", "prefix", "onOverwriteOrDelete"} \
+            or not isinstance(existing["onOverwriteOrDelete"], bool) \
             or not str(existing["key"]).startswith(f"{NAMESPACE}:") \
             or existing["prefix"] != str(existing["key"]).partition("/")[0] + "/":
         return ["existingObjectTag is no key of the namespace with the start of each tag's key"]

@@ -829,11 +829,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // carrying If-Match, or a DeleteObject carrying an ETag in it, needs s3:GetObject; If-None-Match
         // and If-Match: * need nothing more, nor does a request lacking what botocore says the operation
         // requires (a POST naming no upload). A delete naming a version needs it too: the guide says the
-        // condition is evaluated against the current version only. S3 authorizes that read WITHOUT the
-        // object's tags in the request context. Measured against real AWS for a PutObject: under a
-        // GetObject allow conditioned on s3:ExistingObjectTag the conditional write is AccessDenied,
-        // under a GetObject allow scoped by prefix alone it succeeds, and with no GetObject at all it is
-        // denied.
+        // condition is evaluated against the current version only. That read is offered none of the tags the
+        // request adds, which the tag-on-create table offers its own action and its tagging actions alone, and,
+        // deciding the object's overwrite or deletion, the object's existing tags only where the S3 Control tag
+        // condition key table says such a check reads them
+        // (S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE).
         for (String needed : IamAuthorizedActions.headerPreconditionActions(resolvedOperation.operation(),
                 ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().containsKey(name))) {
             if (abortIfDenied(ctx, caller, principal, needed, action, credentialScope, checkedOn,
@@ -1735,14 +1735,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The same contexts with every object-tag key removed, keeping the principal and global keys: the existing object's
-     * tags ({@link S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_PREFIX}) and the tags the request adds, under the keys
-     * the tag-on-create table checks {@code operation}'s under ({@link TagOnCreateMembers.RequestTagNames}).
+     * The same contexts for a precondition's read of the object an operation overwrites or deletes: without the tags
+     * the request adds, under the keys the tag-on-create table checks {@code operation}'s under
+     * ({@link TagOnCreateMembers.RequestTagNames}), and, unless the S3 Control tag condition key table says a check
+     * deciding an overwrite or a deletion reads them, without the existing object's tags
+     * ({@link S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_PREFIX}); every other key kept.
      */
     private static List<Map<String, List<String>>> withoutObjectTags(
             List<Map<String, List<String>>> targetContexts, String operation) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         TagOnCreateMembers.RequestTagNames added = entry == null ? null : entry.requestTagNames();
+        boolean existing = !S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE;
         List<Map<String, List<String>>> stripped = new ArrayList<>();
         for (Map<String, List<String>> targetContext : targetContexts) {
             if (targetContext == null) {
@@ -1750,8 +1753,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             Map<String, List<String>> copy = new HashMap<>(targetContext);
-            copy.keySet().removeIf(key -> key.startsWith(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX)
-                    || added != null && (key.startsWith(added.tag()) || key.equals(added.keys())));
+            copy.keySet().removeIf(key ->
+                    existing && key.startsWith(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX)
+                            || added != null && (key.startsWith(added.tag()) || key.equals(added.keys())));
             stripped.add(copy.isEmpty() ? null : copy);
         }
         return stripped;

@@ -29,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  *       denies the delete of a correctly tagged object.</li>
  *   <li>A {@code PutObject} carrying {@code If-Match} is also authorized as {@code s3:GetObject}, and
  *       that check is made WITHOUT the object's tags: with a tag-conditioned GetObject allow the
- *       conditional write is denied, with a prefix-scoped one it is allowed.</li>
+ *       conditional write is denied, with a prefix-scoped one it is allowed. The user guide's note on
+ *       the key says as much: "you cannot create a policy to grant or deny a user permissions to delete
+ *       or overwrite an object based on its existing tags".</li>
  * </ul>
  *
  * <p>Before this, neither key was resolved at all, so a statement conditioned on one never matched
