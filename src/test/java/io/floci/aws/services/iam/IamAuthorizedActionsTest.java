@@ -1648,6 +1648,7 @@ class IamAuthorizedActionsTest {
         assertTrue(s3.getFirst().describes("arn:aws:s3:::failures/aws/lambda/record"));
         assertFalse(s3.getFirst().describes("arn:aws:s3:::failures"));
         assertTrue(s3.getLast().describes("arn:aws:s3:::failures"));
+        assertFalse(s3.getLast().describes("arn:aws:s3:::failures/aws/lambda/record"));
         assertEquals(List.of(new IamAuthorizedActions.DestinationAction("sqs:SendMessage",
                         List.of("arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"))),
                 IamAuthorizedActions.onFailureDestinationRoleActions("sqs"));

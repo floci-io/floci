@@ -49,20 +49,27 @@ public class FailedBatchBucketAccess {
         String bucket = destination.resource();
         String calledIn = s3Service.findBucketRegion(bucket).orElse(region);
         String partition = s3Service.bucketPartition(bucket);
-        // The bucket first: the format of a bucket's ARN describes an object's too, its name taking any value.
         List<String> written = List.of(S3ResourceArns.bucket(partition, bucket),
                 S3ResourceArns.object(partition, bucket, key));
         List<IamAuthorizedActions.DestinationAction> actions =
                 IamAuthorizedActions.onFailureDestinationRoleActions(destination.service());
         for (IamAuthorizedActions.DestinationAction needed : actions) {
-            String resource = written.stream().filter(needed::describes).findFirst()
-                    .orElseThrow(() -> new IllegalStateException(needed.action() + " is on neither of " + written));
-            Optional<String> refusal = roleAccess.resourceRefusal(roleArn, needed.action(), resource, calledIn);
+            Optional<String> refusal = roleAccess.resourceRefusal(roleArn, needed.action(),
+                    checkedOn(needed, written), calledIn);
             if (refusal.isPresent()) {
                 return refusal;
             }
         }
         return keyRefusal(roleArn, actions, bucket, key, calledIn);
+    }
+
+    /** The one ARN of {@code written} that is of a resource {@code needed} is on. */
+    static String checkedOn(IamAuthorizedActions.DestinationAction needed, List<String> written) {
+        List<String> own = written.stream().filter(needed::describes).toList();
+        if (own.size() != 1) {
+            throw new IllegalStateException(needed.action() + " is on " + own + " of " + written + ", not on one");
+        }
+        return own.getFirst();
     }
 
     private Optional<String> keyRefusal(String roleArn, List<IamAuthorizedActions.DestinationAction> actions,

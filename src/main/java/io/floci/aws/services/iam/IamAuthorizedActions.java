@@ -163,9 +163,9 @@ public final class IamAuthorizedActions {
      */
     public record DestinationAction(String action, List<String> arnFormats) {
 
-        /** Whether {@code arn} is one of a resource this action is on. */
+        /** Whether {@code arn} is one of a resource this action is on ({@link RequestResources#describesOwn}). */
         public boolean describes(String arn) {
-            return describedBy(arnFormats, arn);
+            return RequestResources.describesOwn(action.substring(0, action.indexOf(':')), arnFormats, arn);
         }
     }
 
