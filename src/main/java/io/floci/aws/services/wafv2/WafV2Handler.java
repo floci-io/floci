@@ -481,6 +481,7 @@ public class WafV2Handler {
         setRawJson(node, "CaptchaConfig", acl.getCaptchaConfig());
         setRawJson(node, "ChallengeConfig", acl.getChallengeConfig());
         setRawJson(node, "AssociationConfig", acl.getAssociationConfig());
+        setRawJson(node, "DataProtectionConfig", acl.getDataProtectionConfig());
         if (acl.getLabelNamespace() != null) {
             node.put("LabelNamespace", acl.getLabelNamespace());
         }
