@@ -1,14 +1,24 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.ImportTableDescription;
+import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbDescribeJobErrorsTest {
 
@@ -62,5 +72,20 @@ class DynamoDbDescribeJobErrorsTest {
     @Test
     void describeImport_unusableArn_answersTheErrorOfItsFault() {
         assertArnErrors(service::describeImport, "import", "export", "Import");
+    }
+
+    @Test
+    void startImport_namesTheImportByItsStartTime() {
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_123L), ZoneOffset.UTC);
+        DynamoDbService timed = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), null, null, null, JacksonConfig.jsonMapper(), 0, 0, 0, clock);
+        TableDefinition table = timed.createTable("Table", List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+
+        ImportTableDescription started = timed.startImport(JacksonConfig.jsonMapper().createObjectNode(), table, REGION);
+
+        assertTrue(started.getImportArn().contains("/import/01700000000123-"), started.getImportArn());
+        assertEquals(1_700_000_000L, started.getStartTime());
     }
 }
