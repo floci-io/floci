@@ -215,6 +215,16 @@ class IamPolicyQuotaRollbackTest {
         assertEquals("ConcurrentModification", ((AwsException) failure.getSuppressed()[0]).getErrorCode());
         assertNotNull(resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertNull(resource.getAttributes().get("__FlociInlineCleanupPolicyName"));
+        if (!replace) {
+            // A retried rollback of the stack refuses the other writer's policy too.
+            StackResource previous = new StackResource();
+            previous.setPhysicalId("shared");
+            previous.setAttributes(new HashMap<>());
+            provisioner.mergeFailedUpdateResourceTracking(previous, resource);
+            assertEquals("ConcurrentModification", assertThrows(AwsException.class,
+                    () -> provisioner.rollbackUpdate(previous)).getErrorCode());
+            assertEquals(policy(300), get(kind, "first", "shared"));
+        }
         provisioner.delete(resource, "us-east-1");
         assertEquals(policy(300), get(kind, "first", "shared"));
     }
