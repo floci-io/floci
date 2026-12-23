@@ -17,7 +17,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -145,11 +144,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         switch (r.getResourceType()) {
             case STUDIO -> provisionStudio(r, props, ctx, stub);
-            case MAPPING -> {
-                Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-                provisionMapping(r, props, ctx, stub);
-                ReplacementCleanup.record(r, ctx, attributesBefore);
-            }
+            case MAPPING -> provisionMapping(r, props, ctx, stub);
             default -> throw new IllegalStateException("EmrStudioCfnProvisioner cannot provision "
                     + r.getResourceType());
         }

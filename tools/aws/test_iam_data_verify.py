@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(37, len(calls))
+        self.assertEqual(38, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(37, len(calls))
+        self.assertEqual(38, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -422,6 +422,21 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["iam-principal-types-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_iam_access_denied_forms_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-access-denied-forms.json",
+                     "tools/aws/sources/access-denied-forms.json",
+                     "tools/aws/fetch_access_denied_forms.py",
+                     "tools/aws/test_fetch_access_denied_forms.py",
+                     "tools/aws/regen_iam_access_denied_forms.py",
+                     "tools/aws/test_regen_iam_access_denied_forms.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-access-denied-forms-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):

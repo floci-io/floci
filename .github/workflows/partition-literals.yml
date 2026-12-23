@@ -145,6 +145,10 @@ jobs:
       - name: Check the vendored CloudFormation property types are well-formed
         run: make cfn-property-types-check
 
+      # And for the permissions of the CloudFormation resource handlers, from the same archive.
+      - name: Check the vendored CloudFormation handler permissions are well-formed
+        run: make cfn-handler-permissions-check
+
       # Also offline: the service-linked role table is checked against the vendored managed
       # policy documents and documentation pages in the repository, never against AWS. The half
       # that comes from a recorded create cannot be re-derived without the snapshot, which is why

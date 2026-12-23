@@ -139,7 +139,7 @@ public abstract class MinuteMetricsPublisher<T> {
     }
 
     /** Reading half a minute back absorbs drift of the fixed-rate schedule away from the boundary. */
-    private static long endedMinute(Instant tick) {
+    protected static long endedMinute(Instant tick) {
         return tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES).getEpochSecond();
     }
 

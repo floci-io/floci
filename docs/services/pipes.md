@@ -178,6 +178,13 @@ the field on a source its parameter block does not describe, for example
 After a Kinesis shard splits or merges, a pipe reads the closed shard to its end before the shards that
 replaced it, so records with the same partition key stay in order.
 
+A Kinesis source honors `StartingPosition` `TRIM_HORIZON`, `LATEST` and `AT_TIMESTAMP`. `LATEST` is
+pinned on the pipe's first poll, on every shard the stream has then, so only records written after that
+poll are delivered; a shard a later split or merge creates is read from its first record, and so is a
+stream recreated under the same name. `AT_TIMESTAMP` reads every shard from
+`StartingPositionTimestamp`. The progress is kept in memory and dropped by `StopPipe`, so a restarted
+pipe applies its starting position again.
+
 ## DynamoDB Streams Source
 
 - `StartingPosition` `TRIM_HORIZON` and `LATEST` are honored. `LATEST` is pinned on the pipe's

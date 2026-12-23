@@ -20,6 +20,7 @@ import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
@@ -34,6 +35,8 @@ import java.util.UUID;
 
 @ApplicationScoped
 public class TransferService {
+
+    private static final Logger LOG = Logger.getLogger(TransferService.class);
 
     private static final String CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -362,6 +365,41 @@ public class TransferService {
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
                            Map<String, String> tags) {
+        return createUser(serverId, region, userName, role, homeDirectory, homeDirectoryType,
+                homeDirectoryMappings, tags, List.of());
+    }
+
+    /**
+     * Creates the user together with its public keys. A key that cannot be stored removes the user
+     * again, so a failed call leaves nothing behind and can be retried.
+     */
+    public User createUser(String serverId, String region, String userName, String role,
+                           String homeDirectory, String homeDirectoryType,
+                           List<HomeDirectoryMapping> homeDirectoryMappings,
+                           Map<String, String> tags, List<String> sshPublicKeyBodies) {
+        User user = storeUser(serverId, userName, role, homeDirectory, homeDirectoryType,
+                homeDirectoryMappings, tags);
+        try {
+            for (String body : sshPublicKeyBodies) {
+                importSshPublicKey(serverId, userName, body);
+            }
+        } catch (RuntimeException failure) {
+            try {
+                deleteUser(serverId, userName);
+            } catch (RuntimeException cleanupFailure) {
+                LOG.warnv(cleanupFailure, "Could not remove Transfer user {0} on {1} after a failed key import",
+                        userName, serverId);
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+        return getUser(serverId, userName);
+    }
+
+    private User storeUser(String serverId, String userName, String role,
+                           String homeDirectory, String homeDirectoryType,
+                           List<HomeDirectoryMapping> homeDirectoryMappings,
+                           Map<String, String> tags) {
         getServer(serverId);
         String key = userKey(serverId, userName);
         if (findUser(serverId, userName).isPresent()) {
@@ -369,7 +407,7 @@ public class TransferService {
                     "User " + userName + " already exists on server " + serverId + ".", 400);
         }
 
-        region = currentRegion();
+        String region = currentRegion();
         String arn = regionResolver.buildArn("transfer", region, "user/" + serverId + "/" + userName);
         User user = new User();
         user.setUserName(userName);

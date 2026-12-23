@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -119,7 +120,7 @@ import java.util.stream.Stream;
  */
 @Startup
 @ApplicationScoped
-public class IamService implements SessionAccountLookup, ResourceProvider {
+public class IamService implements SessionAccountLookup, ResourceProvider, AccountPurgeable {
 
     public static final String FEDERATION_TOKEN_SESSION_MESSAGE = sessionCredentialRefusal("GetFederationToken");
 
@@ -517,6 +518,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * feature has ever been enabled.
      */
     private final StorageBackend<String, OutboundWebIdentityFederation> outboundFederation;
+    /** The access key ids of permanently closed accounts, each with the account it belonged to. */
+    private final StorageBackend<String, String> purgedAccessKeys;
     /**
      * Guards the check-then-act in enable and disable. Both answer an error when the feature is
      * already in the state asked for, so two racing enables must not both mint an issuer and both
@@ -701,6 +704,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             storageFactory.create("iam", "iam-account-properties.json", new TypeReference<>() {}),
             storageFactory.create("iam", "iam-sts-preferences.json", new TypeReference<>() {}),
             storageFactory.create("iam", "iam-outbound-federation.json", new TypeReference<>() {}),
+            // Kept in Organizations' storage mode, so it lives as long as the record of the closed accounts.
+            storageFactory.createGlobal("organizations", "organizations-purged-access-keys.json",
+                    new TypeReference<>() {}),
             regionResolver,
             config.services().iam().seedDeployerPrincipal(),
             config.services().iam().seedDeployerAccessKeyId(),
@@ -836,10 +842,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this(users, groups, roles, policies, accessKeys, instanceProfiles, sessions, accountAliases,
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
-                serviceCredentials, accountProperties, stsPreferences, outboundFederation,
+                serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
                 regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
                 null, Map.of(),
-                Clock.systemUTC());
+                Clock.systemUTC(), List.of());
     }
 
     IamService(StorageBackend<String, IamUser> users,
@@ -871,10 +877,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this(users, groups, roles, policies, accessKeys, instanceProfiles, sessions, accountAliases,
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
-                serviceCredentials, accountProperties, stsPreferences, outboundFederation,
+                serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
                 regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
                 null, Map.of(),
-                clock);
+                clock, List.of());
     }
 
     /** As the one below, issuing no service its keys. */
@@ -910,7 +916,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this(users, groups, roles, policies, accessKeys, instanceProfiles, sessions, accountAliases,
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
-                serviceCredentials, accountProperties, stsPreferences, outboundFederation,
+                serviceCredentials, accountProperties, stsPreferences, outboundFederation, new InMemoryStorage<>(),
                 regionResolver, seedDeployerPrincipal, seededDeployerAccessKeyId, seededAccountAlias,
                 outboundFederationIssuerId, partnerPermissionBoundaries, clock, List.of());
     }
@@ -942,6 +948,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                StorageBackend<String, String> accountProperties,
                StorageBackend<String, String> stsPreferences,
                StorageBackend<String, OutboundWebIdentityFederation> outboundFederation,
+               StorageBackend<String, String> purgedAccessKeys,
                RegionResolver regionResolver,
                boolean seedDeployerPrincipal,
                String seededDeployerAccessKeyId,
@@ -972,6 +979,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this.accountProperties = accountProperties;
         this.stsPreferences = stsPreferences;
         this.outboundFederation = outboundFederation;
+        this.purgedAccessKeys = purgedAccessKeys;
         this.regionResolver = regionResolver;
         this.seedDeployerPrincipal = seedDeployerPrincipal;
         this.seededDeployerAccessKeyId = seededDeployerAccessKeyId;
@@ -6855,15 +6863,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The stored sessions minted for a workload under {@link #registerEcsTaskRoleSession}, those of a previous
+     * process included, the one that lasts longest last.
+     */
+    public List<SessionCredential> containerWorkloadSessions(String accountId, String workloadArn) {
+        return AccountAwareStorageBackend.scanInAccount(sessions, accountId, key -> true).stream()
+                .filter(session -> workloadArn.equals(session.getEcsTaskArn()))
+                .sorted(Comparator.comparing(SessionCredential::getExpiration))
+                .toList();
+    }
+
+    /**
      * No ECS task or CodeBuild build survives a Floci restart; discard credentials from the
-     * previous process.
+     * previous process. A session whose workload can is kept until it expires.
      */
     public int sweepOrphanedEcsTaskRoleSessions() {
         List<SessionCredential> stored = sessions instanceof AccountAwareStorageBackend<SessionCredential> aware
                 ? aware.scanAllAccounts() : sessions.scan(key -> true);
         int removed = 0;
         for (SessionCredential session : stored) {
-            if (session.getEcsTaskArn() != null) {
+            if (session.getEcsTaskArn() != null && !(session.isWorkloadOutlivesFloci()
+                    && session.getExpiration().isAfter(clock.instant()))) {
                 deleteSession(session.getAccessKeyId(), session);
                 removed++;
             }
@@ -6955,6 +6975,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         String account = AwsArnUtils.accountOrDefault(session.getRoleArn(), session.getOriginAccountId());
         return account == null || account.isBlank() ? Optional.empty() : Optional.of(account);
+    }
+
+    @Override
+    public Optional<String> purgedAccountOf(String accessKeyId) {
+        return accessKeyId == null ? Optional.empty() : purgedAccessKeys.get(accessKeyId);
+    }
+
+    /**
+     * Keeps the ids of the account's access keys, and of the sessions its principals opened, before they are deleted
+     * with its records: {@link #purgedAccountOf} goes on naming the account a request that carries one is from.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Map<String, String> purged = new HashMap<>();
+        for (StorageBackend<String, ?> credentials : List.of(accessKeys, sessions)) {
+            if (credentials instanceof AccountAwareStorageBackend<?> aware) {
+                aware.keysIncludingLegacyForAccount(accountId, key -> true)
+                        .forEach(accessKeyId -> purged.put(accessKeyId, accountId));
+            }
+        }
+        purgedAccessKeys.putAll(purged);
+        // On disk before the keys go, or a crash in between would forget whose they were.
+        purgedAccessKeys.checkpoint();
     }
 
     /**

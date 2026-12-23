@@ -408,7 +408,6 @@ AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
-AWS::Logs::LogGroup	KmsKeyId	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::MWAA::Environment	EndpointManagement	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::MWAA::Environment	IdentityCenterConfiguration	accepted and ignored, as Floci's Amazon MWAA API does not store it
@@ -567,6 +566,7 @@ AWS::RedshiftServerless::Namespace	FinalSnapshotRetentionPeriod	accepted and ign
 AWS::RedshiftServerless::Namespace	NamespaceResourcePolicy	accepted and ignored
 AWS::RedshiftServerless::Namespace	RedshiftIdcApplicationArn	accepted and ignored
 AWS::RedshiftServerless::Namespace	SnapshotCopyConfigurations	accepted and ignored
+AWS::RedshiftServerless::Namespace	SystemTableIntegration	accepted and ignored
 AWS::RedshiftServerless::Workgroup	RecoveryPointId	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	SnapshotArn	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	SnapshotName	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)

@@ -110,6 +110,7 @@ quarkus:
         - iam/service-linked-role-refusals.json
         - cloudformation/*.json
         - cloudformation/*.tsv
+        - mwaa/*.tsv
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -1128,7 +1129,7 @@ floci:
         # default-model: llama3
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
       guardrails:
-        enabled: false   # apply a Converse or ConverseStream request's guardrailConfig
+        enabled: false   # apply Converse's guardrailConfig and InvokeModel's guardrail headers
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order
@@ -1178,6 +1179,7 @@ floci:
       keep-running-on-shutdown: false
       dag-sync-interval-seconds: 30
       install-requirements: true
+      cloudwatch-metrics-enabled: true     # FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED - publish AmazonMWAA and AWS/MWAA metrics once a minute
     elb:
       enabled: true
       mock: false

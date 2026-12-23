@@ -1,20 +1,31 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.QueryRequests;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -38,6 +49,11 @@ class MwaaIntegrationTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     private static String createBody(String extraFields) {
         return "{\"ExecutionRoleArn\":\"arn:aws:iam::000000000000:role/mwaa-execution-role\","
@@ -374,6 +390,69 @@ class MwaaIntegrationTest {
         assertEquals(List.of("airflow-" + name + "-Scheduler", taskGroup), logGroups(name));
     }
 
+    /** The key is returned as given, holds the environment's grants while there is one, and encrypts its log group. */
+    @Test
+    void aCustomerKeyEncryptsTheEnvironment() {
+        String name = "mwaa-it-kms-" + UUID.randomUUID().toString().substring(0, 8);
+        String keyArn = kms("CreateKey", "{}").getString("KeyMetadata.Arn");
+        String keyId = keyArn.substring(keyArn.indexOf("key/") + "key/".length());
+        String logging = "\"LoggingConfiguration\":{\"TaskLogs\":{\"Enabled\":true,\"LogLevel\":\"INFO\"}}";
+        try {
+            given().contentType(JSON).body(createBody("\"KmsKey\":\"" + keyId + "\"," + logging))
+                    .when().put("/environments/" + name).then().statusCode(200);
+            given().when().get("/environments/" + name)
+                    .then().statusCode(200).body("Environment.KmsKey", equalTo(keyId));
+            assertThat(grantNames(keyId), containsInAnyOrder("mwaa-grant-for-env-mgmt-role-" + name,
+                    "mwaa-grant-for-lambda-exec-" + name, "mwaa-grant-for-cfn-mgmt-" + name,
+                    "mwaa-fargate-access-for-" + name));
+            LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + name + "-\"}")
+                    .then().statusCode(200).body("logGroups.kmsKeyId", equalTo(List.of(keyArn)));
+
+            given().when().delete("/environments/" + name).then().statusCode(200);
+            assertEquals(List.of(), grantNames(keyId));
+        } finally {
+            given().when().delete("/environments/" + name);
+            LogsRequests.logs("DeleteLogGroup", "{\"logGroupName\":\"airflow-" + name + "-Task\"}");
+            deleteKey(keyId);
+        }
+    }
+
+    @Test
+    void anAliasOrAMultiRegionKeyIsRefused() {
+        String name = "mwaa-it-no-kms-" + UUID.randomUUID().toString().substring(0, 8);
+        String alias = "alias/" + name;
+        String multiRegion = kms("CreateKey", "{\"MultiRegion\":true}").getString("KeyMetadata.KeyId");
+        try {
+            kms("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + multiRegion + "\"}");
+            for (String refused : List.of(alias, multiRegion)) {
+                given().contentType(JSON).body(createBody("\"KmsKey\":\"" + refused + "\""))
+                        .when().put("/environments/" + name)
+                        .then().statusCode(400).body("__type", equalTo("ValidationException"));
+            }
+            given().when().get("/environments/" + name).then().statusCode(404);
+        } finally {
+            kmsResponse("DeleteAlias", "{\"AliasName\":\"" + alias + "\"}");
+            deleteKey(multiRegion);
+        }
+    }
+
+    private static void deleteKey(String keyId) {
+        kms("ScheduleKeyDeletion", "{\"KeyId\":\"" + keyId + "\",\"PendingWindowInDays\":7}");
+    }
+
+    private static List<String> grantNames(String keyId) {
+        return kms("ListGrants", "{\"KeyId\":\"" + keyId + "\"}").getList("Grants.Name");
+    }
+
+    private static JsonPath kms(String action, String body) {
+        return kmsResponse(action, body).then().statusCode(200).extract().jsonPath();
+    }
+
+    private static Response kmsResponse(String action, String body) {
+        return given().contentType("application/x-amz-json-1.1").header("X-Amz-Target", "TrentService." + action)
+                .body(body).when().post("/");
+    }
+
     private static List<String> logGroups(String environment) {
         return LogsRequests.logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"airflow-" + environment + "-\"}")
                 .then().statusCode(200).extract().jsonPath().getList("logGroups.logGroupName");
@@ -425,5 +504,37 @@ class MwaaIntegrationTest {
         given().contentType(JSON)
                 .when().get("/environments/mwaa-it-bad-version")
                 .then().statusCode(404);
+    }
+
+    /** In a Region no other test has an environment in, so the rule sees only this one's events. */
+    @Test
+    void statusChangesReachAnEventBridgeRule() throws Exception {
+        String region = "eu-south-2";
+        String name = "events-env";
+        String authorization = "AWS4-HMAC-SHA256 Credential=AKID/20261223/" + region
+                + "/airflow/aws4_request, SignedHeaders=host, Signature=abc";
+        try (EventRuleQueue queue = EventRuleQueue.route(region, "mwaa-events",
+                "{\"source\":[\"aws.airflow\"],\"detail-type\":[\"MWAA Environment Status Change\"]}")) {
+            given().header("Authorization", authorization).contentType(JSON).body(createBody(null))
+                    .when().put("/environments/" + name).then().statusCode(200);
+            given().header("Authorization", authorization)
+                    .when().delete("/environments/" + name).then().statusCode(200);
+
+            List<JsonNode> events = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(20)).until(() -> {
+                events.addAll(queue.drain());
+                return events.size() >= 4;
+            });
+
+            assertThat(events.stream().map(event -> event.path("detail").path("status").asString()).toList(),
+                    containsInAnyOrder("CREATING", "AVAILABLE", "DELETING", "DELETED"));
+            String arn = "arn:aws:airflow:" + region + ":000000000000:environment/" + name;
+            for (JsonNode event : events) {
+                assertEquals(region, event.path("region").asString());
+                assertEquals("000000000000", event.path("account").asString());
+                assertEquals(arn, event.path("resources").path(0).asString());
+                assertEquals(arn, event.path("detail").path("arn").asString());
+            }
+        }
     }
 }

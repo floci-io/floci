@@ -3687,7 +3687,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface BedrockGuardrailsConfig {
-        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
         @WithDefault("false")
         boolean enabled();
     }
@@ -5251,6 +5251,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          *  and on every DAG-sync pass in which the requirements file's ETag changed. */
         @WithDefault("true")
         boolean installRequirements();
+
+        /**
+         * Publish the AmazonMWAA and AWS/MWAA CloudWatch metrics of every running environment once a minute.
+         * Env: FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     /** Core's init-hook keys; {@code init-hooks.dir} defaults to {@code /etc/floci/init}. */

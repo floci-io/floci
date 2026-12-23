@@ -23,9 +23,14 @@ final class S3AclPublicAccessEvaluator {
         return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::isAllUsersGroup);
     }
 
-    /** As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. */
-    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId) {
-        if (canonicalUserId == null || canonicalUserId.isBlank()) {
+    /**
+     * As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. Where
+     * {@code ignorePublicAcls}, a public ACL ({@link #aclIsPublic}) is ignored whole, as {@link #aclAdmitsAccount}
+     * ignores one.
+     */
+    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId,
+                                          boolean ignorePublicAcls) {
+        if (canonicalUserId == null || canonicalUserId.isBlank() || ignorePublicAcls && aclIsPublic(acl)) {
             return false;
         }
         return aclAdmits(acl, onBucket, action, grantee -> grantee.isCanonicalUser(canonicalUserId));
@@ -33,10 +38,16 @@ final class S3AclPublicAccessEvaluator {
 
     /**
      * As {@link #aclAdmitsCanonicalUser}, or, where {@code publicGroups}, for a grant to the AllUsers or
-     * AuthenticatedUsers group, of which a signed caller is a member.
+     * AuthenticatedUsers group, of which a signed caller is a member. Where not, Block Public Access ignores a public
+     * ACL ({@link #aclIsPublic}) whole, its grants to a canonical user included: the S3 user guide says
+     * {@code IgnorePublicAcls} "causes Amazon S3 to ignore all public ACLs on a bucket and any objects that it
+     * contains".
      */
     static boolean aclAdmitsAccount(String acl, boolean onBucket, String action, String canonicalUserId,
                                     boolean publicGroups) {
+        if (!publicGroups && aclIsPublic(acl)) {
+            return false;
+        }
         return aclAdmits(acl, onBucket, action,
                 grantee -> grantee.isCanonicalUser(canonicalUserId) || publicGroups && grantee.isPublicGroup());
     }

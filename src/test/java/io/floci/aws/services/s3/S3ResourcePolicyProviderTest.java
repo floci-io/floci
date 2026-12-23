@@ -15,7 +15,9 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -177,5 +179,38 @@ class S3ResourcePolicyProviderTest {
         assertEquals(List.of(), granting.grantees("arn:aws:s3:us-east-1:222222222222:bucket/bucket",
                 "s3:GetBucketTagging", caller, null));
         verify(grantingAll).aclGrantsAccount(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aBucketRestrictingItsPublicPolicyRefusesTheAccountsItRestricts() {
+        S3Service s3Service = mock(S3Service.class);
+        when(s3Service.restrictsAccount("bucket", "222222222222")).thenReturn(true);
+        when(s3Service.restrictsAccount("111111111111", "tagged", "222222222222")).thenReturn(true);
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+
+        assertTrue(provider.refuses("arn:aws:s3:::bucket", "s3:ListBucket", "222222222222"));
+        assertTrue(provider.refuses("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", "222222222222"));
+        assertTrue(provider.refuses("arn:aws:s3:us-east-1:111111111111:bucket/tagged", "s3:TagResource",
+                "222222222222"));
+        assertFalse(provider.refuses("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", "111111111111"));
+        assertFalse(provider.refuses("arn:aws:s3:::tagged", "s3:TagResource", "222222222222"));
+        assertFalse(provider.refuses("arn:aws:s3:::*", "s3:ListBucket", "222222222222"));
+        assertFalse(provider.refuses("*", "s3:ListAllMyBuckets", "222222222222"));
+        assertFalse(provider.refuses("arn:aws:sqs:us-east-1:222222222222:queue", "sqs:SendMessage", "222222222222"));
+    }
+
+    /**
+     * A creation naming another account's bucket is answered as a name already taken, which no setting of that
+     * bucket refuses, as no policy of it applies.
+     */
+    @Test
+    void aBucketCreationIsNotRefusedByTheBucketItCollidesWith() {
+        S3Service s3Service = mock(S3Service.class);
+        when(s3Service.restrictsAccount("bucket", "222222222222")).thenReturn(true);
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+
+        assertFalse(provider.refuses("arn:aws:s3:::bucket", S3ObjectActions.forOperation("CreateBucket"),
+                "222222222222"));
+        assertTrue(provider.refuses("arn:aws:s3:::bucket", "s3:ListBucket", "222222222222"));
     }
 }

@@ -12,6 +12,9 @@ Parameters that are passed to <code class="code">PUT</code> through HTTP headers
 <table><tr><td tabindex="-1"><code class="code">Cache-Control</code></td>
 <td tabindex="-1"><p>The REST-specific headers. For more information, see
   <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html">PutObject</a>.</p></td></tr></table>
+<table><tr><td tabindex="-1"><code class="code">tagging</code></td>
+<td tabindex="-1"><p>The specified set of tags to add to the object. To add tags, use the following encoding scheme.</p>
+<pre>&lt;Tagging&gt;&lt;TagSet&gt;&lt;Tag&gt;&lt;Key&gt;TagName&lt;/Key&gt;&lt;/Tag&gt;&lt;/TagSet&gt;&lt;/Tagging&gt;</pre></td></tr></table>
 <h4 id="post-object-sse-specific-request-headers">Server-Side Encryption Specific Request Form Fields</h4>
 <table><tr><td tabindex="-1"><code class="code">x-amz-server-side-encryption</code></td></tr></table>
 <h2 id="RESTObjectPOST-responses">Responses</h2>
@@ -55,12 +58,26 @@ ACL = ALLOWS + """<h3 id="acl-access-policy-permission-mapping">Mapping of ACL p
 </tr>
 </table>"""
 
-PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL}
+TAGGING = """<ul><li><p>PUT Object and Initiate Multipart Upload &#8211; You can specify tags when you create objects.
+You specify tags using the <code class="code">x-amz-tagging</code> request header.</p></li>
+<li><p>POST Object &#8211; You can specify tags in your POST request. If the tags you specify exceed the header size
+limit, you can use this POST method in which you include the tags in the body.</p></li></ul>"""
+
+DELETE = """<ul class="itemizedlist"><li class="listitem"><p><b><code class="code">s3:DeleteObject</code></b> - To
+  delete an object from a bucket, you must always have the
+  <code class="code">s3:DeleteObject</code> permission.</p></li><li class="listitem"><p><b>
+  <code class="code">s3:DeleteObjectVersion</code></b> - To delete a specific version of an object from a
+  versioning-enabled bucket, you must have the <code class="code">s3:DeleteObjectVersion</code>
+  permission.</p></li></ul>"""
+
+PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING, f.DELETE_PAGE: DELETE}
 
 
 def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
     document = f.build(PAGES.__getitem__)
-    assert document["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject"}
+    assert document["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
+                                      "tagging": {"field": "tagging", "document": "Tagging",
+                                                  "header": "x-amz-tagging"}}
     assert document["aclPermissions"] == {
         "READ": {"bucket": ["s3:ListBucket", "s3:ListBucketVersions"],
                  "object": ["s3:GetObject", "s3:GetObjectVersion"]},
@@ -70,8 +87,14 @@ def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
     assert document["newObjectsOnly"] == {
         "permission": "WRITE", "on": "bucket",
         "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing "
-                    "objects, also allows deletions and overwrites of those objects"}
+                    "objects, also allows deletions and overwrites of those objects",
+        "deletions": {"sentence": "To delete an object from a bucket, you must always have the s3:DeleteObject "
+                                  "permission.",
+                      "actions": ["s3:DeleteObject"]}}
     assert not f.stale(document, dict(PAGES))
+    named = 'have the\n  <code class="code">s3:DeleteObject'
+    renamed = DELETE.replace(named, named.replace("DeleteObject", "Delete"))
+    assert f.stale(document, {**PAGES, f.DELETE_PAGE: renamed})
     assert f.stale(document, {**PAGES, f.ACL_PAGE: ACL.replace("s3:PutObject", "s3:PutObjectAcl")})
 
 
@@ -93,6 +116,20 @@ def test_reads_the_operation_whose_headers_the_form_fields_are_from_their_sectio
         f.read_fields(POST.replace(">Form Fields<", ">Fields<"))
 
 
+def test_reads_the_form_field_an_objects_tags_are_given_in():
+    assert f.read_tagging(POST) == {"field": "tagging", "document": "Tagging"}
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_tagging(POST.replace("The specified set of tags", "The tags"))
+
+
+def test_reads_the_header_a_put_sends_the_tags_in_where_the_page_says_a_post_sends_them_in_the_body():
+    assert f.read_tagging_header(TAGGING) == "x-amz-tagging"
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_tagging_header(TAGGING.replace("You can specify tags in your POST request.", "POST takes no tags."))
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_tagging_header(TAGGING.replace("You specify tags using", "You send tags in"))
+
+
 def test_refuses_an_acl_page_without_the_mapping_table():
     with pytest.raises(ValueError, match="layout changed"):
         f.read_acl_permissions(ACL.replace("Mapping of ACL permissions", "ACL permissions"))
@@ -110,6 +147,13 @@ def test_refuses_an_acl_page_whose_create_only_grant_is_reworded_or_gone():
         f.read_new_objects_only(ACL.replace("When granted on a bucket", "On a bucket"))
 
 
+def test_refuses_a_delete_page_naming_the_permission_a_deletion_needs_other_than_once():
+    with pytest.raises(ValueError, match="0 times, not once"):
+        f.read_deletions(DELETE.replace("you must always have", "you need"))
+    with pytest.raises(ValueError, match="2 times, not once"):
+        f.read_deletions(DELETE + DELETE)
+
+
 def test_refuses_a_create_only_grant_the_mapping_does_not_map():
     with pytest.raises(ValueError, match="does not map to access policy permissions"):
         f.build({**PAGES, f.ACL_PAGE: ACL.replace("""<td tabindex="-1"><code class="code">WRITE</code></td>
@@ -124,7 +168,10 @@ def test_refuses_an_access_the_acl_page_maps_to_nothing():
 
 def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_checked_as():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
-    assert vendored["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject"}
+    assert vendored["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
+                                      "tagging": {"field": "tagging", "document": "Tagging",
+                                                  "header": "x-amz-tagging"}}
     assert vendored["aclPermissions"]["WRITE"]["bucket"] == ["s3:PutObject"]
     assert {key: vendored["newObjectsOnly"][key] for key in ("permission", "on")} == {"permission": "WRITE",
                                                                                      "on": "bucket"}
+    assert vendored["newObjectsOnly"]["deletions"]["actions"] == ["s3:DeleteObject"]

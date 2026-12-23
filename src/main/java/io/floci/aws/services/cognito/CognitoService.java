@@ -8127,6 +8127,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** As on AWS, a correct passwordless one-time password confirms an unconfirmed user. */
+    void confirmByOneTimePassword(String poolId, String username) {
+        synchronized (userLock(poolId, username)) {
+            CognitoUser user = adminGetUser(poolId, username);
+            if ("UNCONFIRMED".equals(user.getUserStatus())) {
+                user.setUserStatus("CONFIRMED");
+                user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+                userStore.put(userKey(poolId, user.getUsername()), user);
+            }
+        }
+    }
+
     /**
      * Marks the user's newly registered authenticator as their MFA factor, which completing the
      * {@code MFA_SETUP} challenge does on AWS. It becomes the preferred factor when no other is.

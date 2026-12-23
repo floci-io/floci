@@ -2765,7 +2765,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {
-        return new AwsArnUtils.Arn(AwsRegions.partitionFor(region), service, "", accountId, resource).toString();
+        return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), service, accountId, resource).toString();
     }
 
     private static String shortId() { return UUID.randomUUID().toString().replace("-", "").substring(0, 16); }

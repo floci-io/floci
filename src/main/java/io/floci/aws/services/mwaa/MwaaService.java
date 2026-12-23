@@ -133,12 +133,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final PortAllocator portAllocator;
     private final S3Service s3Service;
     private final MwaaLogShipper logShipper;
+    private final MwaaEventPublisher events;
+    private final MwaaKmsKey kmsKeys;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
 
     private final ScheduledExecutorService readinessPoller = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService dagSyncPoller = Executors.newSingleThreadScheduledExecutor();
+    /** Apart from the DAG sync, whose interval is the user's to set and whose S3 reads can be slow. */
+    private final ScheduledExecutorService roleSessionPoller = Executors.newSingleThreadScheduledExecutor();
 
     /** CreateCliToken tokens and the instant each one expires, per environment. In-memory only. */
     private final Map<String, Map<String, Instant>> cliTokensByEnvironment = new ConcurrentHashMap<>();
@@ -170,9 +174,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper) {
+                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                       MwaaEventPublisher events, MwaaKmsKey kmsKeys) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
-                logShipper,
+                logShipper, events, kmsKeys,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -184,7 +189,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                 PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                Executor requirementsInstaller, Clock clock) {
+                MwaaEventPublisher events, MwaaKmsKey kmsKeys, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -198,6 +203,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.portAllocator = portAllocator;
         this.s3Service = s3Service;
         this.logShipper = logShipper;
+        this.events = events;
+        this.kmsKeys = kmsKeys;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -207,6 +214,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (!config.services().mwaa().mock()) {
             startReadinessPoller();
             startDagSyncPoller();
+            startRoleSessionPoller();
         }
     }
 
@@ -248,6 +256,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public void shutdown() {
         readinessPoller.shutdownNow();
         dagSyncPoller.shutdownNow();
+        roleSessionPoller.shutdownNow();
         if (requirementsInstaller instanceof ExecutorService installer) {
             installer.shutdownNow();
         }
@@ -656,6 +665,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 putEnvironment(environment);
                 if (restoring.creating()) {
                     environmentManager.stopEnvironment(environment);
+                    kmsKeys.retireGrants(environment, grantIdsOf(environment));
                     runtimeStorage.deleteForAccount(restoring.accountId(), restoring.key());
                 }
             }
@@ -751,6 +761,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String environmentClass = request.getEnvironmentClass() != null ? request.getEnvironmentClass() : "mw1.small";
         ServerCounts serverCounts = serverCounts(environmentClass, request.getSchedulers(), request.getMinWebservers(),
                 request.getMaxWebservers(), ServerCounts.defaultsOf(environmentClass));
+        kmsKeys.check(request.getKmsKey(), region);
 
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
 
@@ -761,6 +772,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setCreatedAt(Instant.now());
         environment.setStatus(EnvironmentStatus.CREATING);
         environment.setExecutionRoleArn(request.getExecutionRoleArn());
+        environment.setKmsKey(request.getKmsKey());
         environment.setAirflowVersion(version);
         environment.setSourceBucketArn(request.getSourceBucketArn());
         environment.setDagS3Path(request.getDagS3Path());
@@ -783,12 +795,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
+        boolean mock = config.services().mwaa().mock();
+        boolean needsImagePull = !mock && environmentManager.needsImagePull(version);
         logShipper.configure(environment, null);
+        List<String> grantIds = kmsKeys.attachGrants(environment);
+        if (!grantIds.isEmpty()) {
+            putRuntime(environment, grantIds);
+        }
+        environment.announceStatus();
 
-        if (config.services().mwaa().mock()) {
+        if (mock) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
             environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
-        } else if (environmentManager.needsImagePull(version)) {
+        } else if (needsImagePull) {
             startAfterImagePull(environment, accountId, region);
             return environment;
         } else {
@@ -904,6 +923,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 portAllocator.release(proxyPort);
             }
         }
+        kmsKeys.retireGrants(environment, grantIdsOf(environment));
+        runtimeStorage.deleteForAccount(environmentAccount(environment),
+                environmentKey(environmentRegion(environment), environment.getName()));
     }
 
     public Environment getEnvironment(String name) {
@@ -1000,11 +1022,12 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 + environment.getStatus() + " status and cannot be updated.", 400);
     }
 
-    /** Whether containers started with either settings run the same Airflow, options, log level and files. */
+    /** Whether containers started with either settings run the same Airflow, options, log level, role and files. */
     private static boolean startsAlike(Environment left, Environment right) {
         return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
                 && optionsOf(left).equals(optionsOf(right))
                 && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
+                && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
                 && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
                         .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
                 && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
@@ -1221,6 +1244,23 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         runInBackground(restoring);
     }
 
+    /** An environment whose metrics are due, with the account and Region they are published in. */
+    record MetricTarget(Environment environment, String accountId, String region) {
+    }
+
+    /** Every account's environments with a running Airflow, none in mock mode. */
+    List<MetricTarget> metricTargets() {
+        if (config.services().mwaa().mock()) {
+            return List.of();
+        }
+        return allEnvironments().stream()
+                .filter(environment -> isUp(environment) && environment.getAirflowContainerId() != null
+                        && environment.getDbContainerId() != null)
+                .map(environment -> new MetricTarget(environment, environmentAccount(environment),
+                        environmentRegion(environment)))
+                .toList();
+    }
+
     private static boolean isUp(Environment environment) {
         return environment.getStatus() == EnvironmentStatus.AVAILABLE
                 || environment.getStatus() == EnvironmentStatus.UPDATE_FAILED;
@@ -1232,11 +1272,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String key = environmentKey(regionResolver.getRegion(), name);
         synchronized (storedEnvironmentLock(accountId, key)) {
             environment.setStatus(EnvironmentStatus.DELETING);
+            putEnvironment(environment);
             if (restoringEnvironments.containsKey(restoringKey(accountId, key))) {
                 // The startup restore is starting its containers, and finishes the delete once that start is through.
                 // Until then the environment reads DELETING, as AWS reports one being deleted, and its name stays
                 // taken.
-                putEnvironment(environment);
                 LOG.infov("Deleting MWAA environment {0} once its restore is through", name);
                 return environment;
             }
@@ -1263,6 +1303,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         requirementsEtagByEnvironment.remove(environmentIdentity);
         bootstrapInstallsToCheck.remove(environmentIdentity);
         logShipper.forget(environment);
+        kmsKeys.retireGrants(environment, grantIdsOf(environment));
     }
 
     public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
@@ -1742,6 +1783,37 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
     }
 
+    private void startRoleSessionPoller() {
+        long intervalSeconds = Math.max(1, environmentManager.executionRoleRenewalSeconds());
+        roleSessionPoller.scheduleAtFixedRate(() -> {
+            try {
+                renewExecutionRoleSessions();
+            } catch (Exception e) {
+                LOG.warn("MWAA execution role session renewal failed", e);
+            }
+        }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Hands each environment with containers its role's session again once that has rotated. That includes one still
+     * starting, whose startup script or package install can outlast a short session. One that fails is tried again at
+     * the next pass, before the session it has ends.
+     */
+    void renewExecutionRoleSessions() {
+        for (Environment environment : allEnvironments()) {
+            if (!isUp(environment) && !STARTING_STATUSES.contains(environment.getStatus())
+                    && environment.getStatus() != EnvironmentStatus.CREATING_SNAPSHOT) {
+                continue;
+            }
+            try {
+                environmentManager.renewExecutionRoleSession(environment);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not renew the execution role''s session of MWAA environment {0}",
+                        environment.getName());
+            }
+        }
+    }
+
     /**
      * One pass of the DAG-sync poller over every account's available environments, each synced as
      * the account that owns it, in its region, so its DAGs and requirements come from that account's S3.
@@ -1989,6 +2061,20 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         } else {
             storage.put(key, environment);
         }
+        sendStatusChanges(environment);
+    }
+
+    /** Sends EventBridge the statuses the stored environment went through, one caller at a time to keep their order. */
+    private void sendStatusChanges(Environment environment) {
+        synchronized (environment) {
+            for (EnvironmentStatus status : environment.takeStatusChanges()) {
+                sendStatus(environment, status);
+            }
+        }
+    }
+
+    private void sendStatus(Environment environment, EnvironmentStatus status) {
+        events.statusChanged(environment, status, environmentAccount(environment), environmentRegion(environment));
     }
 
     private void deleteEnvironment(Environment environment) {
@@ -2000,12 +2086,26 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             storage.delete(key);
         }
         runtimeStorage.deleteForAccount(accountId, key);
+        sendStatus(environment, EnvironmentStatus.DELETED);
     }
 
     private void putRuntime(Environment environment) {
+        putRuntime(environment, grantIdsOf(environment));
+    }
+
+    private void putRuntime(Environment environment, List<String> grantIds) {
+        EnvironmentRuntime runtime = EnvironmentRuntime.of(environment);
+        runtime.setKmsGrantIds(grantIds.isEmpty() ? null : grantIds);
         runtimeStorage.putForAccount(environmentAccount(environment),
-                environmentKey(environmentRegion(environment), environment.getName()),
-                EnvironmentRuntime.of(environment));
+                environmentKey(environmentRegion(environment), environment.getName()), runtime);
+    }
+
+    /** The grants recorded for this environment, not for an earlier one of its name. */
+    private List<String> grantIdsOf(Environment environment) {
+        return runtimeStorage.getForAccount(environmentAccount(environment),
+                        environmentKey(environmentRegion(environment), environment.getName()))
+                .filter(runtime -> Objects.equals(runtime.getEnvironmentCreatedAt(), environment.getCreatedAt()))
+                .map(EnvironmentRuntime::getKmsGrantIds).orElse(List.of());
     }
 
     private Optional<Environment> getStoredEnvironment(String accountId, String region, String name) {

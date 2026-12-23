@@ -135,6 +135,15 @@ public class StorageFactory {
     }
 
     /**
+     * Create a store whose entries belong to Floci rather than to an account: its keys carry no account, and
+     * {@link #purgeAccount} leaves them. A reset clears it like any other store.
+     */
+    public <V> StorageBackend<String, V> createGlobal(String serviceName, String fileName,
+                                                      TypeReference<Map<String, V>> typeReference) {
+        return base().createGlobal(serviceName, fileName, typeReference);
+    }
+
+    /**
      * Create an account-aware store whose values are maps, persisted under a directory named
      * after {@code fileName} (without {@code .json}) as {@code shardCount} files per key, so a
      * change to one entry rewrites only the file of its shard. Writers that change one map entry at a time
@@ -276,7 +285,7 @@ public class StorageFactory {
     }
 
     /**
-     * Release the data directory without flushing or stopping any store, as a process that is killed leaves it; see
+     * Release the data directory without a final flush, stopping workers and fencing their file writes; see
      * the core factory.
      */
     public synchronized void releaseDataDirectory() {

@@ -713,7 +713,7 @@ final class CognitoAuthFlowHandler {
             return null;
         }
         try {
-            requireSignInEligible(user);
+            requirePasswordlessEligible(user);
         } catch (AwsException expected) {
             // Why a user cannot sign in shows only after a correct code, which this user is not sent.
             return null;
@@ -744,10 +744,11 @@ final class CognitoAuthFlowHandler {
             userAuthSessions.remove(session, state);
         }
         CognitoUser user = service.adminGetUser(pool.getId(), state.username());
-        requireSignInEligible(user);
+        requirePasswordlessEligible(user);
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
             throw new AwsException("NotAuthorizedException", MANAGED_LOGIN_NEW_PASSWORD, 400);
         }
+        service.confirmByOneTimePassword(pool.getId(), state.username());
         service.markAttributeVerified(pool.getId(), state.username(), "email", destination);
         user = service.adminGetUser(pool.getId(), state.username());
         firePostAuthentication(pool, client, user, Map.of(), false);
@@ -1207,9 +1208,7 @@ final class CognitoAuthFlowHandler {
             }
             return simulatedUserAuthChallenge(pool, client, username, preferred);
         }
-        requireSignInEligible(user);
-
-        List<String> available = allowedUserAuthChallenges(pool, user);
+        List<String> available = signInChallenges(pool, user);
         if (available.isEmpty()) {
             throw new AwsException("NotAuthorizedException",
                     "No USER_AUTH challenge is available for this user", 400);
@@ -1240,8 +1239,7 @@ final class CognitoAuthFlowHandler {
         }
         validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
-        requireSignInEligible(user);
-        List<String> available = allowedUserAuthChallenges(pool, user);
+        List<String> available = signInChallenges(pool, user);
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
     }
 
@@ -1379,11 +1377,12 @@ final class CognitoAuthFlowHandler {
         }
         validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
-        requireSignInEligible(user);
+        requirePasswordlessEligible(user);
         String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
                 isEmail ? VerificationCode.Purpose.EMAIL_OTP : VerificationCode.Purpose.SMS_OTP, code);
         service.markAttributeVerified(pool.getId(), user.getUsername(), isEmail ? "email" : "phone_number",
                 destination);
+        service.confirmByOneTimePassword(pool.getId(), user.getUsername());
         user = service.adminGetUser(pool.getId(), user.getUsername());
 
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
@@ -1639,11 +1638,36 @@ final class CognitoAuthFlowHandler {
                 && attrs.get(attributeName) != null;
     }
 
-    private void requireSignInEligible(CognitoUser user) {
+    /**
+     * The factors {@code USER_AUTH} may offer. An unconfirmed user can sign in only with a one-time
+     * password, so without one to offer they are refused as every other flow refuses them.
+     */
+    private List<String> signInChallenges(UserPool pool, CognitoUser user) {
+        requirePasswordlessEligible(user);
+        List<String> available = allowedUserAuthChallenges(pool, user);
+        if (!"UNCONFIRMED".equals(user.getUserStatus())) {
+            return available;
+        }
+        List<String> oneTimePasswords = available.stream().filter(CognitoAuthFlowHandler::isOneTimePassword).toList();
+        if (oneTimePasswords.isEmpty()) {
+            requireSignInEligible(user);
+        }
+        return oneTimePasswords;
+    }
+
+    private static boolean isOneTimePassword(String challenge) {
+        return "EMAIL_OTP".equals(challenge) || "SMS_OTP".equals(challenge);
+    }
+
+    private void requirePasswordlessEligible(CognitoUser user) {
         requireEnabled(user);
         if ("RESET_REQUIRED".equals(user.getUserStatus())) {
             throw new AwsException("PasswordResetRequiredException", "Password reset required", 400);
         }
+    }
+
+    private void requireSignInEligible(CognitoUser user) {
+        requirePasswordlessEligible(user);
         if ("UNCONFIRMED".equals(user.getUserStatus())) {
             throw new AwsException("UserNotConfirmedException", "User is not confirmed", 400);
         }

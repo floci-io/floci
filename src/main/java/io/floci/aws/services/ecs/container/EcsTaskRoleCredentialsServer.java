@@ -137,12 +137,16 @@ public class EcsTaskRoleCredentialsServer {
             ctx.response().setStatusCode(404).end();
             return;
         }
-        SessionCredential creds = session.get();
-        ctx.response().putHeader("content-type", "application/json").end(new JsonObject()
-                .put("RoleArn", creds.getRoleArn())
-                .put("AccessKeyId", creds.getAccessKeyId())
-                .put("SecretAccessKey", creds.getSecretAccessKey())
-                .put("Token", creds.getSessionToken())
-                .put("Expiration", ISO.format(creds.getExpiration())).encode());
+        ctx.response().putHeader("content-type", "application/json").end(asJson(session.get()));
+    }
+
+    /** The session as the container credentials provider of the AWS SDKs reads it. */
+    static String asJson(SessionCredential session) {
+        return new JsonObject()
+                .put("RoleArn", session.getRoleArn())
+                .put("AccessKeyId", session.getAccessKeyId())
+                .put("SecretAccessKey", session.getSecretAccessKey())
+                .put("Token", session.getSessionToken())
+                .put("Expiration", ISO.format(session.getExpiration())).encode();
     }
 }

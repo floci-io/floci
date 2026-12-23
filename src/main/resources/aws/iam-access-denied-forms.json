@@ -1,0 +1,991 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_iam_access_denied_forms.py",
+    "source": "tools/aws/sources/access-denied-forms.json",
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
+    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "note": "Each API's form of an access denied message where every one AWS's evaluation suite records it answering agrees, and is worded in a form read: under `forms`, `*` for a refusal on `*` and `arn` for one on another resource, the caller as `{caller}`, the action as `{action}`, the resource as `{resource}` and the reason as `{reason}`. `signedAlike` gives the protocol and API version of each other API botocore gives signing as it does."
+  },
+  "apis": {
+    "acm": {
+      "signingName": "acm",
+      "protocol": "json",
+      "apiVersion": "2015-12-08",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}"
+      }
+    },
+    "acm-pca": {
+      "signingName": "acm-pca",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2017-08-22",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "agent-registry": {
+      "signingName": "agent-registry",
+      "protocol": "rest-json",
+      "apiVersion": "2025-12-01",
+      "signedAlike": [
+        "rest-json/2025-12-01"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "apigateway": {
+      "signingName": "apigateway",
+      "protocol": "rest-json",
+      "apiVersion": "2015-07-09",
+      "signedAlike": [
+        "rest-json/2018-11-29"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "apigatewaymanagementapi": {
+      "signingName": "execute-api",
+      "protocol": "rest-json",
+      "apiVersion": "2018-11-29",
+      "signedAlike": [
+        "rest-json/2018-09-07"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "apigatewayv2": {
+      "signingName": "apigateway",
+      "protocol": "rest-json",
+      "apiVersion": "2018-11-29",
+      "signedAlike": [
+        "rest-json/2015-07-09"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "appsync": {
+      "signingName": "appsync",
+      "protocol": "rest-json",
+      "apiVersion": "2017-07-25",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "arc-region-switch": {
+      "signingName": "arc-region-switch",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2022-07-26",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "autoscaling": {
+      "signingName": "autoscaling",
+      "protocol": "query",
+      "apiVersion": "2011-01-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "backup": {
+      "signingName": "backup",
+      "protocol": "rest-json",
+      "apiVersion": "2018-11-15",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "backupsearch": {
+      "signingName": "backup-search",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "batch": {
+      "signingName": "batch",
+      "protocol": "rest-json",
+      "apiVersion": "2016-08-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "bcm-data-exports": {
+      "signingName": "bcm-data-exports",
+      "protocol": "json",
+      "apiVersion": "2023-11-26",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "bcm-recommended-actions": {
+      "signingName": "bcm-recommended-actions",
+      "protocol": "json",
+      "apiVersion": "2024-11-14",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}"
+      }
+    },
+    "bedrock": {
+      "signingName": "bedrock",
+      "protocol": "rest-json",
+      "apiVersion": "2023-04-20",
+      "signedAlike": [
+        "json/2024-06-13",
+        "rest-json/2023-06-05",
+        "rest-json/2023-07-26",
+        "rest-json/2023-09-30"
+      ],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "bedrock-agent-runtime": {
+      "signingName": "bedrock",
+      "protocol": "rest-json",
+      "apiVersion": "2023-07-26",
+      "signedAlike": [
+        "json/2024-06-13",
+        "rest-json/2023-04-20",
+        "rest-json/2023-06-05",
+        "rest-json/2023-07-26",
+        "rest-json/2023-09-30"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "bedrock-agentcore-control": {
+      "signingName": "bedrock-agentcore",
+      "protocol": "rest-json",
+      "apiVersion": "2023-06-05",
+      "signedAlike": [
+        "rest-json/2024-02-28"
+      ],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action}"
+      }
+    },
+    "billing": {
+      "signingName": "billing",
+      "protocol": "json",
+      "apiVersion": "2023-09-07",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cleanrooms": {
+      "signingName": "cleanrooms",
+      "protocol": "rest-json",
+      "apiVersion": "2022-02-17",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} on resource: {resource}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+      }
+    },
+    "cloudcontrol": {
+      "signingName": "cloudcontrolapi",
+      "protocol": "json",
+      "apiVersion": "2021-09-30",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cloudformation": {
+      "signingName": "cloudformation",
+      "protocol": "query",
+      "apiVersion": "2010-05-15",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cloudfront": {
+      "signingName": "cloudfront",
+      "protocol": "rest-xml",
+      "apiVersion": "2020-05-31",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cloudfront-keyvaluestore": {
+      "signingName": "cloudfront-keyvaluestore",
+      "protocol": "rest-json",
+      "apiVersion": "2022-07-26",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cloudtrail": {
+      "signingName": "cloudtrail",
+      "protocol": "json",
+      "apiVersion": "2013-11-01",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cloudtrail-data": {
+      "signingName": "cloudtrail-data",
+      "protocol": "rest-json",
+      "apiVersion": "2021-08-11",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "codeartifact": {
+      "signingName": "codeartifact",
+      "protocol": "rest-json",
+      "apiVersion": "2018-09-22",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "codebuild": {
+      "signingName": "codebuild",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2016-10-06",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "codecommit": {
+      "signingName": "codecommit",
+      "protocol": "json",
+      "apiVersion": "2015-04-13",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "codedeploy": {
+      "signingName": "codedeploy",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2014-10-06",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "codepipeline": {
+      "signingName": "codepipeline",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2015-07-09",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cognito-identity": {
+      "signingName": "cognito-identity",
+      "protocol": "json",
+      "apiVersion": "2014-06-30",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "cognito-idp": {
+      "signingName": "cognito-idp",
+      "protocol": "json",
+      "apiVersion": "2016-04-18",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "config": {
+      "signingName": "config",
+      "protocol": "json",
+      "apiVersion": "2014-11-12",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "controltower": {
+      "signingName": "controltower",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "datazone": {
+      "signingName": "datazone",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ds": {
+      "signingName": "ds",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2015-04-16",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "dynamodb": {
+      "signingName": "dynamodb",
+      "protocol": "json",
+      "apiVersion": "2012-08-10",
+      "signedAlike": [
+        "json/2012-08-10"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ec2": {
+      "signingName": "ec2",
+      "protocol": "ec2",
+      "apiVersion": "2016-11-15",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ec2-instance-connect": {
+      "signingName": "ec2-instance-connect",
+      "protocol": "json",
+      "apiVersion": "2018-04-02",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ecr": {
+      "signingName": "ecr",
+      "protocol": "json",
+      "apiVersion": "2015-09-21",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ecr-public": {
+      "signingName": "ecr-public",
+      "protocol": "json",
+      "apiVersion": "2020-10-30",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "eks": {
+      "signingName": "eks",
+      "protocol": "rest-json",
+      "apiVersion": "2017-11-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "elbv2": {
+      "signingName": "elasticloadbalancing",
+      "protocol": "query",
+      "apiVersion": "2015-12-01",
+      "signedAlike": [
+        "query/2012-06-01",
+        "smithy-rpc-v2-cbor/2026-11-20"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "emr": {
+      "signingName": "elasticmapreduce",
+      "protocol": "json",
+      "apiVersion": "2009-03-31",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "events": {
+      "signingName": "events",
+      "protocol": "json",
+      "apiVersion": "2015-10-07",
+      "signedAlike": [
+        "smithy-rpc-v2-cbor/2025-05-15"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "evs": {
+      "signingName": "evs",
+      "protocol": "json",
+      "apiVersion": "2023-07-27",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "firehose": {
+      "signingName": "firehose",
+      "protocol": "json",
+      "apiVersion": "2015-08-04",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}"
+      }
+    },
+    "freetier": {
+      "signingName": "freetier",
+      "protocol": "json",
+      "apiVersion": "2023-09-07",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "geo-routes": {
+      "signingName": "geo-routes",
+      "protocol": "rest-json",
+      "apiVersion": "2020-11-19",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "glue": {
+      "signingName": "glue",
+      "protocol": "json",
+      "apiVersion": "2017-03-31",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "guardduty": {
+      "signingName": "guardduty",
+      "protocol": "rest-json",
+      "apiVersion": "2017-11-28",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "iam": {
+      "signingName": "iam",
+      "protocol": "query",
+      "apiVersion": "2010-05-08",
+      "signedAlike": [
+        "rest-json/2018-05-10"
+      ],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "inspector-scan": {
+      "signingName": "inspector-scan",
+      "protocol": "rest-json",
+      "apiVersion": "2023-08-08",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "iot": {
+      "signingName": "iot",
+      "protocol": "rest-json",
+      "apiVersion": "2015-05-28",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ivs": {
+      "signingName": "ivs",
+      "protocol": "rest-json",
+      "apiVersion": "2020-07-14",
+      "signedAlike": [
+        "rest-json/2020-07-14"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "kafka": {
+      "signingName": "kafka",
+      "protocol": "rest-json",
+      "apiVersion": "2018-11-14",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} on resource: {resource}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "kinesis": {
+      "signingName": "kinesis",
+      "protocol": "json",
+      "apiVersion": "2013-12-02",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "lambda-microvms": {
+      "signingName": "lambda",
+      "protocol": "rest-json",
+      "apiVersion": "2025-09-09",
+      "signedAlike": [
+        "rest-json/2015-03-31",
+        "rest-json/2025-03-07",
+        "rest-json/2026-04-30"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+      }
+    },
+    "lexv2-models": {
+      "signingName": "lex",
+      "protocol": "rest-json",
+      "apiVersion": "2020-08-07",
+      "signedAlike": [
+        "rest-json/2016-11-28",
+        "rest-json/2017-04-19",
+        "rest-json/2020-08-07"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "marketplace-catalog": {
+      "signingName": "aws-marketplace",
+      "protocol": "rest-json",
+      "apiVersion": "2018-09-17",
+      "signedAlike": [
+        "json/2016-01-14",
+        "rest-json/2018-05-10",
+        "rest-json/2023-01-25",
+        "rest-json/2026-02-05",
+        "smithy-rpc-v2-cbor/2017-01-11",
+        "smithy-rpc-v2-cbor/2020-03-01"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "marketplace-discovery": {
+      "signingName": "aws-marketplace",
+      "protocol": "rest-json",
+      "apiVersion": "2026-02-05",
+      "signedAlike": [
+        "json/2016-01-14",
+        "rest-json/2018-05-10",
+        "rest-json/2018-09-17",
+        "rest-json/2023-01-25",
+        "smithy-rpc-v2-cbor/2017-01-11",
+        "smithy-rpc-v2-cbor/2020-03-01"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "mgn": {
+      "signingName": "mgn",
+      "protocol": "rest-json",
+      "apiVersion": "2020-02-26",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "networkmanager": {
+      "signingName": "networkmanager",
+      "protocol": "rest-json",
+      "apiVersion": "2019-07-05",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "oam": {
+      "signingName": "oam",
+      "protocol": "rest-json",
+      "apiVersion": "2022-06-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "partnercentral-channel": {
+      "signingName": "partnercentral-channel",
+      "protocol": "json",
+      "apiVersion": "2024-03-18",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "payments": {
+      "signingName": "payments",
+      "protocol": "json",
+      "apiVersion": "2026-09-23",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "pi": {
+      "signingName": "pi",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2018-02-27",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "rds-data": {
+      "signingName": "rds-data",
+      "protocol": "rest-json",
+      "apiVersion": "2018-08-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "redshift": {
+      "signingName": "redshift",
+      "protocol": "query",
+      "apiVersion": "2012-12-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "resource-groups": {
+      "signingName": "resource-groups",
+      "protocol": "rest-json",
+      "apiVersion": "2017-11-27",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "route53": {
+      "signingName": "route53",
+      "protocol": "rest-xml",
+      "apiVersion": "2013-04-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+      }
+    },
+    "route53-recovery-cluster": {
+      "signingName": "route53-recovery-cluster",
+      "protocol": "json",
+      "apiVersion": "2019-12-02",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "route53globalresolver": {
+      "signingName": "route53globalresolver",
+      "protocol": "rest-json",
+      "apiVersion": "2022-09-27",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+      }
+    },
+    "rum": {
+      "signingName": "rum",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "s3": {
+      "signingName": "s3",
+      "protocol": "rest-xml",
+      "apiVersion": "2006-03-01",
+      "signedAlike": [
+        "rest-xml/2018-08-20"
+      ],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+      }
+    },
+    "s3tables": {
+      "signingName": "s3tables",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "s3vectors": {
+      "signingName": "s3vectors",
+      "protocol": "rest-json",
+      "apiVersion": "2025-07-15",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "sagemaker": {
+      "signingName": "sagemaker",
+      "protocol": "json",
+      "apiVersion": "2017-07-24",
+      "signedAlike": [
+        "rest-json/2017-05-13",
+        "rest-json/2019-11-07",
+        "rest-json/2020-07-01",
+        "rest-json/2020-09-23",
+        "rest-json/2022-09-30",
+        "rest-json/2025-02-10",
+        "rest-json/2026-01-01",
+        "rest-json/2026-02-01",
+        "rest-json/2026-10-01"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "sagemakerjobruntime": {
+      "signingName": "sagemaker",
+      "protocol": "rest-json",
+      "apiVersion": "2026-02-01",
+      "signedAlike": [
+        "json/2017-07-24",
+        "rest-json/2017-05-13",
+        "rest-json/2019-11-07",
+        "rest-json/2020-07-01",
+        "rest-json/2020-09-23",
+        "rest-json/2022-09-30",
+        "rest-json/2025-02-10",
+        "rest-json/2026-01-01",
+        "rest-json/2026-10-01"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "scheduler": {
+      "signingName": "scheduler",
+      "protocol": "rest-json",
+      "apiVersion": "2021-06-30",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "secretsmanager": {
+      "signingName": "secretsmanager",
+      "protocol": "json",
+      "apiVersion": "2017-10-17",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "serverlessrepo": {
+      "signingName": "serverlessrepo",
+      "protocol": "rest-json",
+      "apiVersion": "2017-09-08",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ses": {
+      "signingName": "ses",
+      "protocol": "query",
+      "apiVersion": "2010-12-01",
+      "signedAlike": [
+        "rest-json/2018-07-26",
+        "rest-json/2019-09-27",
+        "smithy-rpc-v2-cbor/2023-10-17"
+      ],
+      "forms": {
+        "arn": "User '{caller}' is not authorized to perform '{action}' on resource '{resource}'"
+      }
+    },
+    "sesv2": {
+      "signingName": "ses",
+      "protocol": "rest-json",
+      "apiVersion": "2019-09-27",
+      "signedAlike": [
+        "query/2010-12-01",
+        "rest-json/2018-07-26",
+        "smithy-rpc-v2-cbor/2023-10-17"
+      ],
+      "forms": {
+        "*": "User '{caller}' is not authorized to perform '{action}'"
+      }
+    },
+    "signer": {
+      "signingName": "signer",
+      "protocol": "rest-json",
+      "apiVersion": "2017-08-25",
+      "signedAlike": [
+        "rest-json/2017-08-25"
+      ],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "sns": {
+      "signingName": "sns",
+      "protocol": "query",
+      "apiVersion": "2010-03-31",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "sqs": {
+      "signingName": "sqs",
+      "protocol": "json",
+      "apiVersion": "2012-11-05",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ssm": {
+      "signingName": "ssm",
+      "protocol": "json",
+      "apiVersion": "2014-11-06",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "ssm-quicksetup": {
+      "signingName": "ssm-quicksetup",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "storagegateway": {
+      "signingName": "storagegateway",
+      "protocol": "json",
+      "apiVersion": "2013-06-30",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "sustainability": {
+      "signingName": "sustainability",
+      "protocol": "rest-json",
+      "apiVersion": "2018-05-10",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "swf": {
+      "signingName": "swf",
+      "protocol": "json",
+      "apiVersion": "2012-01-25",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "timestream-influxdb": {
+      "signingName": "timestream-influxdb",
+      "protocol": "json",
+      "apiVersion": "2023-01-27",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "transfer": {
+      "signingName": "transfer",
+      "protocol": "json",
+      "apiVersion": "2018-11-05",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "uxc": {
+      "signingName": "uxc",
+      "protocol": "rest-json",
+      "apiVersion": "2024-07-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "verifiedpermissions": {
+      "signingName": "verifiedpermissions",
+      "protocol": "json",
+      "apiVersion": "2021-12-01",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "wafv2": {
+      "signingName": "wafv2",
+      "protocol": "json",
+      "apiVersion": "2019-07-29",
+      "signedAlike": [],
+      "forms": {
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    },
+    "xray": {
+      "signingName": "xray",
+      "protocol": "rest-json",
+      "apiVersion": "2016-04-12",
+      "signedAlike": [],
+      "forms": {
+        "*": "User: {caller} is not authorized to perform: {action} {reason}",
+        "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+      }
+    }
+  }
+}

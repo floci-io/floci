@@ -28,6 +28,14 @@ class EpochSecondsTest {
     }
 
     @Test
+    void convertsFractionalEpochSecondsToTheNearestMillisecond() {
+        assertEquals(1_790_312_384_592L, EpochSeconds.toMillis(1_790_312_384.592));
+        assertEquals(1_790_312_384_000L, EpochSeconds.toMillis(1_790_312_384));
+        assertEquals(2L, EpochSeconds.toMillis(0.0015));
+        assertEquals(-1L, EpochSeconds.toMillis(-0.001));
+    }
+
+    @Test
     void retainsNullAndOverflowFailures() {
         assertThrows(NullPointerException.class, () -> EpochSeconds.fromInstant(null));
         assertThrows(ArithmeticException.class, () -> EpochSeconds.fromInstant(Instant.MAX));

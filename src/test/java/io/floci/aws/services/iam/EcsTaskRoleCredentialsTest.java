@@ -31,6 +31,8 @@ class EcsTaskRoleCredentialsTest {
     private static final String TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/cluster/abc123";
     private static final String OTHER_TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/cluster/def456";
 
+    private static final String ENVIRONMENT_ARN = "arn:aws:airflow:us-east-1:000000000000:environment/etl";
+
     private IamService iamService;
     private EcsTaskRoleCredentials credentials;
     private String roleArn;
@@ -225,6 +227,61 @@ class EcsTaskRoleCredentialsTest {
         assertFalse(first.getAccessKeyId().equals(renewed.getAccessKeyId()));
         assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
         assertEquals(1, sessions.scan(key -> true).size());
+    }
+
+    /** The containers kept their clients, which hold the session Floci minted before it restarted. */
+    @Test
+    void aWorkloadThatOutlivesFlociKeepsItsSessionsAcrossARestart() {
+        Instant now = clock.instant();
+        issueAcrossRestarts(now);
+        String first = sessions.scan(key -> true).getFirst().getAccessKeyId();
+        Instant rotatedAt = at(now.plusSeconds(21600 - 60));
+        SessionCredential second = issueAcrossRestarts(rotatedAt);
+        credentials.issue(TASK_ARN, roleArn, "000000000000", rotatedAt).orElseThrow();
+
+        restart();
+
+        assertEquals(1, iamService.sweepOrphanedEcsTaskRoleSessions(), "the task's");
+        assertEquals(second.getAccessKeyId(), issueAcrossRestarts(rotatedAt).getAccessKeyId());
+        assertEquals(2, sessions.scan(key -> true).size());
+        issueAcrossRestarts(at(now.plusSeconds(21601)));
+        assertTrue(sessions.get(first).isEmpty(), "the older one ends when it expires");
+
+        restart();
+        credentials.revokeAcrossRestarts(ENVIRONMENT_ARN, "000000000000");
+        assertTrue(sessions.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void anExpiredSessionOfAWorkloadThatOutlivesFlociIsSwept() {
+        SessionCredential session = issueAcrossRestarts(clock.instant());
+        at(session.getExpiration());
+        restart();
+        assertEquals(1, iamService.sweepOrphanedEcsTaskRoleSessions());
+    }
+
+    @Test
+    void aRoleReplacedWhileFlociWasDownGetsNoSessionOfTheOldOne() {
+        String first = issueAcrossRestarts(clock.instant()).getAccessKeyId();
+        iamService.deleteRole("ecsTaskRole");
+        iamService.createRole("ecsTaskRole", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        restart();
+        assertTrue(credentials.issueAcrossRestarts(ENVIRONMENT_ARN, roleArn, "000000000000", "AmazonMWAA-airflow",
+                clock.instant()).isEmpty());
+        assertTrue(sessions.get(first).isEmpty());
+    }
+
+    private SessionCredential issueAcrossRestarts(Instant now) {
+        String path = credentials.issueAcrossRestarts(ENVIRONMENT_ARN, roleArn, "000000000000", "AmazonMWAA-airflow", now)
+                .orElseThrow();
+        return credentials.resolveByPath(path, now).orElseThrow();
+    }
+
+    /** What the next process has: the stored sessions, and nothing issued. */
+    private void restart() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(21600L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
     }
 
     @Test

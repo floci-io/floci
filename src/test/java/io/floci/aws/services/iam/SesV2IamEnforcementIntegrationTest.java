@@ -14,12 +14,13 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -38,6 +39,9 @@ class SesV2IamEnforcementIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private static final String ACCOUNT = "111111111111";
+
+    /** The user {@link #userWithPolicy} made with each access key, by the key. */
+    private final Map<String, String> users = new HashMap<>();
 
     @Test
     void callerWithoutSesPermissionsIsRefusedEveryV2Operation() {
@@ -145,6 +149,78 @@ class SesV2IamEnforcementIntegrationTest {
 
         deleteConfigurationSetV1(accessKeyId, other).then().statusCode(403);
         deleteConfigurationSetV1(accessKeyId, allowed).then().statusCode(200);
+    }
+
+    /**
+     * A v2 send and bulk send carry the multi-region endpoint they name by {@code EndpointId} as
+     * {@code ses:MultiRegionEndpointId}, what endpoint ID a send uses as the developer guide gives it.
+     */
+    @Test
+    void aV2SendIsCheckedWithTheMultiRegionEndpointItSendsThrough() {
+        String from = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendBulkEmail"],
+                  "Resource":"*","Condition":{"StringEquals":{"ses:MultiRegionEndpointId":"abcdef12.g3h"}}}]}""");
+
+        endpointSend(accessKeyId, from, "abcdef12.g3h", false).then().statusCode(200);
+        endpointSend(accessKeyId, from, "abcdef12.g3h", true).then().statusCode(200);
+        assertAccessDenied(endpointSend(accessKeyId, from, "other.g3h", false));
+        assertAccessDenied(endpointSend(accessKeyId, from, "other.g3h", true));
+        assertAccessDenied(endpointSend(accessKeyId, from, null, false));
+    }
+
+    /**
+     * A request of the SES API v2 holds {@code ses:ApiVersion} {@code 2}, so the developer guide's policy allowing
+     * "the SES actions of API version 2" allows a v2 send, a v2 raw send, checked as {@code ses:SendRawEmail}, and a
+     * v2 read, and refuses a v1 send and a v1 read, as AWS answered that policy in a published measurement: a
+     * SendEmail through the {@code sesv2} client passed it and one through {@code ses} was refused. A v1 send declaring
+     * v2's API version in its form is still a v1 request.
+     */
+    @Test
+    void aRequestOfTheV2ApiHoldsItsVersionAndAV1RequestHoldsNone() {
+        String from = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:*"],"Resource":"*",
+                  "Condition":{"StringEquals":{"ses:ApiVersion":"2"}}}]}""");
+
+        endpointSend(accessKeyId, from, null, false).then().statusCode(200);
+        rawSendV2(accessKeyId, raw(from, "X-Mailer: test"), null).then().statusCode(200);
+        given().header("Authorization", auth(accessKeyId, "ses"))
+            .when().get("/v2/email/account").then().statusCode(200);
+        assertDeniedV1(sendV1(accessKeyId, from, "to@example.com", null));
+        assertDeniedV1(sendV1Declaring(accessKeyId, from, "2019-09-27"));
+        assertDeniedV1(given()
+            .formParam("Action", "GetSendQuota").formParam("Version", "2010-12-01")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .when().post("/"));
+    }
+
+    /**
+     * A CreateEmailIdentity replicating a parent identity's DKIM signing key with DEED, its
+     * {@code DomainSigningAttributesOrigin} naming the parent's Region, also needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in that Region, with
+     * {@code ses:ReplicaRegion} the Region it is sent to, as the developer guide's DEED page says ("Permission to
+     * replicate the DKIM signing key from the parent region"); one creating an identity otherwise needs nothing more.
+     */
+    @Test
+    void aReplicaIdentityNeedsTheReplicationOnItsParentInTheParentsRegion() {
+        String domain = "deed-" + UUID.randomUUID().toString().substring(0, 8) + ".example.com";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:CreateEmailIdentity","Resource":"*"},
+                  {"Effect":"Allow","Action":"ses:ReplicateEmailIdentityDKIMSigningKey",
+                   "Resource":"arn:aws:ses:us-west-2:%s:identity/parent.%s",
+                   "Condition":{"ForAllValues:StringEquals":{"ses:ReplicaRegion":["%s"]}}}]}""";
+        String accessKeyId = userWithPolicy(policy.formatted(ACCOUNT, domain, "us-east-1"));
+
+        replicaIdentity(accessKeyId, "parent." + domain, "AWS_SES_US_WEST_2").then().statusCode(200);
+        assertAccessDenied(replicaIdentity(accessKeyId, "parent." + domain, "AWS_SES_EU_WEST_1"));
+        assertAccessDenied(replicaIdentity(accessKeyId, "other." + domain, "AWS_SES_US_WEST_2"));
+        replicaIdentity(accessKeyId, "plain." + domain, null).then().statusCode(200);
+        replicaIdentity(accessKeyId, "external." + domain, "EXTERNAL").then().statusCode(200);
+
+        String elsewhere = userWithPolicy(policy.formatted(ACCOUNT, domain, "eu-west-1"));
+        assertAccessDenied(replicaIdentity(elsewhere, "parent." + domain, "AWS_SES_US_WEST_2"));
     }
 
     /**
@@ -303,7 +379,9 @@ class SesV2IamEnforcementIntegrationTest {
 
     /**
      * A v1 send declaring another Version, or none, is sent as v1's, so it is read as one and a deny on its From
-     * address holds.
+     * address holds; each refusal is worded as v1 words it, naming the caller, the action and the From identity
+     * quoted, with no reason, as AWS's evaluation suite records SES answering ("User '{user_arn}' is not authorized to
+     * perform 'ses:SendEmail' on resource 'arn:aws:ses:{region}:{account}:identity/{denied}'").
      */
     @Test
     void aV1SendDeclaringAnotherVersionIsReadAsV1s() {
@@ -314,9 +392,12 @@ class SesV2IamEnforcementIntegrationTest {
                  {"Effect":"Deny","Action":"ses:SendEmail","Resource":"*",
                   "Condition":{"StringEquals":{"ses:FromAddress":"%s"}}}]}""".formatted(denied));
 
-        for (String version : new String[] {null, "2011-01-01"}) {
+        for (String version : new String[] {"2010-12-01", null, "2011-01-01"}) {
             sendV1Declaring(accessKeyId, other, version).then().statusCode(200);
-            assertDeniedV1(sendV1Declaring(accessKeyId, denied, version));
+            Response refused = sendV1Declaring(accessKeyId, denied, version);
+            assertDeniedV1(refused);
+            refused.then().body("ErrorResponse.Error.Message", equalTo("User '" + userArn(accessKeyId)
+                    + "' is not authorized to perform 'ses:SendEmail' on resource '" + identityArn(denied) + "'"));
         }
     }
 
@@ -528,11 +609,30 @@ class SesV2IamEnforcementIntegrationTest {
             trackingSend(accessKeyId, sender, "{\"OpenTrackingEnabled\":\"ENABLED\"}", bulk).then().statusCode(200);
             Response refused = trackingSend(accessKeyId, sender, "{\"ClickTrackingEnabled\":\"ENABLED\"}", bulk);
             assertAccessDenied(refused);
-            refused.then().body("message", containsString("ses:ApplyTrackingConfigurationOverrides on resource: *"));
+            refused.then().body("message", equalTo("User '" + userArn(accessKeyId)
+                    + "' is not authorized to perform 'ses:ApplyTrackingConfigurationOverrides'"));
 
             trackingSend(sendOnly, sender, null, bulk).then().statusCode(200);
             assertAccessDenied(trackingSend(sendOnly, sender, "{\"OpenTrackingEnabled\":\"DISABLED\"}", bulk));
         }
+    }
+
+    /**
+     * A v2 send, or bulk send, from {@code from} through the multi-region endpoint {@code endpoint}, none for null.
+     */
+    private static Response endpointSend(String accessKeyId, String from, String endpoint, boolean bulk) {
+        String content = bulk
+                ? "\"DefaultContent\":{\"Template\":{\"TemplateContent\":{\"Subject\":\"s\",\"Text\":\"b\"},"
+                + "\"TemplateData\":\"{}\"}},\"BulkEmailEntries\":[{\"Destination\":{\"ToAddresses\":"
+                + "[\"to@example.com\"]}}]"
+                : "\"Destination\":{\"ToAddresses\":[\"to@example.com\"]},\"Content\":{\"Simple\":{\"Subject\":"
+                + "{\"Data\":\"s\"},\"Body\":{\"Text\":{\"Data\":\"b\"}}}}";
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("{\"FromEmailAddress\":\"" + from + "\"," + content
+                    + (endpoint == null ? "" : ",\"EndpointId\":\"" + endpoint + "\"") + "}")
+        .when().post(bulk ? "/v2/email/outbound-bulk-emails" : "/v2/email/outbound-emails");
     }
 
     /**
@@ -659,6 +759,18 @@ class SesV2IamEnforcementIntegrationTest {
         return name;
     }
 
+    /**
+     * A CreateEmailIdentity of {@code identity}, its DKIM signing attributes' origin {@code origin}, none for null.
+     */
+    private static Response replicaIdentity(String accessKeyId, String identity, String origin) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("{\"EmailIdentity\":\"" + identity + "\"" + (origin == null ? ""
+                    : ",\"DkimSigningAttributes\":{\"DomainSigningAttributesOrigin\":\"" + origin + "\"}") + "}")
+        .when().post("/v2/email/identities");
+    }
+
     private static String identity() {
         String identity = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
         given()
@@ -720,12 +832,18 @@ class SesV2IamEnforcementIntegrationTest {
         String user = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8);
         String accessKeyId = EnforcementFixtures.createUser(cleanup, baseUri.getPort(),
                 auth(ACCOUNT, "iam"), user).accessKeyId();
+        users.put(accessKeyId, user);
         if (policy != null) {
             given().formParam("Action", "PutUserPolicy").formParam("UserName", user).formParam("PolicyName", "p")
                     .formParam("PolicyDocument", policy)
                     .header("Authorization", auth(ACCOUNT, "iam")).when().post("/").then().statusCode(200);
         }
         return accessKeyId;
+    }
+
+    /** The ARN of the user {@link #userWithPolicy} made with the access key {@code accessKeyId}. */
+    private String userArn(String accessKeyId) {
+        return "arn:aws:iam::" + ACCOUNT + ":user/" + users.get(accessKeyId);
     }
 
 }

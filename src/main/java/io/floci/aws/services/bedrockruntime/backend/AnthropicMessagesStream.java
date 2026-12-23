@@ -82,7 +82,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
 
     private ObjectNode messageStart() {
         ObjectNode message = mapper.createObjectNode();
-        message.put("id", InvokeModelBodies.responseId(AnthropicMessages.ID_PREFIX));
+        message.put("id", responseId(InvokeModelBodies.responseId(AnthropicMessages.ID_PREFIX)));
         message.put("type", "message");
         message.put("role", "assistant");
         message.put("model", modelId);
@@ -162,9 +162,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
         AnthropicMessages.putStop(messageDelta.putObject("delta"), messageStop);
         messageDelta.set("usage", AnthropicMessages.usage(mapper, metadata));
         chunk(messageDelta);
-        ObjectNode stop = event("message_stop");
-        stop.set("amazon-bedrock-invocationMetrics", invocationMetrics(metadata));
-        chunk(stop);
+        lastChunk(event("message_stop"), metadata);
     }
 
     /** The open block for the event's Converse index. */

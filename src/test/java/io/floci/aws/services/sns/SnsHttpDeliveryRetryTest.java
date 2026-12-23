@@ -29,10 +29,12 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -63,6 +65,8 @@ class SnsHttpDeliveryRetryTest {
     private final List<Runnable> heldRetries = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean holdRetries;
     private volatile String subscriptionArn;
+    private volatile String accountId = ACCOUNT;
+    private volatile CountDownLatch answers = new CountDownLatch(0);
     private RegionResolver regionResolver;
     private SqsService sqsService;
     private SnsService snsService;
@@ -75,6 +79,7 @@ class SnsHttpDeliveryRetryTest {
             int status = 200;
             if ("Notification".equals(exchange.getRequestHeaders().getFirst("x-amz-sns-message-type"))) {
                 attempts.incrementAndGet();
+                awaitLatch(answers);
                 Integer scripted = scriptedStatuses.pollFirst();
                 status = scripted != null ? scripted : finalStatus;
                 if (status >= 200 && status < 300) {
@@ -86,7 +91,12 @@ class SnsHttpDeliveryRetryTest {
         });
         server.start();
 
-        regionResolver = new RegionResolver(REGION, ACCOUNT);
+        regionResolver = new RegionResolver(REGION, ACCOUNT) {
+            @Override
+            public String getAccountId() {
+                return accountId;
+            }
+        };
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         sqsService.createQueue(DLQ_NAME, Map.of(), REGION);
         snsService = newService();
@@ -250,6 +260,56 @@ class SnsHttpDeliveryRetryTest {
         assertEquals(1, attempts.get(), "a retry of a deleted topic's subscription must not post");
     }
 
+    @Test
+    void purgingAnAccountCancelsOnlyItsPendingRetries() throws Exception {
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+        snsService.publish(topicArn, null, "account closed", null, REGION);
+        awaitPendingRetries(1);
+
+        snsService.purgeAccount("111111111111");
+        assertEquals(1, snsService.pendingRetryCount());
+        snsService.purgeAccount(ACCOUNT);
+
+        assertEquals(0, snsService.pendingRetryCount());
+        runHeldRetries();
+        assertEquals(1, attempts.get(), "a retry of a purged account's topic must not post");
+        assertNull(receiveDeadLetter(), "nor reach the dead-letter queue");
+    }
+
+    @Test
+    void purgingAnAccountDropsItsDeliveriesInFlight() throws Exception {
+        holdRetries = true;
+        finalStatus = 500;
+        String topicArn = topicWithConfirmedSubscription(hookUrl(), withRedrivePolicy(Map.of()), null);
+        accountId = "111111111111";
+        String otherTopicArn = topicWithConfirmedSubscription(hookUrl(), Map.of(), null);
+        // The server answers one request at a time, so the second delivery is answered after the first.
+        answers = new CountDownLatch(1);
+        snsService.publish(topicArn, null, "account closed", null, REGION);
+        awaitAttempts(1);
+        snsService.publish(otherTopicArn, null, "account open", null, REGION);
+
+        snsService.purgeAccount(ACCOUNT);
+        answers.countDown();
+
+        awaitAttempts(2);
+        awaitPendingRetries(1);
+        finalStatus = 200;
+        runHeldRetries();
+        String body = delivered.poll(10, TimeUnit.SECONDS);
+        assertNotNull(body, "the open account's notification is still retried");
+        assertTrue(body.contains("account open"));
+        assertEquals(1, scheduledDelays.size(), "a purged account's delivery must not schedule a retry");
+        accountId = ACCOUNT;
+        assertNull(receiveDeadLetter(), "nor reach the dead-letter queue");
+    }
+
+    private void awaitAttempts(int expected) {
+        await().atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == expected);
+    }
+
     private void awaitPendingRetries(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (snsService.pendingRetryCount() != expected) {
@@ -304,6 +364,14 @@ class SnsHttpDeliveryRetryTest {
             Thread.sleep(20);
         }
         throw new AssertionError("no notification reached the subscription's dead-letter queue");
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private String hookUrl() {

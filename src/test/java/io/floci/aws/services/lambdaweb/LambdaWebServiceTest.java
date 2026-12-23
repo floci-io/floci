@@ -20,6 +20,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -1526,6 +1527,12 @@ class LambdaWebServiceTest {
                                                     TypeReference<Map<String, V>> typeReference) {
             return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
                     ignored -> AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        }
+
+        @Override
+        public <V> StorageBackend<String, V> createGlobal(String serviceName, String fileName,
+                                                          TypeReference<Map<String, V>> typeReference) {
+            return new InMemoryStorage<>();
         }
     }
 

@@ -32,6 +32,17 @@ class RequestTagChecksTest {
     }
 
     @Test
+    void tagsGivenAsAMapAreCheckedAsTheHeaderTheTableGivesThemWouldBe() {
+        RequestTagChecks checks = RequestTagChecks.ofTagSet("s3:PutObject", "x-amz-tagging", Map.of("team", "blue"))
+                .orElseThrow();
+        assertEquals(List.of(TEAM_BLUE), checks.own());
+        assertEquals(List.of(new RequestTagChecks.TaggingCheck("s3:PutObjectTagging", List.of(TEAM_BLUE))),
+                checks.tagging());
+        assertEquals(Optional.empty(),
+                RequestTagChecks.ofTagSet("s3:PutObjectTagging", "x-amz-tagging", Map.of("team", "blue")));
+    }
+
+    @Test
     void putObjectTaggingsBodyTagsAreCheckedOnItsOwnAction() {
         RequestTagChecks checks = RequestTagChecks.of("s3:PutObjectTagging", name -> null, Map.of(),
                 "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>").orElseThrow();

@@ -13,6 +13,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
@@ -25,6 +26,11 @@ class BedrockRuntimeIntegrationTest {
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/bedrock/aws4_request";
+    private static final String TRACE_HEADER = "X-Amzn-Bedrock-Trace";
+    private static final String ANTHROPIC_BODY = """
+            {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+             "messages": [{"role": "user", "content": "hi"}]}
+            """;
 
     @Test
     void converse_happyPath() {
@@ -283,6 +289,52 @@ class BedrockRuntimeIntegrationTest {
     }
 
     @Test
+    void invokeModel_refusesATraceOutsideItsEnum() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .header(TRACE_HEADER, "VERBOSE")
+            .body(ANTHROPIC_BODY)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/invoke")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_refusesATraceOutsideItsEnumBeforeTheBackend() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .header(TRACE_HEADER, "VERBOSE")
+            .body(ANTHROPIC_BODY)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/invoke-with-response-stream")
+        .then()
+            .statusCode(400)
+            .header("Content-Type", not(containsString("application/vnd.amazon.eventstream")))
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENABLED", "ENABLED_FULL", "DISABLED", ""})
+    void invokeModel_answersWithATraceOfItsEnumOrAnEmptyOne(String trace) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .header(TRACE_HEADER, trace)
+            .body(ANTHROPIC_BODY)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/invoke")
+        .then()
+            .statusCode(200)
+            .body("type", equalTo("message"));
+    }
+
+    @Test
     void converseStream_happyPath() {
         String body = given()
             .contentType("application/json")
@@ -326,6 +378,27 @@ class BedrockRuntimeIntegrationTest {
 
         assertThat(body, containsString("end_turn"));
         assertThat(body, not(containsString("guardrail_intervened")));
+    }
+
+    @Test
+    void guardrailHeadersAreIgnoredOnInvokeModelWhileGuardrailsAreDisabled() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .header("X-Amzn-Bedrock-GuardrailIdentifier", "absentguardrail0")
+            .header(TRACE_HEADER, "ENABLED")
+            .body("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 100,
+                 "messages": [{"role": "user", "content": "hi"}],
+                 "amazon-bedrock-guardrailConfig": {"tagSuffix": "not a valid suffix"}}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/invoke")
+        .then()
+            .statusCode(200)
+            .body("stop_reason", equalTo("end_turn"))
+            .body("$", not(hasKey("amazon-bedrock-guardrailAction")))
+            .body("$", not(hasKey("amazon-bedrock-trace")));
     }
 
     @Test

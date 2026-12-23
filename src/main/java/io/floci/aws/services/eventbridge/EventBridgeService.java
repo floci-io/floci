@@ -43,7 +43,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -1334,7 +1333,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!isValidDetailJson(entry)) {
                 Map<String, String> errorEntry = new HashMap<>();
                 errorEntry.put("ErrorCode", "MalformedDetail");
-                errorEntry.put("ErrorMessage", "The JSON provided is not valid.");
+                errorEntry.put("ErrorMessage", "Detail is malformed.");
                 resultEntries.add(errorEntry);
                 failed++;
 
@@ -1416,13 +1415,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
 
-        try (JsonParser parser = objectMapper.createParser(jsonString)) {
-            JsonNode node = objectMapper.readTree(parser);
-            if (node == null || !node.isObject()) {
-                return false; // empty input or "123" or "[1,2]"
-            }
-            // check if there is more
-            return parser.nextToken() == null;
+        try {
+            // AWS ignores any text after the first JSON object, even malformed text.
+            return objectMapper.readTree(jsonString).isObject();
         } catch (JacksonException e) {
             return false;
         }

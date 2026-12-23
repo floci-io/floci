@@ -2477,6 +2477,14 @@ class SqsServiceTest {
                 new RegionResolver("us-east-1", "000000000000"), false, null, clock);
     }
 
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String redrivePolicy(String dlqArn) {
         return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
     }
@@ -3180,6 +3188,91 @@ class SqsServiceTest {
                 "DeleteQueue must release a parked long poll promptly, not leave it to wait out its full WaitTimeSeconds");
         assertTrue(staleResult.get().isEmpty(),
                 "A long poll released by DeleteQueue must complete without messages");
+    }
+
+    @Test
+    void purgingAnAccountEndsTheLongPollsOnItsQueues() throws Exception {
+        String queueUrl = sqsService.createQueue("purged-longpoll", null, "us-east-1").getQueueUrl();
+
+        assertEquals(List.of(),
+                receiveAfterAction(queueUrl, "us-east-1", () -> sqsService.purgeAccount("000000000000")));
+    }
+
+    @Test
+    void purgingAnAccountDropsOnlyItsMessagesAndDeduplicationIds() {
+        String region = "us-east-1";
+        String queueUrl = sqsService.createQueue("purged.fifo", Map.of("FifoQueue", "true"), region).getQueueUrl();
+        sqsService.sendMessage(queueUrl, "first", 0, "group", "same-id", region);
+
+        sqsService.purgeAccount("111111111111");
+        sqsService.sendMessage(queueUrl, "duplicate", 0, "group", "same-id", region);
+        assertEquals(List.of("first"), bodies(sqsService.peekMessages(queueUrl, region)));
+        sqsService.purgeAccount("000000000000");
+
+        assertEquals(List.of(), sqsService.peekMessages(queueUrl, region));
+        sqsService.sendMessage(queueUrl, "second", 0, "group", "same-id", region);
+        assertEquals(List.of("second"), bodies(sqsService.peekMessages(queueUrl, region)));
+    }
+
+    @Test
+    void purgingAnAccountStopsOnlyItsMessageMoveTasks() {
+        String region = "us-east-1";
+        String dlqUrl = sqsService.createQueue("purged-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("purged-dlq");
+        sqsService.createQueue("purged-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = sqsService.createQueue("purged-replay", null, region).getQueueUrl();
+        for (int i = 0; i < 50; i++) {
+            sqsService.sendMessage(dlqUrl, "msg-" + i, 0, null, null, region);
+        }
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("purged-replay"), 1, region);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !sqsService.peekMessages(replayUrl, region).isEmpty());
+
+        sqsService.purgeAccount("111111111111");
+        assertEquals("RUNNING", moveTaskStatus(dlqArn, taskHandle));
+        sqsService.purgeAccount("000000000000");
+        assertEquals(List.of(), sqsService.listMessageMoveTasks(dlqArn, region));
+    }
+
+    @Test
+    void purgingAnAccountWaitsForTheMessageBeingMoved() throws Exception {
+        String region = "us-east-1";
+        CountDownLatch delivering = new CountDownLatch(1);
+        CountDownLatch resumeDelivery = new CountDownLatch(1);
+        InMemoryStorage<String, List<Message>> messageStore = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, List<Message> value) {
+                // StartMessageMoveTask moves the first message itself, the background worker the second.
+                if (key.endsWith("/waited-replay") && value.size() == 2) {
+                    delivering.countDown();
+                    awaitLatch(resumeDelivery);
+                }
+                super.put(key, value);
+            }
+        };
+        SqsService service = new SqsService(new InMemoryStorage<>(), messageStore, null, 30, 1048576, BASE_URL,
+                new RegionResolver(region, "000000000000"), false, null, clock);
+        String dlqUrl = service.createQueue("waited-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("waited-dlq");
+        service.createQueue("waited-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = service.createQueue("waited-replay", null, region).getQueueUrl();
+        for (String body : List.of("moved", "moving", "waiting")) {
+            service.sendMessage(dlqUrl, body, 0, null, null, region);
+        }
+        service.startMessageMoveTask(dlqArn, queueArn("waited-replay"), 20, region);
+        assertTrue(delivering.await(5, TimeUnit.SECONDS));
+
+        Thread purge = Thread.ofPlatform().start(() -> service.purgeAccount("000000000000"));
+        try {
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    purge.getState() == Thread.State.BLOCKED || purge.getState() == Thread.State.TERMINATED);
+            assertEquals(Thread.State.BLOCKED, purge.getState(), "the purge must not finish during a move");
+        } finally {
+            resumeDelivery.countDown();
+        }
+        assertTrue(purge.join(Duration.ofSeconds(5)));
+
+        // The purge cancels the task before it waits, so no move is left to deliver once it returns.
+        assertEquals(List.of(), service.peekMessages(replayUrl, region));
     }
 
     @Test

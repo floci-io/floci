@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -93,17 +94,5 @@ class S3BlockPublicAccessSettingsTest {
         assertFalse(S3BlockPublicAccessSettings.NONE.blocksAnything());
         assertTrue(S3BlockPublicAccessSettings.parse(configuration(false, false, false, true))
                 .blocksAnything());
-    }
-
-    private static String configuration(boolean blockPublicAcls, boolean ignorePublicAcls,
-                                        boolean blockPublicPolicy, boolean restrictPublicBuckets) {
-        return """
-                <PublicAccessBlockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-                  <BlockPublicAcls>%s</BlockPublicAcls>
-                  <IgnorePublicAcls>%s</IgnorePublicAcls>
-                  <BlockPublicPolicy>%s</BlockPublicPolicy>
-                  <RestrictPublicBuckets>%s</RestrictPublicBuckets>
-                </PublicAccessBlockConfiguration>
-                """.formatted(blockPublicAcls, ignorePublicAcls, blockPublicPolicy, restrictPublicBuckets);
     }
 }

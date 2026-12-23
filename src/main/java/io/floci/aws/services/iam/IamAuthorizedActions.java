@@ -10,6 +10,7 @@ import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -22,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -138,7 +140,8 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields, AclGrants aclGrants,
+                 List<String> postObject, String postObjectFields, String postObjectTaggingField,
+                 String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
@@ -192,12 +195,14 @@ public final class IamAuthorizedActions {
     /**
      * What an ACL grant admits its grantee to, as the Amazon S3 user guide's ACL overview maps each ACL permission to
      * access policy permissions: the actions of each permission granted on a bucket ({@code bucket}) and on an object
-     * ({@code object}), and those its grantee may take only to create a new object ({@code newObjectsOnly}), the
+     * ({@code object}), those its grantee may take only to create a new object ({@code newObjectsOnly}), the
      * overview's WRITE on a bucket allowing "deletions and overwrites" only to "the bucket and object owners of
-     * existing objects".
+     * existing objects", and those of the deletions it allows them ({@code ownersOnly}), which the API reference's
+     * DeleteObject page says every deletion of an object needs.
      */
-    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly) {
-        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of());
+    record AclGrants(Map<String, Set<String>> bucket, Map<String, Set<String>> object, Set<String> newObjectsOnly,
+                     Set<String> ownersOnly) {
+        static final AclGrants NONE = new AclGrants(Map.of(), Map.of(), Set.of(), Set.of());
     }
 
     /**
@@ -308,15 +313,46 @@ public final class IamAuthorizedActions {
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
-     * leaves it out for, and is made only for one {@code when} gives, where the file gives those.
+     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. Where the file gives
+     * it, {@code request} holds the members the request sends beside the resource it names, the service's endpoint in
+     * the Region written {@code ${ViaService}}: the grant AMP creates on a workspace's customer managed key, its
+     * operations and the principal it is for.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
+
+        /** Where {@link #request} writes the endpoint of the service sending it. */
+        private static final String VIA_SERVICE = "${ViaService}";
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
             return (unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null)))
                     && (when == null || when.holds(request));
+        }
+
+        /**
+         * The members {@link #request} gives, the endpoint {@code via} of the service sending it in each place the file
+         * writes {@code ${ViaService}}; null where the file gives none.
+         */
+        public JsonNode requestSentFrom(String via) {
+            return request == null ? null : filled(request, via);
+        }
+
+        private static JsonNode filled(JsonNode node, String via) {
+            if (node.isString()) {
+                return VIA_SERVICE.equals(node.asString()) ? JsonNodeFactory.instance.stringNode(via) : node;
+            }
+            if (node.isArray()) {
+                ArrayNode copy = JsonNodeFactory.instance.arrayNode();
+                node.forEach(value -> copy.add(filled(value, via)));
+                return copy;
+            }
+            if (node.isObject()) {
+                ObjectNode copy = JsonNodeFactory.instance.objectNode();
+                node.properties().forEach(member -> copy.set(member.getKey(), filled(member.getValue(), via)));
+                return copy;
+            }
+            return node;
         }
     }
 
@@ -483,10 +519,24 @@ public final class IamAuthorizedActions {
 
     /**
      * Where a companion's condition key takes its value from: the request's {@code member}, as the request carries it
-     * ({@code ?duration} for the {@code duration} query parameter, as in the request condition key table), or else the
-     * one {@code value} every request gives it.
+     * ({@code ?duration} for the {@code duration} query parameter, as in the request condition key table), the one
+     * {@code value} every request gives it, or else, with {@code region}, the Region the request is sent to: a replica
+     * identity's {@code ses:ReplicaRegion}, "the region where the replica domain identity will be created".
      */
-    public record CompanionKey(String member, String value) {
+    public record CompanionKey(String member, String value, boolean region) {
+
+        /** A key read from the request's {@code member}, or as the one {@code value}. */
+        public CompanionKey(String member, String value) {
+            this(member, value, false);
+        }
+
+        /**
+         * The values the key takes for a request sent to {@code requestRegion} whose {@code member} holds what
+         * {@code values} reads; none where it holds nothing.
+         */
+        public List<String> valuesFor(Function<String, List<String>> values, String requestRegion) {
+            return region ? List.of(requestRegion) : value != null ? List.of(value) : values.apply(member);
+        }
     }
 
     /**
@@ -705,12 +755,29 @@ public final class IamAuthorizedActions {
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
+     *
+     * <p>With {@code regions}, a value the request gives the member at the path names a Region ({@link #regionsNamed}),
+     * and the action is checked on the operation's resource of {@code types} in that Region, with each condition key
+     * the request carries for it ({@code keys}): an SES CreateEmailIdentity replicating a parent identity's DKIM
+     * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
+     * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, String keyResource) {
+                            String held, String keyResource, Map<String, String> regions) {
+
+        /** A companion checked in the Region the request is sent to, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, Map.of());
+        }
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -788,6 +855,14 @@ public final class IamAuthorizedActions {
          */
         public boolean namesEachTag() {
             return key != null && key.contains(TAG_KEY);
+        }
+
+        /**
+         * The Regions the values a request gives the companion's member name ({@code regions}), each once, in the order
+         * given; none for a value naming none.
+         */
+        public List<String> regionsNamed(List<String> given) {
+            return given.stream().map(regions::get).filter(Objects::nonNull).distinct().toList();
         }
 
         /** The SAML attribute or token claim the companion reads, its {@code {TagKey}} placeholder left off. */
@@ -996,6 +1071,33 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
+     * of its own holding a {@code Tagging} document ("To add tags, use the following encoding scheme"), not as a
+     * header parameter of PutObject.
+     */
+    public static String postObjectTaggingField() {
+        String field = Holder.TABLE.postObjectTaggingField();
+        if (field == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no form field a browser POST upload gives the "
+                    + "object's tags in");
+        }
+        return field;
+    }
+
+    /**
+     * The request header of PutObject the form field of {@link #postObjectTaggingField()} stands for: the S3 user
+     * guide's object tagging page says PUT Object takes an object's tags in it and POST Object in the body.
+     */
+    public static String postObjectTaggingHeader() {
+        String header = Holder.TABLE.postObjectTaggingHeader();
+        if (header == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no request header the form field of a browser "
+                    + "POST upload's tags stands for");
+        }
+        return header;
+    }
+
+    /**
      * Whether a grant of the ACL permission {@code permission} on a bucket ({@code onBucket}) or on an object admits
      * {@code action}, as the S3 user guide's ACL overview maps the permission to access policy permissions: READ on a
      * bucket admits {@code s3:ListBucket}, READ_ACP on an object {@code s3:GetObjectAcl}. A permission the overview
@@ -1014,6 +1116,26 @@ public final class IamAuthorizedActions {
      */
     public static boolean aclAdmitsNewObjectsOnly(String action) {
         return Holder.TABLE.aclGrants().newObjectsOnly().contains(action);
+    }
+
+    /**
+     * The actions an ACL grant admits its grantee to only to create a new object
+     * ({@link #aclAdmitsNewObjectsOnly}), those a grant holds when it is the one the S3 user guide's ACL overview says
+     * allows the bucket and object owners of existing objects their deletions ({@link #aclAdmitsOwnersOnly}).
+     */
+    public static Set<String> aclNewObjectsOnly() {
+        return Holder.TABLE.aclGrants().newObjectsOnly();
+    }
+
+    /**
+     * Whether an ACL grant admits its grantee to {@code action} only on an object already stored that it owns, as the
+     * bucket's owner or the object's: {@code s3:DeleteObject}, which the API reference's DeleteObject page says every
+     * deletion of an object needs ("you must always have the s3:DeleteObject permission"), of the grant the ACL
+     * overview says "For the bucket and object owners of existing objects, also allows deletions and overwrites of
+     * those objects" (WRITE on a bucket).
+     */
+    public static boolean aclAdmitsOwnersOnly(String action) {
+        return Holder.TABLE.aclGrants().ownersOnly().contains(action);
     }
 
     /**
@@ -1618,6 +1740,8 @@ public final class IamAuthorizedActions {
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                postObjectTaggingField(document.path("postObjectTaggingField")),
+                postObjectTaggingHeader(document.path("postObjectTaggingHeader")),
                 aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
@@ -1748,12 +1872,13 @@ public final class IamAuthorizedActions {
             object.put(permission.getKey(), Set.copyOf(texts(permission.getValue().path("object"))));
         });
         Set<String> newObjectsOnly = Set.copyOf(texts(grants.path("newObjectsOnly")));
-        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || newObjectsOnly.stream().noneMatch(action ->
-                bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, or no action a grant "
-                    + "admits to create new objects only");
+        Set<String> ownersOnly = Set.copyOf(texts(grants.path("ownersOnly")));
+        if (bucket.isEmpty() || newObjectsOnly.isEmpty() || ownersOnly.isEmpty() || newObjectsOnly.stream()
+                .noneMatch(action -> bucket.values().stream().anyMatch(actions -> actions.contains(action)))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no ACL permission's actions, no action a grant "
+                    + "admits to create new objects only, or none it admits only to the owners of an object");
         }
-        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly);
+        return new AclGrants(Map.copyOf(bucket), Map.copyOf(object), newObjectsOnly, ownersOnly);
     }
 
     private static List<String> postObject(JsonNode actions) {
@@ -1764,6 +1889,30 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectTaggingHeader(JsonNode header) {
+        if (header.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(header, "");
+        if (found.isBlank()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no name as the request header the form field of a "
+                    + "browser POST upload's tags stands for");
+        }
+        return found;
+    }
+
+    private static String postObjectTaggingField(JsonNode field) {
+        if (field.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(field, "");
+        if (found.isBlank()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no name as the form field a browser POST upload "
+                    + "gives the object's tags in");
         }
         return found;
     }
@@ -1955,16 +2104,19 @@ public final class IamAuthorizedActions {
                 String viaService = JsonNodes.asText(use.path("viaService"), null);
                 String endpoint = JsonNodes.asText(use.path("endpoint"), null);
                 int colon = action.indexOf(':');
+                JsonNode request = use.path("request");
                 if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
                         || type == null || endpoint == null
-                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
+                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
+                        || !request.isMissingNode() && (!request.isObject() || request.isEmpty())) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a forwarded request " + use + " that is not another service's"
-                            + " action on a type, sent from an endpoint");
+                            + " action on a type, sent from an endpoint with the members it sends");
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
                         JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedWhen(use.path("when")), forwardedContext(use.path("context"))));
+                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")),
+                        request.isObject() ? request.deepCopy() : null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
@@ -2657,6 +2809,30 @@ public final class IamAuthorizedActions {
                             List.of(), held, null));
                     continue;
                 }
+                if (companion.has("regions")) {
+                    // One a value of a path into the request's body calls for, checked on the operation's resource of
+                    // its types in the Region the value names, with the keys the request carries for it.
+                    Map<String, String> regions = new LinkedHashMap<>();
+                    companion.path("regions").properties().forEach(region -> regions.put(region.getKey(),
+                            JsonNodes.asText(region.getValue(), "")));
+                    List<String> types = texts(companion.path("types"));
+                    if (member == null || member.indexOf('.') < 0 || member.startsWith("/") || regions.isEmpty()
+                            || regions.containsKey("") || regions.containsValue("") || types.isEmpty()
+                            || attribute != null || claim != null || key != null || carried != null || always
+                            || anyResource || companion.has("header") || companion.has("values")
+                            || companion.has("on") || !companion.has("keys")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked in the Region a value names that names "
+                                + "no path, Regions, types or keys");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            member, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, types, null,
+                            List.copyOf(regions.keySet()), false, null, false, false,
+                            companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys")),
+                            List.of(), null, null, Map.copyOf(regions)));
+                    continue;
+                }
                 if (always) {
                     if (member != null || attribute != null || claim != null || key != null || carried != null
                             || !anyResource && companion.has("keys")) {
@@ -2817,8 +2993,8 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The condition keys a companion of {@code operation} is checked with, each from a member of the request or a
-     * value; refused unless each names exactly one of them.
+     * The condition keys a companion of {@code operation} is checked with, each from a member of the request, a value
+     * or the Region the request is sent to; refused unless each names exactly one of them.
      */
     private static Map<String, CompanionKey> companionKeys(String operation, JsonNode keys) {
         if (!keys.isObject()) {
@@ -2829,14 +3005,15 @@ public final class IamAuthorizedActions {
         keys.properties().forEach(entry -> {
             String member = JsonNodes.asText(entry.getValue().path("member"), null);
             String value = JsonNodes.asText(entry.getValue().path("value"), null);
+            JsonNode region = entry.getValue().path("region");
             int colon = entry.getKey().indexOf(':');
             if (colon < 1 || colon == entry.getKey().length() - 1 || entry.getValue().size() != 1
-                    || (member == null) == (value == null)
-                    || (member != null ? member : value).isBlank()) {
+                    || (region.isMissingNode() ? (member == null) == (value == null)
+                    || (member != null ? member : value).isBlank() : !region.isBoolean() || !region.booleanValue())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " a companion key "
-                        + entry.getKey() + " not read from one member or one value");
+                        + entry.getKey() + " not read from one member, one value or the request's Region");
             }
-            found.put(entry.getKey(), new CompanionKey(member, value));
+            found.put(entry.getKey(), new CompanionKey(member, value, !region.isMissingNode()));
         });
         return found;
     }

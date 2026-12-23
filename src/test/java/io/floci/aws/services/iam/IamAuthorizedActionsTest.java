@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -305,6 +306,58 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * An SES CreateEmailIdentity replicating a parent identity's DKIM signing key needs
+     * ses:ReplicateEmailIdentityDkimSigningKey on the parent identity, in the Region its
+     * {@code DomainSigningAttributesOrigin} names, as the developer guide's DEED page says, with ses:ReplicaRegion the
+     * Region the request is sent to; a value naming no Region names none, and a companion of this kind naming no path,
+     * Regions, types or keys, or a key read from a Region not set to true, is refused.
+     */
+    @Test
+    void aReplicaIdentityNeedsTheReplicationOnItsParentInTheRegionItsOriginNames() throws IOException {
+        IamAuthorizedActions.Companion deed = IamAuthorizedActions.companions("ses:CreateEmailIdentity").stream()
+                .filter(companion -> !companion.regions().isEmpty()).findFirst().orElseThrow();
+        assertEquals("ses:ReplicateEmailIdentityDkimSigningKey", deed.action());
+        assertEquals("DkimSigningAttributes.DomainSigningAttributesOrigin", deed.member());
+        assertEquals(List.of("identity"), deed.types());
+        assertEquals(Map.of("ses:ReplicaRegion", new IamAuthorizedActions.CompanionKey(null, null, true)), deed.keys());
+        assertEquals(List.of("us-east-1", "eu-west-1"),
+                deed.regionsNamed(List.of("AWS_SES_US_EAST_1", "EXTERNAL", "AWS_SES", "AWS_SES_EU_WEST_1",
+                        "AWS_SES_US_EAST_1")));
+        assertEquals(List.of("us-east-1"), new IamAuthorizedActions.CompanionKey(null, null, true)
+                .valuesFor(member -> List.of("ignored"), "us-east-1"));
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"ses\": {\"CreateEmailIdentity\": [";
+        String keys = "\"keys\": {\"ses:ReplicaRegion\": {\"region\": true}}";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"ses:A\", "
+                + "\"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"identity\"], " + keys
+                + ", \"callerPolicyWhenChained\": false}]}}}"))
+                .companions().get("ses:CreateEmailIdentity").getFirst();
+        assertEquals(Map.of("X", "us-west-2"), parsed.regions());
+        assertEquals(List.of("X"), parsed.values());
+        for (String companion : List.of(
+                "{\"action\": \"ses:A\", \"member\": \"b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {}, \"types\": [\"identity\"], "
+                        + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"]}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"values\": [\"X\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": false}}}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": true, "
+                        + "\"value\": \"a\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {
@@ -511,6 +564,29 @@ class IamAuthorizedActionsTest {
     @Test
     void theFileGivesTheActionsABrowserPostIsCheckedAs() {
         assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
+    }
+
+    /**
+     * The ACL overview's WRITE grant on a bucket creates new objects, and allows "the bucket and object owners of
+     * existing objects" their deletions, the action the DeleteObject page says every deletion needs; no version
+     * deletion.
+     */
+    @Test
+    void theFileGivesTheDeletionAWriteGrantAllowsOnlyTheOwnersOfAnObject() {
+        assertEquals(Set.of("s3:PutObject"), IamAuthorizedActions.aclNewObjectsOnly());
+        assertTrue(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:DeleteObjectVersion"));
+        assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
+    }
+
+    @Test
+    void theFileGivesTheFormFieldABrowserPostGivesTheObjectsTagsIn() {
+        assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());
+    }
+
+    @Test
+    void theFileGivesTheRequestHeaderTheFormFieldOfTheObjectsTagsStandsFor() {
+        assertEquals("x-amz-tagging", IamAuthorizedActions.postObjectTaggingHeader());
     }
 
     /**
@@ -959,6 +1035,36 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
     }
 
+    /**
+     * A workspace naming a customer managed key has AMP make, as the caller, the requests the AMP user guide's
+     * encryption at rest page gives, in its key policy's order: DescribeKey, then the CreateGrant giving AMP's endpoint
+     * in the Region the key's operations, with the members its CloudTrail event gives, and nothing for another
+     * operation.
+     */
+    @Test
+    void aWorkspaceWithACustomerManagedKeyHasAmpMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("aps:CreateWorkspace");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("key", use.type());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("aps", use.endpoint());
+        }
+        assertNull(uses.get(0).request());
+        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ViaService}")
+                .put("GranteePrincipal", "${ViaService}");
+        grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
+        assertEquals(grant, uses.get(1).request());
+        // Sent from AMP's endpoint, which fills each place the table writes it, the table's own request unchanged.
+        ObjectNode sent = grant.deepCopy().put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
+                .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
+        assertEquals(sent, uses.get(1).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(grant, uses.get(1).request());
+        assertNull(uses.get(0).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({
@@ -999,7 +1105,8 @@ class IamAuthorizedActionsTest {
             "\"unless\": \"METADATA_ONLY\"",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
-                    + "\"bucketKeyArn\": \"bucket\"}"
+                    + "\"bucketKeyArn\": \"bucket\"}",
+            "\"request\": {}", "\"request\": \"GranteePrincipal\"", "\"request\": [\"Decrypt\"]"
     })
     void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
         InputStream file = json("""

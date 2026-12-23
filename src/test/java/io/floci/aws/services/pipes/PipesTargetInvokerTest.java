@@ -934,7 +934,7 @@ class PipesTargetInvokerTest {
 
         Map<String, String> failedEntry = new HashMap<>();
         failedEntry.put("ErrorCode", "MalformedDetail");
-        failedEntry.put("ErrorMessage", "The JSON provided is not valid.");
+        failedEntry.put("ErrorMessage", "Detail is malformed.");
         EventBridgeService.PutEventsResult failure = new EventBridgeService.PutEventsResult(1, List.of(failedEntry));
 
         when(eventBridgeService.putEvents(anyList(), eq(region))).thenReturn(failure);

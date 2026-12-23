@@ -1,15 +1,16 @@
 name: CloudFormation Schema Drift
 # Checks the vendored CloudFormation property types, the schema surface CfnSchemaCoverageTest
-# reads, and the create-only properties CfnCreateOnlyProperties reads, against the resource schemas
-# AWS publishes.
+# reads, the create-only properties CfnCreateOnlyProperties reads, and the handler permissions
+# CfnHandlerPermissions reads, against the resource schemas AWS publishes. The handler permissions
+# cover every published resource type: a change in one Floci does not provision is reported without failing.
 # They come from AWS's live schema archive rather than from a pinned dependency, so, as with the
 # IAM data in iam-data-drift.yml, this check can fail without anything in the repository having
 # changed, and it runs on its own, never as part of a job that ordinary changes trigger.
 #
 # Two triggers, for two different failures:
 #
-#   - On a pull request that touches the vendored file or its generator, where a hand-edited type
-#     would enter the repository.
+#   - On a pull request that touches the vendored file, its generator or the Makefile that runs it,
+#     where a hand-edited type or a broken check would enter the repository.
 #   - Weekly, because the file also goes stale without anyone touching it: AWS changes resource
 #     schemas, and a property Floci types by an old schema would refuse a template AWS accepts.
 #
@@ -18,6 +19,7 @@ name: CloudFormation Schema Drift
 on:
   pull_request:
     paths:
+      - 'Makefile'
       - 'src/main/resources/aws/cfn-property-types.json'
       - 'tools/aws/regen_cfn_property_types.py'
       - 'tools/aws/test_regen_cfn_property_types.py'
@@ -28,6 +30,9 @@ on:
       - 'src/test/resources/cloudformation/supported-resource-types.tsv'
       - 'tools/aws/regen_cfn_create_only.py'
       - 'tools/aws/test_regen_cfn_create_only.py'
+      - 'src/main/resources/aws/cfn-handler-permissions.json'
+      - 'tools/aws/regen_cfn_handler_permissions.py'
+      - 'tools/aws/test_regen_cfn_handler_permissions.py'
       - '.github/workflows/cfn-schema-drift.yml'
   schedule:
     # Mondays at 06:10 UTC, beside the IAM data drift check.
@@ -43,7 +48,7 @@ concurrency:
 
 jobs:
   cfn-schema-drift:
-    name: Vendored CloudFormation property types, schema surface and create-only properties still match AWS
+    name: Vendored CloudFormation property types, schema surface, create-only properties and handler permissions still match AWS
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -66,3 +71,7 @@ jobs:
       - name: Check the committed create-only properties still match AWS's schemas
         if: always()
         run: make cfn-create-only-verify
+
+      - name: Check the vendored handler permissions still match AWS's schemas
+        if: always()
+        run: make cfn-handler-permissions-verify

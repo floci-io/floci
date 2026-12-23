@@ -77,6 +77,12 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 `plugins.zip` is fetched from S3 when the environment is created and unpacked into `/usr/local/airflow/plugins`, Airflow's plugins folder, before the startup script and `requirements.txt` run. Both can use what is in it, for example `--find-links /usr/local/airflow/plugins` for Python wheels, and files keep the permissions the archive holds. A file that is not in S3 or is not a zip archive fails the environment's creation. When Floci starts the containers again and the file is gone from S3, the environment comes back without its plugins.
 
+### Execution role (`ExecutionRoleArn`)
+
+DAG code, the startup script and the plugins call AWS as the environment's execution role, with no code change: `GetCallerIdentity` answers `assumed-role/<role>/AmazonMWAA-airflow`, as on AWS, and with [IAM enforcement](iam.md) on, the role's policies decide what they may do. The Airflow container serves the role's session on its own loopback address, which `AWS_CONTAINER_CREDENTIALS_FULL_URI` names and the AWS SDKs and CLI read; Amazon MWAA serves it at `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. Floci replaces the session before it ends (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 6 hours by default), also in containers that ran on while Floci restarted. Keys that DAG code or the startup script sets itself come first, as on AWS.
+
+The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
+
 ### S3 object versions
 
 `PluginsS3ObjectVersion`, `RequirementsS3ObjectVersion` and `StartupScriptS3ObjectVersion` name the version of each file to use. AWS requires the version of a plugins or requirements file; Floci reads the latest when a request names none. An update that changes `SourceBucketArn` drops the versions it does not name, and one that changes the path of a file drops that file's version.
@@ -96,9 +102,15 @@ The startup script's output (`startup_script_execution_<host>_<time>.log`) and p
 
 A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that one to or from `DEBUG` replaces the containers, as Airflow logs at that level only when started with it. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
 
+### Customer managed key (`KmsKey`)
+
+`CreateEnvironment` takes the ID or the ARN of a KMS key and `GetEnvironment` returns it as given. The key must be an enabled, symmetric customer managed key of the environment's account and Region. As on AWS, an alias or a multi-Region key is refused, and the key cannot be changed later. The environment gets on it the four grants the user guide lists, `mwaa-grant-for-env-mgmt-role-<name>`, `mwaa-grant-for-lambda-exec-<name>`, `mwaa-grant-for-cfn-mgmt-<name>` and `mwaa-fargate-access-for-<name>`, for `airflow.<region>.amazonaws.com`; deleting the environment removes them. A log group created for the environment names the key in `kmsKeyId`. Without `KmsKey`, AWS uses a key of its own, and `GetEnvironment` returns none.
+
+The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment.
+
 ### AWS SDK calls from DAG code
 
-The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, placeholder credentials, region) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
+The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, the [execution role's](#execution-role-executionrolearn) credentials) using the same mechanism Lambda and ECS containers already use to reach the emulator, so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
 
 ### VPC (`NetworkConfiguration`)
 
@@ -137,6 +149,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 | `FLOCI_SERVICES_MWAA_DOCKER_NETWORK` | *(unset)* | Docker network for the Postgres/Airflow containers (falls back to the global `FLOCI_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_MWAA_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave Postgres/Airflow containers running after Floci stops |
 | `FLOCI_SERVICES_MWAA_DAG_SYNC_INTERVAL_SECONDS` | `30` | How often to poll S3 for DAG and `requirements.txt` changes |
+| `FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AmazonMWAA` and `AWS/MWAA` metrics of running environments once a minute |
 | `FLOCI_SERVICES_MWAA_INSTALL_REQUIREMENTS` | `true` | Install `RequirementsS3Path` (via `pip install -r`) before Airflow starts, and again when it changes |
 
 ## DAG and requirements sync
@@ -145,13 +158,45 @@ Every `dag-sync-interval-seconds`, Floci lists the environment's `DagS3Path` pre
 
 ## Updates
 
-An `UpdateEnvironment` that changes `AirflowVersion`, `AirflowConfigurationOptions`, whether a log type is at `DEBUG`, or the bucket, path or version of the requirements, startup script or plugins file replaces the environment's containers, as on AWS. The call returns at once and the environment is `UPDATING` until Airflow is healthy with the new settings, then `AVAILABLE`. Its web server does not answer meanwhile, and running tasks are stopped. The metadata database, the DAGs and the webserver URL stay. Any other change, or a request that names the values the environment already has, takes effect at once and leaves the containers running. In mock mode every change does.
+An `UpdateEnvironment` that changes `AirflowVersion`, `AirflowConfigurationOptions`, `ExecutionRoleArn`, whether a log type is at `DEBUG`, or the bucket, path or version of the requirements, startup script or plugins file replaces the environment's containers, as on AWS. The call returns at once and the environment is `UPDATING` until Airflow is healthy with the new settings, then `AVAILABLE`. Its web server does not answer meanwhile, and running tasks are stopped. The metadata database, the DAGs and the webserver URL stay. Any other change, or a request that names the values the environment already has, takes effect at once and leaves the containers running. In mock mode every change does.
 
 A version change goes to any supported version of the same major version, up or down. Between Airflow 2 and 3 it goes through 2.11, as on AWS: 2.10.3 to 3.0.6 fails with `ValidationException`, 2.10.3 to 2.11.2 and then to 3.0.6 works. The environment is `CREATING_SNAPSHOT` while Floci copies the metadata database, beside the original on the same volume.
 
 When the containers do not start with the new settings, exit before Airflow is healthy, or are not healthy after 1,100 seconds, the limit in Amazon MWAA's own images, the environment is `ROLLING_BACK` while they start again with the settings, and after a version change the database, from before. It then ends `UPDATE_FAILED`, which is ready to use, or `UNAVAILABLE` if that fails too. `LastUpdate` holds the outcome: `PENDING`, `SUCCESS` or `FAILED`, with the reason in `Error`. An update that was running when Floci stopped is rolled back at the next start. As at creation, a failing `pip install` does not fail an update.
 
 An environment that is `UPDATING`, `CREATING_SNAPSHOT`, `ROLLING_BACK` or `DELETING` takes no update, and one still being created or under `MAINTENANCE` takes none that replaces its containers: both fail with `ValidationException`. `WorkerReplacementStrategy` is returned in `LastUpdate`, but `GRACEFUL` stops running tasks too, as they run in the container that is replaced.
+
+## Status change events
+
+Each time an environment's status changes, Floci sends an `MWAA Environment Status Change` event from `aws.airflow` to the default EventBridge bus of its account and Region, so a rule can wait for `AVAILABLE` or alert on `UPDATE_FAILED`:
+
+```json
+{
+  "source": ["aws.airflow"],
+  "detail-type": ["MWAA Environment Status Change"],
+  "detail": {"status": ["AVAILABLE", "CREATE_FAILED", "UPDATE_FAILED"]}
+}
+```
+
+AWS publishes the source and the type, but no example of the event. Floci's `detail` is the environment as `GetEnvironment` returns it, its members in lower camel case (`name`, `status`, `networkConfiguration.subnetIds`), which is how the Lambda function in the Amazon MWAA user guide reads it. `AirflowConfigurationOptions` is left out, as the API marks it sensitive. An environment that Floci deletes ends with `DELETED`.
+
+## CloudWatch metrics
+
+Once a minute Floci publishes the metrics of every running environment in both of Amazon MWAA's namespaces, so dashboards and alarms on them work with no `PutMetricData`. Mock mode publishes none.
+
+`AmazonMWAA` holds Airflow's own metrics, such as `RunningTasks`, `SchedulerHeartbeat` and `TaskInstanceDuration`, under the names, units and dimensions of the user guide's tables plus `Environment`. Which ones there are depends on the Airflow version. Airflow sends them to a collector in its container, and each is stamped with the minute it was sent in. `metrics.metrics_allow_list`, `metrics.metrics_block_list` and `metrics.statsd_on` choose the ones that reach CloudWatch; other `metrics.*` options have no effect, as on AWS. In the metrics of a task, a DAG ID with a dot in it is split at the first one, since Airflow joins the DAG and the task with a dot too.
+
+`AWS/MWAA` holds what Floci measures:
+
+| Metric | Dimensions besides `Environment` | Source |
+|---|---|---|
+| `CPUUtilization`, `MemoryUtilization`, `NetworkRxBytes`, `NetworkTxBytes` | `Cluster`: `Scheduler`, `BaseWorker`, `WebServer` | The Airflow container |
+| `CPUUtilization`, `FreeableMemory`, `NetworkReceiveThroughput`, `NetworkTransmitThroughput`, `DatabaseConnections` | `DatabaseRole`: `WRITER` | The metadata database |
+| `RunningTasks`, `QueuedTasks`, `ApproximateAgeOfOldestTask` | none | Airflow's task instances |
+
+One container runs all of Airflow, so its three clusters show the same values, and there are none for additional workers or web servers. CPU is the share of the whole machine's.
+
+An environment that an older Floci started, and that kept running, has no Airflow metrics until its containers are started again.
 
 ## Restarts
 
@@ -265,7 +310,7 @@ The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
-- DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
+- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
+- `EndpointManagement`, `IdentityCenterConfiguration` and `Teams` are accepted but neither stored nor returned.
 - The web login always signs in as an Airflow Admin.
-- No CloudWatch metrics and no EventBridge status change events.
+- `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

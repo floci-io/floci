@@ -854,7 +854,7 @@ final class ExpressionEvaluator {
         return compareAttributeValues(val, low) >= 0 && compareAttributeValues(val, high) <= 0;
     }
 
-    private static boolean areOrdered(JsonNode left, JsonNode right) {
+    static boolean areOrdered(JsonNode left, JsonNode right) {
         return (left.has("S") && right.has("S")) || (left.has("N") && right.has("N"))
                 || (left.has("B") && right.has("B"));
     }

@@ -75,6 +75,10 @@ Cloud Control.
   Cloud Control API to use when performing this resource operation", also needs
   `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
   passes none.
+  The calls a resource's handler makes to the service behind it are not checked yet. The
+  permissions each resource type's schema lists for its handlers are vendored in
+  `src/main/resources/aws/cfn-handler-permissions.json` for that check;
+  `make cfn-handler-permissions-sync` regenerates them from AWS's published schemas.
 
 ## Configuration
 

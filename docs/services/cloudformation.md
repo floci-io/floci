@@ -128,7 +128,10 @@ Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlrea
 `DELIVERY`); an omitted or `AWS::NoValue` class is `STANDARD`, and any other value, a blank included,
 fails resource creation. The class cannot be updated: an update that keeps the group's name but asks
 for another class fails before the retention or tags change, and the stack rolls back. A rename
-creates the new group with the class the template declares.
+creates the new group with the class the template declares. `KmsKeyId` is applied when the group is
+created; an update associates the key the template declares, or disassociates the current one when the
+template drops it, without replacing the group. A key set outside the stack stays when the template
+never declared one.
 
 ## CloudWatch Logs log streams
 
@@ -1091,9 +1094,10 @@ which Floci also reads to name them in a stack's events (see
 [Properties Floci does not apply](#properties-floci-does-not-apply)).
 `CfnSchemaCoverageTest` runs in CI against `src/test/resources/cloudformation/schema-surface.tsv`, the
 read-only attributes and writable properties of each supported type's registry schema. It fails when a
-writable property is neither read nor listed, and when a listed property has started to be read, so
-closing a gap deletes its row. A new type needs a row in that file: `make cfn-schema-surface-sync`
-regenerates it from AWS's published schemas, and `cfn-schema-drift.yml` compares it weekly.
+writable property is neither read nor listed, and when a listed property has started to be read.
+`make cfn-property-gaps-sync` adds and deletes those rows from the same scan. A new type needs a row in
+`schema-surface.tsv`: `make cfn-schema-surface-sync` regenerates it from AWS's published schemas, and
+`cfn-schema-drift.yml` compares it weekly.
 
 A property the previous template declared and the new template drops is cleared on `UpdateStack`,
 goes back to its create default, or is kept, on the AppSync resources, the EC2 networking types

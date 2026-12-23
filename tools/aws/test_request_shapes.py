@@ -704,6 +704,21 @@ def test_dynamodbstreams_shapes_keep_the_measured_enum_order_and_the_timestamp()
     assert shapes["Timestamp"] == {"type": "timestamp"}
 
 
+def test_bedrock_runtime_shapes_carry_invoke_model_with_the_measured_trace_order():
+    doc = json.loads(regen_bedrock_runtime_shapes.OUTPUT.read_text(encoding="utf-8"))
+
+    assert doc["operations"]["InvokeModel"] == "InvokeModelRequest"
+    assert doc["operations"]["InvokeModelWithResponseStream"] == "InvokeModelWithResponseStreamRequest"
+    assert doc["shapes"]["Trace"]["enum"] == ["ENABLED", "ENABLED_FULL", "DISABLED"]
+
+
+def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():
+    model = {"shapes": {"Trace": {"type": "string", "enum": ["ENABLED", "DISABLED"]}}}
+
+    with pytest.raises(SystemExit):
+        regen_bedrock_runtime_shapes.prepare(model)
+
+
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     doc = json.loads(regen_eventbridgev2_shapes.OUTPUT.read_text(encoding="utf-8"))
     shapes = doc["shapes"]

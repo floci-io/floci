@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.GuardrailContextualGroundingFilterType;
 import software.amazon.awssdk.services.bedrock.model.GuardrailSensitiveInformationAction;
@@ -32,12 +32,13 @@ import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_INPUT;
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_OUTPUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,34 +54,18 @@ class ConverseGuardrailIntegrationTest {
 
     private static final String ACCOUNT = "741623800047";
     private static final String MODEL = "cli-text";
-    private static final String BLOCKED_INPUT = "Prompt refused.";
-    private static final String BLOCKED_OUTPUT = "Reply refused.";
+    /** Refuses a request carrying guardrailConfig, as agent-cli-adapters does. */
+    private static final String GUARDRAIL_UNAWARE_MODEL = "cli-guardrail-unaware";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    private static BedrockClient bedrock() {
-        return AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
-    }
-
-    /** A guardrail with {@code policy}, deleted after the test. */
     private String guardrail(Consumer<CreateGuardrailRequest.Builder> policy) {
-        String id;
-        try (BedrockClient client = bedrock()) {
-            id = client.createGuardrail(request -> policy.accept(request.name("converse-" + UUID.randomUUID()
-                    .toString().substring(0, 8)).blockedInputMessaging(BLOCKED_INPUT)
-                    .blockedOutputsMessaging(BLOCKED_OUTPUT))).guardrailId();
-        }
-        cleanup.register(() -> {
-            try (BedrockClient client = bedrock()) {
-                client.deleteGuardrail(request -> request.guardrailIdentifier(id));
-            }
-        });
-        return id;
+        return BedrockEnforcedGuardrailFixtures.guardrail(cleanup, ACCOUNT, policy);
     }
 
     private String guardrail(GuardrailWordConfig word) {
-        return guardrail(request -> request.wordPolicyConfig(policy -> policy.wordsConfig(word)));
+        return BedrockEnforcedGuardrailFixtures.guardrail(cleanup, ACCOUNT, word);
     }
 
     private static Message ask(String text) {
@@ -88,11 +73,33 @@ class ConverseGuardrailIntegrationTest {
     }
 
     private static ConverseResponse converse(String guardrailId, String version, String text) {
+        return converse(MODEL, guardrailId, version, text);
+    }
+
+    private static ConverseResponse converse(String model, String guardrailId, String version, String text) {
         try (BedrockRuntimeClient client = AwsTestClients.create(BedrockRuntimeClient.builder(), ACCOUNT,
                 Region.US_EAST_1)) {
-            return client.converse(request -> request.modelId(MODEL).messages(ask(text)).guardrailConfig(config ->
+            return client.converse(request -> request.modelId(model).messages(ask(text)).guardrailConfig(config ->
                     config.guardrailIdentifier(guardrailId).guardrailVersion(version).trace(GuardrailTrace.ENABLED)));
         }
+    }
+
+    private static List<ConverseStreamOutput> converseStream(String model, String guardrailId, String text)
+            throws Exception {
+        List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
+        ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder().subscriber(events::add).build();
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(), ACCOUNT,
+                Region.US_EAST_1)) {
+            client.converseStream(request -> request.modelId(model).messages(ask(text))
+                    .guardrailConfig(config -> config.guardrailIdentifier(guardrailId).guardrailVersion("DRAFT")
+                            .trace("enabled")), handler).get(30, TimeUnit.SECONDS);
+        }
+        return events;
+    }
+
+    private static String streamedText(List<ConverseStreamOutput> events) {
+        return events.stream().filter(ContentBlockDeltaEvent.class::isInstance)
+                .map(event -> ((ContentBlockDeltaEvent) event).delta().text()).collect(Collectors.joining());
     }
 
     private static String text(ConverseResponse response) {
@@ -135,6 +142,18 @@ class ConverseGuardrailIntegrationTest {
 
         assertEquals(StopReason.END_TURN, response.stopReason());
         assertEquals("Hello from the cli backend", text(response));
+    }
+
+    @Test
+    void theModelReceivesNoGuardrailConfigWhenTheGuardrailAllowsTheInput() throws Exception {
+        String id = guardrail(GuardrailWordConfig.builder().text("vandrelix").build());
+
+        ConverseResponse response = converse(GUARDRAIL_UNAWARE_MODEL, id, "DRAFT", "Who is speaking?");
+        List<ConverseStreamOutput> events = converseStream(GUARDRAIL_UNAWARE_MODEL, id, "Who is speaking?");
+
+        assertEquals(StopReason.END_TURN, response.stopReason());
+        assertEquals("Hello from the cli backend", text(response));
+        assertEquals("Hello from the cli backend", streamedText(events));
     }
 
     @Test
@@ -184,19 +203,10 @@ class ConverseGuardrailIntegrationTest {
     @Test
     void aStreamedAnswerTheGuardrailBlocksIsReplaced() throws Exception {
         String id = guardrail(GuardrailWordConfig.builder().text("cli").inputEnabled(false).build());
-        List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
-        ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder().subscriber(events::add).build();
 
-        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(), ACCOUNT,
-                Region.US_EAST_1)) {
-            client.converseStream(request -> request.modelId(MODEL).messages(ask("Who is speaking?"))
-                    .guardrailConfig(config -> config.guardrailIdentifier(id).guardrailVersion("DRAFT")
-                            .trace("enabled")), handler).get(30, TimeUnit.SECONDS);
-        }
+        List<ConverseStreamOutput> events = converseStream(MODEL, id, "Who is speaking?");
 
-        String text = events.stream().filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(event -> ((ContentBlockDeltaEvent) event).delta().text()).collect(Collectors.joining());
-        assertEquals(BLOCKED_OUTPUT, text);
+        assertEquals(BLOCKED_OUTPUT, streamedText(events));
         MessageStopEvent stop = (MessageStopEvent) events.stream().filter(MessageStopEvent.class::isInstance)
                 .findFirst().orElseThrow();
         assertEquals(StopReason.GUARDRAIL_INTERVENED, stop.stopReason());
