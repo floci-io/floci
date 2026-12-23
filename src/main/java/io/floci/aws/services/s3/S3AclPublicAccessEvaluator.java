@@ -23,9 +23,14 @@ final class S3AclPublicAccessEvaluator {
         return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::isAllUsersGroup);
     }
 
-    /** As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. */
-    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId) {
-        if (canonicalUserId == null || canonicalUserId.isBlank()) {
+    /**
+     * As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. Where
+     * {@code ignorePublicAcls}, a public ACL ({@link #aclIsPublic}) is ignored whole, as {@link #aclAdmitsAccount}
+     * ignores one.
+     */
+    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId,
+                                          boolean ignorePublicAcls) {
+        if (canonicalUserId == null || canonicalUserId.isBlank() || ignorePublicAcls && aclIsPublic(acl)) {
             return false;
         }
         return aclAdmits(acl, onBucket, action, grantee -> grantee.isCanonicalUser(canonicalUserId));

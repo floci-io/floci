@@ -113,9 +113,21 @@ class S3AclPublicAccessEvaluatorTest {
         String acl = acl(canonicalUserGrant("cloudfront-canonical-id", "READ"));
 
         assertTrue(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(acl, false, "s3:GetObject",
-                "cloudfront-canonical-id"));
-        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(acl, false, "s3:GetObject", "someone-else"));
+                "cloudfront-canonical-id", true));
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(acl, false, "s3:GetObject", "someone-else",
+                false));
         assertFalse(S3AclPublicAccessEvaluator.aclAdmitsPublic(acl, false, "s3:GetObject"));
+    }
+
+    @Test
+    void aCanonicalUsersGrantInAnIgnoredPublicAclAdmitsNothing() {
+        String mixed = acl(canonicalUserGrant("cloudfront-canonical-id", "READ"),
+                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+
+        assertFalse(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(mixed, false, "s3:GetObject",
+                "cloudfront-canonical-id", true));
+        assertTrue(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(mixed, false, "s3:GetObject",
+                "cloudfront-canonical-id", false));
     }
 
     /**
