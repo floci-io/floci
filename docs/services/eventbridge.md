@@ -390,8 +390,8 @@ With IAM enforcement on, [AppSync targets](#appsync-targets) and
 trust and permissions, including source-rule conditions. A Kinesis stream, a Step Functions
 state machine and an event bus of another account need a role of the rule's account that exists
 and trusts `events.amazonaws.com` for the rule; what the role's policies and the target's resource
-policy allow is not checked for them. Without such a role nothing is delivered: the delivery fails
-with `AccessDeniedException`, is not retried and goes to the target's dead-letter queue. With
+policy allow is not checked for them. Without such a role nothing is delivered: the delivery is not
+retried and goes to the target's dead-letter queue with the `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`. With
 enforcement off, these checks are skipped. Other target types store the role as
 configuration without assuming it or enforcing its IAM policies.
 

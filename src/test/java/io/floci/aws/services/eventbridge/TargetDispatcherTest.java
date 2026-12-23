@@ -5,11 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +28,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -502,6 +505,33 @@ class TargetDispatcherTest {
         assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
         assertCause(records, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                 failure, RULE_ARN, target.getId(), DLQ_ARN, failure.getMessage());
+    }
+
+    @Test
+    void aRoleEventBridgeCannotAssumeIsDeadLetteredAsFailedToAssumeRole() {
+        String roleArn = "arn:aws:iam::000000000000:role/delivery";
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn(BASE_URL);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+        when(serviceRoles.refusal(roleArn, "000000000000", "events.amazonaws.com", RULE_ARN, List.of()))
+                .thenReturn(Optional.of("The role " + roleArn + " does not trust events.amazonaws.com."));
+        StepFunctionsService stepFunctions = mock(StepFunctionsService.class);
+        invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), null, null, null, null, null,
+                null, stepFunctions, null, null, null, null, JacksonConfig.jsonMapper(), config, null, null, serviceRoles);
+        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
+        Target target = new Target("machine", "arn:aws:states:us-east-1:000000000000:stateMachine:orders", null, null);
+        target.setRoleArn(roleArn);
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DLQ_ARN));
+
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "FAILED_TO_ASSUME_ROLE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "events.amazonaws.com could not perform sts:AssumeRole: The role "
+                + roleArn + " does not trust events.amazonaws.com.");
+        assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
+        verifyNoInteractions(stepFunctions);
     }
 
     @Test
