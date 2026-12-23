@@ -168,7 +168,8 @@ def build(page) -> dict:
     for resource_type, entry in types.items():
         schema = schemas[resource_type]
         entry["identifier"] = top_level(resource_type, schema["primaryIdentifier"])
-        entry["properties"] = sorted(schema["properties"])
+        read_only = set(schema.get("readOnlyProperties", []))
+        entry["properties"] = sorted(name for name in schema["properties"] if PROPERTY + name not in read_only)
     return {
         "_source": {
             "emulator": EMULATOR,
@@ -176,7 +177,8 @@ def build(page) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK "
-                    "client it relays a refusal of; and the properties and primary identifier of each type's schema. "
+                    "client it relays a refusal of; and the properties a request may set and primary identifier of each type's "
+                    "schema. "
                     "'unread' are the providers whose resource type is no constant.",
         },
         "types": dict(sorted(types.items())),

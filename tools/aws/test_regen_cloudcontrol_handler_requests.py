@@ -71,6 +71,14 @@ def test_what_no_source_settles_is_left_out_with_its_reason(made, permissions, o
     assert isinstance(r.request("create", made, permissions, operations), str)
 
 
+def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads():
+    keys = {"test:Size": ["Size"], "test:Targets": ["Targets.*"], "test:Name": ["Name"], "test:Acl": ["^x-acl"],
+            "test:Inner": ["Settings.Size"], "test:Force": ["Force"]}
+
+    assert r.conditions(keys, {"Name": "Name"}, ["Name", "Size", "Targets", "Settings"]) == {
+        "Size": "Size", "Targets": "Targets"}
+
+
 def test_check_fails_on_a_changed_table(tmp_path):
     output = tmp_path / "requests.json"
     assert r.main(["--output", str(output)]) == 0

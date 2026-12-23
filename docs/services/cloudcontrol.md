@@ -82,6 +82,9 @@ Cloud Control.
   `CreateResource` ends `FAILED` with the `ErrorCode` `AccessDenied` and makes nothing,
   `DeleteResource` ends `FAILED` with `GeneralServiceException` and deletes nothing, and
   `GetResource` fails with `AccessDeniedException`.
+  A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
+  the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
+  on any other input of the call, such as `s3:locationconstraint`, finds no key.
   A handler is checked only where AWS says which single call it makes: 18 resource types,
   in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
   reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it

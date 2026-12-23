@@ -44,16 +44,16 @@ def pages(source: str) -> dict:
         f.RAW + "native/things.rs": source,
         f.RAW + "native/role_permissions.rs": "// impl NativeResourceProvider for Nothing {}\n",
         f.ARCHIVE_URL: '[{"typeName": "AWS::Test::Thing", "primaryIdentifier": ["/properties/Name"], '
-                       '"properties": {"Name": {}, "Arn": {}}}]',
+                       '"properties": {"Name": {}, "Size": {}, "Arn": {}}, "readOnlyProperties": ["/properties/Arn"]}]',
     }
 
 
-def test_each_operation_has_the_calls_its_handler_makes():
+def test_each_operation_has_its_calls_and_the_type_the_properties_a_request_may_set():
     built = f.build(pages(provider(CALLS)).__getitem__)
 
     assert built["types"] == {"AWS::Test::Thing": {
         "calls": {"create": ["test:PutThing"], "update": ["test:PutThing"], "read": ["test:DescribeThings"]},
-        "identifier": ["Name"], "properties": ["Arn", "Name"]}}
+        "identifier": ["Name"], "properties": ["Name", "Size"]}}
     assert built["unread"] == []
 
 

@@ -29,6 +29,7 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -85,8 +86,78 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         putPolicy(user, policyOf(CLOUD_CONTROL + "," + statement("Allow", "sqs:CreateQueue", arn)));
         JsonNode created = create("AWS::SQS::Queue", properties("QueueName", queue), null, caller);
         assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
-        assertEquals("SUCCESS", delete("AWS::SQS::Queue", created.path("Identifier").asString(), null, ROOT)
-                .path("OperationStatus").asString());
+    }
+
+    @Test
+    void aConditionOnTheTagsOfACreateReadsThoseOfTheDesiredState() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String caller = auth(key, "cloudcontrol");
+        String tagged = """
+                {"Effect":"Allow","Action":"sqs:CreateQueue","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""";
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + tagged));
+        String role = role(cloudFormationTrust(), tagged);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? caller : ROOT;
+            assertEquals("FAILED", create("AWS::SQS::Queue", taggedQueue("b"), as, authorization)
+                    .path("OperationStatus").asString());
+            JsonNode created = create("AWS::SQS::Queue", taggedQueue("a"), as, authorization);
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
+    @Test
+    void aConditionOnWhatACreateSendsReadsTheDesiredState() {
+        String denied = "arn:aws:sns:us-east-1:" + ACCOUNT + ":" + uniqueName("cc-denied");
+        String statements = statement("Allow", "cloudwatch:PutMetricAlarm", "*") + """
+                ,{"Effect":"Deny","Action":"cloudwatch:PutMetricAlarm","Resource":"*",
+                 "Condition":{"ForAnyValue:ArnEquals":{"cloudwatch:AlarmActions":"%s"}}}""".formatted(denied);
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + statements));
+        String role = role(cloudFormationTrust(), statements);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? auth(key, "cloudcontrol") : ROOT;
+            assertEquals("FAILED", create("AWS::CloudWatch::Alarm", alarm(denied), as, authorization)
+                    .path("OperationStatus").asString());
+            JsonNode created = create("AWS::CloudWatch::Alarm", alarm(denied + "-other"), as, authorization);
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
+    @Test
+    void aRoleTheCallerMayNotPassIsRefused() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        putPolicy(user, policyOf(CLOUD_CONTROL));
+        String role = role(cloudFormationTrust(), statement("Allow", "*", "*"));
+        ObjectNode named = request("AWS::Logs::LogGroup", role).put("Identifier", uniqueName("cc-group"));
+
+        for (String operation : new String[]{"CreateResource", "GetResource", "DeleteResource", "ListResources"}) {
+            cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), auth(key, "cloudcontrol"))
+                    .statusCode(400)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
+        }
+    }
+
+    @Test
+    void aLogStreamNameWithTheIdentifierSeparatorIsCheckedOnItsOwnGroup() {
+        String group = uniqueName("cc-group");
+        create("AWS::Logs::LogGroup", properties("LogGroupName", group), null, ROOT);
+        String stream = uniqueName("a|b");
+        JsonNode created = create("AWS::Logs::LogStream",
+                properties("LogGroupName", group).put("LogStreamName", stream), null, ROOT);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        String role = role(cloudFormationTrust(), statement("Allow", "logs:DeleteLogStream",
+                "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":log-stream:" + stream));
+
+        JsonNode deleted = delete("AWS::Logs::LogStream", created.path("Identifier").asString(), role, ROOT);
+
+        assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
     }
 
     @Test
@@ -94,12 +165,12 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         String user = uniqueName("cc-user");
         String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
         putPolicy(user, policyOf(CLOUD_CONTROL + ","
-                + statement("Allow", "sqs:CreateQueue", "arn:aws:sqs:us-east-1:" + ACCOUNT + ":*")));
+                + statement("Allow", "sqs:CreateQueue", "arn:aws:sqs:us-east-1:" + ACCOUNT + ":cloudcontrol-*.fifo")));
+        ObjectNode fifo = MAPPER.createObjectNode().put("FifoQueue", true);
 
-        JsonNode created = create("AWS::SQS::Queue", MAPPER.createObjectNode(), null, auth(key, "cloudcontrol"));
+        JsonNode created = create("AWS::SQS::Queue", fifo, null, auth(key, "cloudcontrol"));
 
         assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
-        delete("AWS::SQS::Queue", created.path("Identifier").asString(), null, ROOT);
     }
 
     @Test
@@ -157,8 +228,6 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                         + UUID_PATTERN + "\\)"));
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withDescribe).put("Identifier", group), ROOT)
                 .statusCode(200);
-
-        delete("AWS::Logs::LogGroup", group, null, ROOT);
     }
 
     @Test
@@ -181,7 +250,6 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         JsonNode deleted = delete("AWS::AppConfig::Environment", environmentId, thisEnvironment, ROOT);
 
         assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
-        delete("AWS::AppConfig::Application", applicationId, null, ROOT);
     }
 
     private static int port() {
@@ -212,13 +280,32 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         return role == null ? request : request.put("RoleArn", role);
     }
 
-    /** The create's terminal event. */
-    private static JsonNode create(String type, ObjectNode properties, String role, String authorization) {
+    private static ObjectNode alarm(String action) {
+        ObjectNode alarm = properties("AlarmName", uniqueName("cc-alarm")).put("Namespace", "cc")
+                .put("MetricName", "m").put("Statistic", "Sum").put("Period", 60).put("EvaluationPeriods", 1)
+                .put("Threshold", 1).put("ComparisonOperator", "GreaterThanThreshold");
+        alarm.putArray("AlarmActions").add(action);
+        return alarm;
+    }
+
+    private static ObjectNode taggedQueue(String team) {
+        ObjectNode queue = properties("QueueName", uniqueName("cc-queue"));
+        queue.putArray("Tags").addObject().put("Key", "team").put("Value", team);
+        return queue;
+    }
+
+    /** The create's terminal event. What it made is deleted when the test ends, unless the test deleted it. */
+    private JsonNode create(String type, ObjectNode properties, String role, String authorization) {
         JsonNode accepted = event(cloudControl("CreateResource",
                 request(type, role).put("DesiredState", properties.toString()), authorization));
         assertEquals("IN_PROGRESS", accepted.path("OperationStatus").asString(), accepted::toString);
-        return CloudControlWaits.awaitCreateProgress(accepted.path("RequestToken").asString(), JSON, authorization,
-                TIMEOUT);
+        JsonNode ended = CloudControlWaits.awaitCreateProgress(accepted.path("RequestToken").asString(), JSON,
+                authorization, TIMEOUT);
+        if ("SUCCESS".equals(ended.path("OperationStatus").asString())) {
+            ObjectNode created = request(type, null).put("Identifier", ended.path("Identifier").asString());
+            cleanup.register(() -> cloudControl("DeleteResource", created, ROOT));
+        }
+        return ended;
     }
 
     private static JsonNode delete(String type, String identifier, String role, String authorization) {

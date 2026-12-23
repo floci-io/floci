@@ -4,7 +4,8 @@
     "sources": [
       "tools/aws/sources/cloudcontrol-handler-calls.json",
       "src/main/resources/aws/cfn-handler-permissions.json",
-      "src/main/resources/aws/iam-request-resources.json"
+      "src/main/resources/aws/iam-request-resources.json",
+      "src/main/resources/aws/request-condition-keys.json"
     ],
     "note": "make cloudcontrol-handler-requests-check checks the file against its sources, and cloudcontrol-handler-requests-verify the calls against AWS."
   },
@@ -120,6 +121,9 @@
           "call": "cloudwatch:PutMetricAlarm",
           "members": {
             "AlarmName": "AlarmName"
+          },
+          "conditions": {
+            "AlarmActions": "AlarmActions"
           }
         },
         "update": {
@@ -354,6 +358,9 @@
           "call": "ssm:PutParameter",
           "members": {
             "Name": "Name"
+          },
+          "conditions": {
+            "Policies": "Policies"
           }
         },
         "update": {
@@ -398,6 +405,10 @@
           "call": "secretsmanager:CreateSecret",
           "members": {
             "Name": "Name"
+          },
+          "conditions": {
+            "Description": "Description",
+            "Type": "Type"
           }
         },
         "update": {
@@ -422,7 +433,7 @@
         "create": {
           "call": "states:CreateStateMachine",
           "members": {
-            "name": "Name"
+            "name": "StateMachineName"
           }
         },
         "update": {

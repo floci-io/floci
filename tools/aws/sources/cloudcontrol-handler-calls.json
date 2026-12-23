@@ -4,7 +4,7 @@
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
     "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
     "retrieved": "2026-12-23",
-    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties and primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
+    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties a request may set and primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
   },
   "types": {
     "AWS::ApiGateway::RestApi": {
@@ -38,8 +38,6 @@
         "Name",
         "Parameters",
         "Policy",
-        "RestApiId",
-        "RootResourceId",
         "SecurityPolicy",
         "Tags",
         "Version"
@@ -61,7 +59,6 @@
         "ApplicationId"
       ],
       "properties": [
-        "ApplicationId",
         "Description",
         "Name",
         "Tags"
@@ -85,10 +82,8 @@
       ],
       "properties": [
         "ApplicationId",
-        "ConfigurationProfileId",
         "DeletionProtectionCheck",
         "Description",
-        "KmsKeyArn",
         "KmsKeyIdentifier",
         "LocationUri",
         "Name",
@@ -118,7 +113,6 @@
         "ApplicationId",
         "DeletionProtectionCheck",
         "Description",
-        "EnvironmentId",
         "Monitors",
         "Name",
         "Tags"
@@ -145,8 +139,7 @@
         "ContentType",
         "Description",
         "LatestVersionNumber",
-        "VersionLabel",
-        "VersionNumber"
+        "VersionLabel"
       ]
     },
     "AWS::CloudWatch::Alarm": {
@@ -170,7 +163,6 @@
         "AlarmActions",
         "AlarmDescription",
         "AlarmName",
-        "Arn",
         "ComparisonOperator",
         "DatapointsToAlarm",
         "Dimensions",
@@ -211,7 +203,6 @@
         "TableName"
       ],
       "properties": [
-        "Arn",
         "AttributeDefinitions",
         "BillingMode",
         "ContributorInsightsSpecification",
@@ -226,7 +217,6 @@
         "ProvisionedThroughput",
         "ResourcePolicy",
         "SSESpecification",
-        "StreamArn",
         "StreamSpecification",
         "TableClass",
         "TableName",
@@ -250,10 +240,8 @@
         "KeyName"
       ],
       "properties": [
-        "KeyFingerprint",
         "KeyFormat",
         "KeyName",
-        "KeyPairId",
         "KeyType",
         "PublicKeyMaterial",
         "Tags"
@@ -275,20 +263,12 @@
         "PolicyArn"
       ],
       "properties": [
-        "AttachmentCount",
-        "CreateDate",
-        "DefaultVersionId",
         "Description",
         "Groups",
-        "IsAttachable",
         "ManagedPolicyName",
         "Path",
-        "PermissionsBoundaryUsageCount",
-        "PolicyArn",
         "PolicyDocument",
-        "PolicyId",
         "Roles",
-        "UpdateDate",
         "Users"
       ]
     },
@@ -314,7 +294,6 @@
         "Name"
       ],
       "properties": [
-        "Arn",
         "DesiredShardLevelMetrics",
         "MaxRecordSizeInKiB",
         "Name",
@@ -324,8 +303,7 @@
         "StreamEncryption",
         "StreamModeDetails",
         "Tags",
-        "WarmThroughputMiBps",
-        "WarmThroughputObject"
+        "WarmThroughputMiBps"
       ]
     },
     "AWS::Kinesis::StreamConsumer": {
@@ -341,10 +319,7 @@
         "ConsumerARN"
       ],
       "properties": [
-        "ConsumerARN",
-        "ConsumerCreationTimestamp",
         "ConsumerName",
-        "ConsumerStatus",
         "StreamARN",
         "Tags"
       ]
@@ -365,7 +340,6 @@
         "DestinationName"
       ],
       "properties": [
-        "Arn",
         "DestinationName",
         "DestinationPolicy",
         "RoleArn",
@@ -392,13 +366,11 @@
         "LogGroupName"
       ],
       "properties": [
-        "Arn",
         "BearerTokenAuthenticationEnabled",
         "DataProtectionPolicy",
         "DeletionProtectionEnabled",
         "FieldIndexPolicies",
         "KmsKeyId",
-        "LogGroupArn",
         "LogGroupClass",
         "LogGroupName",
         "ResourcePolicyDocument",
@@ -447,15 +419,12 @@
         "AccelerateConfiguration",
         "AccessControl",
         "AnalyticsConfigurations",
-        "Arn",
         "BucketEncryption",
         "BucketName",
         "BucketNamePrefix",
         "BucketNamespace",
         "CorsConfiguration",
         "DefaultStorageClass",
-        "DomainName",
-        "DualStackDomainName",
         "IntelligentTieringConfigurations",
         "InventoryConfigurations",
         "LifecycleConfiguration",
@@ -468,12 +437,10 @@
         "ObjectLockEnabled",
         "OwnershipControls",
         "PublicAccessBlockConfiguration",
-        "RegionalDomainName",
         "ReplicationConfiguration",
         "Tags",
         "VersioningConfiguration",
-        "WebsiteConfiguration",
-        "WebsiteURL"
+        "WebsiteConfiguration"
       ]
     },
     "AWS::SNS::Topic": {
@@ -504,7 +471,6 @@
         "SignatureVersion",
         "Subscription",
         "Tags",
-        "TopicArn",
         "TopicName",
         "TracingConfig"
       ]
@@ -526,7 +492,6 @@
         "QueueUrl"
       ],
       "properties": [
-        "Arn",
         "ContentBasedDeduplication",
         "DeduplicationScope",
         "DelaySeconds",
@@ -537,7 +502,6 @@
         "MaximumMessageSize",
         "MessageRetentionPeriod",
         "QueueName",
-        "QueueUrl",
         "ReceiveMessageWaitTimeSeconds",
         "RedriveAllowPolicy",
         "RedrivePolicy",
@@ -563,7 +527,6 @@
       ],
       "properties": [
         "AllowedPattern",
-        "Arn",
         "DataType",
         "Description",
         "Name",
@@ -587,11 +550,7 @@
         "Name"
       ],
       "properties": [
-        "Arn",
-        "CreationDate",
-        "LastModificationDate",
         "Name",
-        "State",
         "Tags"
       ]
     },
@@ -613,7 +572,6 @@
       "properties": [
         "Description",
         "GenerateSecretString",
-        "Id",
         "KmsKeyId",
         "Name",
         "ReplicaRegions",
@@ -638,17 +596,14 @@
         "Arn"
       ],
       "properties": [
-        "Arn",
         "Definition",
         "DefinitionS3Location",
         "DefinitionString",
         "DefinitionSubstitutions",
         "EncryptionConfiguration",
         "LoggingConfiguration",
-        "Name",
         "RoleArn",
         "StateMachineName",
-        "StateMachineRevisionId",
         "StateMachineType",
         "Tags",
         "TracingConfiguration"

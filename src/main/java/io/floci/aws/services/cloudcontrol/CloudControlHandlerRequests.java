@@ -33,10 +33,12 @@ final class CloudControlHandlerRequests {
      * @param call       the operation called, as {@code <namespace>:<Operation>}
      * @param members    the property giving each request member that names the resource; empty for a call that acts on
      *                   no resource
+     * @param conditions the property giving each other request member a condition key of the call reads
      * @param identifier the properties of the type's primary identifier, in its order
      * @param client     the SDK client whose account of a refused call the handler relays, or null when it relays none
      */
-    record HandlerRequest(String call, Map<String, String> members, List<String> identifier, String client) {
+    record HandlerRequest(String call, Map<String, String> members, Map<String, String> conditions,
+                          List<String> identifier, String client) {
     }
 
     private static final class Holder {
@@ -87,11 +89,17 @@ final class CloudControlHandlerRequests {
         if (call.indexOf(':') < 1 || !named.isObject()) {
             throw malformed(resourceType, "a request with no call or no members");
         }
-        Map<String, String> members = new HashMap<>();
-        for (Map.Entry<String, JsonNode> member : named.properties()) {
-            members.put(member.getKey(), text(resourceType, member.getValue()));
+        return new HandlerRequest(call, properties(resourceType, named),
+                properties(resourceType, operation.path("conditions")), List.copyOf(identifier), client);
+    }
+
+    /** The property giving each of {@code members}. */
+    private static Map<String, String> properties(String resourceType, JsonNode members) {
+        Map<String, String> properties = new HashMap<>();
+        for (Map.Entry<String, JsonNode> member : members.properties()) {
+            properties.put(member.getKey(), text(resourceType, member.getValue()));
         }
-        return new HandlerRequest(call, Map.copyOf(members), List.copyOf(identifier), client);
+        return Map.copyOf(properties);
     }
 
     private static Handler handler(String resourceType, String name) {
