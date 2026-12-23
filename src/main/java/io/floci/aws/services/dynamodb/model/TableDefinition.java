@@ -45,6 +45,8 @@ public class TableDefinition {
     private Instant pointInTimeRecoveryStartDateTime;
     private boolean deletionProtectionEnabled;
     private boolean iopsUpdating;
+    // Set only while a restore keeps the table CREATING.
+    private RestoreSummary restoreSummary;
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
@@ -267,6 +269,9 @@ public class TableDefinition {
     public void setPointInTimeRecoveryStartDateTime(Instant pointInTimeRecoveryStartDateTime) {
         this.pointInTimeRecoveryStartDateTime = pointInTimeRecoveryStartDateTime;
     }
+
+    public RestoreSummary getRestoreSummary() { return restoreSummary; }
+    public void setRestoreSummary(RestoreSummary restoreSummary) { this.restoreSummary = restoreSummary; }
 
     public boolean isIopsUpdating() { return iopsUpdating; }
     public void setIopsUpdating(boolean iopsUpdating) { this.iopsUpdating = iopsUpdating; }

@@ -28,6 +28,7 @@ import io.floci.aws.services.dynamodb.model.ImportTableDescription;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.SearchSchemaElement;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -2849,8 +2850,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /**
-     * Restores synchronously. The answer still reports the table CREATING with the restore in
-     * progress, as AWS does, but the table is ACTIVE with every item by the time it is sent.
+     * Restores synchronously. The answer reports the table CREATING with the restore in progress, as AWS
+     * does, but the table is ACTIVE by the time it is sent unless the CREATING window is on.
      */
     private Response handleRestoreTableFromBackup(JsonNode request, String region) {
         String backupArn = textOrNull(request, "BackupArn");
@@ -2862,10 +2863,9 @@ public class NativeDynamoDbJsonHandler {
 
         TableBackup backup = dynamoDbService.restoreSourceBackup(arn, targetTableName, region);
         TableDefinition table = tableService.restoreTable(DynamoDbService.snapshotOf(backup.getTable()),
-                targetTableName, parseRestoreOverrides(request), region);
+                targetTableName, parseRestoreOverrides(request), new RestoreSummary(backup.getBackupArn(),
+                        backup.getTable().getTableArn(), backup.getCreationDateTime()), region);
         ObjectNode description = tableToNode(table);
-        description.set("RestoreSummary", restoreSummaryNode(backup.getBackupArn(),
-                backup.getTable().getTableArn(), backup.getCreationDateTime()));
         dynamoDbService.finishRestore(targetTableName, backup.getItems(), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -2916,10 +2916,9 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbService.PointInTimeState state = dynamoDbService.pointInTimeState(source.name(), source.region(),
                 region, useLatestRestorableTime, restoreDateTime);
         TableDefinition table = tableService.restoreTable(state.table(), targetTableName,
-                parseRestoreOverrides(request), region);
+                parseRestoreOverrides(request),
+                new RestoreSummary(null, state.table().getTableArn(), state.restoreDateTime()), region);
         ObjectNode description = tableToNode(table);
-        description.set("RestoreSummary", restoreSummaryNode(null, state.table().getTableArn(),
-                state.restoreDateTime()));
         dynamoDbService.finishRestore(targetTableName, state.items(), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -3329,13 +3328,13 @@ public class NativeDynamoDbJsonHandler {
         return node;
     }
 
-    private ObjectNode restoreSummaryNode(String sourceBackupArn, String sourceTableArn, Instant restoreDateTime) {
+    private ObjectNode restoreSummaryNode(RestoreSummary restore) {
         ObjectNode node = objectMapper.createObjectNode();
-        if (sourceBackupArn != null) {
-            node.put("SourceBackupArn", sourceBackupArn);
+        if (restore.sourceBackupArn() != null) {
+            node.put("SourceBackupArn", restore.sourceBackupArn());
         }
-        node.put("SourceTableArn", sourceTableArn);
-        node.put("RestoreDateTime", epochSeconds(restoreDateTime));
+        node.put("SourceTableArn", restore.sourceTableArn());
+        node.put("RestoreDateTime", epochSeconds(restore.restoreDateTime()));
         node.put("RestoreInProgress", true);
         return node;
     }
@@ -4423,6 +4422,9 @@ public class NativeDynamoDbJsonHandler {
         node.put("ItemCount", table.getItemCount());
         node.put("TableSizeBytes", table.getTableSizeBytes());
         node.put("DeletionProtectionEnabled", table.isDeletionProtectionEnabled());
+        if (table.getRestoreSummary() != null) {
+            node.set("RestoreSummary", restoreSummaryNode(table.getRestoreSummary()));
+        }
 
         if ("PAY_PER_REQUEST".equals(table.getBillingMode())) {
             ObjectNode billing = objectMapper.createObjectNode();
