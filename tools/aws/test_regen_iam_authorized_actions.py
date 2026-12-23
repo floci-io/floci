@@ -3946,6 +3946,103 @@ def test_a_parameter_store_page_the_generator_cannot_read_fails_rather_than_drop
         ssm_forwarded(source=source, model=model, documents=documents)
 
 
+# The AMP user guide's "Encryption at rest" page, as tools/aws/fetch_aps_kms_permissions.py copies it.
+APS_KMS = {
+    "keyMember": {"resource": "workspace", "member": "KMS Key ARN", "sentence": "by entering a KMS Key ARN"},
+    "keyPolicy": {"sid": "Allow access to Amazon Managed Service for Prometheus principal within your account",
+                  "actions": ["kms:DescribeKey", "kms:CreateGrant", "kms:GenerateDataKey", "kms:Decrypt"],
+                  "viaService": "aps.region.amazonaws.com"},
+    "events": [
+        {"eventName": "CreateGrant", "userIdentity": "AssumedRole", "invokedBy": "aps.amazonaws.com",
+         "request": {"retiringPrincipal": "aps.region.amazonaws.com",
+                     "operations": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+                     "granteePrincipal": "aps.region.amazonaws.com"}},
+        {"eventName": "GenerateDataKey", "userIdentity": "AWSService", "invokedBy": "aps.amazonaws.com",
+         "request": {"encryptionContext": {"aws:aps:arn": "workspace"}, "keySpec": "AES_256"}},
+        {"eventName": "DescribeKey", "userIdentity": "AssumedRole", "invokedBy": "aps.amazonaws.com",
+         "request": {}}]}
+APS_MODEL = {
+    "metadata": {"endpointPrefix": "aps"},
+    "operations": {"CreateWorkspace": {"input": {"shape": "CreateWorkspaceRequest"}},
+                   "ListWorkspaces": {"input": {"shape": "ListWorkspacesRequest"}}},
+    "shapes": {"CreateWorkspaceRequest": {"members": {"alias": {"shape": "S"}, "kmsKeyArn": {"shape": "S"}}},
+               "ListWorkspacesRequest": {"members": {"alias": {"shape": "S"}}}, "S": {"type": "string"}}}
+APS_KMS_MODEL = {
+    "operations": {"CreateGrant": {"input": {"shape": "CreateGrantRequest"}},
+                   "DescribeKey": {"input": {"shape": "DescribeKeyRequest"}}},
+    "shapes": {"CreateGrantRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "GranteePrincipal", "RetiringPrincipal", "Operations", "Constraints")}},
+               "DescribeKeyRequest": {"members": {"KeyId": {"shape": "S"}}}, "S": {"type": "string"}}}
+APS_REFERENCE = [service("aps", {"CreateWorkspace": ["aps:CreateWorkspace"]}),
+                 {"Name": "kms", "Operations": [], "Actions": [
+                     {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+                     for name in ("CreateGrant", "DescribeKey", "Decrypt", "GenerateDataKey")]}]
+
+
+def aps_forwarded(source=APS_KMS, documents=APS_REFERENCE, model=APS_MODEL, kms_model=APS_KMS_MODEL):
+    return r.aps_forwarded(documents, source, model, kms_model)
+
+
+def test_a_workspace_naming_a_customer_managed_key_has_amp_make_the_caller_s_requests_the_guide_gives():
+    found = aps_forwarded()
+    # The key policy's order, the caller's requests alone: AMP makes GenerateDataKey and Decrypt as itself.
+    assert found == {"aps": {"CreateWorkspace": [
+        {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps"},
+        {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps",
+         "request": {"RetiringPrincipal": "${ViaService}", "Operations": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+                     "GranteePrincipal": "${ViaService}"}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert aps_forwarded(documents=APS_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_amp_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_aps_kms_permissions(tmp_path / "aps-kms-permissions.json")
+
+
+@pytest.mark.parametrize("source, kms_model, documents, message", [
+    # The key policy naming another endpoint, an event another service invokes, and a request the policy does not allow.
+    ({**APS_KMS, "keyPolicy": {**APS_KMS["keyPolicy"], "viaService": "amp.region.amazonaws.com"}}, APS_KMS_MODEL,
+     APS_REFERENCE, "amp.region.amazonaws.com"),
+    ({**APS_KMS, "events": [{**APS_KMS["events"][0], "invokedBy": "eks.amazonaws.com"}]}, APS_KMS_MODEL,
+     APS_REFERENCE, "invoked by eks.amazonaws.com"),
+    ({**APS_KMS, "keyPolicy": {**APS_KMS["keyPolicy"], "actions": ["kms:DescribeKey"]}}, APS_KMS_MODEL,
+     APS_REFERENCE, "not actions of its key policy statement"),
+    # A parameter botocore's request has no member for, and an encryption context in a caller's request.
+    ({**APS_KMS, "events": [{**APS_KMS["events"][0], "request": {"grantName": "x"}}]}, APS_KMS_MODEL, APS_REFERENCE,
+     "with grantName"),
+    ({**APS_KMS, "events": [{**APS_KMS["events"][0], "request": {"encryptionContext": {"aws:aps:arn": "workspace"}}}]},
+     APS_KMS_MODEL, APS_REFERENCE, "with encryptionContext"),
+    # An action the reference does not give a key alone, or without the ViaService key.
+    (APS_KMS, APS_KMS_MODEL, [APS_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "alias"}], "ActionConditionKeys": ["kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}],
+     "key alone"),
+    (APS_KMS, APS_KMS_MODEL, [APS_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}]} for name in ("CreateGrant", "DescribeKey")]}],
+     "does not give it"),
+    # No operation taking the member the page names the key by.
+    ({**APS_KMS, "keyMember": {**APS_KMS["keyMember"], "member": "KMS Key Id"}}, APS_KMS_MODEL, APS_REFERENCE,
+     "no operation of botocore's model"),
+])
+def test_an_amp_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, kms_model, documents,
+                                                                                   message):
+    with pytest.raises(ValueError, match=message):
+        aps_forwarded(source=source, kms_model=kms_model, documents=documents)
+
+
+@pytest.mark.parametrize("request_members", [{}, [], "GranteePrincipal", {"Granted Principal": "x"},
+                                             {"GranteePrincipal": ""}, {"Operations": []}, {"Operations": [1]}])
+def test_a_forwarded_request_whose_members_are_not_names_with_values_is_refused(request_members):
+    document = anchored()
+    document["forwarded"] = {"aps": {"CreateWorkspace": [
+        {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps",
+         "request": request_members}]}}
+    assert any("forwarded aps:CreateWorkspace" in problem for problem in r.validate(document, []))
+
+
 @pytest.mark.parametrize("use", [
     {"action": "s3:GetObject", "type": "object", "endpoint": "s3"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "resource"}},

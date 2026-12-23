@@ -135,6 +135,19 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The value each key {@code action} takes holds on a call an AWS service makes for a principal, and on no call of
+     * the principal's own: the KMS developer guide says {@code kms:GrantIsForAWSResource} "only applies for Forward
+     * access sessions", and its example allows the services integrated with AWS KMS with {@code true}. Empty when
+     * none.
+     */
+    static Map<String, String> forwardedValues(String action) {
+        Map<String, String> values = new LinkedHashMap<>();
+        TABLE.path("forwardedValues").path(action).properties()
+                .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return values;
+    }
+
+    /**
      * The keys {@code action} takes that the Service Reference lists on some of the resource types the action acts on,
      * neither on all of them nor on the action itself, each with those types: such a key is in the context of a check
      * on a resource of those types alone ({@code ec2:ModifyInstanceAttribute}'s {@code ec2:Attribute/InstanceType}, on

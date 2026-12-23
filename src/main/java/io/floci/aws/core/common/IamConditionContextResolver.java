@@ -1852,8 +1852,9 @@ public class IamConditionContextResolver {
 
     /**
      * The condition keys of the request {@code use} gives, which a service makes on {@code target} for its caller:
-     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), the service it comes
-     * through under the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
+     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), those its action
+     * holds on such a call alone ({@link RequestConditionKeys#forwardedValues}), the service it comes through under
+     * the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
      *
      * @param partition     the partition of the caller, whose service endpoint the request comes through
      * @param callerAccount the caller's account, whose resources the request names by name
@@ -1869,6 +1870,7 @@ public class IamConditionContextResolver {
             context.putAll(carried);
         }
         putForwardedCallValues(context);
+        RequestConditionKeys.forwardedValues(use.action()).forEach((key, value) -> context.put(key, List.of(value)));
         if (use.viaService() != null) {
             AwsPartition endpoints = AwsPartitions.find(partition)
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));

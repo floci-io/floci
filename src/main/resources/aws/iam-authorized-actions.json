@@ -4533,6 +4533,31 @@
           }
         }
       ]
+    },
+    "aps": {
+      "CreateWorkspace": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps",
+          "request": {
+            "RetiringPrincipal": "${ViaService}",
+            "Operations": [
+              "GenerateDataKey",
+              "Decrypt",
+              "DescribeKey"
+            ],
+            "GranteePrincipal": "${ViaService}"
+          }
+        }
+      ]
     }
   },
   "secretReferences": {

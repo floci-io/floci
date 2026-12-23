@@ -402,6 +402,10 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
 SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
+# The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
+# policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
+# tools/aws/fetch_aps_kms_permissions.py copies them.
+APS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/aps-kms-permissions.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
 # Manager secret: tools/aws/fetch_ssm_secret_references.py copies them.
 SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.json"
@@ -1523,6 +1527,13 @@ def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
     SecureString value. The file is required: without it a read that decrypts would need nothing beside its
     operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_aps_kms_permissions(source: Path = APS_KMS_PERMISSIONS) -> dict:
+    """The vendored AMP user guide's member naming a workspace's customer managed key, its key policy statement for AMP
+    and the AWS CloudTrail events of the requests AMP sends to AWS KMS. The file is required: without it a workspace
+    created with a customer managed key would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -3894,6 +3905,90 @@ def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None
     return {"ssm": found}
 
 
+def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an AMP operation naming a customer managed key has AMP make as the caller, from the AMP user
+    guide's "Encryption at rest" page (`source`, `load_aps_kms_permissions`). "When you create an Amazon Managed Service
+    for Prometheus workspace encrypted with a customer managed key, Amazon Managed Service for Prometheus creates the
+    three grants on your behalf by sending CreateGrant requests to AWS KMS", and the page's AWS CloudTrail events say
+    whom each request is made as: `CreateGrant` and `DescribeKey` as the caller (an `AssumedRole` invoked by
+    `aps.amazonaws.com`), `GenerateDataKey` and `Decrypt` as AMP itself (`AWSService`), which no caller needs.
+
+    The operations are those of botocore's model (`model`, AMP's unless given) whose request has the member the page
+    names the key by ("by entering a KMS Key ARN": `kmsKeyArn`). Each caller's request is one of the actions of the
+    page's key policy statement for AMP, in that statement's order, conditioned on the `kms:ViaService` value naming
+    AMP's endpoint in the Region (`aps.region.amazonaws.com`), and carries, as `forwarded`'s do, the one resource type
+    the Service Reference gives the action, its `ViaService` key and the model's endpoint prefix. Where the event gives
+    the request's parameters, the use carries them as `request`, under the member botocore's AWS KMS model (`kms_model`)
+    gives each in the action's request, the endpoint's name in the Region written `${ViaService}`: the grant AMP
+    creates, its operations and the principal it is for.
+
+    A key policy naming the endpoint otherwise, an event invoked by another service, a caller's request that is not an
+    action of that statement or that the reference does not give a key alone, a parameter botocore's AWS KMS request
+    has no member for, an encryption context in a caller's request, or no operation having the member, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "aps" not in by_name:
+        return {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "amp"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    policy = source["keyPolicy"]
+    via = f"{endpoint}.region.amazonaws.com"
+    if policy["viaService"] != via:
+        raise ValueError(f"the AMP user guide's key policy conditions AMP's requests on kms:ViaService "
+                         f"{policy['viaService']}, not the {endpoint} endpoint in the Region")
+    wanted = source["keyMember"]["member"].replace(" ", "").lower()
+    operations = sorted(name for name, operation in model["operations"].items()
+                        if any(member.lower() == wanted for member in
+                               model["shapes"].get((operation.get("input") or {}).get("shape"), {}).get("members")
+                               or {}))
+    if not operations:
+        raise ValueError(f"the AMP user guide names the customer managed key {source['keyMember']['member']}, which "
+                         f"no operation of botocore's model has as a member")
+    callers = {}
+    for event in source["events"]:
+        if event["invokedBy"] != f"{endpoint}.amazonaws.com":
+            raise ValueError(f"the AMP user guide gives {event['eventName']} invoked by {event['invokedBy']}, not AMP")
+        if event["userIdentity"] != "AWSService":
+            callers[f"kms:{event['eventName']}"] = event
+    unknown = [action for action in callers if action not in policy["actions"]]
+    if unknown or not callers:
+        raise ValueError(f"the AMP user guide has AMP make {sorted(callers)} as the caller, not actions of its key "
+                         f"policy statement {policy['actions']}")
+    uses = []
+    for action in (action for action in policy["actions"] if action in callers):
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"the AMP user guide has AMP make {action} as the caller, an action the Service "
+                             f"Reference does not give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        if "viaService" not in use:
+            raise ValueError(f"the AMP user guide conditions {action} on kms:ViaService, which the Service Reference "
+                             f"does not give it")
+        request = _aps_kms_request(kms_model, action, callers[action]["request"], via)
+        uses.append({**use, **({"request": request} if request else {})})
+    return {"aps": {name: uses for name in operations}}
+
+
+def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -> dict:
+    """The parameters of the request AMP sends for `action`, under the member botocore's AWS KMS model gives each, a
+    value naming AMP's endpoint in the Region written `${ViaService}`."""
+    operation = kms_model["operations"].get(action.split(":", 1)[1])
+    members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
+    by_lower = {member.lower(): member for member in members}
+    request = {}
+    for name, value in parameters.items():
+        if name == "encryptionContext" or name.lower() not in by_lower:
+            raise ValueError(f"the AMP user guide has AMP send {action} with {name}, which botocore's AWS KMS request "
+                             f"has no member for or which no caller's request carries")
+        request[by_lower[name.lower()]] = "${ViaService}" if value == via else value
+    return request
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -5469,7 +5564,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                           conditionally_required(documents, page)),
         "forwarded": {**forwarded(documents, page),
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
-                      **ssm_forwarded(documents, load_ssm_kms_permissions())},
+                      **ssm_forwarded(documents, load_ssm_kms_permissions()),
+                      **aps_forwarded(documents, load_aps_kms_permissions())},
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -5515,6 +5611,15 @@ def _forwarded_context_holds(context) -> bool:
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _forwarded_request_holds(request) -> bool:
+    """Whether the members a forwarded request sends are each a member's name with a name or a list of names."""
+    return isinstance(request, dict) and bool(request) and all(
+        NAME_RE.match(str(member)) is not None
+        and (isinstance(value, str) and value or isinstance(value, list) and value
+             and all(isinstance(each, str) and each for each in value))
+        for member, value in request.items())
 
 
 def _forwarded_when_holds(when) -> bool:
@@ -5708,8 +5813,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context"} \
+                                       "context", "request"} \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
+                        or "request" in use and not _forwarded_request_holds(use["request"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
                         or not ACTION_RE.match(str(use.get("action"))) \
@@ -5721,8 +5827,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or use.get("source", True) is not True:
                     problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
-                                    f"it acts on a copy's source, the request it is left out for or made for alone "
-                                    f"and the context it sends")
+                                    f"it acts on a copy's source, the request it is left out for or made for alone, "
+                                    f"the context it sends and the members it sends")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -6550,6 +6656,15 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
+            aps_permissions = load_aps_kms_permissions()
+            if args.source_dir is None:
+                import fetch_aps_kms_permissions
+                if fetch_aps_kms_permissions.stale(
+                        aps_permissions, fetch_aps_kms_permissions.fetch_url(fetch_aps_kms_permissions.PAGE)):
+                    print(f"error: {APS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_aps_kms_permissions.PAGE} does (run tools/aws/fetch_aps_kms_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             ssm_permissions = load_ssm_kms_permissions()
             if args.source_dir is None and ssm_permissions is not None:
                 import fetch_ssm_kms_permissions
@@ -6782,7 +6897,8 @@ def main(argv: list[str] | None = None) -> int:
                                                       conditionally_required(documents, page)),
                     "forwarded": {**forwarded(documents, page),
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
-                                  **ssm_forwarded(documents, ssm_permissions)},
+                                  **ssm_forwarded(documents, ssm_permissions),
+                                  **aps_forwarded(documents, aps_permissions)},
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

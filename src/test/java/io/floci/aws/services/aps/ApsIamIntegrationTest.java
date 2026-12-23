@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -20,9 +21,14 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.GrantListEntry;
+import software.amazon.awssdk.services.kms.model.KmsException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -34,14 +40,18 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -221,6 +231,157 @@ class ApsIamIntegrationTest {
         } finally {
             deleteWorkspace(workspaceId);
         }
+    }
+
+    /**
+     * A workspace naming a customer managed key has AMP make the requests the AMP user guide's "Encryption at rest"
+     * page has it make to AWS KMS as the caller, DescribeKey and the CreateGrant giving AMP's endpoint in the Region
+     * the key's GenerateDataKey, Decrypt and DescribeKey, each decided on the caller's policies. A caller refused
+     * either gets AccessDeniedException in AWS KMS's words and no workspace; one allowed both gets the workspace, and
+     * the key the grant AMP makes, retirable by AMP. That grant is one a service integrated with AWS KMS makes for its
+     * caller: kms:GrantIsForAWSResource is true on it and kms:ViaService names AMP, so a caller allowed kms:CreateGrant
+     * on those alone gets the workspace, and is still refused a grant of its own. A retry of the create is answered
+     * as it was, the grant made once. A caller signing in the query string is decided as one signing in the header. A
+     * disabled key is refused with ValidationException in AWS KMS's words, as is a key of another Region, which AMP's
+     * DescribeKey, sent to AWS KMS in the workspace's Region, does not find there, and which gets no grant; a value the
+     * model's pattern refuses, such as an alias ARN, is refused before anything is asked of AWS KMS.
+     */
+    @Test
+    void aWorkspaceWithACustomerManagedKeyHasTheCallersKmsRequestsDecidedAndAmpsGrantMade() throws Exception {
+        KmsClient kms = kms("test", "test");
+        String key = kms.createKey().keyMetadata().arn();
+        cleanup.register(() -> kms.scheduleKeyDeletion(request -> request.keyId(key).pendingWindowInDays(7)));
+        String alias = "iam-cmk-" + UUID.randomUUID();
+        String body = "{\"alias\":\"" + alias + "\",\"kmsKeyArn\":\"" + key + "\"}";
+        String create = "{\"Effect\":\"Allow\",\"Action\":[\"aps:CreateWorkspace\",\"aps:DeleteWorkspace\"],"
+                + "\"Resource\":\"*\"}";
+        String describe = "{\"Effect\":\"Allow\",\"Action\":\"kms:DescribeKey\",\"Resource\":\"" + key + "\"}";
+        String grant = "{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"" + key + "\","
+                + "\"Condition\":{\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"},"
+                + "\"StringEquals\":{\"kms:ViaService\":\"aps.us-east-1.amazonaws.com\"}}}";
+        try (SignedIamUsers.User none = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access", statements(create));
+             SignedIamUsers.User describer = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
+                     statements(create, describe));
+             SignedIamUsers.User granter = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
+                     statements(create, describe, grant))) {
+            refusedByKms(send(none, "POST", "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(querySigned(none, "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(send(describer, "POST", "/workspaces", body), "kms:CreateGrant");
+            send(admin, "GET", "/workspaces?alias=" + alias, null).then().statusCode(200)
+                    .body("workspaces.size()", equalTo(0));
+            assertEquals(List.of(), kms.listGrants(request -> request.keyId(key)).grants());
+
+            String once = "{\"alias\":\"" + alias + "\",\"kmsKeyArn\":\"" + key + "\",\"clientToken\":\""
+                    + UUID.randomUUID() + "\"}";
+            Response created = send(granter, "POST", "/workspaces", once);
+            String workspaceId = created.path("workspaceId");
+            try {
+                created.then().statusCode(202).body("kmsKeyArn", equalTo(key));
+                // A retry of the create is answered as it was, with no second grant.
+                send(granter, "POST", "/workspaces", once).then().statusCode(202)
+                        .body("workspaceId", equalTo(workspaceId));
+                List<GrantListEntry> grants = kms.listGrants(request -> request.keyId(key)).grants();
+                assertEquals(1, grants.size(), String.valueOf(grants));
+                assertEquals("aps.us-east-1.amazonaws.com", grants.get(0).granteePrincipal());
+                assertEquals("aps.us-east-1.amazonaws.com", grants.get(0).retiringPrincipal());
+                assertEquals(Set.of("GenerateDataKey", "Decrypt", "DescribeKey"),
+                        Set.copyOf(grants.get(0).operationsAsStrings()));
+                KmsClient own = kms(granter.accessKeyId(), granter.secretAccessKey());
+                KmsException refused = assertThrows(KmsException.class, () -> own.createGrant(request -> request
+                        .keyId(key).granteePrincipal("aps.us-east-1.amazonaws.com").operationsWithStrings("Decrypt")));
+                assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+                assertEquals(1, kms.listGrants(request -> request.keyId(key)).grants().size());
+            } finally {
+                if (workspaceId != null) {
+                    deleteWorkspace(workspaceId);
+                }
+            }
+
+            kms.disableKey(request -> request.keyId(key));
+            send(granter, "POST", "/workspaces", "{\"alias\":\"" + alias + "-disabled\",\"kmsKeyArn\":\"" + key
+                    + "\"}").then().statusCode(400).header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString(key + " is disabled."));
+            send(admin, "GET", "/workspaces?alias=" + alias + "-disabled", null).then().statusCode(200)
+                    .body("workspaces.size()", equalTo(0));
+
+            KmsClient west = kms("test", "test", Region.US_WEST_2);
+            String elsewhere = west.createKey().keyMetadata().arn();
+            cleanup.register(() -> west.scheduleKeyDeletion(request -> request.keyId(elsewhere)
+                    .pendingWindowInDays(7)));
+            send(admin, "POST", "/workspaces", "{\"alias\":\"" + alias + "-elsewhere\",\"kmsKeyArn\":\""
+                    + elsewhere + "\"}").then().statusCode(400)
+                    .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString("Invalid arn us-west-2"));
+            assertEquals(List.of(), west.listGrants(request -> request.keyId(elsewhere)).grants());
+            // A create signed in the query string is served in the Region its credential names, as are AMP's requests
+            // to AWS KMS for it.
+            AwsRequestSigner westAdmin = admin.inRegion("us-west-2");
+            Response westCreated = querySigned(westAdmin, "/workspaces", "{\"alias\":\"" + alias
+                    + "-west\",\"kmsKeyArn\":\"" + elsewhere + "\"}");
+            String westId = westCreated.path("workspaceId");
+            try {
+                westCreated.then().statusCode(202).body("arn", containsString(":us-west-2:"));
+                querySigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
+                        .body("workspace.kmsKeyArn", equalTo(elsewhere));
+                List<GrantListEntry> grants = west.listGrants(request -> request.keyId(elsewhere)).grants();
+                assertEquals(1, grants.size(), String.valueOf(grants));
+                assertEquals("aps.us-west-2.amazonaws.com", grants.get(0).granteePrincipal());
+            } finally {
+                if (westId != null) {
+                    send(westAdmin, "DELETE", "/workspaces/" + westId, null).then().statusCode(202);
+                }
+            }
+
+            String aliasArn = "arn:aws:kms:us-east-1:" + AwsArnUtils.parse(key).accountId() + ":alias/" + alias;
+            send(admin, "POST", "/workspaces", "{\"alias\":\"" + alias + "-alias\",\"kmsKeyArn\":\"" + aliasArn
+                    + "\"}").then().statusCode(400).header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString("kmsKeyArn"));
+            for (String refused : List.of("-elsewhere", "-alias")) {
+                send(admin, "GET", "/workspaces?alias=" + alias + refused, null).then().statusCode(200)
+                        .body("workspaces.size()", equalTo(0));
+            }
+        }
+    }
+
+    /** {@code body} sent to {@code path} by {@code user}, signed in the query string. */
+    private Response querySigned(SignedIamUsers.User user, String path, String body) throws Exception {
+        return querySigned(user.signer("aps"), "POST", path, body);
+    }
+
+    private Response querySigned(AwsRequestSigner signer, String path, String body) throws Exception {
+        return querySigned(signer, "POST", path, body);
+    }
+
+    /** A {@code method} request to {@code path} with {@code body}, if any, signed by {@code signer} in its query. */
+    private Response querySigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        byte[] payload = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+        URI signed = signer.presignedUri(method, endpoint.resolve(path), Map.of(), payload);
+        RequestSpecification request = given().urlEncodingEnabled(false);
+        if (body != null) {
+            request = request.contentType("application/json").body(body);
+        }
+        return request.request(method, signed);
+    }
+
+    /** Refused because AWS KMS refuses AMP's request on the caller's behalf, as AMP answers it. */
+    private static void refusedByKms(Response response, String action) {
+        denied(response, action);
+        response.then().header("X-Amzn-Errortype", equalTo("AccessDeniedException"));
+    }
+
+    /** An identity policy holding {@code statements}. */
+    private static String statements(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+
+    private KmsClient kms(String accessKeyId, String secretAccessKey) {
+        return kms(accessKeyId, secretAccessKey, Region.US_EAST_1);
+    }
+
+    private KmsClient kms(String accessKeyId, String secretAccessKey, Region region) {
+        KmsClient client = AwsTestClients.create(KmsClient.builder(), accessKeyId, secretAccessKey, region, endpoint);
+        cleanup.register(client::close);
+        return client;
     }
 
     @Test

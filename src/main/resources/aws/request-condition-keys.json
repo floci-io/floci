@@ -1312,6 +1312,7 @@
       "kms:CallerAccount",
       "kms:GrantConstraintSourceArn",
       "kms:GrantConstraintType",
+      "kms:GrantIsForAWSResource",
       "kms:GrantOperations",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -1455,7 +1456,8 @@
       "kms:CallerAccount"
     ],
     "kms:ListGrants": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:ListKeyPolicies": [
       "kms:CallerAccount"
@@ -1498,7 +1500,8 @@
       "kms:CallerAccount"
     ],
     "kms:RevokeGrant": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:RotateKeyOnDemand": [
       "kms:CallerAccount"
@@ -4024,6 +4027,9 @@
     ],
     "kms:GrantConstraintType": [
       "String"
+    ],
+    "kms:GrantIsForAWSResource": [
+      "Bool"
     ],
     "kms:GrantOperations": [
       "ArrayOfString"
@@ -15325,6 +15331,17 @@
       "ses:ApiVersion": {
         "rest-json/2019-09-27": "2"
       }
+    }
+  },
+  "forwardedValues": {
+    "kms:CreateGrant": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:ListGrants": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:RevokeGrant": {
+      "kms:GrantIsForAWSResource": "true"
     }
   },
   "memberNames": {

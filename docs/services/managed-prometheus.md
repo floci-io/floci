@@ -52,7 +52,10 @@ container on AWS's open-source library, and writes its scores and bands back to 
   mode and are committed atomically with the workspace in the same store. They remain
   until that state is cleared, including after workspace deletion; token
   expiry is not emulated. Requests without a token create independently.
-- `kmsKeyArn` is stored and echoed back but no encryption is performed.
+- `kmsKeyArn` names a customer managed key AWS KMS has to hold as an enabled symmetric encryption
+  key, else `CreateWorkspace` answers `ValidationException` with AWS KMS's message. AMP's grant
+  on the key is created, as the [IAM](#iam) section describes; the workspace's data is not
+  encrypted with the key.
 - A rule groups namespace is **ACTIVE from birth** for the same reason, so the provider's
   create (`CREATING` → `ACTIVE`) and update (`UPDATING` → `ACTIVE`) waiters complete on their
   first poll.
@@ -627,6 +630,32 @@ actions from what the guide documents of them.
   Reference gives the key. An action the reference puts on a detector and on its workspace, such as
   `aps:DescribeAnomalyDetector`, is decided on each of the two, so its condition is checked against
   the detector's own tags and, separately, the workspace's, and must hold for both.
+- A `CreateWorkspace` naming a customer managed key (`kmsKeyArn`) has AMP make the requests the
+  guide's
+  [encryption at rest page](https://docs.aws.amazon.com/prometheus/latest/userguide/encryption-at-rest-Amazon-Service-Prometheus.html)
+  has it make to AWS KMS as the caller: `kms:DescribeKey`, then the `kms:CreateGrant` giving AMP's
+  endpoint in the Region (`aps.<region>.amazonaws.com`) the key's `GenerateDataKey`, `Decrypt` and
+  `DescribeKey`, retirable by AMP. Each is decided on the caller's policies and the key's, with
+  `kms:ViaService` AMP's endpoint, the grant's members as `kms:GranteePrincipal`,
+  `kms:RetiringPrincipal` and `kms:GrantOperations`, and `kms:GrantIsForAWSResource` true, which
+  the AWS KMS developer guide says "only applies for Forward access sessions": a caller's own
+  CreateGrant does not carry it. A caller refused either gets `AccessDeniedException` with AWS KMS's
+  message and no workspace, whether the request is signed in its `Authorization` header or its
+  query string; once allowed, the grant is created on the key, where `ListGrants` lists it, and is
+  retired if the workspace then cannot be stored. AMP sends both requests to AWS KMS in the
+  workspace's Region, where the guide says its `DescribeKey` verifies the key "exists in the account
+  and region", so a key of another Region is a `ValidationException` with AWS KMS's message and gets
+  no grant. A `kmsKeyArn` the model's pattern refuses, such as an alias ARN, is a
+  `ValidationException` before anything is asked of AWS KMS.
+  `tools/aws/fetch_aps_kms_permissions.py` vendors the requests from the guide's page and
+  `tools/aws/fetch_kms_conditions.py` the keys that only a service's call holds.
+- **Not yet.** Of the three grants the guide says AMP creates on the key, only the one its
+  CloudTrail events show is created. The page does not say what becomes of the grants once the
+  workspace is deleted, and Floci leaves the grant on the key.
+- **Not yet.** A key disabled or scheduled for deletion after the workspace is created does not
+  stop the workspace's data plane.
+- **Not yet.** The guide says "Workspaces created with customer managed keys cannot use AWS managed
+  collectors for ingestion"; a scraper writing to such a workspace is not refused.
 - **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
   is read when it next starts, not when its sessions are renewed.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
