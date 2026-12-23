@@ -1392,31 +1392,31 @@ public class NativeDynamoDbJsonHandler {
                         "Value and AttributeValueList cannot be used together for Attribute: " + attrName);
             }
             if (hasComparisonOperator) {
-                validateLegacyComparisonOperands(attrName, condition);
+                validateLegacyComparisonOperands(attrName, condition, hasValue, this::legacyExpectedValidationError);
             }
         }
     }
 
-    private void validateLegacyComparisonOperands(String attrName, JsonNode condition) {
+    private void validateLegacyComparisonOperands(String attrName, JsonNode condition, boolean hasValue,
+            Function<String, AwsException> invalid) {
         String operator = JsonNodes.asText(condition.get("ComparisonOperator"));
         int required = switch (operator) {
             case "NULL", "NOT_NULL" -> 0;
             case "EQ", "NE", "LE", "LT", "GE", "GT", "CONTAINS", "NOT_CONTAINS", "BEGINS_WITH" -> 1;
             case "BETWEEN" -> 2;
             case "IN" -> -1;
-            default -> throw legacyExpectedValidationError("Invalid comparison operator");
+            default -> throw invalid.apply("Invalid comparison operator");
         };
-        boolean hasValue = condition.has("Value");
         boolean hasList = condition.has("AttributeValueList");
         if (required != 0 && !hasValue && !hasList) {
-            throw legacyExpectedValidationError(
+            throw invalid.apply(
                     "Value or AttributeValueList must be used with ComparisonOperator: "
                             + operator + " for Attribute: " + attrName);
         }
         // AWS accepts ComparisonOperator + Value as a single operand, including IN.
         int count = hasValue ? 1 : hasList ? condition.get("AttributeValueList").size() : 0;
         if (required == -1 ? count == 0 : count != required) {
-            throw legacyExpectedValidationError(
+            throw invalid.apply(
                     "Invalid number of argument(s) for the " + operator + " ComparisonOperator");
         }
     }
@@ -1582,6 +1582,29 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(values, "");
     }
 
+    // Unlike Expected, DynamoDB refuses a filter condition without the "1 validation error detected" prefix.
+    private void requireValidFilterConditions(JsonNode filter, String member) {
+        if (filter == null) {
+            return;
+        }
+        // Every operator is checked against the enum before any operand count.
+        filter.properties().forEach(entry -> {
+            String operator = textOrNull(entry.getValue(), "ComparisonOperator");
+            if (operator != null && !OLDER_COMPARISON_OPERATORS.contains(operator)) {
+                throw new AwsException("ValidationException", SmithyValidationErrors.notInEnum(operator,
+                        member + "." + entry.getKey() + ".member.comparisonOperator", OLDER_COMPARISON_OPERATORS), 400);
+            }
+        });
+        filter.properties().forEach(entry -> {
+            if (entry.getValue().has("ComparisonOperator")) {
+                // Filters have no Value member, so only AttributeValueList counts.
+                validateLegacyComparisonOperands(entry.getKey(), entry.getValue(), false,
+                        detail -> new AwsException("ValidationException",
+                                "One or more parameter values were invalid: " + detail, 400));
+            }
+        });
+    }
+
     private static final List<String> CONDITIONAL_OPERATORS = List.of("AND", "OR");
 
     private static void requireValidConditionalOperator(JsonNode request, String filterMember) {
@@ -1665,6 +1688,7 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(exclusiveStartKey, "");
         requireReadableValues(legacyValues(keyConditions), "");
         requireReadableFilterValues(queryFilter);
+        requireValidFilterConditions(queryFilter, "queryFilter");
 
         if (keyConditionExpr == null && keyConditions == null) {
             throw new AwsException("ValidationException",
@@ -1838,6 +1862,7 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(exprAttrValues, "");
         requireReadableValues(exclusiveStartKey, "");
         requireReadableFilterValues(scanFilter);
+        requireValidFilterConditions(scanFilter, "scanFilter");
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
