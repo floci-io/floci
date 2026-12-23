@@ -22,12 +22,14 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -200,6 +202,44 @@ class IamManagedPolicyCfnProvisionerTest {
         order.verify(iam).detachUserPolicy("app-user", ARN);
         order.verify(iam).detachRolePolicy("app-role", ARN);
         order.verify(iam).deletePolicy(ARN);
+    }
+
+    /** The engine restores the previous resource after a failed update and keeps only the merged tracking. */
+    @Test
+    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextCleanup() throws Exception {
+        String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(newArn);
+        when(iam.createPolicy(eq("renamed-policy"), eq("/"), eq(null), any(), eq(Map.of()))).thenReturn(policy);
+        doThrow(new AwsException("ServiceFailure", "user attach failed", 500))
+                .when(iam).attachUserPolicy("app-user", newArn);
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .doNothing().when(iam).detachRolePolicy("new-role", newArn);
+        doThrow(new AwsException("DeleteConflict", "still attached", 409))
+                .doNothing().when(iam).deletePolicy(newArn);
+        StackResource previous = resource();
+        previous.setPhysicalId(ARN);
+        previous.getAttributes().put("ManagedPolicyRoleTargets", "old-role");
+        StackResource attempted = resource();
+        attempted.setPhysicalId(ARN);
+        attempted.setAttributes(new HashMap<>(previous.getAttributes()));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
+                {"ManagedPolicyName": "renamed-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["new-role"], "Users": ["app-user"]}
+                """), ctx(ARN)));
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals(newArn, provisioner.updateCleanupPhysicalId(previous));
+        assertTrue(provisioner.completeUpdate(previous).complete());
+        provisioner.clearUpdate(previous);
+
+        verify(iam, times(2)).detachRolePolicy("new-role", newArn);
+        verify(iam, times(2)).deletePolicy(newArn);
+        verify(iam, never()).detachRolePolicy(eq("old-role"), any());
+        verify(iam, never()).deletePolicy(ARN);
+        assertEquals(Map.of("ManagedPolicyRoleTargets", "old-role"), previous.getAttributes());
     }
 
     @Test
