@@ -51,7 +51,6 @@ arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/CloudF
 arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/EventsCfnProvisioner.java	2
 arn-slice	src/main/java/io/floci/aws/services/cloudfront/CloudFrontService.java	1
 arn-slice	src/main/java/io/floci/aws/services/cloudhsmv2/CloudHsmV2Service.java	2
-arn-slice	src/main/java/io/floci/aws/services/cloudtrail/CloudTrailService.java	1
 arn-slice	src/main/java/io/floci/aws/services/dynamodb/DynamoDbService.java	1
 arn-slice	src/main/java/io/floci/aws/services/ec2/Ec2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/ecs/EcsService.java	3
@@ -66,7 +65,6 @@ arn-slice	src/main/java/io/floci/aws/services/elbv2/ElbV2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2EventSources.java	1
 arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/firehose/model/DeliveryStreamDescription.java	1
-arn-slice	src/main/java/io/floci/aws/services/globalaccelerator/GlobalAcceleratorService.java	1
 arn-slice	src/main/java/io/floci/aws/services/iam/IamService.java	8
 arn-slice	src/main/java/io/floci/aws/services/iam/StsQueryHandler.java	2
 arn-slice	src/main/java/io/floci/aws/services/lambda/LambdaCodeSigningConfigService.java	1

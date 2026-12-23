@@ -265,8 +265,7 @@ public class S3Controller {
             }
             String akid = config.services().iam().enforcementEnabled()
                     ? accountResolver.extractAccessKeyId(authHeader) : accountResolver.extractS3AccessKeyId(authHeader);
-            String region = requestContext.getRegion() != null
-                    ? requestContext.getRegion() : regionResolver.getDefaultRegion();
+            String region = RegionResolver.regionOrDefault(requestContext.getRegion(), regionResolver.getDefaultRegion());
             Map<String, String> query = S3CloudTrailEvents.recordedQueryParameters(queryParameters);
             cloudTrailService.emitS3DataEvent(CloudTrailService.S3EventInput.builder()
                     .region(region)
