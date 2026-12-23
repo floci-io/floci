@@ -9,8 +9,8 @@ name: CloudFormation Schema Drift
 #
 # Two triggers, for two different failures:
 #
-#   - On a pull request that touches the vendored file or its generator, where a hand-edited type
-#     would enter the repository.
+#   - On a pull request that touches the vendored file, its generator or the Makefile that runs it,
+#     where a hand-edited type or a broken check would enter the repository.
 #   - Weekly, because the file also goes stale without anyone touching it: AWS changes resource
 #     schemas, and a property Floci types by an old schema would refuse a template AWS accepts.
 #
@@ -19,6 +19,7 @@ name: CloudFormation Schema Drift
 on:
   pull_request:
     paths:
+      - 'Makefile'
       - 'src/main/resources/aws/cfn-property-types.json'
       - 'tools/aws/regen_cfn_property_types.py'
       - 'tools/aws/test_regen_cfn_property_types.py'

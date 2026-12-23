@@ -70,10 +70,22 @@ def test_an_empty_string_among_the_permissions_is_left_out():
     {"create": {"permissions": "test:CreateThing"}},
     {"create": {"permissions": ["CreateThing"]}},
     {"create": {"permissions": ["test:"]}},
+    {"create": {"permissions": ["test:CreateThing:extra"]}},
+    {"create": {"permissions": ["test:Create Thing"]}},
+    {"create": {"permissions": [" test:CreateThing"]}},
+    {"create": {"permissions": ["test:CreateThing\n"]}},
 ])
 def test_a_schema_written_otherwise_is_refused(handlers):
     with pytest.raises(ValueError, match="AWS::Test::Thing"):
         r.entry({"typeName": "AWS::Test::Thing", "handlers": handlers})
+
+
+@pytest.mark.parametrize("action", [
+    "ec2:Describe*", "s3:*", "s3:REST.PUT.OBJECT", "vpc-lattice:AssociateViaAWSService-EventsAndStates"])
+def test_every_spelling_the_schemas_use_is_kept(action):
+    schema = {"typeName": "AWS::Test::Thing", "handlers": {"create": {"permissions": [action]}}}
+
+    assert r.entry(schema) == {"handlers": {"create": [action]}}
 
 
 def test_two_schemas_of_one_type_are_refused():
@@ -102,7 +114,7 @@ def test_check_names_what_is_wrong(run, capsys):
     run.output.write_text(json.dumps({"types": {
         "AWS::Test::NoHandlers": {},
         "AWS::Test::Unknown": {"handlers": {"invoke": ["test:Invoke"]}},
-        "AWS::Test::Action": {"handlers": {"create": ["CreateThing"]}},
+        "AWS::Test::Action": {"handlers": {"create": ["test:CreateThing:extra"]}},
         "AWS::Test::Tagging": {"handlers": {}, "tagging": {"property": "Tags", "permissions": []}},
     }}), encoding="utf-8")
 

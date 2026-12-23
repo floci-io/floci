@@ -55,6 +55,12 @@ class CfnHandlerPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
+            "{\"types\": []}",
+            "{\"types\": {\"AWS::Test::Thing\": null}}",
+            "{\"types\": {\"AWS::Test::Thing\": {}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": null}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": \"create\"}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": []}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {\"invoke\": []}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {\"create\": \"test:CreateThing\"}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"handlers\": {\"create\": [1]}}}}",

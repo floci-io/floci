@@ -74,13 +74,18 @@ public final class CfnHandlerPermissions {
 
     static Map<String, ResourceType> vendored(InputStream in) {
         JsonNode types = JacksonConfig.jsonMapper().readTree(in).path("types");
-        if (types.isEmpty()) {
+        if (!types.isObject() || types.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " has no resource types");
         }
         Map<String, ResourceType> found = new HashMap<>();
         for (Map.Entry<String, JsonNode> type : types.properties()) {
+            JsonNode declared = type.getValue().path("handlers");
+            if (!declared.isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + type.getKey()
+                        + " handlers that are no object");
+            }
             Map<Handler, List<String>> handlers = new EnumMap<>(Handler.class);
-            for (Map.Entry<String, JsonNode> handler : type.getValue().path("handlers").properties()) {
+            for (Map.Entry<String, JsonNode> handler : declared.properties()) {
                 handlers.put(handler(type.getKey(), handler.getKey()), actions(type.getKey(), handler.getValue()));
             }
             JsonNode tagging = type.getValue().path("tagging");

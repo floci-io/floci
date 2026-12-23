@@ -45,6 +45,7 @@ import argparse
 import http.client
 import io
 import json
+import re
 import sys
 import urllib.request
 import zipfile
@@ -58,6 +59,9 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
 HANDLERS = ("create", "read", "update", "delete", "list")
 TAG_PROPERTY_PREFIX = "/properties/"
 SHOWN_TYPES = 10
+# A service and an action, a wildcard included, in every spelling the schemas use: `s3:REST.PUT.OBJECT`,
+# `vpc-lattice:AssociateViaAWSService-EventsAndStates`.
+ACTION = re.compile(r"[A-Za-z0-9-]+:[A-Za-z0-9*.-]+")
 
 
 def fetch_schemas(source_dir: Path | None) -> tuple[list[dict], str]:
@@ -82,7 +86,7 @@ def permissions(where: str, declared: object) -> list[str]:
 
 def _are_actions(listed: object) -> bool:
     return isinstance(listed, list) and all(
-        isinstance(action, str) and all(action.partition(":")) for action in listed)
+        isinstance(action, str) and ACTION.fullmatch(action) for action in listed)
 
 
 def entry(schema: dict) -> dict:
