@@ -1,5 +1,6 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -26,6 +27,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
@@ -33,6 +36,7 @@ import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -65,6 +69,9 @@ class ApsIamIntegrationTest {
 
     @Inject
     ServicePrincipalKeys keys;
+
+    @Inject
+    ScraperCollectorManager collectors;
 
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
@@ -436,6 +443,110 @@ class ApsIamIntegrationTest {
 
     private Response sns(AwsRequestSigner signer, String action, Map<String, String> parameters) throws Exception {
         return SignedRestRequests.query(endpoint, signer, action, "2010-03-31", parameters);
+    }
+
+    @Test
+    void aScraperTakesItsRolesOnlyAsTheirTrustsLetAmpsScraperPrincipalAndItsSourceRole() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        // The trusts the user guide's cross-account setup gives, the source's for any scraper of this test.
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole",
+                 "Condition":{"ArnLike":{"aws:SourceArn":%s},"StringEquals":{"AWS:SourceAccount":"000000000000"}}}]}
+                """.formatted(quoted(scraperArn + "*")));
+        String target = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s}}}]}
+                """.formatted(quoted(source), quoted(scraperArn)));
+
+        assertEquals(Optional.empty(), collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn),
+                source, target));
+        // Another scraper the source role trusts writes as no target whose trust names the first scraper.
+        String refused = collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn + "-other"),
+                source, target).orElseThrow();
+        assertTrue(refused.contains(target), refused);
+        // A scraper the source role does not trust scrapes as nothing.
+        refused = collectors.roleRefusal("000000000000", "us-east-1",
+                scraper("arn:aws:aps:us-east-1:000000000000:scraper/other-" + id), source, null).orElseThrow();
+        assertTrue(refused.contains("does not trust scraper.aps.amazonaws.com"), refused);
+    }
+
+    @Test
+    void aSourceRoleAllowedToAssumeEveryRoleStillNeedsTheTargetsTrust() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        allowRole(source, "sts:AssumeRole");
+        // Trusting another principal, or the source for another scraper, lets the source in for no scraper of its own.
+        String elsewhere = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"sts:ExternalId":"another"}}}]}
+                """, Map.of());
+        String forAnother = role("aps-scraper-target-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s}}}]}
+                """.formatted(quoted(source), quoted(scraperArn + "-other")), Map.of());
+
+        for (String target : List.of(elsewhere, forAnother)) {
+            String refused = collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn), source, target)
+                    .orElseThrow(() -> new AssertionError(target + " was assumed without its trust"));
+            assertTrue(refused.contains(target), refused);
+        }
+    }
+
+    @Test
+    void aTargetsTrustReadsTheTargetRolesOwnTags() {
+        String id = "s-" + UUID.randomUUID();
+        String scraperArn = "arn:aws:aps:us-east-1:000000000000:scraper/" + id;
+        String source = role("aps-scraper-source-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """, Map.of());
+        String trust = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%s},
+                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":%s,
+                 "aws:ResourceTag/Environment":"metrics"}}}]}
+                """.formatted(quoted(source), quoted(scraperArn));
+        String tagged = role("aps-scraper-target-", trust, Map.of("Environment", "metrics"));
+        String otherwise = role("aps-scraper-target-", trust, Map.of("Environment", "logs"));
+
+        assertEquals(Optional.empty(), collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn),
+                source, tagged));
+        assertTrue(collectors.roleRefusal("000000000000", "us-east-1", scraper(scraperArn), source, otherwise)
+                .isPresent());
+    }
+
+    /** A role of the default account with the trust {@code trust}, named from {@code prefix}, deleted after the test. */
+    private String role(String prefix, String trust) {
+        return role(prefix, trust, Map.of());
+    }
+
+    /** A role as {@link #role(String, String)} makes it, tagged {@code tags}. */
+    private String role(String prefix, String trust, Map<String, String> tags) {
+        String name = prefix + UUID.randomUUID().toString().substring(0, 8);
+        String arn = iam.createRole(name, "/", trust, null, 3600, tags).getArn();
+        cleanup.register(() -> iam.deleteRole(name));
+        return arn;
+    }
+
+    /** Gives the role {@code roleArn} an inline policy allowing {@code action} on every resource. */
+    private void allowRole(String roleArn, String action) {
+        String name = roleArn.substring(roleArn.lastIndexOf('/') + 1);
+        iam.putRolePolicy(name, "allow", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%s,"Resource":"*"}]}
+                """.formatted(quoted(action)));
+        cleanup.register(() -> iam.deleteRolePolicy(name, "allow"));
+    }
+
+    private static Scraper scraper(String arn) {
+        Scraper scraper = new Scraper();
+        scraper.setArn(arn);
+        return scraper;
     }
 
     /** {@code value} as a JSON string. */

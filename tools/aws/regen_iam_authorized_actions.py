@@ -516,6 +516,9 @@ FETCH_WORKERS = 8
 
 # An IAM service namespace, the prefix of an action.
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# A service principal's name before `.amazonaws.com`, as fetch_service_principal_grants.py reads it, which may hold
+# dots (`scraper.aps`).
+SERVICE_PRINCIPAL_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*$")
 # An operation or action name.
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,127}$")
 # A name a client signs or is routed under: its own, its signing name or its endpoint prefix, which may hold dots
@@ -4199,6 +4202,59 @@ def _string_matches(operator: str, value: str, example: str) -> bool:
     return re.fullmatch(pattern, example, re.S) is not None
 
 
+def _resource_keys(by_name: dict[str, dict], listed: dict, conditions: dict | None) -> tuple[dict, tuple | None]:
+    """Each key `conditions` conditions, with the namespace and the resource type of the reference the ARN it is
+    conditioned on fits, by key; and the first condition that is not a `StringEquals` on a key the reference lists for
+    the action (`listed`) and on one resource's ARN, as its operator, key and value, none where every one is."""
+    keys = {}
+    for operator, conditioned in (conditions or {}).items():
+        for key, value in conditioned.items():
+            namespace = str(value).split(":")[2] if str(value).startswith("arn:") else None
+            fitting = sorted({each.get("Name") for each in (by_name.get(namespace) or {}).get("Resources") or []
+                              if any(_fits(value, arn_format) for arn_format in each.get("ARNFormats") or [])})
+            if operator != "StringEquals" or key not in (listed.get("ActionConditionKeys") or []) \
+                    or len(fitting) != 1:
+                return {}, (operator, key, value)
+            keys[key] = {"namespace": namespace, "type": fitting[0]}
+    return dict(sorted(keys.items())), None
+
+
+def resource_requests(documents: list[dict], source: dict | None) -> dict[str, dict[str, dict]]:
+    """The request a service makes for one of its resources, by the resource's namespace and type: the action and the
+    condition keys it gives that request, each with the resource whose ARN it holds, from the policies AWS's guides
+    give an AWS principal (`source`'s `awsPrincipalGrants`, `load_service_principal_grants`) that condition the request
+    on that resource. The AMP user guide's role a scraper writes as trusts the role it scrapes as for "sts:AssumeRole"
+    with "sts:ExternalId" the scraper's ARN, so a scraper assumes its target role giving sts:ExternalId its own ARN.
+    A statement is one where it allows one action the reference lists, conditioning only keys the reference lists for
+    it, each with `StringEquals` on the ARN of one resource; one conditioned on a placeholder, or on anything else,
+    names no resource and is passed over. Two statements giving one resource's request differently fail the
+    generation."""
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, dict]] = {}
+    given: dict[tuple[str, str], str] = {}
+    for grant in (source or {}).get("awsPrincipalGrants") or []:
+        actions = grant["actions"]
+        if len(actions) != 1 or ":" not in actions[0] or not grant.get("conditions"):
+            continue
+        namespace = actions[0].split(":", 1)[0].lower()
+        listed = _action_and_types(by_name, namespace + ":" + actions[0].split(":", 1)[1])[0]
+        if listed is None:
+            continue
+        keys, unfit = _resource_keys(by_name, listed, grant["conditions"])
+        resources = {(each["namespace"], each["type"]) for each in keys.values()}
+        if unfit is not None or len(resources) != 1:
+            continue
+        resource = next(iter(resources))
+        entry = {"action": f"{namespace}:{listed['Name']}", "keys": keys}
+        known = found.setdefault(resource[0], {}).get(resource[1])
+        if known is not None and known != entry:
+            raise ValueError(f"{grant['page']} gives the request for a {resource[0]} {resource[1]} as {entry}, "
+                             f"{given[resource]} as {known}")
+        found[resource[0]][resource[1]] = entry
+        given.setdefault(resource, grant["page"])
+    return {namespace: dict(sorted(types.items())) for namespace, types in sorted(found.items())}
+
+
 def _stepfunctions_assumed_role(by_name: dict[str, dict], roles: list[dict]) -> dict:
     """The action Step Functions assumes a task's role with and the condition keys it gives it, from the trust policy
     each of the guide's pages gives such a role ("The `sts:ExternalId` field further controls who can assume the
@@ -4216,18 +4272,12 @@ def _stepfunctions_assumed_role(by_name: dict[str, dict], roles: list[dict]) -> 
         if listed is None or iam_types != ["role"]:
             raise ValueError(f"{role['page']} gives a task's role a trust policy allowing {actions} to {principal}, "
                              f"not one action of the reference to a role")
-        keys = {}
-        for operator, conditioned in (statement.get("conditions") or {}).items():
-            for key, value in conditioned.items():
-                namespace = str(value).split(":")[2] if str(value).startswith("arn:") else None
-                fitting = sorted({each.get("Name") for each in (by_name.get(namespace) or {}).get("Resources") or []
-                                  if any(_fits(value, arn_format) for arn_format in each.get("ARNFormats") or [])})
-                if operator != "StringEquals" or key not in (listed.get("ActionConditionKeys") or []) \
-                        or len(fitting) != 1:
-                    raise ValueError(f"{role['page']} conditions {key} on {value} with {operator}, not one resource "
-                                     f"of the reference for a key it lists for {actions[0]}")
-                keys[key] = {"namespace": namespace, "type": fitting[0]}
-        entry = {"action": actions[0], "keys": dict(sorted(keys.items()))}
+        keys, unfit = _resource_keys(by_name, listed, statement.get("conditions"))
+        if unfit is not None:
+            operator, key, value = unfit
+            raise ValueError(f"{role['page']} conditions {key} on {value} with {operator}, not one resource "
+                             f"of the reference for a key it lists for {actions[0]}")
+        entry = {"action": actions[0], "keys": keys}
         if found is not None and entry != found:
             raise ValueError(f"{role['page']} gives a task's role another trust policy than the guide's other page")
         found = entry
@@ -5158,6 +5208,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
+        "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
@@ -5412,7 +5463,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             problems.append(f"withoutPermissions {action} is not an action with botocore's sentence that it needs no "
                             f"permission")
     for service, namespaces in (document.get("serviceGrants") or {}).items():
-        if not NAMESPACE_RE.match(service) or not isinstance(namespaces, dict) \
+        if not SERVICE_PRINCIPAL_RE.match(service) or not isinstance(namespaces, dict) \
                 or not all(NAMESPACE_RE.match(namespace) and isinstance(actions, list) and actions
                            and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
                                    for action in actions)
@@ -5455,6 +5506,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for role in by_source.values()):
             problems.append(f"serviceRoleGrants {service} is not the actions a role the service assumes needs, by what "
                             f"it assumes the role for, the namespace and resource type")
+    for namespace, types in (document.get("resourceRequests") or {}).items():
+        if not NAMESPACE_RE.match(namespace) or not isinstance(types, dict) or not types \
+                or not all(RESOURCE_TYPE_RE.match(kind) and _keyed_request(request)
+                           and all(arn == {"namespace": namespace, "type": kind}
+                                   for arn in request["keys"].values())
+                           for kind, request in types.items()):
+            problems.append(f"resourceRequests {namespace} is not the request made for each resource type, with the "
+                            f"condition keys holding that resource's ARN")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
@@ -5787,9 +5846,15 @@ def _stepfunctions_tasks_hold(tasks: object) -> bool:
                     CONDITION_KEY_RE.match(str(key)) and NAME_RE.match(str(field))
                     for key, field in check.get("keys", {}).items()) for check in checks):
         return False
-    keys = role.get("keys") if isinstance(role, dict) else None
-    return isinstance(role, dict) and set(role) == {"action", "keys"} and bool(ACTION_RE.match(str(role["action"]))) \
-        and isinstance(keys, dict) and bool(keys) and all(
+    return _keyed_request(role)
+
+
+def _keyed_request(request: object) -> bool:
+    """Whether `request` is an action with the condition keys it is given, each with the namespace and the resource
+    type of the resource whose ARN it holds, one key at least."""
+    keys = request.get("keys") if isinstance(request, dict) else None
+    return isinstance(request, dict) and set(request) == {"action", "keys"} \
+        and bool(ACTION_RE.match(str(request["action"]))) and isinstance(keys, dict) and bool(keys) and all(
             CONDITION_KEY_RE.match(str(key)) and isinstance(arn, dict) and set(arn) == {"namespace", "type"}
             and NAMESPACE_RE.match(str(arn["namespace"])) and RESOURCE_TYPE_RE.match(str(arn["type"]))
             for key, arn in keys.items())
@@ -6413,6 +6478,7 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
+                    "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),

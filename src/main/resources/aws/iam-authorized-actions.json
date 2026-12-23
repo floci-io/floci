@@ -4553,6 +4553,9 @@
         "kms:GenerateDataKeyPairWithoutPlaintext",
         "kms:GenerateDataKeyWithoutPlaintext"
       ],
+      "secretsmanager": [
+        "secretsmanager:GetSecretValue"
+      ],
       "sns": [
         "sns:GetTopicAttributes",
         "sns:Publish"
@@ -4582,6 +4585,11 @@
       ],
       "sqs": [
         "sqs:SendMessage"
+      ]
+    },
+    "scraper.aps": {
+      "sts": [
+        "sts:AssumeRole"
       ]
     },
     "ses": {
@@ -4876,6 +4884,19 @@
               ]
             }
           ]
+        }
+      }
+    }
+  },
+  "resourceRequests": {
+    "aps": {
+      "scraper": {
+        "action": "sts:AssumeRole",
+        "keys": {
+          "sts:ExternalId": {
+            "namespace": "aps",
+            "type": "scraper"
+          }
         }
       }
     }
