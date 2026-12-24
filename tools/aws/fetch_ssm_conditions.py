@@ -67,8 +67,18 @@ CHARACTERS_RE = re.compile(r"For the system tags to be applied, the ID you suppl
 LISTED_RE = re.compile(r" ?, (?:and )?")
 
 
+def listed_document_keys(page: str) -> set[str]:
+    """The service's own keys the page's table of resource types lists on a document, those on its tags aside."""
+    for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
+        cells = [text(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) == 3 and cells[0] == "document" and cells[1].startswith("arn:"):
+            return {key for key in cells[2].split() if KEY_RE.match(key) and not key.startswith("ssm:resourceTag/")}
+    raise ValueError(f"{KEYS_PAGE} lists no resource type document: its layout changed")
+
+
 def document_keys(page: str) -> list[dict]:
-    """Each key whose row filters on a property of a document, with the property and the partitions it is limited to."""
+    """Each key whose row filters on a property of a document, with the property and the partitions it is limited to.
+    Refused where they are not the keys the page lists on a document, so a row reworded drops no key unseen."""
     keys = []
     for key, row in key_rows(page, KEY_RE, KEYS_PAGE):
         found = DOCUMENT_ROW_RE.match(row)
@@ -80,8 +90,10 @@ def document_keys(page: str) -> list[dict]:
             if not entry["partitions"]:
                 raise ValueError(f"{KEYS_PAGE} limits {key} to partitions it does not quote: its layout changed")
         keys.append({**entry, "row": row})
-    if not keys:
-        raise ValueError(f"{KEYS_PAGE} names no key's property of a document: its layout changed")
+    listed = listed_document_keys(page)
+    if not keys or {entry["key"] for entry in keys} != listed:
+        raise ValueError(f"{KEYS_PAGE} lists {sorted(listed)} on a document, and its rows name the property of "
+                         f"{sorted(entry['key'] for entry in keys)}: its wording changed")
     return sorted(keys, key=lambda entry: entry["key"])
 
 

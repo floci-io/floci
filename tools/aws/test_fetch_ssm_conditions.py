@@ -28,8 +28,14 @@ SESSIONS = """<p>When a user in your AWS account starts a session, Session Manag
     0-9, space, <code>_</code>, <code>.</code>, <code>@</code>, and <code>\\</code>.</p>"""
 
 
+DOCUMENT_TYPE = """<table><tr><td><a>document</a></td>
+    <td><p>arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}</p></td>
+    <td><p><a>aws:ResourceTag/${TagKey}</a></p><p><a>ssm:DocumentCategories</a></p><p><a>ssm:DocumentType</a></p>
+    <p><a>ssm:resourceTag/${TagKey}</a></p></td></tr></table>"""
+
+
 def keys_page(rows: dict[str, str]) -> str:
-    return "<table>" + "".join(f"<tr><td><a>{key}</a></td><td>{row}</td><td>String</td></tr>"
+    return DOCUMENT_TYPE + "<table>" + "".join(f"<tr><td><a>{key}</a></td><td>{row}</td><td>String</td></tr>"
                                for key, row in rows.items()) + "</table>"
 
 
@@ -66,7 +72,7 @@ def test_a_user_guide_reworded_is_refused(old, new, message):
 
 def test_a_key_table_without_the_keys_is_refused():
     without = {key: row for key, row in ROWS.items() if "Document" not in key}
-    with pytest.raises(ValueError, match="names no key's property of a document"):
+    with pytest.raises(ValueError, match=r"rows name the property of \[\]"):
         f.build(pages(without))
     without = {key: row for key, row in ROWS.items() if not key.endswith("target-id")}
     with pytest.raises(ValueError, match="lists 1 keys on a session's tags"):
@@ -74,6 +80,18 @@ def test_a_key_table_without_the_keys_is_refused():
     unquoted = {**ROWS, "ssm:DocumentType": DOCUMENT + "document type. Only available in some partitions"}
     with pytest.raises(ValueError, match="partitions it does not quote"):
         f.build(pages(unquoted))
+
+
+@pytest.mark.parametrize("key", ["ssm:DocumentCategories", "ssm:DocumentType"])
+def test_one_document_row_reworded_is_refused_rather_than_dropped(key):
+    reworded = {**ROWS, key: "Filters access by the document's kind"}
+    with pytest.raises(ValueError, match="lists .*'ssm:DocumentCategories', 'ssm:DocumentType'.* its wording changed"):
+        f.build(pages(reworded))
+
+
+def test_a_page_without_the_document_resource_type_is_refused():
+    with pytest.raises(ValueError, match="lists no resource type document"):
+        f.document_keys(keys_page(ROWS).replace(DOCUMENT_TYPE, ""))
 
 
 def test_main_writes_the_file_and_verify_refuses_a_page_that_moved(tmp_path, monkeypatch):
