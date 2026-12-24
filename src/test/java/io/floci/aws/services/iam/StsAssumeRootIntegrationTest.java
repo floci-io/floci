@@ -114,10 +114,10 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(2)
     void aPrivilegedSessionIsRefusedBeforeRootSessionsIsEnabled() {
-        List<String> logged = refusalsLogged(memberAccount, () -> assumeRoot(managementKey, memberAccount,
-                TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+                () -> assumeRoot(managementKey, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + MANAGEMENT + ":user/root-session-caller"
                 + " action=sts:AssumeRoot target=" + memberAccount + ", User: " + MANAGEMENT + " is not authorized"
@@ -205,14 +205,14 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(8)
     void theCallerTheTargetAndTheTaskPolicyAreAllChecked() {
-        List<String> outsider = refusalsLogged(memberAccount, () -> assumeRoot(outsiderKey, memberAccount,
-                TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
-        List<String> unrelated = refusalsLogged(UNRELATED_ACCOUNT, () -> assumeRoot(managementKey,
-                UNRELATED_ACCOUNT, TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+        List<String> outsider = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+                () -> assumeRoot(outsiderKey, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+        List<String> unrelated = LogCapture.formattedContaining(StsQueryHandler.class,
+                " target=" + UNRELATED_ACCOUNT + ",", () -> assumeRoot(managementKey, UNRELATED_ACCOUNT, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + OUTSIDER + ":user/outsider-session-caller"
                 + " action=sts:AssumeRoot target=" + memberAccount + ", User: " + OUTSIDER + " is not authorized to"
                 + " perform: sts:AssumeRoot because it is not the management account or a delegated administrator"
@@ -327,20 +327,14 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(13)
     void theAccountRootCannotOpenAPrivilegedSession() {
-        List<String> logged = refusalsLogged(memberAccount, () -> assumeRoot(MANAGEMENT, memberAccount,
-                TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
-                .body("ErrorResponse.Error.Message", startsWith("Root user credentials cannot call")));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+                () -> assumeRoot(MANAGEMENT, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                        .body("ErrorResponse.Error.Message", startsWith("Root user credentials cannot call")));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + MANAGEMENT + ":root action=sts:AssumeRoot target="
                 + memberAccount + ", Root user credentials cannot call sts:AssumeRoot. Call it as an IAM user or"
                 + " role with the sts:AssumeRoot permission."), logged);
-    }
-
-    /** What STS logs for {@code target} while {@code request} runs: the test asserts the whole line. */
-    private static List<String> refusalsLogged(String target, Runnable request) {
-        return LogCapture.formatted(StsQueryHandler.class, request).stream()
-                .filter(line -> line.contains(" target=" + target + ",")).toList();
     }
 }

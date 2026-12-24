@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.endsWith;
@@ -145,8 +144,8 @@ class StsFederationCallerEnforcementIntegrationTest {
         Credentials issued = issue("AssumeRole");
         String session = identityOf(issued);
 
-        List<String> logged = refusalsLogged(issued.key(), () -> request(issued, "GetFederationToken",
-                Map.of("Name", "refused")).then().statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, "akid=" + issued.key() + " ",
+                () -> request(issued, "GetFederationToken", Map.of("Name", "refused")).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + session
                 + " action=sts:GetFederationToken, which a session credential cannot call"), logged);
@@ -158,8 +157,8 @@ class StsFederationCallerEnforcementIntegrationTest {
         Credentials issued = issue("GetSessionToken");
         String user = identityOf(issued);
 
-        List<String> logged = refusalsLogged(issued.key(), () -> request(issued, "ListUsers", Map.of())
-                .then().statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, "akid=" + issued.key() + " ",
+                () -> request(issued, "ListUsers", Map.of()).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + user
                 + " action=iam:ListUsers, which its GetSessionToken session cannot call"), logged);
@@ -168,12 +167,6 @@ class StsFederationCallerEnforcementIntegrationTest {
     private String identityOf(Credentials caller) throws Exception {
         return request(caller, "GetCallerIdentity", Map.of()).then().statusCode(200)
                 .extract().path("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
-    }
-
-    /** What the filter logs naming {@code akid} while {@code request} runs: the test asserts the whole line. */
-    private static List<String> refusalsLogged(String akid, Callable<?> request) {
-        return LogCapture.formattedCalling(IamEnforcementFilter.class, request).stream()
-                .filter(line -> line.contains("akid=" + akid + " ")).toList();
     }
 
     private Credentials issue(String action) throws Exception {

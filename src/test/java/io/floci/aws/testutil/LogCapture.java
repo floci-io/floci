@@ -80,6 +80,14 @@ public final class LogCapture {
     }
 
     /**
+     * The lines of {@link #formattedCalling} that contain {@code needle}: what a server thread logs for the one request
+     * a test names by it, such as its role, access key or target.
+     */
+    public static List<String> formattedContaining(Class<?> source, String needle, Callable<?> action) {
+        return formattedCalling(source, action).stream().filter(line -> line.contains(needle)).toList();
+    }
+
+    /**
      * Like {@link #captureFromThisThread}, handing each record to {@code listener} as it is logged rather than
      * collecting them, so a test can interleave the log lines with the other events it records.
      */

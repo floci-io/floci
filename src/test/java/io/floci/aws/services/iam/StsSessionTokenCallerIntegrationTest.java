@@ -112,12 +112,12 @@ class StsSessionTokenCallerIntegrationTest {
                 .getString("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
         Credentials issued = credentials(request(user, "sts", "GetSessionToken", Map.of()), "GetSessionToken");
 
-        List<String> logged = LogCapture.formattedCalling(StsQueryHandler.class, () -> {
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, userArn, () -> {
             for (String action : new String[]{"GetSessionToken", "GetFederationToken"}) {
                 request(issued, "sts", action, issuanceParams(action)).then().statusCode(403);
             }
             return null;
-        }).stream().filter(line -> line.contains(userArn)).toList();
+        });
 
         assertEquals(List.of(
                 "STS DENY: caller=" + userArn + " action=sts:GetSessionToken, which a session credential cannot call",

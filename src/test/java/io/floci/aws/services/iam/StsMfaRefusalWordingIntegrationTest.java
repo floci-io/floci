@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 
 import static io.floci.aws.testutil.StsRequests.request;
 import static org.hamcrest.Matchers.equalTo;
@@ -128,8 +127,9 @@ class StsMfaRefusalWordingIntegrationTest {
         Credentials user = createUser();
         String serial = "arn:aws:iam::" + ACCOUNT + ":mfa/no-such-device-" + UUID.randomUUID();
 
-        List<String> logged = refusalsLogged(serial, () -> request(user, "sts", "GetSessionToken",
-                Map.of("SerialNumber", serial, "TokenCode", "123456")).then().statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, serial,
+                () -> request(user, "sts", "GetSessionToken", Map.of("SerialNumber", serial, "TokenCode", "123456"))
+                        .then().statusCode(403));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
                 + " action=sts:GetSessionToken, MFA device " + serial + " is not the caller's"), logged);
@@ -142,11 +142,11 @@ class StsMfaRefusalWordingIntegrationTest {
         Device device = enableDevice(user);
         String role = "arn:aws:iam::" + ACCOUNT + ":role/mfa-wording-role";
 
-        List<String> logged = refusalsLogged(device.serialNumber(), () -> request(user, "sts", "AssumeRole",
-                Map.of("RoleArn", role, "RoleSessionName", "mfa-wording",
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, device.serialNumber(),
+                () -> request(user, "sts", "AssumeRole", Map.of("RoleArn", role, "RoleSessionName", "mfa-wording",
                         "SerialNumber", device.serialNumber(), "TokenCode",
                         VirtualMfaFixtures.codeTheDeviceCannotProduce(device.seed(), TOKEN_DRIFT_STEPS)))
-                .then().statusCode(403));
+                        .then().statusCode(403));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
                 + " action=sts:AssumeRole role=" + role + ", MFA device " + device.serialNumber()
@@ -159,9 +159,9 @@ class StsMfaRefusalWordingIntegrationTest {
         Credentials user = createUser();
         Device device = enableDevice(user);
 
-        List<String> logged = refusalsLogged(device.serialNumber(), () -> request(user, "sts", "GetSessionToken",
-                Map.of("SerialNumber", device.serialNumber())).then().statusCode(403)
-                .body(MESSAGE, equalTo(CODE_FAILED)));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, device.serialNumber(),
+                () -> request(user, "sts", "GetSessionToken", Map.of("SerialNumber", device.serialNumber()))
+                        .then().statusCode(403).body(MESSAGE, equalTo(CODE_FAILED)));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
                 + " action=sts:GetSessionToken, no MFA code for device " + device.serialNumber()), logged);
@@ -173,9 +173,9 @@ class StsMfaRefusalWordingIntegrationTest {
         Credentials user = createUser();
         String userArn = "arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user);
 
-        List<String> logged = refusalsLogged(userArn, () -> request(user, "sts", "GetSessionToken",
-                Map.of("TokenCode", "123456")).then().statusCode(403)
-                .body(MESSAGE, equalTo(SERIAL_FAILED)));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, userArn,
+                () -> request(user, "sts", "GetSessionToken", Map.of("TokenCode", "123456"))
+                        .then().statusCode(403).body(MESSAGE, equalTo(SERIAL_FAILED)));
 
         assertEquals(List.of("STS DENY: caller=" + userArn + " action=sts:GetSessionToken, an MFA code naming no"
                 + " device"), logged);
@@ -237,12 +237,6 @@ class StsMfaRefusalWordingIntegrationTest {
         String arn = caller.xmlPath()
                 .getString("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
         return arn.substring(arn.lastIndexOf('/') + 1);
-    }
-
-    /** What STS logs naming {@code needle} while {@code request} runs: the test asserts the whole line. */
-    private static List<String> refusalsLogged(String needle, Callable<?> request) {
-        return LogCapture.formattedCalling(StsQueryHandler.class, request).stream()
-                .filter(line -> line.contains(needle)).toList();
     }
 
     private void remove(String action, Map<String, String> params) {

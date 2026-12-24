@@ -20,6 +20,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -113,6 +114,19 @@ class LogCaptureTest {
     }
 
     @Test
+    void formattedContainingKeepsOnlyTheLinesNamingTheNeedle() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedContaining(LogCaptureTest.class, "role/a", () -> {
+            logger.log(Level.INFO, "refused {0}", "role/a");
+            logger.log(Level.INFO, "refused {0}", "role/b");
+            return null;
+        });
+
+        assertEquals(List.of("refused role/a"), logged);
+    }
+
+    @Test
     void formattedCallingRethrowsACheckedExceptionWrapped() {
         Exception checked = new Exception("checked");
 
@@ -133,7 +147,7 @@ class LogCaptureTest {
                     throw unchecked;
                 }));
 
-        assertEquals(unchecked, thrown);
+        assertSame(unchecked, thrown);
     }
 
     @Test

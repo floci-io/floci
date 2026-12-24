@@ -24,7 +24,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 
 import static io.floci.aws.services.apigateway.ApiGatewayMockMethodFixtures.createMockMethod;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -234,7 +233,7 @@ class ApiGatewayResourcePolicyIntegrationTest {
         String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
         String apiId = measuredApi(roleA, CALLER_ADDRESS);
 
-        List<String> logged = refusalsLogged(apiId,
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, apiId,
                 () -> given().when().get(executePath(apiId, "open")).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: anonymous action=execute-api:Invoke resource="
@@ -248,7 +247,8 @@ class ApiGatewayResourcePolicyIntegrationTest {
         String apiId = measuredApi(roleA, CALLER_ADDRESS);
         SignedSession session = session(roleB);
 
-        List<String> logged = refusalsLogged(apiId, () -> signedGet(apiId, "x", session).statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, apiId,
+                () -> signedGet(apiId, "x", session).statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + session.accessKeyId() + " caller=arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + roleName(roleB) + "/" + SESSION + " action=execute-api:Invoke resource="
@@ -478,12 +478,6 @@ class ApiGatewayResourcePolicyIntegrationTest {
 
     private static String userRequestPath(String apiId, String pathPart) {
         return "/restapis/" + apiId + "/" + STAGE + "/_user_request_/" + pathPart;
-    }
-
-    /** The refusals the enforcement filter logs naming {@code apiId} while {@code call} runs. */
-    private static List<String> refusalsLogged(String apiId, Callable<?> call) {
-        return LogCapture.formattedCalling(IamEnforcementFilter.class, call).stream()
-                .filter(line -> line.startsWith("IAM enforcement DENY") && line.contains(apiId)).toList();
     }
 
     private static String methodArn(String apiId, String verb, String pathPart) {
