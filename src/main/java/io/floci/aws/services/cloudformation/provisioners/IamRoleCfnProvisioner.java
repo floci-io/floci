@@ -84,6 +84,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             path = "/";
         }
         String description = ctx.resolveOptional(props, "Description");
+        // An update that drops the description clears it. One the stack never declared stays.
+        String updatedDescription = description == null && ctx.previouslyDeclared("Description") ? "" : description;
         Integer declaredDuration = ctx.resolveOptionalInt(props, "MaxSessionDuration");
         int maxSessionDuration = declaredDuration != null ? declaredDuration : 3600;
         MultivaluedMap<String, String> durationParams = new MultivaluedHashMap<>();
@@ -193,7 +195,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 ? null : CfnRollback.valuesOf(priorRoleTags, Ec2Tags.touched(ownedTags, tags));
         boolean boundaryChangedByThisAttempt = false;
         boolean durationChangedByThisAttempt = false;
+        String descriptionToRestore = null;
         try {
+            if (!createdRole && updatedDescription != null) {
+                descriptionToRestore = updateDescription(r, resolvedRoleName, updatedDescription, roleIdToRestore);
+            }
             if (!createdRole && maxSessionDuration != durationToRestore) {
                 iamService.updateRole(resolvedRoleName, null, maxSessionDuration, roleIdToRestore);
                 durationChangedByThisAttempt = true;
@@ -336,6 +342,15 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     cleanupSucceeded = false;
                 }
             }
+            if (descriptionToRestore != null) {
+                String priorDescription = descriptionToRestore;
+                if (!CfnRollback.attemptIamCleanup(failure,
+                        "restore prior description on role " + resolvedRoleName,
+                        () -> restoreDescription(resolvedRoleName, priorDescription, updatedDescription,
+                                roleIdToRestore))) {
+                    cleanupSucceeded = false;
+                }
+            }
             if (ownedTags != null) {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "restore prior tags on role " + resolvedRoleName,
@@ -426,6 +441,38 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
     }
 
+    /**
+     * Sets the description of the verified role and records in the update's snapshot what it replaced
+     * and wrote. Returns the prior description, or null when the role already had this one. IAM can only
+     * clear a description to the empty string, so a role without one counts as having an empty one.
+     */
+    private String updateDescription(StackResource resource, String roleName, String description, String roleId) {
+        return iamService.withVerifiedRole(roleName, roleId, role -> {
+            String prior = Objects.requireNonNullElse(role.getDescription(), "");
+            if (prior.equals(description)) {
+                return null;
+            }
+            iamService.updateRole(roleName, description, 0, roleId);
+            ObjectNode snapshot = (ObjectNode) readSnapshot(resource);
+            if (!snapshot.has("description")) {
+                snapshot.put("description", prior);
+            }
+            snapshot.withObject("/changes").put("description", description);
+            resource.getAttributes().put(DURATION_SNAPSHOT_ATTR, snapshot.toString());
+            return prior;
+        });
+    }
+
+    private void restoreDescription(String roleName, String prior, String written, String roleId) {
+        iamService.withVerifiedRole(roleName, roleId, role -> {
+            if (needsRestore("description", roleName, prior, written,
+                    Objects.requireNonNullElse(role.getDescription(), ""))) {
+                iamService.updateRole(roleName, prior, 0, roleId);
+            }
+            return role;
+        });
+    }
+
     private static JsonNode readSnapshot(StackResource resource) {
         try {
             return MAPPER.readTree(resource.getAttributes().get(DURATION_SNAPSHOT_ATTR));
@@ -491,6 +538,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             List<AwsException> failures = new ArrayList<>();
             attempt(failures, () -> iamService.updateRole(roleName, null,
                     JsonNodes.asInt(snapshot.path("duration"), 0), roleId));
+            if (snapshot.path("changes").has("description")) {
+                attempt(failures, () -> restoreDescription(roleName, CfnRollback.snapshotText(snapshot, "description"),
+                        CfnRollback.snapshotText(snapshot.path("changes"), "description"), roleId));
+            }
             // Tags are put back from the snapshot the update took, like the duration: the touched keys
             // that the role had get their prior value again, and one the update added is removed.
             attempt(failures, () -> reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot),
