@@ -1446,9 +1446,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                     .filter(parameter -> arn.equals(parameter.getArn()))
                     .map(Parameter::getTags).orElse(null);
         } else if (resource.startsWith(DOCUMENT_PREFIX)) {
-            tags = AccountAwareStorageBackend.readInAccount(documentStore, account,
-                    regionKey(region, resource.substring(DOCUMENT_PREFIX.length()))).map(SsmDocument::getTags)
-                    .orElse(null);
+            tags = storedDocument(arn).map(SsmDocument::getTags).orElse(null);
         } else if (resource.startsWith(ASSOCIATION_PREFIX)) {
             tags = AccountAwareStorageBackend.readInAccount(associationStore, account,
                     regionKey(region, resource.substring(ASSOCIATION_PREFIX.length()))).map(SsmAssociation::getTags)
@@ -2541,9 +2539,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
                 && parsed.resource().startsWith(DOCUMENT_PREFIX)
-                && regionResolver.inRegionPartition(parsed)
-                && AccountAwareStorageBackend.readInAccount(documentStore, parsed.accountId(),
-                        regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
+                && storedDocument(arn).isPresent();
     }
 
     /**

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.DocumentType;
+import software.amazon.awssdk.services.ssm.model.InvalidDocumentException;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
 import java.util.UUID;
@@ -50,7 +51,8 @@ class SsmDocumentTypeConditionIntegrationTest {
                         "{\"StringEquals\":{\"ssm:DocumentType\":\"Session\"}}")) {
             root.createDocument(r -> r.name(command).documentType(DocumentType.COMMAND)
                     .content(COMMAND.formatted("one")));
-            cleanup.register(() -> delete(command));
+            cleanup.register(() -> delete(command, Region.US_EAST_1));
+            cleanup.register(() -> delete(session, Region.US_EAST_1));
 
             assertDoesNotThrow(() -> user.createDocument(r -> r.name(session).documentType(DocumentType.SESSION)
                     .content(SESSION.formatted("one"))));
@@ -85,6 +87,7 @@ class SsmDocumentTypeConditionIntegrationTest {
     void theTypeIsNotReadInAPartitionAwsDoesNotOfferItIn() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String document = "type-iso-" + suffix;
+        cleanup.register(() -> delete(document, Region.US_ISO_EAST_1));
         try (SsmClient typed = user("ssm-iso-type-" + suffix, Region.US_ISO_EAST_1,
                         "{\"StringEquals\":{\"ssm:DocumentType\":\"Session\"}}");
                 SsmClient untyped = user("ssm-iso-null-" + suffix, Region.US_ISO_EAST_1,
@@ -109,9 +112,12 @@ class SsmDocumentTypeConditionIntegrationTest {
         return AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(), region);
     }
 
-    private static void delete(String document) {
-        try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+    /** Removes {@code document} where the test ended before deleting it. */
+    private static void delete(String document, Region region) {
+        try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, region)) {
             root.deleteDocument(r -> r.name(document));
+        } catch (InvalidDocumentException deleted) {
+            // The test deleted it.
         }
     }
 
