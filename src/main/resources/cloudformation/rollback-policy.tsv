@@ -153,7 +153,7 @@ AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::ManagedPolicy	own
-AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
