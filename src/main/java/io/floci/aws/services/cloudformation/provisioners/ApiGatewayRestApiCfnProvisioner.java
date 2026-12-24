@@ -381,11 +381,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         JsonNode snapshot = readSnapshot(resource);
+        restore(resource.getPhysicalId(), snapshot);
+        // The settings and the policy are back; the definition an OpenAPI document replaced has no copy.
         if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
             return false;
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
-        restore(resource.getPhysicalId(), snapshot);
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -483,6 +484,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // applyOpenApiSpec is the only place that turns it into resources and methods. Resolved
         // before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        // The declared resource policy, which takes the place of one the document carries. An update that
+        // drops the Policy of the previous template clears it; one set outside the stack stays.
+        String policy = props == null ? null : engine.resolveJsonAttributeStrict(props.path("Policy"));
+        boolean dropsPolicy = existing != null && policy == null && ctx.previouslyDeclared("Policy");
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
@@ -532,12 +537,22 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     // Not the first of getResources, which is the root only on a freshly created API.
                     r.getAttributes().put("RootResourceId",
                             apiGatewayService.findRootResourceId(region, api.getId()).orElseThrow());
+                    if (dropsPolicy) {
+                        // Before the document, so a policy the document carries is the one that stays.
+                        apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", "")));
+                        markPolicyApplied(r);
+                    }
                     if (openApiDocument != null) {
                         apiGatewayService.putRestApi(region, api.getId(), "overwrite", openApiDocument.toString());
                         markDocumentApplied(r);
                         // putRestApi overwrites Name and Description from the document's info, so the
                         // declared ones are applied again.
                         apiGatewayService.updateRestApi(region, api.getId(), nameAndDescription);
+                    }
+                    if (policy != null) {
+                        apiGatewayService.updateRestApi(region, api.getId(),
+                                List.of(replacePatchOp("/policy", policy)));
+                        markPolicyApplied(r);
                     }
                 });
         // An API created in place of one removed out of band is a replacement: a rollback deletes it.
@@ -579,10 +594,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps what an in-place update is about to patch, the name, description and endpoint
-     * configuration the API has now, so {@link #rollbackUpdate} can put them back. Its {@code body}
-     * flag starts false and is set by {@link #markDocumentApplied} once the update's OpenAPI
-     * document has replaced the API's definition.
+     * Keeps what an in-place update is about to patch, the name, description, endpoint
+     * configuration and resource policy the API has now, so {@link #rollbackUpdate} can put them
+     * back. Its {@code body} flag starts false and is set by {@link #markDocumentApplied} once the
+     * update's OpenAPI document has replaced the API's definition; its {@code policyApplied} flag is
+     * set by {@link #markPolicyApplied} once the update has written its declared policy.
      */
     private void snapshotBeforeUpdate(StackResource r, RestApi existing, String region) {
         ObjectNode snapshot = objectMapper.createObjectNode();
@@ -594,21 +610,35 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (existing.getEndpointConfiguration() != null) {
             existing.getEndpointConfiguration().getVpcEndpointIds().forEach(vpcEndpointIds::add);
         }
+        snapshot.put("policy", existing.getPolicy());
+        snapshot.put("policyApplied", false);
         snapshot.put("body", false);
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
     /**
+     * Records on an in-place update's snapshot that the update wrote its declared resource policy,
+     * or cleared the one the previous template declared.
+     */
+    private void markPolicyApplied(StackResource r) {
+        markSnapshot(r, "policyApplied");
+    }
+
+    /**
      * Records on an in-place update's snapshot that putRestApi accepted its OpenAPI document, which
-     * replaced the API's resources, methods and models: the snapshot cannot put those back. An API
-     * this provision created has no snapshot.
+     * replaced the API's resources, methods and models: the snapshot cannot put those back.
      */
     private void markDocumentApplied(StackResource r) {
+        markSnapshot(r, "body");
+    }
+
+    /** Sets {@code flag} on an in-place update's snapshot. An API this provision created has none. */
+    private void markSnapshot(StackResource r, String flag) {
         if (!r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR)) {
             return;
         }
         ObjectNode snapshot = (ObjectNode) readSnapshot(r);
-        snapshot.put("body", true);
+        snapshot.put(flag, true);
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -621,7 +651,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Patches the API back to the name, description and endpoint configuration {@code snapshot} holds. */
+    /**
+     * Patches the API back to the name, description and endpoint configuration {@code snapshot}
+     * holds, and to its resource policy when the update or its OpenAPI document may have changed it (an
+     * empty value clears it).
+     */
     private void restore(String apiId, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
         List<String> vpcEndpointIds = new ArrayList<>();
@@ -631,6 +665,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
         operations.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, apiId).getEndpointConfiguration(),
                 JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
+        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
+                || JsonNodes.asBoolean(snapshot.path("body"), false)) {
+            JsonNode before = snapshot.path("policy");
+            operations.add(replacePatchOp("/policy", before.isString() ? JsonNodes.asText(before) : ""));
+        }
         apiGatewayService.updateRestApi(region, apiId, operations);
     }
 

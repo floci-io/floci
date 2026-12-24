@@ -262,10 +262,11 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureOnceItsDocumentWasApplied() throws Exception {
         StackResource r = updateWhoseReapplyFailsAfterItsDocumentWasApplied();
 
-        // The patch is put back, but the definition the document replaced cannot be, which is
-        // reported rather than claimed restored.
+        // The patch and the policy are put back, but the definition the document replaced cannot
+        // be, which is reported rather than claimed restored.
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
-                op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "")));
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "")
                 .contains("OpenAPI document was already applied"));
         verify(api, never()).deleteRestApi(anyString(), anyString());
