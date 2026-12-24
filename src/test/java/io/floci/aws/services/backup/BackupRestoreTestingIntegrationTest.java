@@ -296,6 +296,8 @@ class BackupRestoreTestingIntegrationTest {
         "SelectionWindowDays | 0 | InvalidParameterValueException | ERROR_RT_0012 | Restore testing selection window days must be between [1] and [365].",
         "SelectionWindowDays | 366 | InvalidParameterValueException | ERROR_RT_0012 | Restore testing selection window days must be between [1] and [365].",
         "Tags | {\"a\":null} | InvalidParameterValueException | ERROR_RT_0040 | Tag value must be between 0 and 256 characters and must not be null.",
+        "StartWindowHours | 2147483648 | InvalidParameterValueException | ERROR_RT_0013 | Start window hours must be between [1] and [168].",
+        "StartWindowHours | 4294967303 | InvalidParameterValueException | ERROR_RT_0013 | Start window hours must be between [1] and [168].",
         "StartWindowHours | \"abc\" | SerializationException | - | STRING_VALUE can not be converted to an Integer",
         "RestoreTestingPlanName | null | ValidationException | - | 1 validation error detected: Value null at 'restoreTestingPlan.restoreTestingPlanName' failed to satisfy constraint: Member must not be null",
         "RestoreTestingPlan | null | ValidationException | - | 1 validation error detected: Value null at 'restoreTestingPlan' failed to satisfy constraint: Member must not be null",
@@ -354,7 +356,74 @@ class BackupRestoreTestingIntegrationTest {
                 .header("X-Amzn-Errortype", "AccessDeniedException")
                 .body("$", aMapWithSize(2)).body("Context", nullValue())
                 .body("Message", equalTo("Insufficient privileges to perform this action."));
+        for (String role : List.of("arn:aws:iam::12345:role/r", "arn:aws:iam:eu-west-2:" + ACCOUNT + ":role/r",
+                "arn:aws:iam::" + ACCOUNT + ":user/r", "arn:aws:iam::" + ACCOUNT + ":role/")) {
+            put(path, selectionBody("x", "EC2", "").replace(ROLE, role)).then().statusCode(403);
+        }
+        for (String arn : List.of("arn:aws:ec2:eu-west-2:" + ACCOUNT, "arn::ec2:eu-west-2:" + ACCOUNT + ":instance/i-1",
+                "arn:aws::eu-west-2:" + ACCOUNT + ":instance/i-1", "arn:aws:ec2:eu-west-2:" + ACCOUNT + ":")) {
+            refused(put(path, selectionBody("x", "EC2", ",\"ProtectedResourceArns\":[\"" + arn + "\"]")),
+                    "InvalidParameterValueException", "ERROR_RT_0016", "The selection contains [1] invalid protected "
+                            + "resource ARN(s) for resource type [EC2].");
+        }
         put(path, selectionBody("x", "ec2", arns)).then().statusCode(201);
+        put(path, selectionBody("cn", "EC2", "").replace(ROLE, "arn:aws-cn:iam::" + ACCOUNT + ":role/path/r")).then()
+                .statusCode(201);
+    }
+
+    @Test
+    void anUpdateOfOneConditionListEmptiesTheOther() {
+        String path = PLANS + "/" + plan("lists") + "/selections";
+        create(plans.getLast());
+        put(path, selectionBody("s", "EC2", conditions("\"StringNotEquals\":" + pair("env", "dev")))).then()
+                .statusCode(201);
+
+        updateConditions(path + "/s", "\"StringEquals\":" + pair("team", "data"));
+        assertConditions(path + "/s", List.of(Map.of("Key", "aws:ResourceTag/team", "Value", "data")),
+                List.of());
+
+        updateConditions(path + "/s", "\"StringNotEquals\":[]");
+        assertConditions(path + "/s", List.of(), List.of());
+    }
+
+    private static void updateConditions(String path, String lists) {
+        put(path, "{\"RestoreTestingSelection\":{" + conditions(lists).substring(1) + "}}").then().statusCode(200);
+    }
+
+    private static void assertConditions(String path, List<Map<String, String>> equal, List<Map<String, String>> not) {
+        request(REGION).get(path).then().body("RestoreTestingSelection.ProtectedResourceConditions",
+                equalTo(Map.of("StringEquals", equal, "StringNotEquals", not)));
+    }
+
+    private static String conditions(String lists) {
+        return ",\"ProtectedResourceConditions\":{" + lists + "}";
+    }
+
+    private static String pair(String tag, String value) {
+        return "[{\"Key\":\"aws:ResourceTag/" + tag + "\",\"Value\":\"" + value + "\"}]";
+    }
+
+    @Test
+    void aFractionIsDroppedFromAnInteger() {
+        String name = plan("fraction");
+        put(PLANS, planBody(name, "cron(0 5 ? * * *)").replace("\"ScheduleExpression\"",
+                "\"StartWindowHours\":7.5,\"ScheduleExpression\"")).then().statusCode(201);
+        request(REGION).get(PLANS + "/" + name).then().body("RestoreTestingPlan.StartWindowHours", equalTo(7));
+    }
+
+    @Test
+    void tagResourceRefusesAValueOver256Characters() {
+        String arn = create(plan("longtag")).then().statusCode(201).extract().path("RestoreTestingPlanArn");
+        String longest = "v".repeat(256);
+
+        request(REGION).contentType("application/json").body("{\"Tags\":{\"a\":\"" + longest + "\"}}")
+                .post("/tags/" + arn).then().statusCode(200);
+        request(REGION).contentType("application/json").body("{\"Tags\":{\"a\":\"" + longest + "v\"}}")
+                .post("/tags/" + arn).then().statusCode(400)
+                .header("X-Amzn-Errortype", "InvalidParameterValueException")
+                .body("$", aMapWithSize(4)).body("Code", equalTo("ERROR_3030"))
+                .body("Message", equalTo("Invalid tag value, tag values can be up to 256 characters"));
+        request(REGION).get("/tags/" + arn).then().body("Tags", equalTo(Map.of("a", longest)));
     }
 
     @Test

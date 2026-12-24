@@ -171,12 +171,16 @@ public class BackupRestoreTestingService {
         SelectionSettings over(SelectionSettings base) {
             return new SelectionSettings(orElse(iamRoleArn, base.iamRoleArn),
                     orElse(protectedResourceArns, base.protectedResourceArns),
-                    protectedResourceConditions == null ? base.protectedResourceConditions
-                            : new ProtectedResourceConditions(
-                                    orElse(protectedResourceConditions.stringEquals(), List.of()),
-                                    orElse(protectedResourceConditions.stringNotEquals(), List.of())),
+                    over(protectedResourceConditions, base.protectedResourceConditions),
                     orElse(restoreMetadataOverrides, base.restoreMetadataOverrides),
                     orElse(validationWindowHours, base.validationWindowHours));
+        }
+
+        /** Conditions are replaced whole, unlike a plan's selection: a list left out is emptied, as on AWS (probed). */
+        private static ProtectedResourceConditions over(ProtectedResourceConditions sent,
+                                                        ProtectedResourceConditions base) {
+            return sent == null ? base : new ProtectedResourceConditions(orElse(sent.stringEquals(), List.of()),
+                    orElse(sent.stringNotEquals(), List.of()));
         }
     }
 
@@ -282,6 +286,9 @@ public class BackupRestoreTestingService {
     }
 
     public void tagResource(String arn, Map<String, String> tags) {
+        if (tags.values().stream().anyMatch(value -> value.length() > BackupRestoreTestingRules.MAX_TAG_VALUE)) {
+            throw BackupTagRefusals.valueTooLong();
+        }
         synchronized (lock) {
             RestoreTestingPlan plan = taggedPlan(arn);
             plan.getTags().putAll(tags);

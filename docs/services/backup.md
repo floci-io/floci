@@ -329,7 +329,11 @@ follow AWS's recorded ones (`wire/backup` in `aws/aws-emulator-evaluation-suite`
   its timezone, windows, vault and resource ARNs, tag values, resource types and conditions. A member AWS's model
   requires or enumerates is refused with a `ValidationException`. These were probed in `us-east-1` on 2026-12-23.
 - `ScheduleExpression` takes any `cron(...)`, as AWS does: `cron(99 99 ? * * *)` is accepted and `at(...)` refused.
-- An update keeps every member left out, those of `RecoveryPointSelection` included.
+- An update keeps every member left out, those of `RecoveryPointSelection` included. `ProtectedResourceConditions` is
+  replaced whole: a list left out of it is emptied.
+- An integer member drops a fraction (`7.5` is stored as `7`), and one too large for an integer is refused with the
+  member's range.
+- `TagResource` on a plan refuses a value over 256 characters with `ERROR_3030`, where a create answers `ERROR_RT_0040`.
 - Creating a plan again under the same name and `CreatorRequestId` answers the first one. Any other create under a
   name in use is refused.
 - A plan that still holds selections is not deleted: `InvalidRequestException`, `ERROR_RT_7000`. Deleting a plan that

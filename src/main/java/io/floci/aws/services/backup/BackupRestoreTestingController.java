@@ -38,6 +38,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.backup.BackupJsonMembers.listOrNull;
+import static io.floci.aws.services.backup.BackupJsonMembers.mapOrNull;
+import static io.floci.aws.services.backup.BackupJsonMembers.textOrNull;
+
 /** The AWS Backup operations on restore testing plans, their selections and the Region settings. */
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -313,39 +317,15 @@ public class BackupRestoreTestingController {
         return size;
     }
 
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode n = node.path(field);
-        return n.isMissingNode() || n.isNull() ? null : JsonNodes.asText(n);
-    }
-
+    /**
+     * An integer member; {@link BackupRequestShapes} refused every type but a number. AWS reads 7.5 as 7, and refuses
+     * 2147483648 with the member's own range (both probed): the cast drops the fraction and stops at the int bounds.
+     */
     private static Integer intOrNull(JsonNode node, String field) {
         JsonNode n = node.path(field);
         if (n.isMissingNode() || n.isNull()) {
             return null;
         }
-        if (!n.isIntegralNumber() || !n.canConvertToInt()) {
-            throw new BackupRestoreTestingException("InvalidParameterValueException", field + " must be an integer",
-                    null);
-        }
-        return n.intValue();
-    }
-
-    private static List<String> listOrNull(JsonNode node) {
-        if (!node.isArray()) {
-            return null;
-        }
-        List<String> result = new ArrayList<>();
-        node.forEach(element -> result.add(element.isNull() ? null : JsonNodes.asText(element)));
-        return result;
-    }
-
-    private static Map<String, String> mapOrNull(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        Map<String, String> result = new LinkedHashMap<>();
-        node.properties().forEach(entry -> result.put(entry.getKey(),
-                entry.getValue().isNull() ? null : JsonNodes.asText(entry.getValue())));
-        return result;
+        return (int) n.doubleValue();
     }
 }

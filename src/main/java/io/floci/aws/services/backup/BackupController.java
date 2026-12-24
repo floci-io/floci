@@ -47,9 +47,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+
+import static io.floci.aws.services.backup.BackupJsonMembers.listOrNull;
+import static io.floci.aws.services.backup.BackupJsonMembers.mapOrNull;
+import static io.floci.aws.services.backup.BackupJsonMembers.textOrNull;
 
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -786,30 +789,10 @@ public class BackupController {
                 listOrNull(node.path("Regions")));
     }
 
-    /** A list member as sent, a JSON null element kept as null; its shape was checked by {@link BackupRequestShapes}. */
-    private static List<String> listOrNull(JsonNode node) {
-        if (node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        List<String> result = new ArrayList<>();
-        node.forEach(element -> result.add(element.isNull() ? null : JsonNodes.asText(element)));
-        return result;
-    }
-
     /** The tags of a framework or report plan as sent, a null value kept for the service to refuse as AWS does. */
     private static Map<String, String> auditTags(JsonNode req, String field) {
         Map<String, String> tags = mapOrNull(req.path(field));
         return tags == null ? new HashMap<>() : tags;
-    }
-
-    private static Map<String, String> mapOrNull(JsonNode node) {
-        if (node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        Map<String, String> result = new LinkedHashMap<>();
-        node.properties().forEach(entry -> result.put(entry.getKey(),
-                entry.getValue().isNull() ? null : JsonNodes.asText(entry.getValue())));
-        return result;
     }
 
     // ── Untag (POST /untag/{arn} with body — distinct from shared DELETE /tags pattern) ──
@@ -891,13 +874,8 @@ public class BackupController {
         return JsonNodes.longValue(n);
     }
 
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode n = node.path(field);
-        return n.isMissingNode() || n.isNull() ? null : JsonNodes.asText(n);
-    }
-
     /**
-     * Like {@link #textOrNull} but refuses to invent a string out of something that is not one.
+     * Like {@link BackupJsonMembers#textOrNull} but refuses to invent a string out of something that is not one.
      *
      * <p>{@code asText()} coerces: a request carrying {@code "SNSTopicArn": 123} yields the
      * nonblank string {@code "123"}, which passes every present-and-nonblank check the service

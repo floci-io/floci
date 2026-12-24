@@ -1,5 +1,7 @@
 package io.floci.aws.services.backup;
 
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.backup.BackupRestoreTestingService.PlanSettings;
 import io.floci.aws.services.backup.BackupRestoreTestingService.SelectionSettings;
@@ -28,8 +30,7 @@ final class BackupRestoreTestingRules {
     private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9_]{1,50}");
     /** AWS takes any text between the parentheses, {@code cron(99 99 ? * * *)} included, and refuses {@code at(...)}. */
     private static final Pattern CRON = Pattern.compile("cron\\(.+\\)");
-    private static final Pattern ARN = Pattern.compile("arn:[^:]+:[^:]+:[^:]*:[^:]*:.+");
-    private static final Pattern ROLE_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:role/.+");
+    private static final Pattern ACCOUNT = Pattern.compile("\\d{12}");
     private static final List<String> ALGORITHMS = List.of("RANDOM_WITHIN_WINDOW", "LATEST_WITHIN_WINDOW");
     private static final List<String> POINT_TYPES = List.of("SNAPSHOT", "CONTINUOUS");
     private static final List<String> RESOURCE_TYPES = List.of("EFS", "RDS", "FSX", "DOCUMENTDB", "NEPTUNE",
@@ -38,7 +39,7 @@ final class BackupRestoreTestingRules {
     private static final String EC2 = "EC2";
     private static final List<String> EC2_OVERRIDES = List.of("iaminstanceprofilename", "instancetype", "subnetid",
             "securitygroupids", "requireimdsv2");
-    private static final int MAX_TAG_VALUE = 256;
+    static final int MAX_TAG_VALUE = 256;
     private static final int MAX_WINDOW_HOURS = 168;
     private static final int MAX_WINDOW_DAYS = 365;
 
@@ -180,7 +181,7 @@ final class BackupRestoreTestingRules {
 
     /** Checks a selection's settings as they would be stored, AWS's defaults filled in. */
     static void requireSelection(String resourceType, SelectionSettings selection) {
-        if (!ROLE_ARN.matcher(selection.iamRoleArn()).matches()) {
+        if (!isRoleArn(selection.iamRoleArn())) {
             throw BackupRestoreTestingException.accessDenied();
         }
         List<String> arns = selection.protectedResourceArns();
@@ -226,6 +227,18 @@ final class BackupRestoreTestingRules {
     }
 
     private static boolean isArn(String value) {
-        return value != null && ARN.matcher(value).matches();
+        if (!AwsArnUtils.isArn(value)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        return !arn.partition().isEmpty() && !arn.service().isEmpty() && !arn.resource().isEmpty();
+    }
+
+    private static boolean isRoleArn(String value) {
+        if (!isArn(value)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        return AwsArnShapes.isIamRole(arn) && ACCOUNT.matcher(arn.accountId()).matches();
     }
 }
