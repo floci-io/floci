@@ -621,25 +621,24 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * or cleared the one the previous template declared.
      */
     private void markPolicyApplied(StackResource r) {
-        if (!r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR)) {
-            return;
-        }
-        ObjectNode snapshot = (ObjectNode) readSnapshot(r);
-        snapshot.put("policyApplied", true);
-        r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        markSnapshot(r, "policyApplied");
     }
 
     /**
      * Records on an in-place update's snapshot that putRestApi accepted its OpenAPI document, which
-     * replaced the API's resources, methods and models: the snapshot cannot put those back. An API
-     * this provision created has no snapshot.
+     * replaced the API's resources, methods and models: the snapshot cannot put those back.
      */
     private void markDocumentApplied(StackResource r) {
+        markSnapshot(r, "body");
+    }
+
+    /** Sets {@code flag} on an in-place update's snapshot. An API this provision created has none. */
+    private void markSnapshot(StackResource r, String flag) {
         if (!r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR)) {
             return;
         }
         ObjectNode snapshot = (ObjectNode) readSnapshot(r);
-        snapshot.put("body", true);
+        snapshot.put(flag, true);
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
