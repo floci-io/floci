@@ -29,9 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -152,14 +150,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        // The value each tag gets, null for one the update removes. IAM ignores the case of a key, so a key
-        // that only changes case is one tag, kept under the key it had.
-        Map<String, String> tagChanges = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        tagChanges.putAll(tagUpdates);
-        for (String key : tagRemovals) {
-            tagChanges.remove(key);
-            tagChanges.put(key, null);
-        }
+        // The value each tag gets by the key IAM has it under, null for one the update removes.
+        Map<String, String> tagChanges = new LinkedHashMap<>();
+        tagUpdates.forEach((key, value) ->
+                tagChanges.put(IamService.storedTagKey(originalTags, key).orElse(key), value));
+        tagRemovals.forEach(key -> tagChanges.put(key, null));
 
         // By name or ARN, with the ID the group or customer managed policy had at that moment.
         LinkedHashMap<String, String> groupsAddedByThisAttempt = new LinkedHashMap<>();
@@ -471,15 +466,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         snapshot.withObject("/changes").set("inline", MAPPER.valueToTree(byName));
     }
 
-    private Map<String, String> groupIds() {
-        return iamService.listGroups("/").stream()
-                .collect(Collectors.toMap(IamGroup::getGroupName, IamGroup::getGroupId));
-    }
-
-    private static List<String> idsOf(Collection<String> groupNames, Map<String, String> groupIds) {
-        return groupNames.stream().filter(groupIds::containsKey).map(groupIds::get).toList();
-    }
-
     private static List<String> union(Collection<String> added, Collection<String> removed) {
         return Stream.concat(added.stream(), removed.stream()).toList();
     }
@@ -520,15 +506,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         IamUpdateUndo undo = new IamUpdateUndo(iamService, "user", userName, snapshot.path("prior"), changes,
                 snapshot.path("policyIds"));
         Set<String> liveArns = Set.copyOf(user.getAttachedPolicyArns());
-        Map<String, String> groupIds = groupIds();
-        List<String> liveGroups = idsOf(user.getGroupNames(), groupIds);
+        List<String> liveGroups = iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupId).toList();
 
         undo.removeAdded("managed", liveArns, policyArn -> {
             undo.requireSamePolicy(policyArn, "detach it from");
             iamService.detachUserPolicy(userName, policyArn);
         });
         undo.removeAdded("groups", liveGroups, groupId ->
-                iamService.removeUserFromGroup(currentGroupName(snapshot, groupIds, groupId), userName));
+                iamService.removeUserFromGroup(currentGroupName(snapshot, groupId), userName));
         undoInlineChanges(undo, changes.path("inline"), userName, change -> change.before() == null);
         undo.restoreBoundary(user.getPermissionsBoundaryArn(), snapshot.path("boundaryIds"),
                 boundary -> applyPermissionsBoundary(userName, boundary, userId));
@@ -538,7 +523,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             iamService.attachUserPolicy(userName, policyArn);
         });
         undo.addRemoved("groups", liveGroups, groupId ->
-                iamService.addUserToGroup(currentGroupName(snapshot, groupIds, groupId), userName));
+                iamService.addUserToGroup(currentGroupName(snapshot, groupId), userName));
         undo.restoreValue("path", "path", user.getPath(),
                 path -> iamService.updateUser(userName, null, path, userId));
         restoreTags(undo, snapshot.path("prior").path("tags"), changes.path("tags"), user);
@@ -558,23 +543,20 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The name the group has now. One deleted since is not found, also when another took its name. */
-    private static String currentGroupName(JsonNode snapshot, Map<String, String> groupIds, String groupId) {
-        return groupIds.entrySet().stream().filter(group -> group.getValue().equals(groupId)).map(Map.Entry::getKey)
-                .findFirst().orElseThrow(() -> new AwsException("NoSuchEntity", "The group with name "
-                        + CfnRollback.snapshotText(snapshot.path("groupNames"), groupId) + " cannot be found.", 404));
+    private String currentGroupName(JsonNode snapshot, String groupId) {
+        return iamService.getGroupById(groupId, CfnRollback.snapshotText(snapshot.path("groupNames"), groupId))
+                .getGroupName();
     }
 
     private void restoreTags(IamUpdateUndo undo, JsonNode prior, JsonNode written, IamUser user) {
         String userName = user.getUserName();
-        Map<String, String> live = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        live.putAll(user.getTags());
         List<String> added = new ArrayList<>();
         Map<String, String> replaced = new LinkedHashMap<>();
         for (String key : written.propertyNames()) {
             undo.attempt(() -> {
                 String before = CfnRollback.snapshotText(prior, key);
-                if (!undo.needsRestore("tag " + key, before, CfnRollback.snapshotText(written, key),
-                        live.get(key))) {
+                String live = IamService.storedTagKey(user.getTags(), key).map(user.getTags()::get).orElse(null);
+                if (!undo.needsRestore("tag " + key, before, CfnRollback.snapshotText(written, key), live)) {
                     return;
                 }
                 if (before == null) {

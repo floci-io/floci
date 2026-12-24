@@ -1459,9 +1459,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public IamGroup getGroup(String groupName) {
-        return groups.get(groupName)
-                .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The group with name " + groupName + " cannot be found.", 404));
+        return groups.get(groupName).orElseThrow(() -> groupNotFound(groupName));
+    }
+
+    /**
+     * The group with this ID, whatever its name is now. {@code groupName} is the name it was known by, for
+     * the error when it is gone; another group that took that name since is not returned.
+     */
+    public IamGroup getGroupById(String groupId, String groupName) {
+        return groups.scan(k -> true).stream().filter(group -> group.getGroupId().equals(groupId))
+                .findFirst().orElseThrow(() -> groupNotFound(groupName));
+    }
+
+    private static AwsException groupNotFound(String groupName) {
+        return new AwsException("NoSuchEntity", "The group with name " + groupName + " cannot be found.", 404);
     }
 
     /**
@@ -8895,7 +8906,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 for (Map.Entry<String, String> entry : newTags.entrySet()) {
                     String newKey = entry.getKey();
                     String newValue = entry.getValue();
-                    String existingKey = findKeyIgnoreCase(merged, newKey);
+                    String existingKey = storedTagKey(merged, newKey).orElse(null);
                     if (existingKey != null) {
                         merged.keySet().removeIf(k -> k.equalsIgnoreCase(newKey) && !k.equals(existingKey));
                         merged.put(existingKey, newValue);
@@ -8914,13 +8925,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return merged;
     }
 
-    private static String findKeyIgnoreCase(Map<String, String> map, String targetKey) {
-        for (String key : map.keySet()) {
-            if (key.equalsIgnoreCase(targetKey)) {
-                return key;
-            }
-        }
-        return null;
+    /**
+     * The key {@code tags} holds {@code key} under. A user or a role has one tag per key whatever its
+     * case, which is how {@link #tagUser} and {@link #untagUser} find it too.
+     */
+    public static Optional<String> storedTagKey(Map<String, String> tags, String key) {
+        return tags.keySet().stream().filter(stored -> stored.equalsIgnoreCase(key)).findFirst();
     }
 
     private static void removeTagsCaseInsensitive(Map<String, String> tags, List<String> tagKeys) {
