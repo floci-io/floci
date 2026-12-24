@@ -5555,10 +5555,13 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, the actions
-  whose keys are read from their requests, and the request members, come from `request-condition-keys.json`, which
-  `tools/aws/regen_request_condition_keys.py` generates from the Service Reference, pinned botocore and those
-  vendored sources. Regenerate with `make request-condition-keys-sync`.
+  gives of the TCP connection the action establishes. Amazon MWAA's `CheckAuthorization`, which botocore does not model
+  either, is authorized as `airflow:AccessAirflowResource`, with the members and the key values that
+  `tools/aws/sources/mwaa-airflow-access.json`, written by `tools/aws/fetch_mwaa_airflow_access.py`, copies from the
+  [MWAA user guide](https://docs.aws.amazon.com/mwaa/latest/userguide/identity-center-integration.html). With the
+  vendored pages the bullets below name, the actions whose keys are read from their requests, and the request members,
+  come from `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
+  Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
   A key the Service Reference lists on some of the resource types an action acts on, neither on all of them nor on
   the action itself, is in the check of a resource of those types alone, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)

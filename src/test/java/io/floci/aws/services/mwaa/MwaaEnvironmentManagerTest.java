@@ -28,6 +28,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.testing.ParallelLocks;
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -1945,6 +1947,25 @@ class MwaaEnvironmentManagerTest {
                     "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
 
             assertEquals(takenOver, manager.adoptRunningEnvironment(environment));
+        }
+
+        /** An older Floci started Airflow with an auth manager that asks nobody what a user may do. */
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void anIdentityCenterContainerIsTakenOverOnlyWhenItAsksWhatAUserMayDo(boolean asks) {
+            environment.setAirflowVersion("3.3.1");
+            environment.setIdentityCenterConfiguration(
+                    new IdentityCenterConfiguration("https://example.awsapps.com/start", "d-1234567890"));
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            if (asks) {
+                env.add("FLOCI_MWAA_CHECK_AUTHORIZATION_URL=http://floci/_floci/mwaa/check-authorization");
+            }
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+
+            assertEquals(asks, manager.adoptRunningEnvironment(environment));
         }
 
         @Test

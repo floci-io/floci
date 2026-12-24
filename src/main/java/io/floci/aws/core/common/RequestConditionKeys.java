@@ -35,6 +35,31 @@ final class RequestConditionKeys {
         return TABLE.path(name);
     }
 
+    /** The action {@code operation}, one AWS does not model, is authorized as ({@code airflow:CheckAuthorization}). */
+    static String authorizedAs(String operation) {
+        JsonNode action = TABLE.path("operationActions").path(operation);
+        if (!action.isString()) {
+            throw new IllegalArgumentException("No action is known for " + operation);
+        }
+        return JsonNodes.asText(action);
+    }
+
+    /**
+     * {@code value} as the documentation writes it among the values {@code key} supports, letter case and underscores
+     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}. As it is where
+     * the key's values are not listed, or none is it.
+     */
+    static String supportedValue(String key, String value) {
+        String plain = value.replace("_", "");
+        for (JsonNode supported : TABLE.path("keyValues").path(key)) {
+            String listed = JsonNodes.asText(supported);
+            if (listed.replace("_", "").equalsIgnoreCase(plain)) {
+                return listed;
+            }
+        }
+        return value;
+    }
+
     static boolean takes(String action, String key) {
         for (JsonNode taken : TABLE.path("actions").path(action)) {
             if (key.equals(JsonNodes.asText(taken))) {

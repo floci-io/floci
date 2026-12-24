@@ -139,7 +139,8 @@ public class MwaaWebProxy {
         this.restApiTimeout = restApiTimeout;
         this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
         this.identityCenterLogin = identityCenter == null ? null : new IdentityCenterLogin(vertx, environmentName,
-                identityCenter, teams -> airflowToken(new AirflowCall(), airflowAccount, teams), this::tokenCookie);
+                identityCenter, (teams, session) -> airflowToken(new AirflowCall(), airflowAccount, teams, session),
+                this::tokenCookie);
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
 
@@ -249,9 +250,10 @@ public class MwaaWebProxy {
             AirflowCall call = new AirflowCall();
             Future<AirflowAccount> account = accountOf(call, user.get());
             Future<Void> signIn = airflow3
-                    ? account.compose(its -> airflowToken(call, its, Set.of())).compose(airflowToken -> req.response()
-                            .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
-                            .end())
+                    ? account.compose(its -> airflowToken(call, its, Set.of(), null))
+                            .compose(airflowToken -> req.response()
+                                    .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
+                                    .end())
                     : account.compose(its -> signInToAirflow(call, its)).compose(cookies -> {
                         HttpServerResponse response = req.response().setStatusCode(302).putHeader("Location", "/home");
                         cookies.forEach(cookie -> response.headers().add("Set-Cookie", cookie));
@@ -307,14 +309,19 @@ public class MwaaWebProxy {
 
     /**
      * An API token for the account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. The auth
-     * manager of an environment with IAM Identity Center has the token name {@code teams} as the ones of its user.
+     * manager of an environment with IAM Identity Center has the token name {@code teams} as the ones of its user, and
+     * the {@code session} their requests are checked under, null for none.
      */
-    private Future<String> airflowToken(AirflowCall call, AirflowAccount account, Set<String> teams) {
+    private Future<String> airflowToken(AirflowCall call, AirflowAccount account, Set<String> teams,
+                                        String session) {
         ObjectNode credentials = JSON.createObjectNode()
                 .put("username", account.username())
                 .put("password", account.password());
         if (!teams.isEmpty()) {
             teams.forEach(credentials.putArray("teams")::add);
+        }
+        if (session != null) {
+            credentials.put("session", session);
         }
         return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
                 .compose(request -> send(request.putHeader("Content-Type", "application/json"),
@@ -331,7 +338,8 @@ public class MwaaWebProxy {
     /** The header a request to Airflow's REST API carries for the account. */
     private Future<Map.Entry<String, String>> signedIn(AirflowCall call, AirflowAccount account) {
         return airflow3
-                ? airflowToken(call, account, Set.of()).map(token -> Map.entry("Authorization", "Bearer " + token))
+                ? airflowToken(call, account, Set.of(), null)
+                        .map(token -> Map.entry("Authorization", "Bearer " + token))
                 : signInToAirflow(call, account).map(cookies -> Map.entry("Cookie", sessionCookie(cookies)));
     }
 
