@@ -104,6 +104,10 @@ final class ApiGatewayLambdaFixtures {
     }
 
     static RequestSpecification signed(String service, String region) {
-        return given().header("Authorization", auth(ACCOUNT, region, service));
+        return signed(ACCOUNT, service, region);
+    }
+
+    static RequestSpecification signed(String account, String service, String region) {
+        return given().header("Authorization", auth(account, region, service));
     }
 }

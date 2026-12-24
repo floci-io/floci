@@ -38,6 +38,7 @@ import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGatew
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -568,7 +569,6 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     private static RequestSpecification lambda(String account, String region) {
-        return given().header("Authorization", EnforcementFixtures.auth(account, region, "lambda"))
-                .contentType("application/json");
+        return signed(account, "lambda", region).contentType("application/json");
     }
 }
