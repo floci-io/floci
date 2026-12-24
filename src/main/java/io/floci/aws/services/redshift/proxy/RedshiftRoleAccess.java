@@ -1,7 +1,9 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -11,6 +13,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3ConditionKeys;
@@ -24,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,7 +98,7 @@ public final class RedshiftRoleAccess {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                         "IAM Role '" + raw + "' could not be assumed: malformed ARN", null);
             }
-            String[] segments = raw.split(",", -1);
+            String[] segments = segments(raw);
             if (segments.length > MAX_ROLE_CHAIN_LENGTH) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                         "IAM Role chain exceeds maximum of " + MAX_ROLE_CHAIN_LENGTH + " roles", null);
@@ -112,7 +116,7 @@ public final class RedshiftRoleAccess {
                     throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                             "IAM Role '" + segment + "' could not be assumed: malformed ARN", e);
                 }
-                if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+                if (!AwsArnShapes.isIamRole(parsed)) {
                     throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                             "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN", null);
                 }
@@ -142,8 +146,12 @@ public final class RedshiftRoleAccess {
             if (raw == null) {
                 return null;
             }
-            int comma = raw.lastIndexOf(',');
-            return comma < 0 ? raw : raw.substring(comma + 1);
+            String[] segments = segments(raw);
+            return segments[segments.length - 1];
+        }
+
+        private static String[] segments(String raw) {
+            return raw.split(",", -1);
         }
     }
 
@@ -215,18 +223,23 @@ public final class RedshiftRoleAccess {
                     "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn
                             + "': cannot assume role across partitions", null);
         }
+        Optional<IamRole> sourceRole = findRole(sourceRoleArn, iamService);
+        if (sourceRole.isEmpty()) {
+            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                    "IAM Role '" + sourceRoleArn + "' could not be assumed: role does not exist", null);
+        }
         Optional<IamRole> targetRole = findRole(targetRoleArn, iamService);
         if (targetRole.isEmpty()) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + targetRoleArn + "' could not be assumed: role does not exist", null);
         }
-        String sourceSessionArn = AwsArnUtils.Arn.global(
-                sourceArn.partition(), "sts", sourceArn.accountId(),
-                "assumed-role/" + sourceArn.resourceId() + "/RedshiftIamRoleSession").toString();
-        CallerArns sourceCaller = new CallerArns(
-                sourceSessionArn, sourceRoleArn, CallerArns.TYPE_ASSUMED_ROLE, null, null)
-                .withOrganization(iamService.organizationContextOf(sourceArn.accountId()).orElse(null));
-        Map<String, List<String>> assumeContext = new HashMap<>();
+        // The caller and request context RoleAssumptionAuthorizer gives a role assuming another. The proxy knows no
+        // Region the assumption is called in, so the context has no aws:RequestedRegion.
+        CallerArns sourceCaller = RoleResourceAccessAuthorizer.serviceSession(sourceRole.get(), iamService);
+        Map<String, List<String>> assumeContext = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
+                IamConditionContextResolver.withGlobalContext(Map.of(), targetRoleArn, null,
+                        sourceArn.accountId(), targetArn.accountId()),
+                IamConditionContextResolver.resourceTagKeys(targetRoleArn, targetRole.get().getTags())));
         sourceCaller.putPrincipalKeys(assumeContext);
 
         AssumeRolePolicyEvaluator.TrustDecision trust = ROLE_TRUST_POLICY_EVALUATOR.decide(
@@ -415,9 +428,9 @@ public final class RedshiftRoleAccess {
      * Identity, session and boundary policies as {@code simulatePrincipalPolicy} reads them, plus the
      * service control policies of the principal's account, which that simulation leaves out. Within the
      * bucket owner's account the bucket policy grants on its own, as the identity policies do, so it joins
-     * them; across accounts both the principal's policies and the bucket policy must allow the call.
-     * {@code context} is the one S3 evaluates the request against ({@link S3Service#principalRequestContext}),
-     * with the principal's keys.
+     * them; across accounts the principal's own policies have to allow the call, and S3 checks the bucket
+     * policy and ACLs itself afterwards. {@code context} is the one S3 evaluates the request against
+     * ({@link S3Service#principalRequestContext}), with the principal's keys.
      */
     private static boolean allowedUnderOrganizationPolicies(S3Service s3, IamService iamService, CallerContext caller,
                                                             RequestPrincipal principal, String accountId,
@@ -425,20 +438,14 @@ public final class RedshiftRoleAccess {
                                                             Map<String, List<String>> context) {
         List<List<String>> scpLevels = accountId == null ? null : iamService.effectiveScpLevels(accountId);
         CallerContext capped = scpLevels == null ? caller : caller.withScpLevels(scpLevels);
-        String bucketName = S3ResourceArns.bucketOf(resourceArn);
-        String bucketOwner = s3.getBucketOwnerAccountId(bucketName);
-        boolean crossAccount = accountId != null && bucketOwner != null && !accountId.equals(bucketOwner);
-        String policyOwner = bucketOwner != null ? bucketOwner : accountId;
-        Optional<String> bucketPolicy = policyOwner == null ? Optional.empty()
-                : s3.policyOfBucketOwnedBy(bucketName, policyOwner);
+        Optional<String> bucketPolicy = accountId == null ? Optional.empty()
+                : s3.policyOfBucketOwnedBy(S3ResourceArns.bucketOf(resourceArn), accountId);
         ResourcePolicyDecision bucketDecision = bucketPolicy
                 .map(policy -> ROLE_POLICY_EVALUATOR.evaluateResourcePolicyFor(List.of(policy), principal, action,
                         resourceArn, context))
                 .orElse(ResourcePolicyDecision.NEUTRAL);
-        ResourceAccountRelationship relationship = crossAccount
-                ? ResourceAccountRelationship.CROSS_ACCOUNT : ResourceAccountRelationship.SAME_ACCOUNT;
         return ROLE_POLICY_EVALUATOR.evaluateResolvedResourcePolicy(capped, bucketDecision,
-                relationship, action, resourceArn, context)
+                ResourceAccountRelationship.SAME_ACCOUNT, action, resourceArn, context)
                 == IamPolicyEvaluator.Decision.ALLOW;
     }
 

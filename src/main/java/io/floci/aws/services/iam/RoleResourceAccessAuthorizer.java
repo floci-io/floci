@@ -297,6 +297,11 @@ public class RoleResourceAccessAuthorizer {
      * role's account names it as it names any caller.
      */
     public IamService.CallerArns serviceSession(IamRole role) {
+        return serviceSession(role, iamService);
+    }
+
+    /** {@link #serviceSession(IamRole)} for a caller that holds no authorizer, such as the Redshift proxy. */
+    public static IamService.CallerArns serviceSession(IamRole role, IamService iamService) {
         String roleArn = role.getArn();
         String roleId = role.getRoleId();
         return new IamService.CallerArns(sessionArn(roleArn), roleArn, IamService.CallerArns.TYPE_ASSUMED_ROLE,

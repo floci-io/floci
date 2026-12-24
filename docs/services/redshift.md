@@ -1634,7 +1634,10 @@ These views expose the documented Redshift column names, types, and ordering map
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
 - Resize, pause/resume, and IAM authentication.
-- Cross-account role ARNs are not supported for COPY or UNLOAD.
+- A role of another account is supported for COPY and UNLOAD only as a later role of a chain,
+  `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with the cluster.
+  Reaching a bucket another account owns also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`, since Floci
+  keeps buckets isolated per account by default.
 - The auth proxy validates the master user's password and any live `GetClusterCredentials` credential. Other non-master users pass straight through to PostgreSQL, which remains the authority for their credentials.
 - A cluster using `ManageMasterPassword` keeps its generated password in sync with the
   Redshift-owned Secrets Manager secret. Updating `MasterUserPassword` through `ModifyCluster`

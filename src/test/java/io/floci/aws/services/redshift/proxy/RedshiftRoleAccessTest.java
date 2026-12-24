@@ -505,47 +505,102 @@ class RedshiftRoleAccessTest {
     }
 
     @Test
-    void authorizeRoleActionRequiresBothIdentityAndBucketPolicyAcrossAccounts() {
+    void resolveRoleSessionAppliesTrustConditionsOnTheSourceRolesTags() {
+        IamRole source = mockRole(ROLE_ARN, TRUST_POLICY);
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role")).thenReturn(Optional.of(source));
+        when(iamService.findRole(ACCOUNT_B, "role-b")).thenReturn(Optional.of(mockRole(ROLE_B_ARN, """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/team":"data"}}},
+                {"Effect":"Deny","Principal":{"AWS":"*"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/blocked":"true"}}}]}""".formatted(ROLE_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        source.setTags(Map.of("team", "data"));
+        assertEquals(ROLE_B_ARN, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        source.setTags(Map.of("team", "data", "blocked", "true"));
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void resolveRoleSessionAppliesIdentityConditionsOnTheTargetRolesTagsAndAccount() {
+        IamRole target = mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN));
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        when(iamService.findRole(ACCOUNT_B, "role-b")).thenReturn(Optional.of(target));
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceAccount":"%s"}}},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/sealed":"true"}}}]}""".formatted(ACCOUNT_B))));
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+
+        assertEquals(ROLE_B_ARN, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        target.setTags(Map.of("sealed", "true"));
+        assertRefused("not authorized to perform sts:AssumeRole", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void roleChainParseRefusesArnsThatNameNoIamRole() {
+        for (String notARole : List.of("arn:aws:iam:us-east-1:111111111111:role/r1", "arn:aws:iam:::role/r1",
+                "arn:aws:iam::111111111111:role/")) {
+            assertThrows(S3CopySimulator.S3TransferException.class,
+                    () -> RedshiftRoleAccess.RoleChain.parse(ROLE_ARN + "," + notARole), notARole);
+        }
+    }
+
+    @Test
+    void aMissingBucketIsNotReportedAsAccessDeniedWhenAccessIsChecked() {
+        AwsException noSuchBucket = new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.getBucketOwnerAccountId("bucket")).thenThrow(noSuchBucket);
+        doThrow(noSuchBucket).when(s3).authorizeSignedListBucket("ASIAX", "token", "bucket", "");
+        doThrow(noSuchBucket).when(s3).authorizeSignedGetObject("ASIAX", "token", "bucket", "key");
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""")));
+        RedshiftRoleAccess.RoleSession session = new RedshiftRoleAccess.RoleSession("ASIAX", "secret", "token");
+
+        S3CopySimulator.S3TransferException list = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeRoleList(s3, iamService, session, ROLE_ARN, "bucket", ""));
+        S3CopySimulator.S3TransferException read = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeRoleRead(s3, iamService, session, ROLE_ARN, "bucket", "key"));
+
+        assertThat(list.sqlState(), equalTo("XX000"));
+        assertThat(read.sqlState(), equalTo("XX000"));
+        assertThat(read.getMessage(), containsString("does not exist"));
+    }
+
+    @Test
+    void authorizeRoleActionLeavesAnotherAccountsBucketToS3ButNeedsTheRolesOwnPolicies() {
+        // The bucket's policy and ACLs are S3's signed check to make, so only the role's own policies decide here.
         S3Service s3 = mock(S3Service.class);
         when(s3.checksAccess()).thenReturn(true);
         when(s3.getBucketOwnerAccountId("shared-bucket")).thenReturn(ACCOUNT_C);
-        IamService iamService = mock(IamService.class);
-        String resourceArn = "arn:aws:s3:::shared-bucket/data.csv";
-        String identityAllow = """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Action":"s3:GetObject","Resource":"arn:aws:s3:::shared-bucket/*"}]}""";
-        String bucketAllow = """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Principal":{"AWS":"%s"},"Action":"s3:GetObject",
-                "Resource":"arn:aws:s3:::shared-bucket/*"}]}""".formatted(ROLE_B_ARN);
-        String bucketDeny = """
-                {"Version":"2012-10-17","Statement":[
-                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:GetObject",
-                 "Resource":"arn:aws:s3:::shared-bucket/*"},
-                {"Effect":"Deny","Principal":"*","Action":"s3:GetObject",
-                 "Resource":"arn:aws:s3:::shared-bucket/*"}]}""".formatted(ROLE_B_ARN);
-
-        // Both allow -> allowed.
-        when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of(identityAllow)));
-        when(s3.policyOfBucketOwnedBy("shared-bucket", ACCOUNT_C)).thenReturn(Optional.of(bucketAllow));
-        RedshiftRoleAccess.authorizeRoleAction(s3, iamService, ROLE_ARN + "," + ROLE_B_ARN, "s3:GetObject",
-                resourceArn);
-
-        // Identity only (no bucket policy) -> denied.
         when(s3.policyOfBucketOwnedBy("shared-bucket", ACCOUNT_C)).thenReturn(Optional.empty());
-        assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> RedshiftRoleAccess.authorizeRoleAction(s3, iamService, ROLE_B_ARN, "s3:GetObject", resourceArn));
+        String resourceArn = "arn:aws:s3:::shared-bucket/data.csv";
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::shared-bucket/*"}]}""")));
 
-        // Bucket policy only (no identity policy) -> denied.
+        RedshiftRoleAccess.authorizeRoleAction(s3, iamService, chain, "s3:GetObject", resourceArn);
+
         when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of()));
-        when(s3.policyOfBucketOwnedBy("shared-bucket", ACCOUNT_C)).thenReturn(Optional.of(bucketAllow));
         assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> RedshiftRoleAccess.authorizeRoleAction(s3, iamService, ROLE_B_ARN, "s3:GetObject", resourceArn));
-
-        // Explicit bucket deny -> denied even when identity allows.
-        when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of(identityAllow)));
-        when(s3.policyOfBucketOwnedBy("shared-bucket", ACCOUNT_C)).thenReturn(Optional.of(bucketDeny));
-        assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> RedshiftRoleAccess.authorizeRoleAction(s3, iamService, ROLE_B_ARN, "s3:GetObject", resourceArn));
+                () -> RedshiftRoleAccess.authorizeRoleAction(s3, iamService, chain, "s3:GetObject", resourceArn));
     }
 }
