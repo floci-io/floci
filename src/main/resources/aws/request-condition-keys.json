@@ -13,6 +13,13 @@
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
     ],
+    "airflow:AccessAirflowResource": [
+      "airflow:DagAccessEntity",
+      "airflow:ResourceAction",
+      "airflow:ResourceId",
+      "airflow:ResourceType",
+      "airflow:TeamNames"
+    ],
     "apigateway:CreateApi": [
       "apigateway:Request/DisableExecuteApiEndpoint"
     ],
@@ -3315,6 +3322,21 @@
     "acm:ValidationMethod": [
       "String"
     ],
+    "airflow:DagAccessEntity": [
+      "String"
+    ],
+    "airflow:ResourceAction": [
+      "String"
+    ],
+    "airflow:ResourceId": [
+      "String"
+    ],
+    "airflow:ResourceType": [
+      "String"
+    ],
+    "airflow:TeamNames": [
+      "ArrayOfString"
+    ],
     "apigateway:Request/AccessAssociationSource": [
       "String"
     ],
@@ -5673,6 +5695,23 @@
     "acm:UpdateCertificateOptions": {
       "acm:ValidationMethod": [
         "Options.ValidationMethod"
+      ]
+    },
+    "airflow:AccessAirflowResource": {
+      "airflow:DagAccessEntity": [
+        "?DagAccessEntity"
+      ],
+      "airflow:ResourceAction": [
+        "?ResourceAction"
+      ],
+      "airflow:ResourceId": [
+        "?ResourceId"
+      ],
+      "airflow:ResourceType": [
+        "?ResourceType"
+      ],
+      "airflow:TeamNames": [
+        "?TeamNames"
       ]
     },
     "apigateway:CreateApi": {
@@ -18101,6 +18140,42 @@
         "instances": "every"
       }
     }
+  },
+  "keyValues": {
+    "airflow:DagAccessEntity": [
+      "AUDIT_LOG",
+      "CODE",
+      "DEPENDENCIES",
+      "HITL_DETAIL",
+      "RUN",
+      "TASK",
+      "TASK_INSTANCE",
+      "TASK_LOGS",
+      "VERSION",
+      "WARNING",
+      "XCOM"
+    ],
+    "airflow:ResourceAction": [
+      "GET",
+      "POST",
+      "PUT",
+      "DELETE",
+      "LIST"
+    ],
+    "airflow:ResourceType": [
+      "DAG",
+      "Connection",
+      "Variable",
+      "Pool",
+      "Asset",
+      "AssetAlias",
+      "Configuration",
+      "View",
+      "CustomView"
+    ]
+  },
+  "operationActions": {
+    "airflow:CheckAuthorization": "airflow:AccessAirflowResource"
   },
   "arnKeyResources": {
     "bedrock:Converse": {

@@ -130,7 +130,7 @@ class IdentityCenterLoginTest {
         assertTrue(waiting.body().contains("href=\"http://floci/device?user_code=SMCL-BTVJ\""), waiting.body());
         assertTrue(waiting.body().contains("http-equiv=\"refresh\""), waiting.body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         HttpResponse<String> signedIn = get(PATH, cookie);
 
         assertEquals(303, signedIn.statusCode());
@@ -143,7 +143,8 @@ class IdentityCenterLoginTest {
     void aUserWithSeveralPermissionSetsSelectsOne() throws Exception {
         String cookie = start("/");
         assertEquals(PATH, location(post(PATH + "/role", cookie, "role", "Admins")));
-        signIn.roles = List.of(new Role("Admins", Duration.ofHours(2)), new Role("Readers", Duration.ofMinutes(15)));
+        signIn.roles = List.of(new Role("Admins", "arn:aws:sso:::permissionSet/Admins", Duration.ofHours(2)),
+                new Role("Readers", "arn:aws:sso:::permissionSet/Readers", Duration.ofMinutes(15)));
 
         HttpResponse<String> choice = get(PATH, cookie);
         assertTrue(choice.body().contains("Select Your Role"), choice.body());
@@ -158,7 +159,7 @@ class IdentityCenterLoginTest {
 
     @Test
     void airflowsTokenIsAskedForWithTheTeamsOfTheUser() throws Exception {
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         signIn.teams = Set.of("ml-ops");
 
         assertEquals(303, get(PATH, start("/")).statusCode());
@@ -171,14 +172,14 @@ class IdentityCenterLoginTest {
         String token = "_token=a.jwt.token";
         assertEquals("forwarded /dags", get("/dags", token).body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         get(PATH, start("/"));
         assertEquals("forwarded /dags with " + token, get("/dags", token).body());
         assertEquals("forwarded /dags as a client", getAs("Bearer a.jwt.token").body());
         assertEquals("forwarded /dags", getAs("Bearer another.jwt.token").body());
         assertEquals("forwarded /dags", getAs("Basic YWRtaW46cHc=").body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ZERO));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ZERO));
         get(PATH, start("/"));
         assertEquals("forwarded /dags", get("/dags", token).body());
         assertEquals("forwarded /dags", getAs("Bearer a.jwt.token").body());
@@ -205,7 +206,7 @@ class IdentityCenterLoginTest {
 
     @Test
     void aBrowserThatDidNotStartTheSignInOrIsTooLateStartsAgain() throws Exception {
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         start("/");
         signIn.expiresAt = Instant.now().minusSeconds(1);
         String expired = start("/");
@@ -228,6 +229,17 @@ class IdentityCenterLoginTest {
     }
 
     @Test
+    void theTokenNamesTheSessionTheUsersRequestsAreCheckedUnder() throws Exception {
+        signIn.roles = List.of(new Role("Viewer", "arn:aws:sso:::permissionSet/Viewer", Duration.ofHours(1)));
+        signIn.session = "session-1";
+
+        HttpResponse<String> response = get(PATH, start("/dags"));
+
+        assertEquals(303, response.statusCode(), response.body());
+        assertTrue(credentials.contains("\"session\":\"session-1 of user-1 as Viewer\""), credentials);
+    }
+
+    @Test
     void theSignInLeadsBackToAirflowOnly() {
         assertEquals("/dags?a=b", IdentityCenterLogin.localPath("https://other.example/dags?a=b"));
         assertEquals("/x", IdentityCenterLogin.localPath("//other.example/x"));
@@ -244,6 +256,7 @@ class IdentityCenterLoginTest {
         private volatile SignInException failure;
         private volatile Instant expiresAt = Instant.now().plusSeconds(600);
         private volatile int answers;
+        private volatile String session;
 
         @Override
         public DeviceCode start() {
@@ -257,7 +270,12 @@ class IdentityCenterLoginTest {
             if (roles != null) {
                 answers++;
             }
-            return Optional.ofNullable(roles).map(list -> new User(list, teams));
+            return Optional.ofNullable(roles).map(list -> new User("user-1", list, teams, teams));
+        }
+
+        @Override
+        public Optional<String> session(User user, Role role) {
+            return Optional.ofNullable(session).map(name -> name + " of " + user.id() + " as " + role.name());
         }
 
         private void refuse() {

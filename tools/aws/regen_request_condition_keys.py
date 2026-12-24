@@ -26,7 +26,9 @@ it. Two readings say which, and where:
   the action (`regen_iam_condition_keys.py`, `regen_dynamodb_condition_keys.py`). An operation botocore does not
   model is read from the parameters a vendored source gives its request (`PARAMETER_SOURCES`): EC2 Instance Connect's
   OpenTunnel, a WebSocket upgrade to a URL whose query string the AWS CLI builds from `remotePort`, `privateIpAddress`
-  and `maxTunnelDuration`.
+  and `maxTunnelDuration`; and Amazon MWAA's CheckAuthorization, which its web server calls for each request of a user
+  signed in to Apache Airflow with IAM Identity Center and which is authorized as AccessAirflowResource, from the
+  members the MWAA user guide's CloudTrail records show (`airflow:ResourceType`, its `ResourceType`).
 - From a vendored page (`CONDITION_SOURCES`), where AWS's documentation says what a key holds and the key's name is
   not its member's:
   - `eks`: a CreateAccessEntry request is checked with its principal, type, Kubernetes groups and username, and an
@@ -168,7 +170,9 @@ key a vendored source reads as an address how each value is read: its bare addre
 in front of it (`displayName`); `memberHeaders` gives, for an action whose key a vendored source reads from the
 header lines of a raw message where its members hold no value, the member carrying the message, the lines, and
 whether the first instance of a line is read, as one mailbox, or every one, each an address list (SES's SendRawEmail,
-its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyTypes` gives each key the types
+its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
+operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on), and `operationActions` the
+action such a source says its operation is authorized as. `keyTypes` gives each key the types
 the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
 as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
 instead, the one `arnKeyResources` gives in the request resources table's spelling, which the request is checked on
@@ -227,6 +231,7 @@ import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
+import fetch_mwaa_airflow_access
 import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3tables_conditions
@@ -415,10 +420,15 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
 # the endpoint's permissions gives `ec2-instance-connect:remotePort`, `...privateIpAddress` and `...maxTunnelDuration`
 # as "the port on the instance that can be used to establish a TCP connection", its destination private IP address
 # and its maximum duration, of the connection the OpenTunnel action "grants permission to establish";
-# tools/aws/fetch_eic_tunnel_parameters.py vendors both.
+# tools/aws/fetch_eic_tunnel_parameters.py vendors both. Granted for Amazon MWAA: its web server calls CheckAuthorization
+# for a user signed in to Apache Airflow with IAM Identity Center, and the MWAA user guide shows CloudTrail records of
+# it, one refused as airflow:AccessAirflowResource, whose requestParameters are the members named as that action's
+# condition keys; tools/aws/fetch_mwaa_airflow_access.py vendors them with the guide's table of those keys.
 PARAMETER_SOURCES: dict[str, dict] = {
     "ec2-instance-connect": {"source": REPO_ROOT / "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
                              "fetcher": fetch_eic_tunnel_parameters},
+    "airflow": {"source": REPO_ROOT / "tools/aws/sources/mwaa-airflow-access.json",
+                "fetcher": fetch_mwaa_airflow_access},
 }
 
 
@@ -1851,14 +1861,18 @@ def _models(data: Path, namespace: str) -> dict[str, dict]:
 
 def parameter_model(document: dict) -> dict:
     """A vendored source's operation (`PARAMETER_SOURCES`) in botocore's shape: the operation, named as botocore names
-    one, with its first letter upper-cased (`openTunnel`, OpenTunnel), whose request carries each parameter in its
-    query string, in no protocol botocore names."""
-    operation = document["operation"][:1].upper() + document["operation"][1:]
+    one, with its first letter upper-cased (`openTunnel`, OpenTunnel), or as the action the source says it is
+    authorized as (`airflow:AccessAirflowResource`), whose request carries each parameter in its query string, in no
+    protocol botocore names; one the source gives as a list (`lists`) is one of strings."""
+    operation = document["action"].split(":", 1)[1] if "action" in document \
+        else document["operation"][:1].upper() + document["operation"][1:]
+    lists = document.get("lists", ())
     return {"metadata": {"protocol": None}, "operations": {operation: {"input": {"shape": "Request"}}}, "shapes": {
         "Request": {"type": "structure", "members": {
-            parameter: {"shape": "String", "location": "querystring", "locationName": parameter}
+            parameter: {"shape": "Strings" if parameter in lists else "String", "location": "querystring",
+                        "locationName": parameter}
             for parameter in document["parameters"]}},
-        "String": {"type": "string"}}}
+        "String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}}}}
 
 
 def _actions(source_dir: Path | None, botocore_data: Path | None) \
@@ -2737,7 +2751,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "addressForms": {key: form for namespace in sorted(SERVICES)
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
-            "memberHeaders": headers}, provenance
+            "memberHeaders": headers, "keyValues": key_values(actions),
+            "operationActions": operation_actions(actions)}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
@@ -2997,6 +3012,33 @@ def names_member(action: str, model: dict, names: list[str]) -> str:
     if len(found) != 1:
         raise ValueError(f"{action}'s request has {len(found)} members holding {', '.join(names)}, not one")
     return carried_member(model, shape, found[0], model["metadata"]["protocol"] == "rest-xml")[0]
+
+
+def operation_actions(actions: dict[str, list[str]]) -> dict[str, str]:
+    """The action each operation a vendored source of parameters (`PARAMETER_SOURCES`) gives is authorized as, where
+    the source names one: MWAA's `CheckAuthorization`, `airflow:AccessAirflowResource`."""
+    found = {}
+    for namespace, granted in sorted(PARAMETER_SOURCES.items()):
+        document = json.loads(granted["source"].read_text(encoding="utf-8"))
+        if "action" in document:
+            if document["action"] not in actions:
+                raise ValueError(f"{granted['source'].name} names {document['action']}, which takes no key")
+            found[f"{namespace}:{document['operation']}"] = document["action"]
+    return found
+
+
+def key_values(actions: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The values each key supports, where the vendored source of its operation's parameters (`PARAMETER_SOURCES`)
+    lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`."""
+    taken = {key for keys in actions.values() for key in keys}
+    found = {}
+    for granted in PARAMETER_SOURCES.values():
+        for entry in json.loads(granted["source"].read_text(encoding="utf-8"))["keys"]:
+            if "values" in entry:
+                if entry["key"] not in taken:
+                    raise ValueError(f"{granted['source'].name} gives {entry['key']} values, but no action takes it")
+                found[entry["key"]] = entry["values"]
+    return dict(sorted(found.items()))
 
 
 def verify_condition_sources() -> list[str]:

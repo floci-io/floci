@@ -87,6 +87,23 @@ class SsoPortalServiceTest {
     }
 
     @Test
+    void credentialsOfAPermissionSetAreOfThatOneNotAnotherInstancesOfTheSameName() {
+        String accountId = "123456789012";
+        String other = "arn:aws:sso:::permissionSet/ssoins-1111111111111111/ps-1111111111111111";
+        String wanted = "arn:aws:sso:::permissionSet/ssoins-2222222222222222/ps-2222222222222222";
+        String roleArn = "arn:aws:iam::" + accountId + ":role/AWSReservedSSO_Airflow_2222222222222222";
+        when(ssoAdminService.portalAssignmentsForUser("user")).thenReturn(List.of(
+                new Assignment(accountId, other, "user", "USER"), new Assignment(accountId, wanted, "user", "USER")));
+        when(ssoAdminService.provisionedRoleForPortal(wanted, accountId)).thenReturn(
+                new IamRole("AROAwanted", "AWSReservedSSO_Airflow_2222222222222222", "/", roleArn, null));
+
+        service.roleCredentials("user", accountId, wanted);
+
+        verify(iamService).registerSessionForAccount(eq(accountId), any(), any(), any(), eq(roleArn), any(), eq(null),
+                eq(null));
+    }
+
+    @Test
     void logoutRevokesTheAccessTokenSession() {
         when(oidcService.requireAccessToken("access-token")).thenReturn(new TokenSession(
                 "access-token", null, "client-id", List.of(),

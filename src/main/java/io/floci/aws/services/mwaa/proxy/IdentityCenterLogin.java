@@ -23,7 +23,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 
 /**
  * The pages a user signs in to an environment with IAM Identity Center on, in place of Airflow's own login form: the
@@ -48,7 +47,7 @@ final class IdentityCenterLogin {
     private final Vertx vertx;
     private final String environmentName;
     private final IdentityCenterSignIn signIn;
-    private final Function<Set<String>, Future<String>> airflowToken;
+    private final BiFunction<Set<String>, String, Future<String>> airflowToken;
     private final BiFunction<String, Boolean, String> tokenCookie;
     private final String cookieName;
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
@@ -56,11 +55,11 @@ final class IdentityCenterLogin {
     private final Map<String, Instant> sessions = new ConcurrentHashMap<>();
 
     /**
-     * {@code airflowToken} asks Airflow for a token of a user in the teams it is given, and {@code tokenCookie} gives
-     * its cookie, over HTTPS or not.
+     * {@code airflowToken} asks Airflow for a token of a user in the teams and with the session it is given, or none,
+     * and {@code tokenCookie} gives its cookie, over HTTPS or not.
      */
     IdentityCenterLogin(Vertx vertx, String environmentName, IdentityCenterSignIn signIn,
-                        Function<Set<String>, Future<String>> airflowToken,
+                        BiFunction<Set<String>, String, Future<String>> airflowToken,
                         BiFunction<String, Boolean, String> tokenCookie) {
         this.vertx = vertx;
         this.environmentName = environmentName;
@@ -152,7 +151,8 @@ final class IdentityCenterLogin {
 
     private void finish(HttpServerRequest req, Attempt attempt, User user, Role role) {
         attempts.remove(attempt.id);
-        airflowToken.apply(user.teams()).onSuccess(token -> {
+        vertx.executeBlocking(() -> signIn.session(user, role).orElse(null), false)
+                .compose(session -> airflowToken.apply(user.teams(), session)).onSuccess(token -> {
             Instant now = Instant.now();
             sessions.values().removeIf(end -> !now.isBefore(end));
             sessions.put(token, now.plus(role.session()));
