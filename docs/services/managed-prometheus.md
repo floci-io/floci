@@ -203,12 +203,18 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
   tracker clusters, request size, query samples, series, bytes and time range, and the
   Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
-  older than an hour are refused, as the page says. A workspace may hold at most 2000 rules
-  (`ServiceQuotaExceededException`, `L-3D15CDB4`), and a namespace's file at most 1,000,000 bytes.
-  AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range query
-  is held to the limit of one instant query. The API rates, the out-of-order ingestion rate, the
-  minimum rule evaluation interval, the inhibition rules and routing tree nodes of a definition,
-  and the workspaces per Region are not applied.
+  older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
+  for as it takes the request, each a `ServiceQuotaExceededException` (402) naming its code: an
+  account has at most 25 workspaces in a Region (`L-8873DB23`; the refusal names no resource, as
+  nothing documents one for a count of workspaces), a workspace holds at most 2000 rules
+  (`L-3D15CDB4`), a rule group is evaluated at most every 30 seconds (`L-8DEDEE8E`; an interval of
+  0 is the default one), and a definition holds at most 100 inhibition rules (`L-46D5E194`) and
+  100 routing tree nodes, the top route among them (`L-E3E60B3E`). A setting a YAML merge key
+  (`<<`) gives is counted as Cortex reads it, in a rule group and in a definition alike. A
+  namespace's file is at most
+  1,000,000 bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so
+  a range query is held to the limit of one instant query. The API rates and the out-of-order
+  ingestion rate are not applied.
 - **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
   is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
   Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and

@@ -1,6 +1,8 @@
 package io.floci.aws.services.aps;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.equalTo;
 
 /** The SigV4-signed requests the AMP data-plane integration tests send to Floci, built in one place. */
 final class ApsSignedRequests {
@@ -28,5 +30,15 @@ final class ApsSignedRequests {
                 .when().post("/workspaces")
                 .then().statusCode(202)
                 .extract().path("workspaceId");
+    }
+
+    /**
+     * Deletes a workspace a test created, in the Region the header names, as an account's workspaces in a Region are
+     * counted against AMP's quota; one that the test already deleted is left as it is.
+     */
+    static void deleteWorkspace(String authorization, String workspaceId) {
+        given().header("Authorization", authorization)
+                .when().delete("/workspaces/" + workspaceId)
+                .then().statusCode(anyOf(equalTo(202), equalTo(404)));
     }
 }

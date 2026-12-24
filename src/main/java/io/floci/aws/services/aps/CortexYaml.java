@@ -203,6 +203,68 @@ final class CortexYaml {
                 .anyMatch(key -> key != null && !keys.add(key));
     }
 
+    /**
+     * The entries Cortex's ruler, and Prometheus's rulefmt, read from {@code mapping} into one of their structs, merge
+     * keys applied as their YAML decoder (gopkg.in/yaml.v3) applies them, which is not as the decoder of Prometheus's
+     * configuration does ({@link #applyMerges}): the mapping's own keys first, wherever they are written, then each key
+     * it has not had yet from the mapping its merge key ({@code <<}, plain or tagged {@code !!merge}) gives, or from
+     * each mapping of its sequence from the first to the last. Empty where that decoder refuses the mapping: a key set
+     * twice, a merge key among them, or a merge key whose value is no mapping or sequence of mappings. The mapping is
+     * left as it is, so the YAML Floci sends on stays as the client wrote it.
+     */
+    static Optional<List<NodeTuple>> yamlV3Entries(MappingNode mapping) {
+        return yamlV3Entries(mapping, new IdentityHashMap<>(), Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    /** {@link #yamlV3Entries(MappingNode)}, each mapping merged in several places worked out once and kept in done. */
+    private static Optional<List<NodeTuple>> yamlV3Entries(MappingNode mapping, Map<Node, List<NodeTuple>> done,
+            Set<Node> merging) {
+        if (done.containsKey(mapping)) {
+            return Optional.of(done.get(mapping));
+        }
+        if (repeatsAKey(mapping) || !merging.add(mapping)) {
+            return Optional.empty();
+        }
+        try {
+            Map<Object, NodeTuple> entries = new LinkedHashMap<>();
+            Node merge = null;
+            for (NodeTuple entry : mapping.getValue()) {
+                if (isMergeKey(entry.getKeyNode())) {
+                    merge = entry.getValueNode();
+                } else {
+                    set(entries, entry);
+                }
+            }
+            if (merge != null) {
+                List<Node> sources = merge instanceof SequenceNode sequence ? sequence.getValue() : List.of(merge);
+                for (Node source : sources) {
+                    Optional<List<NodeTuple>> sourceEntries = source instanceof MappingNode sourceMapping
+                            ? yamlV3Entries(sourceMapping, done, merging) : Optional.empty();
+                    if (sourceEntries.isEmpty()) {
+                        return Optional.empty();
+                    }
+                    sourceEntries.get().forEach(sourceEntry -> {
+                        String key = text(sourceEntry.getKeyNode());
+                        entries.putIfAbsent(key == null ? sourceEntry : key, sourceEntry);
+                    });
+                }
+            }
+            List<NodeTuple> result = new ArrayList<>(entries.values());
+            done.put(mapping, result);
+            return Optional.of(result);
+        } finally {
+            merging.remove(mapping);
+        }
+    }
+
+    /** Whether the mapping sets a key twice, a merge key among them, as gopkg.in/yaml.v3 refuses for any mapping. */
+    private static boolean repeatsAKey(MappingNode mapping) {
+        Set<String> keys = new HashSet<>();
+        return mapping.getValue().stream()
+                .map(entry -> text(entry.getKeyNode()))
+                .anyMatch(key -> key != null && !keys.add(key));
+    }
+
     private static boolean isMergeKey(Node key) {
         return key instanceof ScalarNode scalar && "<<".equals(scalar.getValue())
                 && (scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN || Tag.MERGE.equals(scalar.getTag()));
