@@ -50,6 +50,7 @@ public final class DynamoDbConditionKeys {
         if (body == null || !body.isObject()) {
             return new Result(List.of(), List.of(), null);
         }
+        body = DynamoDbLoneSurrogates.replace(body);
         String pkName = partitionKeyName(table);
         List<String> leadingKeys = new ArrayList<>();
         Set<String> attributes = new LinkedHashSet<>();
@@ -149,6 +150,7 @@ public final class DynamoDbConditionKeys {
         if (body == null || !body.isObject()) {
             return new Result(List.of(), List.of(), null);
         }
+        body = DynamoDbLoneSurrogates.replace(body);
         String pkName = partitionKeyName(table);
         List<String> leadingKeys = new ArrayList<>();
         Set<String> attributes = new LinkedHashSet<>();

@@ -745,7 +745,7 @@ public class DynamoDbBulkOperationService implements Resettable {
     private JsonNode parseRecord(String line) {
         JsonNode record;
         try {
-            record = strictReader.readTree(line);
+            record = DynamoDbLoneSurrogates.replace(strictReader.readTree(line));
         } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid JSON: " + e.getOriginalMessage());
         }

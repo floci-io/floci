@@ -261,6 +261,12 @@ each map on its document path again and leaves the other maps as they are. A val
 keeps the order of that attribute.
 Set `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER=false` to turn the shuffle off. The setting works with the native backend only. With the `local` backend, responses keep the order DynamoDB Local returns.
 
+## Lone surrogates
+
+As on DynamoDB, a lone UTF-16 surrogate in a request, such as `"\ud800"`, is read as `?` in key and attribute
+values. In an attribute name it is refused. The same applies to the records `ImportTable` and `StartBulkPutItems` read from S3, and to
+the keys IAM conditions such as `dynamodb:LeadingKeys` are checked against.
+
 ## Time to Live
 
 With TTL enabled, a sweep runs every 60 seconds and deletes the items whose TTL attribute holds an
