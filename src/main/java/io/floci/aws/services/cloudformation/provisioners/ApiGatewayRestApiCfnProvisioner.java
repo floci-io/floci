@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * CloudFormation provisioning for the REST API Gateway core types. RestApi, Resource, Method,
@@ -78,6 +79,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String REQUEST_VALIDATOR_KIND = "REQUEST_VALIDATOR";
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
+    private static final Pattern STAGE_VARIABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
+    private static final Pattern STAGE_VARIABLE_VALUE = Pattern.compile("[A-Za-z0-9-._~:/?#&=,]+");
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
     private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
             "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
@@ -1149,21 +1152,27 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "RestApiId");
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
+        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
+        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
+        // Its variables are read first, as a deployment is not deleted when they are refused.
+        String stageName = ctx.resolveOptional(props, "StageName");
+        boolean createsStage = stageName != null && !stageName.isBlank();
+        JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
+        Map<String, String> variables = createsStage ? stageVariables(stageDescription, ctx) : Map.of();
 
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
         r.getAttributes().put("DeploymentId", deployment.id());
 
-        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
-        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        String stageName = ctx.resolveOptional(props, "StageName");
-        if (stageName != null && !stageName.isBlank()) {
+        if (createsStage) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
-            JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
             if (stageDescription != null && stageDescription.has("Description")) {
                 stageReq.put("description", ctx.resolveOptional(stageDescription, "Description"));
+            }
+            if (!variables.isEmpty()) {
+                stageReq.put("variables", variables);
             }
             apiGatewayService.createStage(region, apiId, stageReq);
         }
@@ -1213,6 +1222,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!logs.isEmpty()) {
             req.put("accessLogSettings", logs);
         }
+        Map<String, String> variables = stageVariables(props, ctx);
+        if (!variables.isEmpty()) {
+            req.put("variables", variables);
+        }
         Map<String, MethodSetting> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) -> methods.put(key,
                 objectMapper.convertValue(methodSettingFields(entry, ctx.engine()), MethodSetting.class)));
@@ -1260,6 +1273,18 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 ACCESS_LOG_FIELDS.forEach((property, field) -> {
                     if (priorLogs.hasNonNull(property)) {
                         changes.putIfAbsent("/accessLogSettings/" + field, null);
+                    }
+                });
+            }
+        }
+        Map<String, String> variables = stageVariables(props, ctx);
+        variables.forEach((name, value) -> changes.put("/variables/" + name, value));
+        if (ctx.priorProperties() != null) {
+            JsonNode priorVariables = ctx.priorEngine().resolvePropertyShape(ctx.priorProperties().get("Variables"));
+            if (priorVariables != null) {
+                priorVariables.properties().forEach(prior -> {
+                    if (!variables.containsKey(prior.getKey())) {
+                        changes.put("/variables/" + prior.getKey(), null);
                     }
                 });
             }
@@ -1314,23 +1339,54 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return fields;
     }
 
+    /** The variables a stage declares, refusing the names and values API Gateway does not allow. */
+    private static Map<String, String> stageVariables(JsonNode owner, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolvePropertyShape(owner == null ? null : owner.get("Variables"));
+        Map<String, String> variables = new HashMap<>();
+        if (node != null && !node.isNull() && !node.isMissingNode()) {
+            CfnPropertyTypes.requireType("Variables", node, JsonNodeType.OBJECT);
+            node.properties().forEach(entry -> {
+                String text = stringMember("Variables", entry.getKey(), entry.getValue(), ctx);
+                if (text != null) {
+                    if (!STAGE_VARIABLE_NAME.matcher(entry.getKey()).matches()
+                            || !STAGE_VARIABLE_VALUE.matcher(text).matches()) {
+                        throw new AwsException("BadRequestException", "Invalid stage variable " + entry.getKey()
+                                + ": names take letters, digits and underscores, and values must match "
+                                + STAGE_VARIABLE_VALUE, 400);
+                    }
+                    variables.put(entry.getKey(), text);
+                }
+            });
+        }
+        return variables;
+    }
+
     private static Map<String, String> accessLogSettings(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolvePropertyShape(props == null ? null : props.get("AccessLogSetting"));
         Map<String, String> fields = new HashMap<>();
         if (node != null && !node.isNull() && !node.isMissingNode()) {
             CfnPropertyTypes.requireType("AccessLogSetting", node, JsonNodeType.OBJECT);
             ACCESS_LOG_FIELDS.forEach((property, field) -> {
-                JsonNode value = ctx.engine().resolveNodeOmittingNoValue(node.get(property));
-                if (value != null && !value.isNull() && !value.isMissingNode()) {
-                    if (value.isContainer()) {
-                        throw CfnPropertyTypes.templateMismatch("AccessLogSetting." + property, "String",
-                                value.isArray() ? "JSONArray" : "JSONObject");
-                    }
-                    fields.put(field, JsonNodes.asText(value));
+                String text = stringMember("AccessLogSetting", property, node.get(property), ctx);
+                if (text != null) {
+                    fields.put(field, text);
                 }
             });
         }
         return fields;
+    }
+
+    /** The text of one member of a string map or object, or null when the template leaves it out. */
+    private static String stringMember(String owner, String member, JsonNode written, ProvisionContext ctx) {
+        JsonNode value = ctx.engine().resolveNodeOmittingNoValue(written);
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        if (value.isContainer()) {
+            throw CfnPropertyTypes.templateMismatch(owner + "." + member, "String",
+                    value.isArray() ? "JSONArray" : "JSONObject");
+        }
+        return JsonNodes.asText(value);
     }
 
     /**
