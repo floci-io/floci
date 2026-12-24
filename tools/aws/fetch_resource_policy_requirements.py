@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Vendor the resource types whose own policy must allow a request, which identity policies cannot grant without it,
 those whose grants allow their grantees, the permissions a type's policy does not give, the services whose resources
-take no resource-based policy and the actions a service's resource-based policy alone gives, into
+take no resource-based policy, the actions a service's resource-based policy alone gives and the services whose
+resource-based policies do not restrict the root of the account owning the resource, into
 src/main/resources/aws/resource-policy-requirements.json, which the IAM enforcement reads.
 
 Within one account a request is allowed when either the caller's identity policies or the resource's policy allow it
@@ -73,6 +74,17 @@ of the endpoint serving it authorizes its page as (tools/aws/regen_rest_routes.p
 page's URL), which the IAM request resources table must have. A page no longer saying so, a row no longer giving "No",
 a list no longer following its sentence and a sentence linking another page are refused.
 
+The root user of the account owning a resource is decided by the resource's policy as any other principal is ("you can
+specify the root user as the principal in a resource-based policy or an ACL", IAM User Guide, "Policies and the root
+user"), except in a service whose guide says its resource-based policies do not restrict that root. Aurora DSQL's is
+the one guide of a service saying so, in the warning this script copies as it stands:
+
+    The AWS account root user of the account that owns the cluster always retains full access to its own resources,
+    regardless of resource-based policy conditions, including VPC source restrictions. Resource-based policies don't
+    restrict access for the root user.
+
+    https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html
+
 Run from anywhere in the repo:
     python3 tools/aws/fetch_resource_policy_requirements.py           # rewrite the vendored file
     python3 tools/aws/fetch_resource_policy_requirements.py --verify  # online: the file still says what the pages do
@@ -104,12 +116,15 @@ REDSHIFT_IAM = "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-au
 DELEGATION = "https://docs.aws.amazon.com/organizations/latest/userguide/orgs-policy-delegate.html"
 PUT_RESOURCE_POLICY = "https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html"
 ACL_OVERVIEW = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
+DSQL_POLICIES = "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html"
 # The sections of the output: the types whose own policy must allow a request, the types whose grants allow their
 # grantees, and the permissions a type's policy does not give.
 REQUIREMENTS, GRANTED, NOT_EFFECTIVE = "requirements", "grants", "notEffective"
 # The services whose resources take no resource-based policy, and those whose resource-based policy gives only the
 # actions a page lists.
 UNSUPPORTED, GIVEN_ONLY = "unsupported", "givenOnly"
+# The services whose resource-based policies do not restrict the root of the account owning the resource.
+ROOT_UNRESTRICTED = "rootUnrestricted"
 # Each page, granted for the types its paragraph speaks of, in the section it speaks to, with the sentences that
 # paragraph must say.
 PAGES = {
@@ -173,11 +188,24 @@ GIVING_ONLY = {
     "aps": {"page": PUT_RESOURCE_POLICY, "says": "Only Prometheus-compatible APIs can be used for workspace sharing.",
             "listedOn": regen_aps_prometheus_apis.INDEX_PAGE, "lists": regen_aps_prometheus_apis.read_index},
 }
+# Each service whose resource-based policies do not restrict the root of the account owning the resource, by its
+# namespace, with the sentences of the paragraph of its own guide saying so.
+UNRESTRICTING = {
+    "dsql": {
+        "page": DSQL_POLICIES,
+        "says": (
+            "The AWS account root user of the account that owns the cluster always retains full access to its own "
+            "resources, regardless of resource-based policy conditions, including VPC source restrictions.",
+            "Resource-based policies don't restrict access for the root user.",
+        ),
+    },
+}
 SOURCES = tuple(dict.fromkeys([*PAGES, *(entry["page"] for entry in (*UNSUPPORTING.values(),
-                                                                     *GIVING_ONLY.values())),
+                                                                     *GIVING_ONLY.values(),
+                                                                     *UNRESTRICTING.values())),
                                *(entry["listedOn"] for entry in GIVING_ONLY.values() if "listedOn" in entry)]))
 # What --verify compares, the file's date aside.
-FIELDS = (REQUIREMENTS, GRANTED, NOT_EFFECTIVE, UNSUPPORTED, GIVEN_ONLY)
+FIELDS = (REQUIREMENTS, GRANTED, NOT_EFFECTIVE, UNSUPPORTED, GIVEN_ONLY, ROOT_UNRESTRICTED)
 PARAGRAPH = re.compile(r"<p>(.*?)</p>", re.S)
 # The services table: the column giving whether a service's resources take a resource-based policy.
 COLUMN = "Resource-based policies"
@@ -239,9 +267,7 @@ def unsupported(fetch, request_resources: dict) -> list[dict]:
     entries = []
     for namespace, source in UNSUPPORTING.items():
         url = source["page"]
-        if namespace not in formats(request_resources):
-            raise ValueError(f"{url} is read for {namespace}, which the IAM request resources table gives no ARN "
-                             f"format of")
+        known_namespace(url, namespace, request_resources)
         entry = {"namespace": namespace, "page": url}
         if "row" in source:
             value = row_value(url, fetch(url), source["row"])
@@ -252,6 +278,26 @@ def unsupported(fetch, request_resources: dict) -> list[dict]:
             entry.update(paragraph=paragraph(url, fetch(url), source["says"]), says=list(source["says"]))
         entries.append(entry)
     return entries
+
+
+def root_unrestricted(fetch, request_resources: dict) -> list[dict]:
+    """Each service whose resource-based policies do not restrict the root of the account owning the resource, with
+    the paragraph of its page saying so, which must be a namespace the IAM request resources table gives ARN formats
+    of."""
+    entries = []
+    for namespace, source in UNRESTRICTING.items():
+        url = source["page"]
+        known_namespace(url, namespace, request_resources)
+        entries.append({"namespace": namespace, "page": url, "paragraph": paragraph(url, fetch(url), source["says"]),
+                        "says": list(source["says"])})
+    return entries
+
+
+def known_namespace(url: str, namespace: str, request_resources: dict) -> None:
+    """Refuses a page read for a namespace the IAM request resources table gives no ARN format of."""
+    if namespace not in formats(request_resources):
+        raise ValueError(f"{url} is read for {namespace}, which the IAM request resources table gives no ARN "
+                         f"format of")
 
 
 def given_only(fetch, request_resources: dict, routed: dict[str, dict] | None = None) -> list[dict]:
@@ -342,6 +388,7 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
             sections[grant["section"]].append(entry)
     sections[UNSUPPORTED] = unsupported(fetch, request_resources)
     sections[GIVEN_ONLY] = given_only(fetch, request_resources, routed)
+    sections[ROOT_UNRESTRICTED] = root_unrestricted(fetch, request_resources)
     return {
         "_source": {
             "pages": list(SOURCES),
@@ -353,8 +400,9 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
                     "allow their grantees what policies do not (grants); each permission a type's policy does "
                     "not give (notEffective); by the Service Reference's namespace, each service whose resources "
                     "take no resource-based policy, with its page's sentence or its row of the IAM User Guide's "
-                    "table (unsupported); and each service whose resource-based policy gives only the actions its "
-                    "page lists (givenOnly).",
+                    "table (unsupported); each service whose resource-based policy gives only the actions its "
+                    "page lists (givenOnly); and each service whose resource-based policies do not restrict the root "
+                    "of the account owning the resource (rootUnrestricted).",
         },
         **sections,
     }

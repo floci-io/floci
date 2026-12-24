@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests for fetch_resource_policy_requirements.py, on pages laid out as the KMS developer guide's, the IAM User
 Guide's table of services, the Systems Manager and Amazon Redshift IAM pages, the Organizations delegation page,
-Amazon Managed Service for Prometheus's PutResourcePolicy and Prometheus-compatible APIs pages and the S3 user guide's
-ACL overview are."""
+Amazon Managed Service for Prometheus's PutResourcePolicy and Prometheus-compatible APIs pages, the S3 user guide's
+ACL overview and the Aurora DSQL user guide's resource-based policies page are."""
 
 from __future__ import annotations
 
@@ -67,6 +67,16 @@ REDSHIFT_PAGE = '''<h2 id="redshift-policy-resources.resource-permissions">Resou
     policies.</p>
 <p><b>Principal</b> – Amazon Redshift doesn't support resource-based policies.</p>'''
 
+DSQL_PAGE = '''<p>For more information about the differences between identity-based and resource-based policies, see
+    <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html">Identity-based
+    policies and resource-based policies</a> in the <em>IAM User Guide</em>.</p><div class="awsdocs-note
+    awsdocs-warning"><div class="awsdocs-note-title"><div class="awsdocs-block-title">Warning</div></div><div
+    class="awsdocs-note-text"><p>The AWS account root user of the account that owns the cluster always retains full
+    access to its own resources, regardless of resource-based policy conditions, including
+    VPC source restrictions. Resource-based policies don't restrict access for the root
+    user. To limit root user access to your clusters, use IAM identity-based policies or
+    avoid using root credentials for database connections.</p></div></div>'''
+
 DELEGATION_PAGE = '''<h6>Supported delegation policy actions</h6><p>The following actions are supported for
     delegation policy:
     </p> <div class="itemizedlist"> <ul class="itemizedlist" type="disc"><li class="listitem"><p><code class="code">
@@ -102,6 +112,7 @@ ROUTED = {"aps-prometheus": {"authorized": {"apis": [
 FORMATS = {
     "arnFormats": {
         "aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"},
+        "dsql": {"Cluster": "arn:${Partition}:dsql:${Region}:${Account}:cluster/${Identifier}"},
         "kms": {"key": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"},
         "organizations": {"handshake": "arn:${Partition}:organizations::${Account}:handshake/${HandshakeId}"},
         "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
@@ -124,11 +135,11 @@ FORMATS = {
 def built(page: str = PAGE, formats: dict = FORMATS, grants: str = GRANTS_PAGE, retiring: str = RETIRING_PAGE,
           services: str = SERVICES_PAGE, ssm: str = SSM_PAGE, redshift: str = REDSHIFT_PAGE,
           delegation: str = DELEGATION_PAGE, put_policy: str = PUT_POLICY_PAGE, amp_apis: str = AMP_INDEX,
-          routed: dict = ROUTED, acl: str = ACL_PAGE) -> dict:
+          routed: dict = ROUTED, acl: str = ACL_PAGE, dsql: str = DSQL_PAGE) -> dict:
     return f.build({f.KEY_POLICIES: page, f.GRANTS: grants, f.RETIRING: retiring, f.SERVICES_TABLE: services,
                     f.SSM_IAM: ssm, f.REDSHIFT_IAM: redshift, f.DELEGATION: delegation, f.ACL_OVERVIEW: acl,
-                    f.PUT_RESOURCE_POLICY: put_policy, regen_aps_prometheus_apis.INDEX_PAGE: amp_apis}.__getitem__,
-                   formats, routed)
+                    f.PUT_RESOURCE_POLICY: put_policy, regen_aps_prometheus_apis.INDEX_PAGE: amp_apis,
+                    f.DSQL_POLICIES: dsql}.__getitem__, formats, routed)
 
 
 def test_the_paragraph_saying_both_sentences_grants_its_type():
@@ -230,6 +241,23 @@ def test_a_service_the_request_resources_table_gives_no_arn_format_of_is_refused
         built(formats=formats)
 
 
+def test_a_service_whose_guide_says_its_policies_do_not_restrict_the_owners_root_is_root_unrestricted():
+    (dsql,) = built()["rootUnrestricted"]
+    assert dsql["namespace"] == "dsql" and dsql["page"] == f.DSQL_POLICIES
+    assert dsql["paragraph"].startswith("The AWS account root user of the account that owns the cluster always "
+                                        "retains full access to its own resources")
+    assert "Resource-based policies don't restrict access for the root user." in dsql["paragraph"]
+    assert dsql["says"] == list(f.UNRESTRICTING["dsql"]["says"])
+
+
+def test_a_root_page_no_longer_saying_it_or_of_a_namespace_with_no_arn_format_is_refused():
+    with pytest.raises(ValueError, match="in 0 paragraphs"):
+        built(dsql=DSQL_PAGE.replace("don't restrict", "restrict"))
+    formats = {**FORMATS, "arnFormats": {key: value for key, value in FORMATS["arnFormats"].items() if key != "dsql"}}
+    with pytest.raises(ValueError, match="read for dsql, which the IAM request resources table gives no ARN format"):
+        built(formats=formats)
+
+
 def test_the_delegation_page_lists_the_only_actions_an_organizations_policy_gives():
     given, _ = built()["givenOnly"]
     assert given == {"namespace": "organizations", "page": f.DELEGATION,
@@ -288,6 +316,8 @@ def test_the_vendored_file_grants_what_the_fetcher_does():
         (namespace, source["page"]) for namespace, source in f.UNSUPPORTING.items()]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.GIVEN_ONLY]] == [
         (namespace, source["page"]) for namespace, source in f.GIVING_ONLY.items()]
+    assert [(entry["namespace"], entry["page"]) for entry in vendored[f.ROOT_UNRESTRICTED]] == [
+        (namespace, source["page"]) for namespace, source in f.UNRESTRICTING.items()]
     organizations, aps = vendored[f.GIVEN_ONLY]
     assert "organizations:DescribeHandshake" in organizations["actions"]
     assert "organizations:AcceptHandshake" not in organizations["actions"]

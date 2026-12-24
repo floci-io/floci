@@ -4405,17 +4405,25 @@ SCP semantics match AWS: SCPs never grant permissions — they cap what identity
 may allow; the organization's **management account is exempt**; and an account outside
 any organization is unaffected. The `test` credential is never SCP-denied.
 
-**The account-root principal is subject to SCPs.** floci's account root is a bare
-12-digit account-id access key (the LocalStack multi-account convention). It carries no
-registered IAM identity, so it normally takes the unknown-key bypass. But when the access
-key equals its own account ID **and** that account has an effective SCP ceiling
+**The account-root principal is subject to SCPs and resource policies.** floci's account root
+is a bare 12-digit account-id access key (the LocalStack multi-account convention). It carries
+no registered IAM identity, so floci synthesizes an allow-everything root identity for it: no
+identity policies, permission boundary, or session policy attach to the bare account key. Every
+other policy still limits it, as the IAM user guide says of the root user: "you can specify the
+root user as the principal in a resource-based policy or an ACL. [...] the root user is affected
+by SCPs and RCPs for the account". When the account has an effective SCP ceiling
 (`effectiveScpLevels != null` — i.e. it is a non-management member under a root with the
-SCP policy type enabled and at least one attached SCP), floci synthesizes an
-allow-everything root identity and evaluates the request against the SCP chain. In that
-case **SCPs apply and nothing else does** — no identity policies, permission boundary, or
-session policy attaches to the bare account key. If the account has no effective SCP
-ceiling (the management account, an account outside any organization, or the SCP type
-disabled), the bare key still bypasses enforcement on its own account's resources. On a
+SCP policy type enabled and at least one attached SCP), the request is evaluated against the
+SCP chain. Every request of the root key is decided in full, the resources of each part, companion
+and forwarded call included, so a resource policy refuses it what the policy denies, such as a
+bucket policy denying the root `s3:GetObject` (on a copy's source as well), or a KMS key whose key
+policy does not allow the account ("No AWS principal, including the account root user or key
+creator, has any permissions to a KMS key unless they are explicitly allowed, and never denied, in
+a key policy, IAM policy, or grant"). The three operations botocore's S3 model says the bucket
+owner's root calls past its bucket policy (`GetBucketPolicy`, `PutBucketPolicy`,
+`DeleteBucketPolicy`) stay allowed. Aurora DSQL's cluster policies do not restrict the owner's
+root at all, as its user guide says ("Resource-based policies don't restrict access for the root
+user"). On a
 resource of another account, a bucket the global bucket namespace resolves in its owner's
 account, a KMS key whose ARN names another account, or any other resource that can carry a
 resource policy, such as a secret, it is decided as any principal of another account is: its
@@ -6370,8 +6378,7 @@ the emulator cannot reason about:
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is, a `Bearer` token on an operation that takes one left alone. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
-| Bare account-id key with no SCP ceiling | Allowed. With no organization or SCP enforcement off, the account root keeps the historical bypass. |
-| Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain. |
+| Bare account-id key | Enforced as the account root: its own side allows everything, and the SCP chain, where the account has one, and each resource's policy limit it as they limit any other principal. An Aurora DSQL cluster's policy does not restrict the owner's root. |
 
 ## Service-linked roles
 
