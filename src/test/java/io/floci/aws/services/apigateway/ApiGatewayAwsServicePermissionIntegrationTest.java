@@ -23,6 +23,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.allow;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
@@ -81,14 +82,14 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleAllowedToPublishToTheTopicPublishes() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn)));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn)));
 
         execute(apiId).statusCode(200).body(containsString("MessageId"));
     }
 
     @Test
     void roleAllowedToPublishToAnotherTopicGetsTheServicesAccessDenied() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn + "-other")));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn + "-other")));
 
         execute(apiId).statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
@@ -97,7 +98,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustApiGatewayAnswersInternalServerError() {
-        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(statement("sns:Publish", topicArn))));
+        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(allow("sns:Publish", topicArn))));
 
         execute(apiId).statusCode(500).body("message", equalTo("Internal server error"));
     }
@@ -131,7 +132,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodPublishesWhenTheCallersPoliciesAllowIt() throws Exception {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
-        executeAs(apiId, "/send", caller(roleCleanup, statement("sns:Publish", topicArn)))
+        executeAs(apiId, "/send", caller(roleCleanup, allow("sns:Publish", topicArn)))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -140,7 +141,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
         executeAs(apiId, "/send",
-                caller(roleCleanup, statement("sns:Publish", topicArn + "-other")))
+                caller(roleCleanup, allow("sns:Publish", topicArn + "-other")))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
@@ -168,7 +169,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "false") + "}";
 
         executeAs(apiId, "/send",
-                caller(roleCleanup, statement("sns:Publish", topicArn), direct))
+                caller(roleCleanup, allow("sns:Publish", topicArn), direct))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -178,7 +179,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         // The topic is checked as the ARN names it and as the API's account's topic of that name, so the caller's
         // policy covers the name in any account.
         String topicInAnyAccount = "arn:aws:sns:" + REGION + ":*:" + otherTopic.substring(otherTopic.lastIndexOf(':') + 1);
-        SignedSession caller = caller(roleCleanup, statement("sns:Publish", topicInAnyAccount));
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", topicInAnyAccount));
         allowPublishTo(otherTopic);
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
@@ -201,7 +202,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodIsRefusedAnotherAccountsTopicWhenOnlyTheCallersPoliciesAllowIt()
             throws Exception {
         String otherTopic = otherAccountTopic();
-        SignedSession caller = caller(roleCleanup, statement("sns:Publish", otherTopic));
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", otherTopic));
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
         executeAs(apiId, "/send", caller).statusCode(403)
@@ -211,7 +212,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     @Test
     void queryIntegrationRoleAllowedToSendToTheQueueSends() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue))));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue))));
 
         execute(apiId).statusCode(200).body(containsString("<SendMessageResponse"));
     }
@@ -219,7 +220,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     @Test
     void queryIntegrationRoleAllowedToSendToAnotherQueueGetsTheServicesAccessDenied() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue) + "-other")));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue) + "-other")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
     }
@@ -230,7 +231,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
      */
     @Test
     void queryIntegrationCreatingATaggedTopicNeedsTheTaggingAction() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AuthorizationError</Code>"))
                 .body(containsString("sns:TagResource"));
@@ -238,8 +239,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void queryIntegrationCreatingATaggedTopicWithTheTaggingActionCreatesIt() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*"),
-                statement("sns:TagResource", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*"),
+                allow("sns:TagResource", "*")));
 
         execute(apiId).statusCode(200).body(containsString("<CreateTopicResponse"));
     }
@@ -385,10 +386,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 "integration-" + UUID.randomUUID().toString().substring(0, 8),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\""
                         + service + "\"},\"Action\":\"sts:AssumeRole\"}]}", policy);
-    }
-
-    private static String statement(String action, String resource) {
-        return EnforcementFixtures.statement("Allow", action, resource);
     }
 
     private static String policy(String... statements) {

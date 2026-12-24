@@ -77,10 +77,15 @@ final class ApiGatewayLambdaFixtures {
      */
     static SignedSession caller(PartitionCleanup cleanup, String... statements) {
         List<String> allowed = new ArrayList<>(List.of(statements));
-        allowed.add(EnforcementFixtures.statement("Allow", "execute-api:Invoke", "*"));
+        allowed.add(allow("execute-api:Invoke", "*"));
         String roleArn = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
                 EnforcementFixtures.uniqueName("caller"), EnforcementFixtures.policyOf(String.join(",", allowed)));
         return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
+    }
+
+    /** A policy statement that allows {@code action} on {@code resource}. */
+    static String allow(String action, String resource) {
+        return EnforcementFixtures.statement("Allow", action, resource);
     }
 
     /** A POST to {@code path} of the API's stage {@code test}, signed by {@code caller}. */

@@ -44,14 +44,12 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
     private final IamEnforcementFilter iamEnforcement;
-    private final IamConditionContextResolver conditions;
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
                                            RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
-                                           RegionResolver regionResolver, IamEnforcementFilter iamEnforcement,
-                                           IamConditionContextResolver conditions) {
+                                           RegionResolver regionResolver, IamEnforcementFilter iamEnforcement) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
@@ -59,60 +57,40 @@ public class ApiGatewayIntegrationAuthorizer {
         this.catalog = catalog;
         this.regionResolver = regionResolver;
         this.iamEnforcement = iamEnforcement;
-        this.conditions = conditions;
-    }
-
-    /**
-     * Whether an integration may make a call. One that passes the caller through calls as the caller
-     * {@code callerAuthorization} names, with the condition keys {@code resourceArn} gives a direct call
-     * ({@link #callerRefusal(String, String, String, String, Map)}).
-     *
-     * @param credentials the integration's role ARN, or null or blank for none
-     * @param action      the IAM action, such as {@code lambda:InvokeFunction}
-     * @param resourceArn the target resource, or {@code *} for an action that acts on none
-     * @param region      the Region the call is made in, which the policies of a role and of a caller see as
-     *                    {@code aws:RequestedRegion}
-     * @param sourceArn   the execute-api ARN of the request
-     * @param accountId   the account that owns the API
-     * @param callerAuthorization the credential an {@code AWS_IAM} method verified the signature of, in the form
-     *                            {@link IntegrationCaller#authorization} gives it, or null when the request carries
-     *                            no caller identity
-     */
-    public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
-                           String accountId, String callerAuthorization) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return true;
-        }
-        boolean passthrough = passesCallerThrough(credentials);
-        Optional<String> refusal;
-        if (passthrough && callerAuthorization != null) {
-            refusal = callerRefusal(callerAuthorization, action, resourceArn, region,
-                    conditions.withResourceContext(Map.of(), action, resourceArn));
-        } else if (credentials == null || credentials.isBlank() || passthrough) {
-            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
-        } else {
-            refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE), sourceArn,
-                    List.of());
-            if (refusal.isEmpty()) {
-                refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
-            }
-        }
-        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
-                sourceArn, reason));
-        return refusal.isEmpty();
     }
 
     /**
      * Whether a call made on a request that carries no caller identity may proceed. Neither a {@code $connect}
      * authorizer nor a WebSocket route's integration has such an identity: an authorizer runs before the caller is
-     * known, and a WebSocket frame arrives over a connection no AWS principal signed. The caller-passthrough value
-     * names no role to call as there, so it decides nothing, and a resource naming it is left to the target's
-     * resource policy as one with no credentials is. A real role is still decided the way {@link #mayCall} decides
-     * it.
+     * known, and a WebSocket frame arrives over a connection no AWS principal signed. A REST request has one only on an
+     * {@code AWS_IAM} method. The caller-passthrough value names no role to call as there, so it decides nothing, and a
+     * resource naming it is left to the target's resource policy as one with no credentials is. An integration with a
+     * role calls as the role, which has to be one API Gateway can assume.
+     *
+     * @param credentials the integration's role ARN, or null or blank for none
+     * @param action      the IAM action, such as {@code lambda:InvokeFunction}
+     * @param resourceArn the target resource, or {@code *} for an action that acts on none
+     * @param region      the Region the call is made in, which a role's policies see as
+     *                    {@code aws:RequestedRegion}
+     * @param sourceArn   the execute-api ARN of the request
+     * @param accountId   the account that owns the API
      */
     public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
             String sourceArn, String accountId) {
-        return mayCall(credentials, action, resourceArn, region, sourceArn, accountId, null);
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
+            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
+        }
+        Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
+                sourceArn, List.of());
+        if (refusal.isEmpty()) {
+            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+        }
+        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
+                sourceArn, reason));
+        return refusal.isEmpty();
     }
 
     /**
@@ -189,25 +167,17 @@ public class ApiGatewayIntegrationAuthorizer {
 
     private Optional<String> callerRefusal(String authorization, String operation, SentRequest request,
                                            String partition, String region, String accountId) {
-        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                callerRefusal(authorization, check.action(), check.resource(), region, context));
-    }
-
-    /**
-     * Why the caller {@code authorization} names may not have API Gateway make this call for it, or nothing when it
-     * may: its policies and the target's own decide together, with the keys in {@code context}, the values of a call a
-     * service makes for the principal, and {@code region} as the Region called.
-     */
-    private Optional<String> callerRefusal(String authorization, String action, String resource, String region,
-                                           Map<String, List<String>> context) {
-        Map<String, List<String>> forwarded = new HashMap<>(context);
-        IamConditionContextResolver.putForwardedCallValues(forwarded);
-        try {
-            iamEnforcement.authorizeForwardedResource(authorization, action, resource, region, forwarded);
-            return Optional.empty();
-        } catch (AwsException denied) {
-            return Optional.of(denied.getMessage());
-        }
+        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) -> {
+            Map<String, List<String>> forwarded = new HashMap<>(context);
+            IamConditionContextResolver.putForwardedCallValues(forwarded);
+            try {
+                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), region,
+                        forwarded);
+                return Optional.empty();
+            } catch (AwsException denied) {
+                return Optional.of(denied.getMessage());
+            }
+        });
     }
 
     private Optional<String> resourcePolicyRefusal(String operation, SentRequest request, String partition,

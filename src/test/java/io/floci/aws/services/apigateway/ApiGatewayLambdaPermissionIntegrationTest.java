@@ -33,6 +33,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.allow;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
@@ -364,6 +365,22 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         executeAs(apiId, "/items", caller).statusCode(200);
     }
 
+    /** The integration names an alias, so that is what the caller invokes, not the function it is of. */
+    @Test
+    void aPassedThroughCallerNeedsThePermissionOnTheAliasTheIntegrationNames() throws Exception {
+        String functionArn = createFunction("caller-" + suffix());
+        lambda(REGION).body("{\"Name\":\"live\",\"FunctionVersion\":\"$LATEST\"}")
+                .post("/2015-03-31/functions/{arn}/aliases", functionArn).then().statusCode(201);
+        String aliasArn = functionArn + ":live";
+        String apiId = createIamApi("AWS_PROXY", aliasArn);
+
+        executeAs(apiId, "/items", caller(roleCleanup, allow("lambda:InvokeFunction", functionArn))).statusCode(500);
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+
+        executeAs(apiId, "/items", caller(roleCleanup, allow("lambda:InvokeFunction", aliasArn))).statusCode(200);
+        verify(lambdaService).invokeTarget(any(), eq(aliasArn), any(), eq(InvocationType.RequestResponse));
+    }
+
     /** The call is made in the function's Region, which the caller's policies see as {@code aws:RequestedRegion}. */
     @Test
     void aPassedThroughCallerAllowedToInvokeInTheFunctionsRegionInvokesACrossRegionFunction() throws Exception {
@@ -461,10 +478,6 @@ class ApiGatewayLambdaPermissionIntegrationTest {
 
     private static String suffix() {
         return UUID.randomUUID().toString().substring(0, 8);
-    }
-
-    private static String allow(String action, String resource) {
-        return EnforcementFixtures.statement("Allow", action, resource);
     }
 
     /** A statement on invoking any function, for calls made in {@code region}. */

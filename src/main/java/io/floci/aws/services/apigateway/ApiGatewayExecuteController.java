@@ -1734,8 +1734,14 @@ public class ApiGatewayExecuteController {
         // once one was authenticated: an AWS_IAM method with a verified signature. On any other method nothing
         // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
         // is. The WebSocket plane, which has no caller at all, decides the same way.
-        return integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
-                sourceArn, source.accountId(), IntegrationCaller.of(credentials, verifiedCredential).authorization());
+        String caller = IntegrationCaller.of(credentials, verifiedCredential).authorization();
+        if (caller == null) {
+            return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
+                    functionArn, source.region(), sourceArn, source.accountId());
+        }
+        SentRequest invoke = SentRequest.json(objectMapper.createObjectNode().put("FunctionName", functionArn));
+        return integrationAuthorizer.serviceCallRefusal(credentials, "lambda", "Invoke", invoke, source.region(),
+                sourceArn, source.accountId(), caller).isEmpty();
     }
 
     /**
