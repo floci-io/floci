@@ -2754,6 +2754,19 @@ class CognitoServiceTest {
                 service.adminCreateUser(other.getId(), "bob", Map.of("sub", sub), "TempPass1!")));
     }
 
+    /** The user bar::alice of the pool foo is stored under the same prefix as the users of the pool foo::bar. */
+    @Test
+    void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
+        UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
+        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar"))), "us-east-1");
+        service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
+
+        assertEquals("shared", CognitoService.subjectOf(
+                service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+    }
+
     /** A migration trigger that answers for a user the pool has does not change the user's sub. */
     @Test
     void aMigratedUserThatExistsKeepsItsSub() {

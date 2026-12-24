@@ -234,6 +234,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final Object[] federatedAliasLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
+    /** The sub each creation in progress gives its user, which no other creation in the pool may give. */
+    private final Set<SubClaim> subClaims = ConcurrentHashMap.newKeySet();
 
     // Keyed by session token; contains SRP ephemeral state (bPrivate, B, A, secretBlock)
     private final CognitoAuthFlowHandler authFlowHandler;
@@ -2509,17 +2511,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         try {
             requireUsernameAvailable(pool, username);
-            String password = initialPassword(pool, temporaryPassword);
-            CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
+            String sub = attributes == null || usesAliasUsernames(pool) ? null : attributes.get("sub");
+            return withUnusedSub(pool, sub, () -> {
+                String password = initialPassword(pool, temporaryPassword);
+                CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
 
-            // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
-            authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
-            Invitation invitation = "SUPPRESS".equals(messageAction) ? null : new Invitation(password,
-                    deliveryMediums, invitationCustomMessage(pool, user, deliveryMediums, clientMetadata));
+                // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
+                authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
+                Invitation invitation = "SUPPRESS".equals(messageAction) ? null : new Invitation(password,
+                        deliveryMediums, invitationCustomMessage(pool, user, deliveryMediums, clientMetadata));
 
-            synchronized (lock) {
-                return storeAdminCreatedUserUnderUserLock(userPoolId, username, user, invitation);
-            }
+                synchronized (lock) {
+                    return storeAdminCreatedUserUnderUserLock(userPoolId, username, user, invitation);
+                }
+            });
         } finally {
             userCreatesInFlight.remove(inFlightKey);
         }
@@ -2666,8 +2671,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             resolvedAttributes.put(aliasAttributeForValue(pool, username), username);
             canonicalUsername = UUID.randomUUID().toString();
             resolvedAttributes.put("sub", canonicalUsername);
-        } else {
-            requireUnusedSub(pool, resolvedAttributes.get("sub"));
         }
 
         validateCustomAttributes(pool, resolvedAttributes);
@@ -2802,9 +2805,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } else {
             existing = findUserByUsername(pool, username);
             canonicalUsername = existing == null ? username : existing.getUsername();
-            if (existing == null) {
-                requireUnusedSub(pool, resolvedAttributes.get("sub"));
-            } else {
+            if (existing != null) {
                 resolvedAttributes.put("sub", subjectOf(existing));
             }
         }
@@ -2825,7 +2826,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setEnabled(true);
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
 
-        userStore.put(key, user);
+        String newSub = existing != null || aliasPool ? null : resolvedAttributes.get("sub");
+        withUnusedSub(pool, newSub, () -> {
+            userStore.put(key, user);
+            return user;
+        });
         LOG.infov("Migrated user {0} into pool {1} (status={2})", canonicalUsername, userPoolId, user.getUserStatus());
     }
 
@@ -2954,18 +2959,41 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     static void requireMutableAttributes(Iterable<String> attributeNames) {
         for (String name : attributeNames) {
             if ("sub".equals(name)) {
-                throw new AwsException("InvalidParameterException",
-                        "Cannot modify the non-mutable attribute sub", 400);
+                throw subRefused();
             }
         }
     }
 
-    /** A sub names one user of the pool: a new user takes a sub that no user of the pool has, or none. */
-    private void requireUnusedSub(UserPool pool, String sub) {
-        String prefix = pool.getId() + "::";
-        if (sub != null && userStore.scan(key -> key.startsWith(prefix)).stream()
-                .anyMatch(user -> sub.equals(subjectOf(user)))) {
-            requireMutableAttributes(List.of("sub"));
+    private static AwsException subRefused() {
+        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute sub", 400);
+    }
+
+    private record SubClaim(String accountId, String userPoolId, String sub) {
+    }
+
+    /**
+     * Creates a user with the {@code sub} its request gives, {@code null} for none. A sub names one user of the pool,
+     * so one that a user of the pool has is refused. So is one that another creation in progress gives, because that
+     * creation has not stored its user while its trigger runs.
+     */
+    private CognitoUser withUnusedSub(UserPool pool, String sub, Supplier<CognitoUser> creation) {
+        if (sub == null) {
+            return creation.get();
+        }
+        SubClaim claim = new SubClaim(regionResolver.getAccountId(), pool.getId(), sub);
+        if (!subClaims.add(claim)) {
+            throw subRefused();
+        }
+        try {
+            String prefix = pool.getId() + "::";
+            // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
+            if (userStore.scan(key -> key.startsWith(prefix)).stream()
+                    .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
+                throw subRefused();
+            }
+            return creation.get();
+        } finally {
+            subClaims.remove(claim);
         }
     }
 
