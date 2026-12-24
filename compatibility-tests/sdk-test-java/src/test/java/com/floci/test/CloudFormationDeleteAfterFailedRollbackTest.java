@@ -121,16 +121,28 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                 .map(LogGroup::logGroupName).toList();
     }
 
-    /** The user and log group; the update changes both and adds a group that collides with outsideGroup. */
+    /**
+     * The user and log group; the update changes both and adds a group that collides with outsideGroup.
+     * It also adds Overlap, which writes over the user's inline policy, so the rollback refuses to
+     * restore the user.
+     */
     private String template(boolean failingUpdate) {
-        String userExtra = failingUpdate
-                ? ", \"ManagedPolicyArns\": [\"arn:aws:iam::aws:policy/ReadOnlyAccess\"]" : "";
+        String action = failingUpdate ? "s3:PutObject" : "s3:GetObject";
         String groupExtra = failingUpdate ? ", \"RetentionInDays\": 7" : "";
         String dup = failingUpdate ? """
                 ,
+                "Overlap": {
+                  "Type": "AWS::IAM::Policy",
+                  "Properties": {
+                    "PolicyName": "app",
+                    "PolicyDocument": {"Version": "2012-10-17",
+                      "Statement": [{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "*"}]},
+                    "Users": [{"Ref": "User"}]
+                  }
+                },
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": ["User", "LogGroup"],
+                  "DependsOn": ["Overlap", "LogGroup"],
                   "Properties": {"LogGroupName": "%s"}
                 }""".formatted(outsideGroup) : "";
         return """
@@ -139,7 +151,9 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                     "User": {
                       "Type": "AWS::IAM::User",
                       "Properties": {
-                        "UserName": "%s"%s
+                        "UserName": "%s",
+                        "Policies": [{"PolicyName": "app", "PolicyDocument": {"Version": "2012-10-17",
+                          "Statement": [{"Effect": "Allow", "Action": "%s", "Resource": "*"}]}}]
                       }
                     },
                     "LogGroup": {
@@ -148,7 +162,7 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                     }%s
                   }
                 }
-                """.formatted(userName, userExtra, logGroup, groupExtra, dup);
+                """.formatted(userName, action, logGroup, groupExtra, dup);
     }
 
     private String awaitStable() throws InterruptedException {

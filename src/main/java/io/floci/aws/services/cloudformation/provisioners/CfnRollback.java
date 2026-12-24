@@ -518,6 +518,14 @@ public final class CfnRollback {
     public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
 
     /**
+     * Holds what an {@code AWS::IAM::User} had before an update changed it in place, what the update wrote
+     * and the attributes the resource had, so a failed stack update can undo only that. Written by
+     * {@code IamUserCfnProvisioner} after its last IAM call, or when its own undo did not complete, and
+     * spent by its {@code rollbackUpdate}.
+     */
+    public static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
+
+    /**
      * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
      * in-place update changed them, with the account and region that address it, so a failed
      * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its

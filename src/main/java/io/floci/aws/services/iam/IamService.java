@@ -1404,6 +1404,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /**
+     * Runs several changes to one user as one step, as {@link #withVerifiedRole} does for a role. A
+     * group cannot be recreated and the user's tags cannot change in between either.
+     */
+    public <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
+        synchronized (resourceNameLock) {
+            synchronized (tagLock) {
+                IamUser user = getUser(userName);
+                requireSameUser(user, userName, expectedUserId);
+                return operation.apply(user);
+            }
+        }
+    }
+
     public void tagUser(String userName, Map<String, String> newTags) {
         synchronized (tagLock) {
             IamUser user = getUser(userName);
@@ -1531,25 +1545,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void addUserToGroup(String groupName, String userName) {
-        IamGroup group = getGroup(groupName);
-        IamUser user = getUser(userName);
-        if (!group.getUserNames().contains(userName)) {
-            group.getUserNames().add(userName);
-            groups.put(groupName, group);
-        }
-        if (!user.getGroupNames().contains(groupName)) {
-            user.getGroupNames().add(groupName);
-            users.put(userName, user);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamUser user = getUser(userName);
+            if (!group.getUserNames().contains(userName)) {
+                group.getUserNames().add(userName);
+                groups.put(groupName, group);
+            }
+            if (!user.getGroupNames().contains(groupName)) {
+                user.getGroupNames().add(groupName);
+                users.put(userName, user);
+            }
         }
     }
 
     public void removeUserFromGroup(String groupName, String userName) {
-        IamGroup group = getGroup(groupName);
-        IamUser user = getUser(userName);
-        group.getUserNames().remove(userName);
-        groups.put(groupName, group);
-        user.getGroupNames().remove(groupName);
-        users.put(userName, user);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamUser user = getUser(userName);
+            group.getUserNames().remove(userName);
+            groups.put(groupName, group);
+            user.getGroupNames().remove(groupName);
+            users.put(userName, user);
+        }
     }
 
     public List<IamGroup> listGroupsForUser(String userName) {

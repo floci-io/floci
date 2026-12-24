@@ -16,13 +16,16 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,10 +34,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -563,5 +568,264 @@ class IamUserCfnProvisionerTest {
 
         // The ID makes IamService refuse the delete if the name now belongs to a replacement user.
         verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+    }
+
+    private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
+
+    private final IamService realIam =
+            spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "seed", DOCUMENT));
+    private final IamUserCfnProvisioner owner = new IamUserCfnProvisioner(realIam);
+
+    /** A stack's app-user, created from {@code before} and then updated to {@code after}. */
+    private StackResource updated(String before, String after) {
+        StackResource r = resource();
+        owner.provision(r, appUser(before), ctx());
+        owner.provision(r, appUser(after), updateCtx("app-user"));
+        return r;
+    }
+
+    private JsonNode appUser(String properties) {
+        return props("{\"UserName\": \"app-user\"" + (properties.isEmpty() ? "" : ", " + properties) + "}");
+    }
+
+    private String createPolicy(String name) {
+        return realIam.createPolicy(name, "/", null, DOCUMENT, Map.of()).getArn();
+    }
+
+    private static String managed(String arn) {
+        return "\"ManagedPolicyArns\": [\"" + arn + "\"]";
+    }
+
+    private static String inline(String... namesAndDocuments) {
+        List<String> policies = new ArrayList<>();
+        for (int i = 0; i < namesAndDocuments.length; i += 2) {
+            policies.add("{\"PolicyName\": \"" + namesAndDocuments[i] + "\", \"PolicyDocument\": "
+                    + namesAndDocuments[i + 1] + "}");
+        }
+        return "\"Policies\": [" + String.join(", ", policies) + "]";
+    }
+
+    private static String document(int size) {
+        return DOCUMENT.replace("\"Effect\"", "\"Sid\":\"" + "x".repeat(size - DOCUMENT.length() - 9) + "\",\"Effect\"");
+    }
+
+    private AwsException refusedRollback(StackResource r) {
+        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.USER_UPDATE_SNAPSHOT_ATTR));
+        return failure;
+    }
+
+    /** One step of the rollback fails, and ContinueUpdateRollback runs it again. */
+    @Test
+    void retriedRollbackFinishesRestoringTheUser() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        StackResource r = resource();
+        owner.provision(r, appUser(managed(before)), ctx());
+        Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
+        owner.provision(r, appUser(managed(after)), updateCtx("app-user"));
+        doThrow(new AwsException("ServiceFailure", "attach failed", 500))
+                .doCallRealMethod().when(realIam).attachUserPolicy("app-user", before);
+
+        assertEquals("attach failed", refusedRollback(r).getMessage());
+
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(List.of(before), realIam.getUser("app-user").getAttachedPolicyArns());
+        assertEquals(originalAttributes, r.getAttributes());
+    }
+
+    @Test
+    void rollbackKeepsChangesMadeAfterTheUpdateAndUndoesTheRest() {
+        String added = createPolicy("added");
+        String other = createPolicy("other");
+        StackResource r = updated("""
+                "Path": "/before/", "Tags": [{"Key": "team", "Value": "before"}, {"Key": "cost", "Value": "before"}],
+                """ + inline("app", DOCUMENT), """
+                "Path": "/after/", "Tags": [{"Key": "team", "Value": "after"}, {"Key": "cost", "Value": "after"}],
+                "PermissionsBoundary": "%s", %s, %s""".formatted(added, managed(added), inline("app", document(200))));
+        realIam.putUserPolicy("app-user", "app", document(300));
+        realIam.tagUser("app-user", Map.of("team", "later"));
+        realIam.updateUser("app-user", null, "/later/");
+        realIam.putUserPermissionsBoundary("app-user", other);
+
+        AwsException failure = refusedRollback(r);
+
+        assertEquals("ConcurrentModification", failure.getErrorCode());
+        assertEquals("Cannot restore the permissions boundary of user app-user because it was changed after the update.",
+                failure.getMessage());
+        assertEquals(List.of("Cannot restore inline policy app on app-user because its rollback ownership or state "
+                        + "changed after the update.",
+                "Cannot restore the path of user app-user because it was changed after the update.",
+                "Cannot restore the tag team of user app-user because it was changed after the update."),
+                Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(Map.of("app", document(300)), user.getInlinePolicies());
+        assertEquals("/later/", user.getPath());
+        assertEquals(other, user.getPermissionsBoundaryArn());
+        assertEquals(Map.of("team", "later", "cost", "before"), user.getTags());
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+    }
+
+    /** The update changed only a tag, so what someone edits meanwhile is not its to restore. */
+    @Test
+    void rollbackLeavesWhatTheUpdateDidNotChangeAlone() {
+        String arn = createPolicy("app-policy");
+        realIam.createGroup("developers", "/");
+        String same = ", \"Groups\": [\"developers\"], " + managed(arn) + ", " + inline("app", DOCUMENT);
+        StackResource r = updated("\"Tags\": [{\"Key\": \"team\", \"Value\": \"before\"}]" + same,
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"after\"}]" + same);
+        realIam.putUserPolicy("app-user", "app", document(200));
+        realIam.detachUserPolicy("app-user", arn);
+        realIam.removeUserFromGroup("developers", "app-user");
+        realIam.updateUser("app-user", null, "/later/");
+        realIam.tagUser("app-user", Map.of("other", "later"));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(Map.of("team", "before", "other", "later"), user.getTags());
+        assertEquals(Map.of("app", document(200)), user.getInlinePolicies());
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+        assertEquals(List.of(), user.getGroupNames());
+        assertEquals("/later/", user.getPath());
+    }
+
+    @Test
+    void rollbackGivesARecreatedUserNothing() {
+        String before = createPolicy("before");
+        StackResource r = updated(managed(before) + ", " + inline("app", DOCUMENT), "");
+        realIam.deleteUser("app-user");
+        realIam.createUser("app-user", "/");
+
+        assertEquals("EntityAlreadyExists", refusedRollback(r).getErrorCode());
+
+        IamUser recreated = realIam.getUser("app-user");
+        assertEquals(List.of(), recreated.getAttachedPolicyArns());
+        assertEquals(Map.of(), recreated.getInlinePolicies());
+    }
+
+    /** A policy that cannot be put back must not leave the user without its boundary or its groups. */
+    @Test
+    void rollbackDoesNotAttachAPolicyRecreatedUnderTheSameArn() {
+        String arn = createPolicy("app-policy");
+        String boundary = createPolicy("boundary");
+        realIam.createGroup("developers", "/");
+        StackResource r = updated("\"Groups\": [\"developers\"], \"PermissionsBoundary\": \"" + boundary + "\", "
+                + managed(arn), "");
+        realIam.deletePolicy(arn);
+        createPolicy("app-policy");
+        InOrder order = inOrder(realIam);
+
+        AwsException failure = refusedRollback(r);
+
+        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
+                + "refusing to restore it on user app-user.", failure.getMessage());
+        assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
+        order.verify(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        order.verify(realIam).addUserToGroup("developers", "app-user");
+    }
+
+    @Test
+    void rollbackDoesNotAddTheUserToAGroupRecreatedUnderTheSameName() {
+        realIam.createGroup("developers", "/");
+        StackResource r = updated("\"Groups\": [\"developers\"]", "");
+        realIam.deleteGroup("developers");
+        realIam.createGroup("developers", "/");
+
+        assertEquals("The group with name developers cannot be found.", refusedRollback(r).getMessage());
+
+        assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
+    }
+
+    @Test
+    void rollbackFollowsGroupsRenamedAfterTheUpdate() {
+        realIam.createGroup("removed", "/");
+        realIam.createGroup("added", "/");
+        StackResource r = updated("\"Groups\": [\"removed\"]", "\"Groups\": [\"added\"]");
+        realIam.updateGroup("removed", "removed-renamed", null);
+        realIam.updateGroup("added", "added-renamed", null);
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(List.of("removed-renamed"), realIam.getUser("app-user").getGroupNames());
+    }
+
+    /** The stack held more than the quota before it was enforced, and each document grows while the other shrinks. */
+    @Test
+    void rollbackRestoresInlinePoliciesFromBeforeTheQuota() {
+        StackResource r = resource();
+        owner.provision(r, appUser(inline("a", DOCUMENT, "b", DOCUMENT)), ctx());
+        realIam.getUser("app-user").getInlinePolicies().put("a", document(2_100));
+        owner.provision(r, appUser(inline("a", document(200), "b", document(1_800))), updateCtx("app-user"));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(Map.of("a", document(2_100), "b", DOCUMENT), realIam.getUser("app-user").getInlinePolicies());
+    }
+
+    /** Other tags and policies took the room of what the update removed, until someone frees it again. */
+    @Test
+    void retriedRollbackRestoresWhatHadNoRoom() {
+        String added = createPolicy("added");
+        StackResource r = updated("\"Tags\": [{\"Key\": \"team\", \"Value\": \"before\"}], "
+                + inline("app", document(2_000)), managed(added));
+        Map<String, String> others = new HashMap<>();
+        for (int i = 0; i < 50; i++) {
+            others.put("other-" + i, "value");
+        }
+        realIam.tagUser("app-user", others);
+        realIam.putUserPolicy("app-user", "other", document(200));
+
+        assertEquals("LimitExceeded", refusedRollback(r).getErrorCode());
+        assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
+
+        realIam.untagUser("app-user", List.of("other-0"));
+        realIam.deleteUserPolicy("app-user", "other");
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("before", realIam.listUserTags("app-user").get("team"));
+        assertEquals(Map.of("app", document(2_000)), realIam.getUser("app-user").getInlinePolicies());
+    }
+
+    /** The user's own update fails, and its undo leaves work for ContinueUpdateRollback. */
+    @Test
+    void rollbackFinishesTheUndoOfAFailedUpdate() {
+        String added = createPolicy("added");
+        StackResource previous = resource();
+        owner.provision(previous, appUser(inline("app", document(2_000))), ctx());
+        Map<String, String> originalAttributes = new HashMap<>(previous.getAttributes());
+        StackResource attempted = resource();
+        attempted.setPhysicalId(previous.getPhysicalId());
+        attempted.getAttributes().putAll(previous.getAttributes());
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .doCallRealMethod().when(realIam).detachUserPolicy("app-user", added);
+        // Another caller takes the room of the document the update removed before the update fails.
+        doAnswer(call -> {
+            realIam.putUserPolicy("app-user", "other", document(200));
+            throw new AwsException("ServiceFailure", "tag failed", 500);
+        }).when(realIam).tagUser("app-user", Map.of("team", "after"));
+
+        assertThrows(AwsException.class, () -> owner.provision(attempted, appUser(
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"after\"}], " + managed(added) + ", "
+                        + inline("app", DOCUMENT)), updateCtx("app-user")));
+        owner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals("LimitExceeded", refusedRollback(previous).getErrorCode());
+        assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
+
+        realIam.deleteUserPolicy("app-user", "other");
+        assertTrue(owner.rollbackUpdate(previous));
+        assertEquals(Map.of("app", document(2_000)), realIam.getUser("app-user").getInlinePolicies());
+        assertEquals(originalAttributes, previous.getAttributes());
+    }
+
+    @Test
+    void committedUpdateLeavesNothingToRollBack() {
+        StackResource r = updated("", managed(createPolicy("added")));
+
+        owner.completeUpdate(r);
+
+        assertFalse(owner.rollbackUpdate(r));
+        assertEquals(1, realIam.getUser("app-user").getAttachedPolicyArns().size());
     }
 }
