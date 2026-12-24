@@ -492,7 +492,8 @@ public class IamConditionContextResolver {
     private static Map<String, List<String>> withoutKeysTheRequestGives(Map<String, List<String>> recorded,
                                                                         Map<String, List<String>> given,
                                                                         String resource) {
-        if (recorded == null || given == null) {
+        // A request checked on "*" names no resource, whose record gives no key.
+        if (recorded == null || recorded.isEmpty() || given == null) {
             return recorded;
         }
         Map<String, RequestResourceMembers.ResourceKey> specs =
