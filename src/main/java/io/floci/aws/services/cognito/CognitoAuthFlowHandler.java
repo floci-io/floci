@@ -1270,14 +1270,8 @@ final class CognitoAuthFlowHandler {
                     "USER_AUTH requires the user pool to be in the Essentials tier or higher", 400);
         }
         if (session != null) {
-            UserAuthSession state = findUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
-            String login = params.getOrDefault("USERNAME", state.username());
-            if (!isSessionUser(pool, login, state.username())) {
-                throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
-            }
-            validateSecretHash(client, params, login);
-            // Only one validated request may run authentication triggers and issue tokens.
-            consumeUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
+            // A valid ConfirmSignUp session supplies the proof of authentication. Cognito ignores AuthParameters.
+            UserAuthSession state = consumeUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
             CognitoUser confirmed = authenticateConfirmation(pool, client, state, clientMetadata);
             return completePrimaryAuth(pool, client, confirmed, "TokenGeneration_Authentication", clientMetadata);
         }

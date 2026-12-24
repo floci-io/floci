@@ -658,9 +658,10 @@ client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it
 `Session` in `InitiateAuth` or `AdminInitiateAuth` with `AuthFlow=USER_AUTH`. The session identifies
 the user and factor and expires according to the client's `AuthSessionValidity`. It can be used
 once, with the original pool and client. Floci checks the user, verified contact and current
-sign-in policy again before authentication. If supplied, `USERNAME` must identify the confirmed user.
-Clients with a secret calculate `SECRET_HASH` with the exact login name supplied, or the stored
-username when omitted. A missing or invalid hash leaves the session available for retry until expiry.
+sign-in policy again before authentication. A valid session supplies proof of authentication.
+As described in the [Cognito sign-in guide](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-authentication-flow-methods.html),
+Floci ignores `AuthParameters` in this case, including `USERNAME` and `SECRET_HASH`, even for clients
+with a secret.
 
 Any other `AuthFlow` value is rejected with `InvalidParameterException` and no tokens are issued.
 
