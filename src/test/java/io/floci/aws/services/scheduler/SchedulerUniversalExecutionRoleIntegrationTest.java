@@ -23,6 +23,11 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 
@@ -127,6 +132,40 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
         assertEquals("0", attribute(record, "RETRY_ATTEMPTS"));
         String message = attribute(record, "ERROR_MESSAGE");
         assertTrue(message.matches(deniedPattern(role.name(), spelled, call.resource())), message);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"dynamodb:PutItem,true", "dynamodb:GetItem,false"})
+    void actionCalledThroughItsWireProtocol_isDecidedByTheRolesPolicy(String allowed, boolean written) {
+        String table = uniqueName("sched-uni-table");
+        String tableArn = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/" + table;
+        String dlqName = uniqueName("sched-uni-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+        try (DynamoDbClient dynamoDb = AwsTestClients.create(DynamoDbClient.builder(), ACCOUNT, Region.of(REGION))) {
+            dynamoDb.createTable(r -> r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                    .attributeDefinitions(a -> a.attributeName("id").attributeType(ScalarAttributeType.S))
+                    .keySchema(k -> k.attributeName("id").keyType(KeyType.HASH)));
+            try {
+                Role role = role(trust(SCHEDULER, null),
+                        "{\"Effect\":\"Allow\",\"Action\":\"" + allowed + "\",\"Resource\":\"" + tableArn + "\"},"
+                                + "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}");
+
+                harness.fireOnce(UNIVERSAL_PREFIX + "dynamodb:putItem", role.arn(),
+                        "{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}", dlqName);
+
+                assertEquals(written, dynamoDb.getItem(r -> r.tableName(table)
+                        .key(Map.of("id", AttributeValue.fromS("a")))).hasItem());
+                List<Message> deadLetters = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION);
+                assertEquals(written ? 0 : 1, deadLetters.size());
+                if (!written) {
+                    assertEquals("AccessDeniedException", attribute(deadLetters.getFirst(), "ERROR_CODE"));
+                    String message = attribute(deadLetters.getFirst(), "ERROR_MESSAGE");
+                    assertTrue(message.matches(deniedPattern(role.name(), "dynamodb:PutItem", tableArn)), message);
+                }
+            } finally {
+                dynamoDb.deleteTable(r -> r.tableName(table));
+            }
+        }
     }
 
     @Test

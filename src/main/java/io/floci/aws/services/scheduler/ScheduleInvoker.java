@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.TagDispatcher;
 import io.floci.aws.core.common.TagHandler;
@@ -112,6 +113,7 @@ public class ScheduleInvoker {
     private final RegionResolver regionResolver;
     private final ServiceRegistry serviceRegistry;
     private final SchedulerExecutionRole executionRole;
+    private final SdkActionCaller sdkActions;
 
     @Inject
     public ScheduleInvoker(SqsService sqsService,
@@ -132,7 +134,8 @@ public class ScheduleInvoker {
                            EmulatorConfig config,
                            RegionResolver regionResolver,
                            ServiceRegistry serviceRegistry,
-                           SchedulerExecutionRole executionRole) {
+                           SchedulerExecutionRole executionRole,
+                           SdkActionCaller sdkActions) {
         this.sqsService = sqsService;
         this.sqsJson = sqsJson;
         this.lambdaService = lambdaService;
@@ -152,6 +155,7 @@ public class ScheduleInvoker {
         this.regionResolver = regionResolver;
         this.serviceRegistry = serviceRegistry;
         this.executionRole = executionRole;
+        this.sdkActions = sdkActions;
     }
 
     /**
@@ -698,9 +702,21 @@ public class ScheduleInvoker {
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));
                 LOG.debugv("Scheduler submitted to the Redshift Data API (universal target): {0}", serviceAction);
             }
-            default -> throw new UnsupportedOperationException(
+            default -> callSdkAction(schedule, serviceAction, params, region);
+        }
+    }
+
+    private void callSdkAction(Schedule schedule, String serviceAction, JsonNode params, String region) {
+        int colon = serviceAction.indexOf(':');
+        String service = serviceAction.substring(0, colon);
+        String action = serviceAction.substring(colon + 1);
+        if (!sdkActions.supports(service, action)) {
+            throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
+        sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
+        LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
     }
 
     private void tagThroughHandler(TagHandler handler, JsonNode params, String region, String accountId) {
