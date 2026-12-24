@@ -13,6 +13,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -414,6 +415,13 @@ public class CfnResourceDispatcher {
                     + " is disabled, so " + resource.getPhysicalId() + " cannot be deleted.", 400);
         }
         delete(resourceType, resource.getPhysicalId(), region);
+    }
+
+    /** Whether another of {@code stackResources} still declares what {@code resource} made, so its delete keeps it. */
+    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.isDeclaredElsewhere(resource, region, stackResources))
+                .orElse(false);
     }
 
     /**

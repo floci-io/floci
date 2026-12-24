@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -210,6 +211,31 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 .filter(rule -> ctx.engine().attributesOf(rule.getSecurityGroupRuleId()).isEmpty()
                         && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
                 .findFirst();
+    }
+
+    /**
+     * True when the group declares the rule inline too and has no other record of it, as after an
+     * update that moved the rule into the group: the group did not authorize again what it had.
+     */
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Collection<StackResource> stackResources) {
+        String ruleId = resource.getPhysicalId();
+        if (ruleId == null || !ruleId.startsWith("sgr-")) {
+            return false;
+        }
+        SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).stream()
+                .findFirst().orElse(null);
+        if (rule == null || rule.getGroupId() == null || stackResources.stream()
+                .filter(group -> rule.getGroupId().equals(group.getPhysicalId()))
+                .noneMatch(group -> Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule))) {
+            return false;
+        }
+        String key = Ec2SecurityGroupCfnProvisioner.ruleKey(rule);
+        return ec2Service.describeSecurityGroupRules(region, List.of(rule.getGroupId()), List.of()).stream()
+                .noneMatch(other -> other.isEgress() == rule.isEgress()
+                        && !ruleId.equals(other.getSecurityGroupRuleId())
+                        && key.equals(Ec2SecurityGroupCfnProvisioner.ruleKey(other)));
     }
 
     @Override

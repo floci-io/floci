@@ -16,11 +16,13 @@ import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * The template CDK writes for a {@code SecurityGroup} with {@code disableInlineRules}: with
@@ -150,6 +152,40 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
         assertEquals(before, rules(groupId));
     }
 
+    /** Turning {@code disableInlineRules} off moves the rules into the group and drops the resources. */
+    @Test
+    void rulesMovedIntoTheGroupOutliveTheirResources() {
+        String ingress = resource("AWS::EC2::SecurityGroupIngress", "Https", HTTPS);
+        Map<String, SecurityGroupRule> before = byId(rules(
+                stack.create(template("", egress("AllTraffic", ALL_IPV4) + ingress, ""))));
+        assertEquals(2, before.size());
+
+        Stack updated = stack.update(template(
+                ", \"SecurityGroupEgress\": [{" + ALL_IPV4 + "}], \"SecurityGroupIngress\": [{" + HTTPS + "}]",
+                "", ""), "UPDATE_COMPLETE");
+
+        assertEquals(before, byId(rules(updated)));
+
+        Stack emptied = stack.update(template("", "", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), rules(emptied), "the group owns the rules now, so dropping them revokes them");
+    }
+
+    /** EC2 here keeps one record per declaration for a rule whose source is a group. */
+    @Test
+    void removingAnIngressResourceKeepsOnlyTheRuleTheGroupDeclaresInline() {
+        String peer = "\"IpProtocol\": \"tcp\", \"FromPort\": 3306, \"ToPort\": 3306, \"SourceSecurityGroupName\": \"default\"";
+        String inline = ", \"SecurityGroupIngress\": [{" + peer + "}]";
+        Stack created = stack.create(template(inline,
+                resource("AWS::EC2::SecurityGroupIngress", "Proxy", peer), ref("Proxy")));
+        String proxyRule = CfnStackWaits.output(created, "Proxy");
+
+        Stack updated = stack.update(template(inline, "", ""), "UPDATE_COMPLETE");
+
+        List<SecurityGroupRule> ingress = rules(updated).stream().filter(rule -> !rule.isEgress()).toList();
+        assertEquals(1, ingress.size(), () -> "rules: " + ingress);
+        assertNotEquals(proxyRule, ingress.getFirst().securityGroupRuleId());
+    }
+
     private SecurityGroupRule onlyEgressRule(Stack current) {
         List<SecurityGroupRule> rules = rules(current);
         assertEquals(1, rules.size(), () -> "rules: " + rules);
@@ -164,6 +200,10 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
     private List<SecurityGroupRule> rules(String groupId) {
         return stack.client(Ec2Client.builder()).describeSecurityGroupRules(r -> r.filters(
                 filter -> filter.name("group-id").values(groupId))).securityGroupRules();
+    }
+
+    private static Map<String, SecurityGroupRule> byId(List<SecurityGroupRule> rules) {
+        return rules.stream().collect(Collectors.toMap(SecurityGroupRule::securityGroupRuleId, Function.identity()));
     }
 
     private static String egress(String logicalId, String rule) {
