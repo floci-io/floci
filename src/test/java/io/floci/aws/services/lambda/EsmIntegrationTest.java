@@ -204,6 +204,63 @@ class EsmIntegrationTest {
     }
 
     @Test
+    void createEventSourceMappingRejectsBatchSizeOutsideRange() {
+        for (int batchSize : new int[] {0, -1, 10001}) {
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "FunctionName": "%s",
+                        "EventSourceArn": "%s",
+                        "Enabled": false,
+                        "BatchSize": %d
+                    }
+                    """.formatted(FUNCTION_NAME, QUEUE_ARN, batchSize))
+            .when()
+                .post(LAMBDA_BASE + "/event-source-mappings")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("(got " + batchSize + ")"));
+        }
+    }
+
+    @Test
+    void updateEventSourceMappingRejectsBatchSizeOutsideRangeAndKeepsStoredValue() {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "Enabled": false,
+                    "BatchSize": 5
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .extract().path("UUID");
+
+        for (int batchSize : new int[] {0, -1, 10001}) {
+            given()
+                .contentType("application/json")
+                .body("{\"BatchSize\": " + batchSize + "}")
+            .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+        }
+
+        given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then().statusCode(200).body("BatchSize", equalTo(5));
+
+        given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+    }
+
+    @Test
     void updateEventSourceMappingReturnsFailureConfig() {
         String streamArn = "arn:aws:dynamodb:us-east-1:000000000000:table/esm-table/stream/2026-01-01T00:00:00.000";
         String destinationArn = "arn:aws:sqs:us-east-1:000000000000:esm-updated-failure-config-dlq";
