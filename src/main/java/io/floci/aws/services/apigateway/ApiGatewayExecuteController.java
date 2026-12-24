@@ -1739,9 +1739,10 @@ public class ApiGatewayExecuteController {
             return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
                     functionArn, source.region(), sourceArn, source.accountId());
         }
+        // Lambda runs the call in the function's account, which may be another than the API's.
         SentRequest invoke = SentRequest.json(objectMapper.createObjectNode().put("FunctionName", functionArn));
         return integrationAuthorizer.serviceCallRefusal(credentials, "lambda", "Invoke", invoke, source.region(),
-                sourceArn, source.accountId(), caller).isEmpty();
+                sourceArn, AwsArnUtils.parse(functionArn).accountId(), caller).isEmpty();
     }
 
     /**

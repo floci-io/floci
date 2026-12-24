@@ -38,7 +38,6 @@ import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGatew
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
-import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -65,6 +64,7 @@ import static org.mockito.Mockito.verify;
 class ApiGatewayLambdaPermissionIntegrationTest {
 
     private static final String OTHER_REGION = "us-west-2";
+    private static final String OTHER_ACCOUNT = "000000000002";
     private static final String PROXY_RESPONSE = "{\"statusCode\":200,\"body\":\"invoked\"}";
 
     @InjectSpy
@@ -381,6 +381,25 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         verify(lambdaService).invokeTarget(any(), eq(aliasArn), any(), eq(InvocationType.RequestResponse));
     }
 
+    /** The function runs in its own account, so the caller needs no permission on one of that name in the API's. */
+    @Test
+    void aPassedThroughCallerInvokesAnotherAccountsFunctionWhenBothSidesAllowIt() throws Exception {
+        String name = "caller-" + suffix();
+        String functionArn = createFunction(OTHER_ACCOUNT, REGION, name);
+        String apiId = createIamApi("AWS_PROXY", functionArn);
+        SignedSession caller = caller(roleCleanup, allow("lambda:InvokeFunction", functionArn));
+
+        executeAs(apiId, "/items", caller).statusCode(500);
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+
+        lambda(OTHER_ACCOUNT, REGION).body(Map.of("StatementId", "caller", "Action", "lambda:InvokeFunction",
+                        "Principal", ACCOUNT))
+                .post("/2015-03-31/functions/{name}/policy", name).then().statusCode(201);
+        executeAs(apiId, "/items", caller(roleCleanup)).statusCode(500);
+        executeAs(apiId, "/items", caller).statusCode(200);
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
     /** The call is made in the function's Region, which the caller's policies see as {@code aws:RequestedRegion}. */
     @Test
     void aPassedThroughCallerAllowedToInvokeInTheFunctionsRegionInvokesACrossRegionFunction() throws Exception {
@@ -517,16 +536,21 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     private String createFunction(String region, String name) {
-        lambda(region)
+        return createFunction(ACCOUNT, region, name);
+    }
+
+    private String createFunction(String account, String region, String name) {
+        lambda(account, region)
                 .body("""
                         {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, ACCOUNT))
+                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
         .when()
                 .post("/2015-03-31/functions")
         .then()
                 .statusCode(201);
-        cleanup.push(() -> lambda(region).delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
-        return "arn:aws:lambda:" + region + ":" + ACCOUNT + ":function:" + name;
+        cleanup.push(() -> lambda(account, region).delete("/2015-03-31/functions/{name}", name).then()
+                .statusCode(204));
+        return "arn:aws:lambda:" + region + ":" + account + ":function:" + name;
     }
 
     private static void addPermission(String functionArn, String sourceArn) {
@@ -540,6 +564,11 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     private static RequestSpecification lambda(String region) {
-        return signed("lambda", region).contentType("application/json");
+        return lambda(ACCOUNT, region);
+    }
+
+    private static RequestSpecification lambda(String account, String region) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, region, "lambda"))
+                .contentType("application/json");
     }
 }
