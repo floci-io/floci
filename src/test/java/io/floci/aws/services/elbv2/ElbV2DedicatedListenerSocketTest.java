@@ -17,10 +17,14 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.NetSocket;
+import io.vertx.core.parsetools.RecordParser;
+import org.bouncycastle.asn1.x500.X500Name;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,16 +43,23 @@ import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.CertificateExpiredException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +79,7 @@ class ElbV2DedicatedListenerSocketTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final byte TLS_HANDSHAKE_RECORD = 0x16;
 
     private Vertx vertx;
     private ElbV2DataPlane plane;
@@ -154,22 +166,74 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     @Test
-    void tlsListenerNeverSendsPlaintextToATlsTargetGroup() throws Exception {
-        String host = "secure.example.test";
-        CertificateMaterial cert = material("secure", certificate(host));
-        Listener node = listener("secure", "TLS");
-        node.setDefaultCertificate(cert.arn());
-        when(plane.elbV2Service.hasNetworkNodes(REGION, node.getLoadBalancerArn())).thenReturn(true);
-        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(cert.arn()))).thenReturn(cert);
-        TargetGroup group = targetGroup("encrypted", target("unexpected"));
-        group.setProtocol("TLS");
-        publishRuntime(plane, node, REGION, null, List.of(forward(node, group)));
+    void aTlsListenerReachesATlsTargetWhoseCertificateIsNotValid() throws Exception {
+        CertificateGenerator generator = new CertificateGenerator();
+        KeyPair keys = KeyPairGenerator.getInstance("RSA").generateKeyPair();
+        X500Name name = new X500Name("CN=other.example.test");
+        X509Certificate expired = generator.signCertificate(name, keys.getPublic(), name, keys.getPrivate(),
+                List.of("other.example.test"), false, CertificateGenerator.LeafUsage.SERVER, -1);
+        assertThrows(CertificateExpiredException.class, expired::checkValidity);
+        NetServerOptions options = ElbV2TlsTargets.serving(new NetServerOptions(),
+                generator.toPem(expired), generator.toPem(keys.getPrivate()));
+        int targetPort = listen(options, socket ->
+                socket.handler(RecordParser.newFixed(4, bytes -> socket.end(Buffer.buffer("echo ").appendBuffer(bytes)))));
 
-        int port = plane.dedicatedPort(node.getListenerArn(), candidate -> false);
-        SSLContext trust = TlsTrust.trusting(Pem.parseCertificate(cert.certificateBody()));
-        try (SSLSocket socket = ElbV2TlsReadiness.openTlsConnection(trust, host, port, 5000, "HTTPS")) {
-            assertEquals(-1, socket.getInputStream().read());
+        try (SSLSocket client = connectThroughTlsListener(targetPort)) {
+            client.getOutputStream().write("ping".getBytes(StandardCharsets.UTF_8));
+            assertEquals("echo ping", new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
         }
+    }
+
+    @Test
+    void aTlsTargetThatSpeaksFirstLosesNothing() throws Exception {
+        String greeting = "0123456789abcdef".repeat(16 * 1024);
+        int targetPort = listen(tlsTarget(),
+                socket -> socket.end(Buffer.buffer(greeting)));
+
+        try (SSLSocket client = connectThroughTlsListener(targetPort)) {
+            assertEquals(greeting, new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void aFailedTargetHandshakeClosesTheClientAndNeverFallsBackToPlaintext() throws Exception {
+        List<Buffer> connections = new CopyOnWriteArrayList<>();
+        int targetPort = listen(new NetServerOptions(), socket -> {
+            Buffer received = Buffer.buffer();
+            connections.add(received);
+            socket.handler(bytes -> {
+                received.appendBuffer(bytes);
+                socket.write("not a TLS server");
+            });
+        });
+
+        try (SSLSocket client = connectThroughTlsListener(targetPort)) {
+            client.getOutputStream().write("payload".getBytes(StandardCharsets.UTF_8));
+            assertEquals(-1, client.getInputStream().read());
+        } catch (SocketException reset) {
+            // Closing a socket that still holds the unread payload may reset it: the client is closed all the same.
+            assertFalse(reset instanceof ConnectException, reset::toString);
+        }
+
+        assertEquals(1, connections.size());
+        Buffer received = connections.getFirst();
+        assertEquals(TLS_HANDSHAKE_RECORD, received.getByte(0));
+        assertFalse(received.toString(StandardCharsets.ISO_8859_1).contains("payload"));
+    }
+
+    @Test
+    void aClientThatLeavesClosesItsTlsTargetConnection() throws Exception {
+        CompletableFuture<Void> targetClosed = new CompletableFuture<>();
+        int targetPort = listen(tlsTarget(), socket -> {
+            socket.closeHandler(targetClosed::complete);
+            socket.write("ready");
+        });
+
+        try (SSLSocket client = connectThroughTlsListener(targetPort)) {
+            assertEquals("ready", new String(client.getInputStream().readNBytes(5), StandardCharsets.UTF_8));
+        }
+
+        targetClosed.get(10, TimeUnit.SECONDS);
     }
 
     @Test
@@ -314,9 +378,35 @@ class ElbV2DedicatedListenerSocketTest {
 
     /** A target that greets each connection with {@code greeting} and closes it. */
     private int target(String greeting) throws Exception {
-        NetServer server = vertx.createNetServer(new NetServerOptions()
+        return listen(new NetServerOptions(), socket -> socket.end(Buffer.buffer(greeting)));
+    }
+
+    /** A client of a new NLB TLS listener that forwards to a TLS target group with a target on {@code targetPort}. */
+    private SSLSocket connectThroughTlsListener(int targetPort) throws Exception {
+        String host = "secure.example.test";
+        CertificateMaterial cert = material("secure", certificate(host));
+        Listener node = listener("secure", "TLS");
+        node.setDefaultCertificate(cert.arn());
+        when(plane.elbV2Service.hasNetworkNodes(REGION, node.getLoadBalancerArn())).thenReturn(true);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(cert.arn()))).thenReturn(cert);
+        TargetGroup group = targetGroup("encrypted", targetPort);
+        group.setProtocol("TLS");
+        publishRuntime(plane, node, REGION, null, List.of(forward(node, group)));
+        int port = plane.dedicatedPort(node.getListenerArn(), candidate -> false);
+        SSLContext trust = TlsTrust.trusting(Pem.parseCertificate(cert.certificateBody()));
+        return ElbV2TlsReadiness.openTlsConnection(trust, host, port, 5000, "HTTPS");
+    }
+
+    private static NetServerOptions tlsTarget() {
+        NetServerOptions options = new NetServerOptions();
+        ElbV2TlsTargets.selfSigned(options, "target.example.test");
+        return options;
+    }
+
+    private int listen(NetServerOptions options, Handler<NetSocket> onConnect) throws Exception {
+        NetServer server = vertx.createNetServer(options
                 .setHost(InetAddress.getLoopbackAddress().getHostAddress()).setPort(0));
-        server.connectHandler(socket -> socket.end(Buffer.buffer(greeting)));
+        server.connectHandler(onConnect);
         return server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
     }
 
