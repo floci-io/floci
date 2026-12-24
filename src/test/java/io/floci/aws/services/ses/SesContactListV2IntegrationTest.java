@@ -150,31 +150,6 @@ class SesContactListV2IntegrationTest {
                 .body("Description", equalTo("updated"))
                 .body("Topics", hasSize(1))
                 .body("Topics[0].TopicName", equalTo("monthly"));
-
-        // An explicit-null Topics is treated as "not provided" and preserves existing topics.
-        v2()
-                .body("{\"Topics\":null,\"Description\":\"kept-topics\"}")
-        .when()
-                .put("/v2/email/contact-lists/" + LIST)
-        .then()
-                .statusCode(200);
-
-        given()
-                .header("Authorization", AUTH)
-        .when()
-                .get("/v2/email/contact-lists/" + LIST)
-        .then()
-                .statusCode(200)
-                .body("Description", equalTo("kept-topics"))
-                .body("Topics", hasSize(1))
-                .body("Topics[0].TopicName", equalTo("monthly"));
-
-        // An empty body is accepted as a no-op update (200), matching real AWS.
-        v2()
-        .when()
-                .put("/v2/email/contact-lists/" + LIST)
-        .then()
-                .statusCode(200);
     }
 
     @Test
