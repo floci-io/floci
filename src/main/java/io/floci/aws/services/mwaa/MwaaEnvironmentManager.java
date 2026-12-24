@@ -197,6 +197,8 @@ public class MwaaEnvironmentManager {
             """;
     /** A first {@code pip install} of a real requirements file can take minutes. */
     private static final int REQUIREMENTS_INSTALL_TIMEOUT_SECONDS = 900;
+    private static final String FAB_AUTH_BACKENDS_ENV = "AIRFLOW__FAB__AUTH_BACKENDS";
+    private static final String FAB_AUTH_BACKENDS = "airflow.providers.fab.auth_manager.api.auth.backend.";
     private static final String FAB_AUTH_MANAGER =
             "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager";
     /** The one of an environment with IAM Identity Center, which also keeps what belongs to a team to its members. */
@@ -209,7 +211,7 @@ public class MwaaEnvironmentManager {
     private static final String LOCAL_DAG_BUNDLE = "airflow.dag_processing.bundles.local.LocalDagBundle";
     private static final long WEB_SESSION_SECONDS = Duration.ofHours(12).toSeconds();
     /** The Airflow web UI admin Floci creates, and the identity a web login token signs in as. */
-    static final String AIRFLOW_ADMIN_USER = "admin";
+    public static final String AIRFLOW_ADMIN_USER = "admin";
     private static final Set<String> MWAA_CLI_COMMANDS = Set.of("cheat-sheet", "version");
     /** The subcommands Amazon MWAA's CLI reference lists for Airflow v2. */
     private static final Map<String, Set<String>> MWAA_CLI_SUBCOMMANDS = Map.of(
@@ -609,8 +611,9 @@ public class MwaaEnvironmentManager {
      * Takes over the environment's containers when both outlived Floci running, under either naming scheme: kept by
      * {@code keep-running-on-shutdown}, or left by a Floci that was killed. The secrets are read back from the Airflow
      * container, which was started with them, so an environment stored before Floci kept them is taken over too.
-     * False, with nothing taken over, when either container is not running or the Airflow container does not name
-     * them; a Docker that cannot say throws, rather than reading as nothing being left.
+     * False, with nothing taken over, when either container is not running, or the Airflow container does not name
+     * them or was started by an older Floci without what its users' sign-ins need; a Docker that cannot say throws,
+     * rather than reading as nothing being left.
      */
     public boolean adoptRunningEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
@@ -620,7 +623,7 @@ public class MwaaEnvironmentManager {
             return false;
         }
         Map<String, String> airflowEnv = envVariables(airflow.get());
-        if (!hasSecrets(airflowEnv)) {
+        if (!hasSecrets(airflowEnv) || !letsUsersBeSet(environment.getAirflowVersion(), airflowEnv)) {
             return false;
         }
         ContainerInfo info = lifecycleManager.adopt(airflow.get().getId(), List.of(AIRFLOW_WEBSERVER_PORT),
@@ -642,6 +645,12 @@ public class MwaaEnvironmentManager {
         }
         LOG.infov("Took over the running containers of MWAA environment {0}", environment.getName());
         return true;
+    }
+
+    /** Whether the container lets the web proxy set its Airflow users, for which 3.0 has to take a password. */
+    private static boolean letsUsersBeSet(String airflowVersion, Map<String, String> airflowEnv) {
+        return !isAirflow3(airflowVersion) || isAtLeast(airflowVersion, 3, 1)
+                || airflowEnv.containsKey(FAB_AUTH_BACKENDS_ENV);
     }
 
     /**
@@ -1567,7 +1576,9 @@ public class MwaaEnvironmentManager {
      * task processes authenticate with: all of the container's components need the same secret, and tasks report to
      * the API server inside the container whatever {@code api.base_url} an option sets. The Flask-AppBuilder auth
      * manager, Airflow 2's only one, is no longer the default there and is what holds the admin account. A web
-     * session lasts 12 hours, as Amazon MWAA's REST API guide says, unless an option sets it.
+     * session lasts 12 hours, as Amazon MWAA's REST API guide says, unless an option sets it. A user's roles are read
+     * at each request, not kept for 30 seconds, so a sign-in with other roles takes effect at once. The older
+     * Flask-AppBuilder API of Airflow 3.0, which takes no API token, takes the admin's password instead.
      */
     static List<String> webserverEnv(String airflowVersion, Map<String, String> options, boolean identityCenter) {
         if (!isAirflow3(airflowVersion)) {
@@ -1580,6 +1591,12 @@ public class MwaaEnvironmentManager {
                 "AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://localhost:" + AIRFLOW_WEBSERVER_PORT + "/execution/"));
         if (options == null || !options.containsKey("api_auth.jwt_expiration_time")) {
             env.add("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=" + WEB_SESSION_SECONDS);
+        }
+        if (options == null || !options.containsKey("fab.cache_ttl")) {
+            env.add("AIRFLOW__FAB__CACHE_TTL=0");
+        }
+        if (options == null || !options.containsKey("fab.auth_backends")) {
+            env.add(FAB_AUTH_BACKENDS_ENV + "=" + FAB_AUTH_BACKENDS + "session," + FAB_AUTH_BACKENDS + "basic_auth");
         }
         return env;
     }

@@ -60,7 +60,8 @@ class IdentityCenterLoginTest {
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         proxy = new MwaaWebProxy("000000000000/us-east-1/env1", vertx, "127.0.0.1", airflow.actualPort(),
                 (environmentName, token) -> false, command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> true, new MwaaWebProxy.AirflowAccount("admin", "pw", "3.3.1"), signIn);
+                (environmentName, token) -> Optional.of(AirflowUser.ADMIN),
+                new MwaaWebProxy.AirflowAccount("admin", "pw", "3.3.1"), signIn);
         int port = FreePorts.anyInterfacePort();
         proxy.start(port);
         url = "http://127.0.0.1:" + port;

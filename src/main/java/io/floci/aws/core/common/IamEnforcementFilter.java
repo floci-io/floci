@@ -637,7 +637,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // tags and carried values, and its resources are the ones the checks after it (the tagging action a create
         // also needs, a companion, a forwarded action) are made on. A part taking a key of whether the parts are
         // checked on the same resource (kms:ReEncryptOnSameKey) has it from the resources of all of them.
-        List<String> checkedOn = resources;
+        List<String> granted = grantedResources(ctx, caller, principal, action, credentialScope,
+                resolvedOperation.operation(), resources, targetContexts, region, accountId, akid);
+        if (granted == null) {
+            return;
+        }
+        List<String> checkedOn = granted;
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
                     ctx, region, accountId, requestPartition());
@@ -678,10 +683,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // Each tag specification's tags on the resources of its type (TagOnCreate#ownChecks).
             List<TagOnCreate.OwnCheck> ownChecks = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
                     .map(tagging -> TagOnCreate.ownChecks(tagging, resolvedOperation.operation(), requestPartition(),
-                            region, accountId, resources, RequestResources.created(resolvedOperation.operation(), ctx,
+                            region, accountId, granted, RequestResources.created(resolvedOperation.operation(), ctx,
                                     requestPartition(), region, accountId,
                                     IamActionRegistry.pathLabels(credentialScope, ctx))))
-                    .orElse(List.of(new TagOnCreate.OwnCheck(resources, List.of())));
+                    .orElse(List.of(new TagOnCreate.OwnCheck(granted, List.of())));
             for (TagOnCreate.OwnCheck check : ownChecks) {
                 if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
                         withTargets.apply(check.requestTags()), region, accountId, akid)) {
@@ -1841,6 +1846,38 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return null;
+    }
+
+    /**
+     * {@code resources} without those a caller needs only one of ({@link RequestResources#oneOf}) that their policies
+     * refuse, the values of the ones they allow being left on the request for its handler: an Amazon MWAA login has
+     * each Airflow role its caller is allowed. Null when they allow none, the request being aborted.
+     */
+    private List<String> grantedResources(ContainerRequestContext ctx, CallerContext caller,
+                                          RequestPrincipal principal, String action, String credentialScope,
+                                          String operation, List<String> resources,
+                                          List<Map<String, List<String>>> targetContexts, String region,
+                                          String accountId, String akid) {
+        Map<String, String> oneOf = RequestResources.oneOf(operation, resources);
+        if (oneOf.isEmpty()) {
+            return resources;
+        }
+        Map<String, Denial> denied = new LinkedHashMap<>();
+        for (String resource : oneOf.keySet()) {
+            Denial denial = firstDenial(ctx, caller, principal, action, action, credentialScope, List.of(resource),
+                    targetContexts, region, accountId, null);
+            if (denial != null) {
+                denied.put(resource, denial);
+            }
+        }
+        if (denied.size() == oneOf.size()) {
+            abortWith(ctx, caller, denied.values().iterator().next(), credentialScope, region, accountId, akid);
+            return null;
+        }
+        requestContext.setAuthorizedValues(new AuthorizedValues(oneOf.entrySet().stream()
+                .filter(each -> !denied.containsKey(each.getKey())).map(Map.Entry::getValue).toList(),
+                List.copyOf(oneOf.values())));
+        return resources.stream().filter(resource -> !denied.containsKey(resource)).toList();
     }
 
     /** Aborts the request with AccessDenied for {@code denial}, naming its action, the permission that is missing. */

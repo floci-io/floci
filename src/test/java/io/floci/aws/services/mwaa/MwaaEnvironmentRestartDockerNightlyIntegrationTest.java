@@ -1,11 +1,14 @@
 package io.floci.aws.services.mwaa;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
+import io.floci.aws.services.mwaa.proxy.AirflowUser;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssooidc.SsoOidcService;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -59,6 +63,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -256,6 +261,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             assertLogsAreInCloudWatch(name, airflowVersion.startsWith("3."));
             assertMetricsAreInCloudWatch(name);
             assertInvokeRestApi(name, airflowVersion.startsWith("3."));
+            assertACallerHasTheRolesTheyAreAllowed(name);
             assertTheDefaultConstraintsRefuseAnotherVersion(name);
         } finally {
             given().when().delete("/environments/" + name);
@@ -563,6 +569,26 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 .then().statusCode(400)
                 .body("__type", equalTo("RestApiClientException"))
                 .body("RestApiStatusCode", equalTo(404));
+    }
+
+    /** What a caller may do in Airflow follows the roles they are allowed at each call. */
+    private void assertACallerHasTheRolesTheyAreAllowed(String name) {
+        List<String> defaults = List.of("Admin", "Op", "User", "Viewer", "Public");
+        AirflowUser viewer = new AirflowUser("assumed-role/Dev/ana@example.com", List.of("Viewer"), defaults);
+        AirflowUser op = new AirflowUser(viewer.identity(), List.of("Op"), defaults);
+        InvokeRestApiRequest read = new InvokeRestApiRequest("/dags", "GET", null, null);
+        InvokeRestApiRequest write = new InvokeRestApiRequest("/variables", "POST", null,
+                new ObjectMapper().readTree("{\"key\": \"from_ana\", \"value\": \"set\"}"));
+
+        assertEquals(200, mwaaService.invokeRestApi(name, read, viewer).get("RestApiStatusCode"));
+        assertForbidden(name, write, viewer);
+        assertTrue((int) mwaaService.invokeRestApi(name, write, op).get("RestApiStatusCode") < 300);
+        assertForbidden(name, write, viewer);
+    }
+
+    private void assertForbidden(String name, InvokeRestApiRequest request, AirflowUser user) {
+        AwsException refused = assertThrows(AwsException.class, () -> mwaaService.invokeRestApi(name, request, user));
+        assertEquals(403, refused.getExtendedData().get("RestApiStatusCode"));
     }
 
     private static Response invokeRestApi(String name, String method, String path, String documents) {

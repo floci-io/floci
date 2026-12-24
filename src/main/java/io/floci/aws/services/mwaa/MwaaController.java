@@ -13,6 +13,7 @@ import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.proxy.AirflowUser;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -124,7 +125,11 @@ public class MwaaController {
     @POST
     @Path("/webtoken/{name}")
     public Response createWebLoginToken(@PathParam("name") String name) {
-        return Response.ok(mwaaService.createWebLoginToken(name, callerName())).build();
+        return Response.ok(mwaaService.createWebLoginToken(name, callerName(), airflowUser())).build();
+    }
+
+    private AirflowUser airflowUser() {
+        return AirflowUser.of(callerName(), requestContext.getAuthorizedValues());
     }
 
     /**
@@ -146,6 +151,6 @@ public class MwaaController {
     @POST
     @Path("/restapi/{name}")
     public Response invokeRestApi(@PathParam("name") String name, InvokeRestApiRequest request) {
-        return Response.ok(mwaaService.invokeRestApi(name, request)).build();
+        return Response.ok(mwaaService.invokeRestApi(name, request, airflowUser())).build();
     }
 }

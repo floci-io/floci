@@ -2766,6 +2766,22 @@ class RequestResourcesTest {
                 "111111111111", null, Map.of("analyzerName", "a")));
     }
 
+    /** An MWAA login is checked on each Airflow role the table lists for the environment its path names. */
+    @Test
+    void anMwaaLoginNamesEachAirflowRoleOfItsEnvironment() {
+        for (String operation : List.of("airflow:CreateWebLoginToken", "airflow:InvokeRestApi")) {
+            List<String> roles = RequestResources.of(operation, rest("POST", "{}", Map.of()), "aws", "us-east-1",
+                    "111111111111", null, Map.of("Name", "etl"));
+
+            assertTrue(roles.contains("arn:aws:airflow:us-east-1:111111111111:role/etl/Viewer"), roles.toString());
+            Map<String, String> oneOf = RequestResources.oneOf(operation, roles);
+            assertEquals(roles, List.copyOf(oneOf.keySet()));
+            oneOf.forEach((arn, role) -> assertTrue(arn.endsWith(":role/etl/" + role), arn));
+        }
+        assertEquals(Map.of(), RequestResources.oneOf("airflow:GetEnvironment",
+                List.of("arn:aws:airflow:us-east-1:111111111111:environment/etl")));
+    }
+
     private static ContainerRequestContext rest(String method, String body, Map<String, String> query) {
         return rest(method, "application/json", body, query);
     }

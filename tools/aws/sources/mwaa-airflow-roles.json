@@ -1,0 +1,65 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html",
+      "https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html",
+      "https://docs.aws.amazon.com/mwaa/latest/userguide/limit-access-to-dags.html"
+    ],
+    "fetcher": "tools/aws/fetch_mwaa_airflow_roles.py",
+    "retrieved": "2026-12-23",
+    "note": "The guide's sentences naming the values of a placeholder of the ARN in the policy after them, with that policy's actions and ARN, and its sentences saying a principal has one or more of those values, each its policies allow, copied as they stand."
+  },
+  "entries": [
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html",
+      "sentence": "Specify the Admin, Op, User, Viewer or the Public role in {airflow-role} to customize your level of access for the web token.",
+      "placeholder": "{airflow-role}",
+      "values": [
+        "Admin",
+        "Op",
+        "User",
+        "Viewer",
+        "Public"
+      ],
+      "actions": [
+        "airflow:CreateWebLoginToken"
+      ],
+      "resource": "arn:aws:airflow:us-east-1:111122223333:role/{your-environment-name}/{airflow-role}"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html",
+      "sentence": "In the following policy sample, specify the Admin, Op, User, Viewer or the Public role in {airflow-role} to customize the level of user access.",
+      "placeholder": "{airflow-role}",
+      "values": [
+        "Admin",
+        "Op",
+        "User",
+        "Viewer",
+        "Public"
+      ],
+      "actions": [
+        "airflow:InvokeRestApi"
+      ],
+      "resource": "arn:aws:airflow:us-east-1:111122223333:role/{your-environment-name}/{airflow-role}"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html",
+      "sentence": "In the following policy sample, specify the Admin, Op, User, Viewer, or Public role in {airflow-role} to customize the level of user access.",
+      "placeholder": "{airflow-role}",
+      "values": [
+        "Admin",
+        "Op",
+        "User",
+        "Viewer",
+        "Public"
+      ],
+      "actions": [
+        "airflow:CreateWebLoginToken",
+        "airflow:InvokeRestApi"
+      ],
+      "resource": "arn:aws:airflow:{your-region}:{your-account-id}:role/{your-environment-name}/{airflow-role}"
+    }
+  ],
+  "oneOrMore": "Amazon MWAA manages access to your environment by mapping your IAM principals to one or more of Apache Airflow's default roles.",
+  "removed": "Any of the 5 default roles (such as Admin) not authorized by IAM which are added using the Apache Airflow UI will be removed on next user log-in."
+}

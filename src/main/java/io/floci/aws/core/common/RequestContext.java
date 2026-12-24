@@ -25,6 +25,7 @@ public class RequestContext {
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
+    private AuthorizedValues authorizedValues;
     private boolean apiRequest;
 
     public String getAccountId() {
@@ -116,6 +117,18 @@ public class RequestContext {
 
     public void setApiRequest(boolean apiRequest) {
         this.apiRequest = apiRequest;
+    }
+
+    /**
+     * The values IAM allows the caller of the ones the request's operation takes one or more of, or null when it has
+     * none or IAM did not decide.
+     */
+    public AuthorizedValues getAuthorizedValues() {
+        return authorizedValues;
+    }
+
+    public void setAuthorizedValues(AuthorizedValues authorizedValues) {
+        this.authorizedValues = authorizedValues;
     }
 
     public RequestMfaClaim getMfaClaim() {

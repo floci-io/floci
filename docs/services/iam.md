@@ -3190,7 +3190,13 @@ names, and for a job submitted from a definition's name alone the latest active 
 includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
-environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it. Amazon
+environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
+`CreateWebLoginToken` and `InvokeRestApi` act on an Airflow role of the environment, which no member of either request
+names, so they are checked on the ARN of each role the MWAA user guide lists, and one a policy allows is enough: "Amazon
+MWAA manages access to your environment by mapping your IAM principals to one or more of Apache Airflow's default
+roles". The caller then has the roles they are allowed ([Airflow roles](mwaa.md#airflow-roles)).
+`tools/aws/fetch_mwaa_airflow_roles.py` copies the guide's sentences and policies into
+`tools/aws/sources/mwaa-airflow-roles.json`, from which `oneOf` in `iam-request-resources.json` is generated. Amazon
 Detective's routes are checked the same way: a behavior graph by the ARN its body gives, an operation of no resource
 type on `*`. CloudWatch RUM's routes are checked the same way: an app monitor by the name its path gives, and an
 `aws:ResourceTag` condition reads the tags RUM holds on it. Amazon AppIntegrations' routes are checked the same way:

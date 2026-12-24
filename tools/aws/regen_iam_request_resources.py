@@ -456,6 +456,7 @@ import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
+import fetch_mwaa_airflow_roles
 import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
@@ -3426,6 +3427,61 @@ PRINCIPAL_SOURCES = {"eks": fetch_eks_access_entry_principals.OUTPUT}
 PRINCIPAL_FETCHERS = {"eks": fetch_eks_access_entry_principals}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# VALUE_SOURCES: a namespace's pages giving the values of a variable of a resource type's ARN no member of a request
+# names, beside a policy with the ARN they go in, and saying a caller has one or more of them, each its policies allow:
+# Amazon MWAA's Airflow roles, "Specify the Admin, Op, User, Viewer or the Public role in {airflow-role}", of the
+# `rbac-role` that CreateWebLoginToken and InvokeRestApi act on (tools/aws/fetch_mwaa_airflow_roles.py). Its file is
+# written by its own script from those pages, unchanged, and the generator only reads it (`with_one_of`).
+# ---------------------------------------------------------------------------------------------------------------------
+VALUE_SOURCES = {"airflow": fetch_mwaa_airflow_roles.OUTPUT}
+VALUE_FETCHERS = {"airflow": fetch_mwaa_airflow_roles}
+
+
+def with_one_of(operation: str, action: str, resources: list[dict], types: list[str], formats: dict[str, str],
+                models: dict[str, dict]) -> list[dict]:
+    """The resources, and the one the namespace's `VALUE_SOURCES` give the action, checked on the ARN of each value its
+    pages give and allowed where one of them is (`oneOf`): `{"type": "rbac-role", "fill": {"EnvironmentName": "Name"},
+    "oneOf": {"RoleName": ["Admin", ...]}}`. The type is the action's whose format the policy's ARN has, the variable
+    the one the placeholder stands at, and each other variable is filled by the member the rules read the namespace's
+    type of that one variable from (an environment's `Name`)."""
+    namespace = namespace_of(operation)
+    source = VALUE_SOURCES.get(namespace)
+    if source is None:
+        return resources
+    document = json.loads(source.read_text(encoding="utf-8"))
+    entries = [entry for entry in document["entries"] if action in entry["actions"]]
+    if not entries:
+        return resources
+    if not VALUE_FETCHERS[namespace].ONE_OR_MORE_RE.search(document["oneOrMore"]):
+        raise ValueError(f"{operation}: the vendored sentence no longer gives a caller one or more of the values")
+    rows = []
+    for entry in entries:
+        for kind in types:
+            match = _format_pattern(formats[kind]).fullmatch(entry["resource"])
+            own = {variable: value for variable, value in (match.groupdict() if match else {}).items()
+                   if variable not in KNOWN_VARIABLES}
+            held = [variable for variable, value in own.items() if value == entry["placeholder"]]
+            if len(held) != 1:
+                continue
+            fill = {}
+            for variable in own.keys() - set(held):
+                named = [row["fill"] for other, arn_format in formats.items()
+                         if set(VARIABLE_RE.findall(arn_format)) - KNOWN_VARIABLES == {variable}
+                         for row in read_resources(operation, [other], formats, models)
+                         if set(row) == {"type", "fill"} and set(row["fill"]) == {variable}]
+                if len(named) != 1:
+                    raise ValueError(f"{operation}: {len(named)} members name the {variable} of its {kind}, not one")
+                fill.update(named[0])
+            row = {"type": kind, "fill": dict(sorted(fill.items())), "oneOf": {held[0]: entry["values"]}}
+            if row not in rows:
+                rows.append(row)
+    if len(rows) != 1 or any(rows[0]["type"] in _kinds(resource) for resource in resources):
+        raise ValueError(f"{operation}: the vendored policies on {action} give {rows}, not one resource of a type its "
+                         f"action acts on that nothing else names")
+    return resources + rows
+
+
 def principal_entries(models: dict[str, dict], operation: str) -> list[dict]:
     """The entries of the operation's namespace's `PRINCIPAL_SOURCES` whose member the request gives at its top level
     holding the shape botocore gives that member of the entry's data type."""
@@ -5404,6 +5460,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_formats(resources, operation, types, of_operation("formats"), models)
         if namespace_of(operation) == "ssm" and source is not None:
             resources = session_permissions(resources, operation, source, types, formats, models)
+        resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
     uses = MEASURED.get(operation, (None, ""))[0]
     # An entry naming only another action AWS checks gives the operation no resources of its own.
     if uses is not None and not (uses and all("action" in use for use in uses)):
@@ -10157,7 +10214,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
-                                                                                       "route"}):
+                                                                                       "route", "oneOf"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
@@ -10219,6 +10276,14 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(fixed, dict) or set(fixed) - variables or set(fixed) & set(fill) or not all(
             isinstance(value, str) for value in fixed.values()):
         return [f"{operation} fixes {fixed!r}, which are no variables of {kinds[0]}'s ARN no member fills, or no values"]
+    one_of = resource.get("oneOf", {})
+    if "oneOf" in resource and (set(resource) != {"type", "fill", "oneOf"} or not isinstance(one_of, dict)
+                                or len(one_of) != 1 or set(one_of) | set(fill) != variables or set(one_of) & set(fill)
+                                or not all(isinstance(values, list) and values and len(set(values)) == len(values)
+                                           and all(isinstance(value, str) and value for value in values)
+                                           for values in one_of.values())):
+        return [f"{operation} takes one of {one_of!r}, which are no values of the variable of {kinds[0]}'s ARN no "
+                f"member fills"]
     problems = _conditions_problems(operation, kinds, resource)
     if problems:
         return problems
@@ -10699,6 +10764,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
+            untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)

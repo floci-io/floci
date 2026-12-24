@@ -391,6 +391,32 @@ class RequestResourceMembersTest {
         assertTrue(failure.getMessage().contains("reads the catalog"), failure.getMessage());
     }
 
+    /** A variable no member fills takes one of the values its row lists, beside its type and its fills alone. */
+    @Test
+    void aVariableNoMemberFillsTakesOneOfTheValuesItsRowLists() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "role": "arn:${Partition}:example:${Region}:${Account}:role/${EnvironmentName}/${RoleName}"
+                  }},
+                  "operations": {"example:Login": {"resources": [
+                    {"type": "role", "fill": {"EnvironmentName": "Name"}, "oneOf": {"RoleName": ["Admin", "Viewer"]}}
+                  ]}}
+                }
+                """);
+        assertEquals(Map.of("RoleName", List.of("Admin", "Viewer")),
+                parse(document.toString()).operations().get("example:Login").getFirst().oneOf());
+        for (String invalid : List.of("{\"oneOf\": {}}", "{\"oneOf\": {\"RoleName\": []}}",
+                "{\"oneOf\": {\"RoleName\": [\"\"]}}", "{\"oneOf\": {\"EnvironmentName\": [\"a\"]}}",
+                "{\"oneOf\": {\"Other\": [\"a\"]}}", "{\"when\": {\"Name\": [\"a\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            ObjectNode row = (ObjectNode) changed.path("operations").path("example:Login").path("resources").get(0);
+            MAPPER.readTree(invalid).properties().forEach(field -> row.set(field.getKey(), field.getValue()));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+    }
+
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
      * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
@@ -1146,8 +1172,9 @@ class RequestResourceMembersTest {
      * {@code SnapshotClusterIdentifier} that also fills {@code snapshot:<id>/<name>}); one named through another
      * resource of its service's own, the ARN its service gives for that, and so is one its service acts on for a
      * request naming none of its type (a default view), and one of a type its service uses for the request
-     * (RunInstances' security group). A member the table locates in a REST request's path, query or
-     * headers is given there, and a body or a form giving it another value names nothing.
+     * (RunInstances' security group). One taking one of several values gives an ARN for each. A member the table
+     * locates in a REST request's path, query or headers is given there, and a body or a form giving it another value
+     * names nothing.
      */
     @TestFactory
     Stream<DynamicTest> everyResourceOfTheTableIsReadFromAJsonBodyAndAForm() {
@@ -1216,7 +1243,9 @@ class RequestResourceMembersTest {
                                     || other.endpoint().equals(resource.endpoint()))
                                     // The request is routed at the resource's route, or at none.
                                     && (other.route() == null || other.route().equals(resource.route())))
-                            .flatMap(other -> other == resource
+                            .flatMap(other -> other == resource && !resource.oneOf().isEmpty()
+                                    ? oneOfEach(format.format(), resource, account)
+                                    : other == resource
                                     ? withTheCallersToo(inTheRequestsRegionToo(expected, resource), resource).stream()
                                     : other.signer() ? Stream.of(arn)
                                     : withTheCallersToo(List.of(ownArnGiven(table.formats().get(namespace)
@@ -1586,6 +1615,12 @@ class RequestResourceMembersTest {
     private static String example(String format) {
         return format.replace("${Partition}", "aws").replace("${Region}", "us-east-1")
                 .replace("${Account}", "000000000000").replaceAll("\\$\\{\\w+}", "x");
+    }
+
+    /** What is expected of the format with each value the resource's {@code oneOf} variable takes, in its order. */
+    private static Stream<String> oneOfEach(String format, Resource resource, String account) {
+        return resource.oneOf().entrySet().stream().flatMap(variable -> variable.getValue().stream()
+                .map(value -> expected(format.replace("${" + variable.getKey() + "}", value), resource, account)));
     }
 
     /** The format in the account with each variable the resource fills {@code x}, and each other open. */
