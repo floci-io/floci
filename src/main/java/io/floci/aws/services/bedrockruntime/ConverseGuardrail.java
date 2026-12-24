@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrockruntime.backend.CliBackend;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -177,9 +178,7 @@ final class ConverseGuardrail {
                 stream.accept(held);
                 answerStream(AwsEventStreamDecoder.decode(held.toByteArray()), out);
             } catch (AwsException e) {
-                String code = e.getErrorCode();
-                AwsEventStreamWriter.writeException(mapper, out,
-                        Character.toLowerCase(code.charAt(0)) + code.substring(1),
+                AwsEventStreamWriter.writeException(mapper, out, CliBackend.streamExceptionType(e.getErrorCode()),
                         JSON.objectNode().put("message", e.getMessage()));
             }
         };
@@ -279,9 +278,8 @@ final class ConverseGuardrail {
         for (JsonNode message : modelRequest.path("messages")) {
             collect(message.path("content"), guardedOnly, blocks, qualifiers);
         }
-        guardrails.requireGuardrail(region, identifier, version, qualifiers.stream()
-                .anyMatch(blockQualifiers -> blockQualifiers.valueStream()
-                        .anyMatch(qualifier -> "grounding_source".equals(qualifier.stringValue(null)))));
+        guardrails.requireGuardrail(region, identifier, version, qualified(qualifiers, "grounding_source"),
+                qualified(qualifiers, "query"));
         if (blocks.isEmpty()) {
             return new ModelInput(modelRequest, null);
         }
@@ -302,6 +300,10 @@ final class ConverseGuardrail {
             }
         }
         return new ModelInput(modelRequest, null);
+    }
+
+    private static boolean qualified(List<JsonNode> qualifiers, String name) {
+        return qualifiers.stream().anyMatch(each -> ApplyGuardrailService.hasQualifier(each, name));
     }
 
     /** The input's ApplyGuardrail content; its grounding sources and queries are kept for the output check. */

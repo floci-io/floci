@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,12 +54,16 @@ class ApplyGuardrailServiceTest {
 
     /** A stored guardrail whose sensitive information policy is {@code policy}. */
     private String guardrailWith(ObjectNode policy) {
+        return stored(guardrail -> guardrail.setSensitiveInformationPolicy(policy));
+    }
+
+    private String stored(Consumer<Guardrail> policies) {
         Guardrail guardrail = new Guardrail();
         guardrail.setGuardrailId("gr0000000001");
         guardrail.setGuardrailArn(GUARDRAIL_ARN);
         guardrail.setBlockedInputMessaging("in");
         guardrail.setBlockedOutputsMessaging("out");
-        guardrail.setSensitiveInformationPolicy(policy);
+        policies.accept(guardrail);
         when(bedrock.getGuardrail(any(), eq("DRAFT"), eq(REGION))).thenReturn(guardrail);
         return "gr0000000001";
     }
@@ -392,5 +397,133 @@ class ApplyGuardrailServiceTest {
         assertEquals("casey@example.com", sensitive.path("piiEntities").path(0).path("match").stringValue());
         assertEquals("EMAIL", sensitive.path("piiEntities").path(0).path("type").stringValue());
         assertEquals("to casey", sensitive.path("regexes").path(0).path("match").stringValue());
+    }
+
+    private String groundingGuardrail() {
+        ObjectNode filter = mapper.createObjectNode().put("type", "GROUNDING").put("threshold", 0.7)
+                .put("action", "BLOCK").put("enabled", true);
+        return stored(guardrail -> guardrail.setContextualGroundingPolicy(
+                mapper.createObjectNode().set("filters", mapper.createArrayNode().add(filter))));
+    }
+
+    private ObjectNode groundedRequest(String source, boolean withSource, boolean withQuery) {
+        ObjectNode request = request(source, "It closes at 23:00.");
+        ArrayNode content = (ArrayNode) request.path("content");
+        if (withSource) {
+            content.addObject().putObject("text").put("text", "The office closes at 17:00.").putArray("qualifiers")
+                    .add("grounding_source");
+        }
+        if (withQuery) {
+            content.addObject().putObject("text").put("text", "When does it close?").putArray("qualifiers")
+                    .add("query");
+        }
+        return request;
+    }
+
+    private static int groundingUnits(JsonNode response) {
+        return response.path("usage").path("contextualGroundingPolicyUnits").asInt();
+    }
+
+    @Test
+    void aGroundingCheckWithoutAQueryIsRefused() {
+        String id = groundingGuardrail();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", true, false)));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("The provided request does not contain the query. Grounding source, query and content to guard "
+                + "are required for Guardrails contextual grounding policy evaluation.", error.getMessage());
+    }
+
+    @Test
+    void aMissingGroundingSourceIsRefusedBeforeAMissingQuery() {
+        String id = groundingGuardrail();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", false, false)));
+
+        assertTrue(error.getMessage().startsWith("The provided request does not contain the grounding source."),
+                error.getMessage());
+    }
+
+    @Test
+    void requireGuardrailRefusesAMissingQueryOnceTheSourceIsThere() {
+        String id = groundingGuardrail();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.requireGuardrail(REGION, id, "DRAFT", true, false));
+
+        assertTrue(error.getMessage().startsWith("The provided request does not contain the query."),
+                error.getMessage());
+        service.requireGuardrail(REGION, id, "DRAFT", true, true);
+    }
+
+    @Test
+    void groundingBillsOneUnitOnAnOutputAndNoneOnAnInput() {
+        String id = groundingGuardrail();
+
+        JsonNode output = service.apply(REGION, id, "DRAFT", groundedRequest("OUTPUT", true, true));
+        JsonNode input = service.apply(REGION, id, "DRAFT", groundedRequest("INPUT", false, false));
+
+        assertEquals("NONE", output.path("action").stringValue());
+        assertEquals(1, groundingUnits(output));
+        assertEquals(0, groundingUnits(input));
+        assertTrue(input.path("assessments").get(0).path("contextualGroundingPolicy").isMissingNode());
+    }
+
+    @Test
+    void groundingWithNoGuardedContentStillBillsTheUnit() {
+        String id = groundingGuardrail();
+        ObjectNode request = groundedRequest("OUTPUT", true, true);
+        ((ArrayNode) request.path("content")).remove(0);
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request);
+
+        assertEquals(1, groundingUnits(response));
+        assertEquals(0, response.path("guardrailCoverage").path("textCharacters").path("guarded").asInt());
+        assertEquals(27 + 19, response.path("guardrailCoverage").path("textCharacters").path("total").asInt());
+    }
+
+    private String contentGuardrail(ObjectNode... filters) {
+        return stored(guardrail -> guardrail.setContentPolicy(
+                mapper.createObjectNode().set("filters", mapper.createArrayNode().addAll(List.of(filters)))));
+    }
+
+    private ObjectNode contentFilter(String type, String inputStrength, String outputStrength) {
+        return mapper.createObjectNode().put("type", type).put("inputStrength", inputStrength)
+                .put("outputStrength", outputStrength).put("inputAction", "BLOCK").put("outputAction", "BLOCK");
+    }
+
+    private int contentUnits(String id, String source) {
+        return service.apply(REGION, id, "DRAFT", request(source, "Hello there.")).path("usage")
+                .path("contentPolicyUnits").asInt();
+    }
+
+    @Test
+    void aPromptAttackFilterBillsContentUnitsOnAnInputOnly() {
+        String id = contentGuardrail(contentFilter("PROMPT_ATTACK", "HIGH", "NONE"));
+
+        assertEquals(1, contentUnits(id, "INPUT"));
+        assertEquals(0, contentUnits(id, "OUTPUT"));
+    }
+
+    @Test
+    void contentUnitsNeedAFilterWhoseStrengthForTheSourceIsNotNone() {
+        String id = contentGuardrail(contentFilter("HATE", "NONE", "HIGH"), contentFilter("VIOLENCE", "NONE", "NONE"));
+
+        assertEquals(0, contentUnits(id, "INPUT"));
+        assertEquals(1, contentUnits(id, "OUTPUT"));
+    }
+
+    @Test
+    void aFilterOnImagesOnlyIsNotBilledOnText() {
+        ObjectNode imageOnly = contentFilter("HATE", "HIGH", "HIGH");
+        imageOnly.putArray("inputModalities").add("IMAGE");
+        String id = contentGuardrail(imageOnly);
+
+        assertEquals(0, contentUnits(id, "INPUT"));
+        assertEquals(1, contentUnits(id, "OUTPUT"));
     }
 }

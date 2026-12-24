@@ -477,4 +477,9 @@ public class CliBackend implements BedrockBackend {
 
     private record Run(CliProcess process, long startNanos, BooleanSupplier cancelled) {
     }
+
+    /** The ConverseStream exception for {@code errorCode} once the response has started, as this backend sends it. */
+    public static String streamExceptionType(String errorCode) {
+        return CliProtocol.streamExceptionType(errorCode);
+    }
 }
