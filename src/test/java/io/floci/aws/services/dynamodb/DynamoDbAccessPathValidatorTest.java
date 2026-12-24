@@ -141,7 +141,7 @@ class DynamoDbAccessPathValidatorTest {
         ObjectNode names = mapper.createObjectNode();
         names.put("#status", "status");
 
-        assertEquals(":status", DynamoDbAccessPathValidator.validateQuery(
+        assertDoesNotThrow(() -> DynamoDbAccessPathValidator.validateQuery(
                 table, gsiPath, null, "#status = :status AND createdAt BETWEEN :start AND :end",
                 null, null, names, expressionValues(":status", ":start", ":end")));
     }

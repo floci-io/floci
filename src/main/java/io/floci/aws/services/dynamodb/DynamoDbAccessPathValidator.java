@@ -46,14 +46,12 @@ final class DynamoDbAccessPathValidator {
 
     private DynamoDbAccessPathValidator() {}
 
-    static String validateQuery(TableDefinition table, DynamoDbAccessPath accessPath, JsonNode keyConditions,
+    static void validateQuery(TableDefinition table, DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                 String keyConditionExpression, String filterExpression,
                                 JsonNode queryFilter, JsonNode expressionAttributeNames,
                                 JsonNode expressionAttributeValues) {
-        String partitionKeyValuePlaceholder = null;
         if (keyConditionExpression != null) {
-            partitionKeyValuePlaceholder = validateKeyConditionExpression(
-                    table, accessPath, keyConditionExpression,
+            validateKeyConditionExpression(table, accessPath, keyConditionExpression,
                     expressionAttributeNames, expressionAttributeValues);
         } else {
             validateLegacyKeyConditions(table, accessPath, keyConditions);
@@ -61,7 +59,6 @@ final class DynamoDbAccessPathValidator {
         validateFilterExpression(accessPath, filterExpression, expressionAttributeNames);
         validateLegacyQueryFilter(accessPath, queryFilter);
         validateFilterProjection(table, accessPath, filterExpression, queryFilter, expressionAttributeNames);
-        return partitionKeyValuePlaceholder;
     }
 
     static void validateSelection(String select, String indexName,
@@ -261,15 +258,14 @@ final class DynamoDbAccessPathValidator {
         return DynamoDbKeyConditionParser.conditions(parseExpression(expression, "KeyConditionExpression"));
     }
 
-    private static String validateKeyConditionExpression(TableDefinition table,
-                                                         DynamoDbAccessPath accessPath,
-                                                         String expression, JsonNode names,
-                                                         JsonNode values) {
+    private static void validateKeyConditionExpression(TableDefinition table,
+                                                       DynamoDbAccessPath accessPath,
+                                                       String expression, JsonNode names,
+                                                       JsonNode values) {
         List<String> partitionKeys = accessPath.partitionKeyNames();
         Set<String> partitionKeySet = Set.copyOf(partitionKeys);
         List<String> sortKeys = accessPath.sortKeyNames();
         Set<String> conditionedPartitionKeys = new HashSet<>();
-        String partitionKeyValuePlaceholder = null;
         Map<String, Boolean> sortKeyEqualities = new HashMap<>();
 
         boolean conditionOnNonKeyAttribute = false;
@@ -284,9 +280,6 @@ final class DynamoDbAccessPathValidator {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
                 }
                 conditionedPartitionKeys.add(attribute);
-                if (attribute.equals(partitionKeys.getFirst())) {
-                    partitionKeyValuePlaceholder = ((PlaceholderOperand) ((CompareExpr) condition).right()).name();
-                }
             } else if (attribute != null && sortKeys.contains(attribute)) {
                 if (!isSupportedSortKeyCondition(condition)) {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
@@ -310,7 +303,6 @@ final class DynamoDbAccessPathValidator {
             throw new AwsException("ValidationException", "Query key condition not supported", 400);
         }
         validateCompositeSortKeyConditions(sortKeys, sortKeyEqualities);
-        return partitionKeyValuePlaceholder;
     }
 
     private static void requireConditionCountWithinKeySchema(int conditions, DynamoDbAccessPath accessPath) {

@@ -2210,127 +2210,38 @@ public class DynamoDbService {
         TableDefinition table = requireActiveTable(storageKey);
 
         DynamoDbAccessPath accessPath = DynamoDbAccessPath.resolve(table, indexName);
-        String partitionKeyValuePlaceholder = DynamoDbAccessPathValidator.validateQuery(
-                table, accessPath, keyConditions, keyConditionExpression, filterExpression,
-                null, exprAttrNames, expressionAttrValues);
+        DynamoDbAccessPathValidator.validateQuery(table, accessPath, keyConditions, keyConditionExpression,
+                filterExpression, null, exprAttrNames, expressionAttrValues);
         validateExclusiveStartKeyWithinQuery(exclusiveStartKey, table, accessPath, keyConditions,
                 keyConditionExpression, expressionAttrValues, exprAttrNames, !Boolean.FALSE.equals(scanIndexForward));
-        String pkName = accessPath.partitionKeyName();
-        List<String> pkNames = accessPath.partitionKeyNames();
-        String skName = accessPath.sortKeyName();
 
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
             return new QueryResult(List.of(), 0, 0, null, 0, fetchItems ? List.of(0L) : List.of());
         }
 
-        if (accessPath.isGlobalSecondaryIndex() || (!accessPath.isIndex() && skName != null)) {
-            return queryInOrder(items, table, accessPath, keyConditions, keyConditionExpression, expressionAttrValues,
-                    exprAttrNames, filterExpression, limit, !Boolean.FALSE.equals(scanIndexForward),
-                    exclusiveStartKey, maxBytes);
-        }
-
-        List<JsonNode> results = new ArrayList<>();
-        List<JsonNode> partition = new ArrayList<>();
-
-        if (keyConditions != null) {
-            for (JsonNode item : queryCandidates(items, accessPath, comparisonAttribute(keyConditions.get(pkName)))) {
-                boolean partitionKeyMatches = pkNames.stream().allMatch(name -> item.has(name)
-                        && matchesAttributeValue(item.get(name), extractComparisonValue(keyConditions.get(name))));
-                if (!partitionKeyMatches) continue;
-                partition.add(item);
-                if (skName != null && keyConditions.has(skName)) {
-                    JsonNode skCondition = keyConditions.get(skName);
-                    if (matchesKeyCondition(item.get(skName), skCondition)) {
-                        results.add(item);
-                    }
-                } else {
-                    results.add(item);
-                }
-            }
-        } else if (keyConditionExpression != null) {
-            results = queryWithExpression(items, accessPath, partitionKeyValuePlaceholder,
-                    keyConditionExpression, expressionAttrValues, exprAttrNames, partition);
-        }
-
-        // Filter out items without GSI key attributes (sparse index behavior).
-        // DynamoDB excludes items from a GSI if any key attribute is null/missing.
-        if (accessPath.isIndex()) {
-            results = results.stream().filter(accessPath::contains).toList();
-        }
-
-        Comparator<JsonNode> keyOrder = itemOrder(table, accessPath);
-        int direction = Boolean.FALSE.equals(scanIndexForward) ? -1 : 1;
-        if (accessPath.isIndex()) {
-            results = new ArrayList<>(results);
-            results.sort((a, b) -> direction * keyOrder.compare(a, b));
-        }
-
-        // ExclusiveStartKey is a position in key order, not a pointer to an item, so the
-        // query resumes after it even when no item has that key any more.
-        if (exclusiveStartKey != null) {
-            results = results.stream()
-                    .filter(item -> direction * keyOrder.compare(item, exclusiveStartKey) > 0)
-                    .toList();
-        }
-
-        List<JsonNode> evaluatedItems = results;
-        JsonNode lastEvaluatedKey = null;
-
-        // DynamoDB returns the item that takes the page to 1 MB and ends the page after it.
-        // With a fetch, it counts the index entries per storage page, which no client can see.
-        // Floci counts each entry with its row.
-        int accSize = 0;
-        long billedBytes = 0;
-        List<Long> fetchedBytes = new ArrayList<>();
-        int included = -1;
-        for (int i = 0; i < evaluatedItems.size(); i++) {
-            JsonNode read = evaluatedItems.get(i);
-            int sz = readItemSize(read, accessPath, table);
-            accSize += sz;
-            billedBytes += billedReadSize(read, accessPath, table, sz);
-            if (fetchItems) {
-                accSize += addFetch(fetchedBytes, table, read);
-            }
-            if ((limit != null && limit > 0 && i + 1 >= limit) || maxBytes <= accSize) {
-                included = i + 1;
-                break;
-            }
-        }
-        if (included > 0) {
-            JsonNode last = evaluatedItems.get(included - 1);
-            boolean rangeEnded = included == evaluatedItems.size()
-                    && endsKeyRange(partition, accessPath, last, (a, b) -> direction * keyOrder.compare(a, b));
-            if (!rangeEnded) {
-                lastEvaluatedKey = buildKeyNode(table, last, accessPath);
-            }
-            evaluatedItems = new ArrayList<>(evaluatedItems.subList(0, included));
-        }
-
-        if (fetchItems && fetchedBytes.isEmpty()) {
-            fetchedBytes.add(0L);
-        }
-        int scannedCount = evaluatedItems.size();
-
-        evaluatedItems = filtered(evaluatedItems, filterExpression, exprAttrNames, expressionAttrValues);
-
-        LOG.tracev("Query on {0}: returned={1} scanned={2}",
-                canonicalTableName, evaluatedItems.size(), scannedCount);
-        return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, accSize, fetchedBytes);
+        return queryInOrder(items, table, accessPath, keyConditions, keyConditionExpression, expressionAttrValues,
+                exprAttrNames, filterExpression, limit, !Boolean.FALSE.equals(scanIndexForward),
+                exclusiveStartKey, maxBytes, fetchItems);
     }
 
-    /** A Query of a table with a sort key or of a GSI. Both are kept in read order, so it reads a page and one row more. */
+    /** Tables and indexes are kept in read order, so a Query reads a page and one row more. */
     private QueryResult queryInOrder(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
                                      JsonNode keyConditions, String keyConditionExpression,
                                      JsonNode exprAttrValues, JsonNode exprAttrNames, String filterExpression,
-                                     Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes) {
+                                     Integer limit, boolean forward, JsonNode exclusiveStartKey, int maxBytes,
+                                     boolean fetchItems) {
         ObjectNode partitionKey = queriedPartitionKey(accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues);
         KeyRangeStart start = keyRangeStart(partitionKey, accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues, forward);
         Predicate<JsonNode> matches =
                 keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
-        ToIntFunction<JsonNode> sizeOf = itemSizer(accessPath, table);
+        ToIntFunction<JsonNode> entrySize = itemSizer(accessPath, table);
+        // With a fetch, DynamoDB counts the index entries per storage page, which no client can see.
+        // Floci counts each entry with its item.
+        ToIntFunction<JsonNode> sizeOf = !fetchItems ? entrySize
+                : item -> entrySize.applyAsInt(item) + DynamoDbItemSize.calculateItemSize(item);
         int maxRows = limit != null && limit > 0 ? limit : Integer.MAX_VALUE;
         DynamoDbPage page;
         if (accessPath.isIndex()) {
@@ -2342,9 +2253,10 @@ public class DynamoDbService {
             String partition = partitionKeyPrefix(partitionKey, accessPath.partitionKeyName());
             String sortKey = accessPath.sortKeyName();
             page = DynamoDbPage.read(items.range(
-                    exclusiveStartKey == null ? tablePosition(partition, start.key().get(sortKey), start.before())
-                            : tablePosition(partition, exclusiveStartKey.get(sortKey), !forward),
-                    tablePosition(partition, null, !forward), forward), matches, sizeOf, maxRows, maxBytes);
+                    exclusiveStartKey == null ? tablePosition(partition, sortKey, start.key(), start.before())
+                            : tablePosition(partition, sortKey, exclusiveStartKey, !forward),
+                    tablePosition(partition, sortKey, partitionKey, !forward), forward), matches, sizeOf, maxRows,
+                    maxBytes);
         }
 
         List<JsonNode> read = page.rows().stream().map(DynamoDbScanRows.Row::item).toList();
@@ -2355,15 +2267,26 @@ public class DynamoDbService {
                 && !endsAt(read.getLast(), accessPath, keyConditions, keyConditionExpression, exprAttrNames,
                         exprAttrValues, forward)
                 ? buildKeyNode(table, read.getLast(), accessPath) : null;
-        long billedBytes = accessPath.isIndex() || table.getVectorIndexes().isEmpty() ? page.bytes()
+        List<Long> fetchedBytes = new ArrayList<>();
+        int fetched = 0;
+        if (fetchItems) {
+            for (JsonNode item : read) {
+                fetched += addFetch(fetchedBytes, table, item);
+            }
+            if (read.isEmpty()) {
+                fetchedBytes.add(0L);
+            }
+        }
+        long billedBytes = accessPath.isIndex() || table.getVectorIndexes().isEmpty() ? page.bytes() - fetched
                 : read.stream().mapToLong(item -> DynamoDbItemSize.billedItemSize(table, item)).sum();
         return new QueryResult(filtered(read, filterExpression, exprAttrNames, exprAttrValues), read.size(),
-                billedBytes, lastEvaluatedKey, page.bytes(), List.of());
+                billedBytes, lastEvaluatedKey, page.bytes(), fetchedBytes);
     }
 
     private static <T> T readIndex(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
-                                   Function<DynamoDbGsiRows, T> read) {
-        return items.readIndex(DynamoDbGsiRows.Key.of(accessPath), () -> new DynamoDbGsiRows(table, accessPath), read);
+                                   Function<DynamoDbIndexRows, T> read) {
+        return items.readIndex(DynamoDbIndexRows.Key.of(accessPath), () -> new DynamoDbIndexRows(table, accessPath),
+                read);
     }
 
     // Parse only when there is an item to evaluate: an expression is still only read when an item reaches it.
@@ -2560,8 +2483,8 @@ public class DynamoDbService {
         }
         return DynamoDbScanRows.of(readIndex(items, table, accessPath, index -> DynamoDbPage.read(index.range(
                 exclusiveStartKey != null ? index.after(exclusiveStartKey, true)
-                        : DynamoDbGsiRows.position(firstHash, true),
-                DynamoDbGsiRows.position(lastHash, false), true), item -> true,
+                        : DynamoDbIndexRows.position(firstHash, true),
+                DynamoDbIndexRows.position(lastHash, false), true), item -> true,
                 itemSizer(accessPath, table), maxRows, MAX_RESPONSE_BYTES)));
     }
 
@@ -2571,10 +2494,6 @@ public class DynamoDbService {
     private static ToIntFunction<JsonNode> itemSizer(DynamoDbAccessPath accessPath, TableDefinition table) {
         UnaryOperator<JsonNode> indexEntry = indexEntries(accessPath, table);
         return item -> DynamoDbItemSize.calculateItemSize(indexEntry.apply(item));
-    }
-
-    private int readItemSize(JsonNode item, DynamoDbAccessPath accessPath, TableDefinition table) {
-        return itemSizer(accessPath, table).applyAsInt(item);
     }
 
     private static int addFetch(List<Long> fetchedBytes, TableDefinition table, JsonNode item) {
@@ -5481,16 +5400,6 @@ public class DynamoDbService {
         return JsonNodes.asText(attrValue);
     }
 
-    private boolean matchesAttributeValue(JsonNode attrValue, String expected) {
-        if (attrValue == null || expected == null) return false;
-        String actual = extractScalarValue(attrValue);
-        return expected.equals(actual);
-    }
-
-    private String extractComparisonValue(JsonNode condition) {
-        return extractScalarValue(comparisonAttribute(condition));
-    }
-
     private static JsonNode comparisonAttribute(JsonNode condition) {
         if (condition == null) return null;
         JsonNode attrValueList = condition.get("AttributeValueList");
@@ -5633,6 +5542,10 @@ public class DynamoDbService {
     private static boolean endsAt(JsonNode key, DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                   String keyConditionExpression, JsonNode exprAttrNames, JsonNode exprAttrValues,
                                   boolean forward) {
+        if (!accessPath.isIndex() && accessPath.sortKeyName() == null) {
+            // One item in a partition, and none after it.
+            return true;
+        }
         JsonNode end = keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression, exprAttrNames,
                 exprAttrValues, forward);
         return end != null
@@ -5670,54 +5583,23 @@ public class DynamoDbService {
                 matchesKeyCondition(item.get(condition.getKey()), condition.getValue()));
     }
 
-    /** The position in a partition of a table before or after the items with a sort key, or all of them without one. */
-    private static String tablePosition(String partition, JsonNode sortKey, boolean before) {
-        DynamoDbSortableKey key = new DynamoDbSortableKey(partition);
-        // Earlier versions stored items without a sort key. They come before this position, so no Query reads them.
-        return (sortKey == null && !before ? key : key.add(sortKey)).position(before);
-    }
-
-    private Collection<JsonNode> queryCandidates(DynamoDbTableItems items,
-                                                DynamoDbAccessPath accessPath, JsonNode partitionKeyValue) {
-        if (partitionKeyValue == null) {
-            return items.values();
+    /** The position before or after the items of a partition that have the sort key the key holds, or all of them. */
+    private static String tablePosition(String partition, String sortKeyName, JsonNode key, boolean before) {
+        DynamoDbSortableKey position = new DynamoDbSortableKey(partition);
+        if (sortKeyName != null && (before || key.has(sortKeyName))) {
+            // Earlier versions stored items without a sort key. They come before this position, so no Query reads them.
+            position.add(key.get(sortKeyName));
         }
-        String pkName = accessPath.partitionKeyName();
-        String encodedPk = partitionKeyPrefix(JsonNodeFactory.instance.objectNode().set(pkName, partitionKeyValue),
-                pkName);
-        if (accessPath.sortKeyName() == null) {
-            return items.subMap(encodedPk, true, encodedPk, true).values();
-        }
-        // Increment the separator for an exclusive upper bound covering every sort-key suffix.
-        return items.subMap(encodedPk + "#", true, encodedPk + "$", false).values();
-    }
-
-    // A read that stops at Limit on its last match leaves out LastEvaluatedKey when the partition
-    // holds another item past it, which the key condition then excludes. A table without a sort key
-    // holds one item in a partition.
-    private static boolean endsKeyRange(List<JsonNode> partition, DynamoDbAccessPath accessPath, JsonNode last,
-                                        Comparator<JsonNode> readOrder) {
-        if (!accessPath.isIndex()) {
-            return true;
-        }
-        List<String> partitionKeys = accessPath.partitionKeyNames();
-        for (JsonNode item : partition) {
-            if (compareKeyAttributes(item, last, partitionKeys) == 0
-                    && accessPath.contains(item)
-                    && readOrder.compare(item, last) > 0) {
-                return true;
-            }
-        }
-        return false;
+        return position.position(before);
     }
 
     private static JsonNode keyRangeInclusiveEnd(DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                                  String keyConditionExpression, JsonNode exprAttrNames,
                                                  JsonNode exprAttrValues, boolean forward) {
-        String sortKey = accessPath.sortKeyName();
-        if (accessPath.isIndex() || sortKey == null) {
+        if (accessPath.isIndex()) {
             return null;
         }
+        String sortKey = accessPath.sortKeyName();
         if (keyConditions == null) {
             return keyConditionExpression == null ? null : DynamoDbAccessPathValidator.keyConditionInclusiveEnd(
                     keyConditionExpression, exprAttrNames, exprAttrValues, sortKey, forward);
@@ -5767,37 +5649,6 @@ public class DynamoDbService {
         JsonNode values = condition.path("AttributeValueList");
         return DynamoDbAccessPathValidator.keyConditionStart(
                 JsonNodes.asText(condition.path("ComparisonOperator")), values.get(0), values.get(1), forward);
-    }
-
-    private List<JsonNode> queryWithExpression(DynamoDbTableItems items,
-                                                DynamoDbAccessPath accessPath,
-                                                String partitionKeyValuePlaceholder,
-                                                String expression,
-                                                JsonNode expressionAttrValues,
-                                                JsonNode exprAttrNames,
-                                                List<JsonNode> partition) {
-        List<JsonNode> results = new ArrayList<>();
-        String partitionKeyName = accessPath.partitionKeyName();
-        JsonNode partitionKeyAttribute = expressionAttrValues != null && partitionKeyValuePlaceholder != null
-                ? expressionAttrValues.get(partitionKeyValuePlaceholder)
-                : null;
-        String partitionKeyValue = extractScalarValue(partitionKeyAttribute);
-        // Parsed when the first candidate is evaluated, so no candidate means no parse.
-        ExpressionEvaluator.Expr keyCondition = null;
-        for (JsonNode item : queryCandidates(items, accessPath, partitionKeyAttribute)) {
-            if (partitionKeyValue != null
-                    && !matchesAttributeValue(item.get(partitionKeyName), partitionKeyValue)) {
-                continue;
-            }
-            partition.add(item);
-            if (keyCondition == null) {
-                keyCondition = ExpressionEvaluator.parse(expression);
-            }
-            if (ExpressionEvaluator.evaluate(keyCondition, item, exprAttrNames, expressionAttrValues)) {
-                results.add(item);
-            }
-        }
-        return results;
     }
 
     static AwsException resourceNotFoundException(String tableName) {
