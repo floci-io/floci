@@ -109,14 +109,16 @@ class ApiGatewayIntegrationAuthorizerTest {
         assertEquals(Optional.empty(), tables().serviceCallRefusal(PASSTHROUGH, "sns", "Publish",
                 SentRequest.json(PUBLISH), "us-east-1", SOURCE, "000000000000", CALLER));
 
-        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:Publish"), eq(TOPIC), anyMap());
+        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:Publish"), eq(TOPIC),
+                eq("us-east-1"), anyMap());
         verifyNoInteractions(serviceRoles, serviceCalls);
     }
 
     @Test
     void callerPassthroughRefusedByTheCallersPoliciesIsRefusedTheCall() {
         doThrow(new AwsException("AccessDenied", "User: caller is not authorized to perform: sns:Publish", 403))
-                .when(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:Publish"), eq(TOPIC), anyMap());
+                .when(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:Publish"), eq(TOPIC),
+                        eq("us-east-1"), anyMap());
 
         assertEquals(Optional.of(new ServiceCallRefusal(false,
                 "User: caller is not authorized to perform: sns:Publish")),
@@ -152,7 +154,7 @@ class ApiGatewayIntegrationAuthorizerTest {
 
         assertEquals(Optional.empty(), topicCall(operation, member, topic));
 
-        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq(action), eq(topic), anyMap());
+        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq(action), eq(topic), eq("us-east-1"), anyMap());
     }
 
     @ParameterizedTest
@@ -161,7 +163,8 @@ class ApiGatewayIntegrationAuthorizerTest {
                                                                             String action) {
         String topic = "arn:aws:sns:us-east-1:000000000002:orders";
         doThrow(new AwsException("AccessDenied", "not authorized to perform: " + action, 403))
-                .when(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq(action), eq(topic), anyMap());
+                .when(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq(action), eq(topic),
+                        eq("us-east-1"), anyMap());
 
         Optional<ServiceCallRefusal> refused = topicCall(operation, member, topic);
 
@@ -178,7 +181,8 @@ class ApiGatewayIntegrationAuthorizerTest {
         assertEquals(Optional.empty(), tables().serviceCallRefusal(PASSTHROUGH, "sns", "ListTopics",
                 SentRequest.form(form), "us-east-1", SOURCE, "000000000000", CALLER));
 
-        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:ListTopics"), eq("*"), anyMap());
+        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sns:ListTopics"), eq("*"),
+                eq("us-east-1"), anyMap());
     }
 
     @Test
@@ -189,7 +193,8 @@ class ApiGatewayIntegrationAuthorizerTest {
         assertEquals(Optional.empty(), tables().serviceCallRefusal(PASSTHROUGH, "sqs", "SendMessage",
                 SentRequest.json(send), "us-east-1", SOURCE, "000000000000", CALLER));
 
-        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sqs:SendMessage"), anyString(), anyMap());
+        verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("sqs:SendMessage"), anyString(),
+                eq("us-east-1"), anyMap());
     }
 
     @Test

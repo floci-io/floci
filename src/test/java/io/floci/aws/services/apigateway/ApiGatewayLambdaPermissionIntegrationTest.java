@@ -363,6 +363,29 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         executeAs(apiId, "/items", caller).statusCode(200);
     }
 
+    /** The call is made in the function's Region, which the caller's policies see as {@code aws:RequestedRegion}. */
+    @Test
+    void aPassedThroughCallerAllowedToInvokeInTheFunctionsRegionInvokesACrossRegionFunction() throws Exception {
+        String functionArn = createFunction(OTHER_REGION, "caller-" + suffix());
+        String apiId = createIamApi("AWS_PROXY", functionArn);
+
+        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), invokeCalledIn("Allow", OTHER_REGION)))
+                .statusCode(200);
+
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void aPassedThroughCallerDeniedInTheFunctionsRegionDoesNotInvokeACrossRegionFunction() throws Exception {
+        String functionArn = createFunction(OTHER_REGION, "caller-" + suffix());
+        String apiId = createIamApi("AWS_PROXY", functionArn);
+
+        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn),
+                invokeCalledIn("Deny", OTHER_REGION))).statusCode(500);
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
     @Test
     void grantForTheConcreteRequestPathCoversAPathParameterResource() {
         String functionArn = createFunction("path-param-" + suffix());
@@ -449,6 +472,12 @@ class ApiGatewayLambdaPermissionIntegrationTest {
 
     private static String allow(String action, String resource) {
         return EnforcementFixtures.statement("Allow", action, resource);
+    }
+
+    /** A statement on invoking any function, for calls made in {@code region}. */
+    private static String invokeCalledIn(String effect, String region) {
+        return "{\"Effect\":\"" + effect + "\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\",\"Condition\":"
+                + EnforcementFixtures.condition("StringEquals", "aws:RequestedRegion", region) + "}";
     }
 
     private static ValidatableResponse execute(String apiId) {

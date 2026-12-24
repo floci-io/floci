@@ -65,12 +65,12 @@ public class ApiGatewayIntegrationAuthorizer {
     /**
      * Whether an integration may make a call. One that passes the caller through calls as the caller
      * {@code callerAuthorization} names, with the condition keys {@code resourceArn} gives a direct call
-     * ({@link #callerRefusal(String, String, String, Map)}).
+     * ({@link #callerRefusal(String, String, String, String, Map)}).
      *
      * @param credentials the integration's role ARN, or null or blank for none
      * @param action      the IAM action, such as {@code lambda:InvokeFunction}
      * @param resourceArn the target resource, or {@code *} for an action that acts on none
-     * @param region      the Region the call is made in, which a role's policies see as
+     * @param region      the Region the call is made in, which the policies of a role and of a caller see as
      *                    {@code aws:RequestedRegion}
      * @param sourceArn   the execute-api ARN of the request
      * @param accountId   the account that owns the API
@@ -86,7 +86,7 @@ public class ApiGatewayIntegrationAuthorizer {
         boolean passthrough = passesCallerThrough(credentials);
         Optional<String> refusal;
         if (passthrough && callerAuthorization != null) {
-            refusal = callerRefusal(callerAuthorization, action, resourceArn,
+            refusal = callerRefusal(callerAuthorization, action, resourceArn, region,
                     conditions.withResourceContext(Map.of(), action, resourceArn));
         } else if (credentials == null || credentials.isBlank() || passthrough) {
             return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
@@ -190,20 +190,20 @@ public class ApiGatewayIntegrationAuthorizer {
     private Optional<String> callerRefusal(String authorization, String operation, SentRequest request,
                                            String partition, String region, String accountId) {
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                callerRefusal(authorization, check.action(), check.resource(), context));
+                callerRefusal(authorization, check.action(), check.resource(), region, context));
     }
 
     /**
      * Why the caller {@code authorization} names may not have API Gateway make this call for it, or nothing when it
-     * may: its policies and the target's own decide together, with the keys in {@code context} and the values of a
-     * call a service makes for the principal.
+     * may: its policies and the target's own decide together, with the keys in {@code context}, the values of a call a
+     * service makes for the principal, and {@code region} as the Region called.
      */
-    private Optional<String> callerRefusal(String authorization, String action, String resource,
+    private Optional<String> callerRefusal(String authorization, String action, String resource, String region,
                                            Map<String, List<String>> context) {
         Map<String, List<String>> forwarded = new HashMap<>(context);
         IamConditionContextResolver.putForwardedCallValues(forwarded);
         try {
-            iamEnforcement.authorizeForwardedResource(authorization, action, resource, forwarded);
+            iamEnforcement.authorizeForwardedResource(authorization, action, resource, region, forwarded);
             return Optional.empty();
         } catch (AwsException denied) {
             return Optional.of(denied.getMessage());
