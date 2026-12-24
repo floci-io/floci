@@ -926,8 +926,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         S3AccessPointService apService = resolveAccessPointService();
         if (apService != null && apService.hasAccessPointsForBucket(ownerId(), bucketName)) {
-            throw new AwsException("InvalidBucketState",
-                    "Cannot delete bucket because it has active access points.", 409);
+            throw new AwsException("BucketHasAccessPointsAttached",
+                    "Bucket has access points attached and cannot be deleted.", 400);
         }
 
         // Outstanding uploads belong to this bucket incarnation. Do not let a later

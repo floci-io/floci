@@ -237,7 +237,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                     return;
                 }
                 if (!isSupportedAccessPointOperation(requestContext, uri, path)) {
-                    abortUnsupportedAccessPointOperation(requestContext);
+                    abortUnsupportedAccessPointOperation(requestContext, uri);
                     return;
                 }
                 routedAccessPoint = ap.get();
@@ -301,7 +301,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             return;
         }
         if (!isSupportedAccessPointOperation(requestContext, uri, path)) {
-            abortUnsupportedAccessPointOperation(requestContext);
+            abortUnsupportedAccessPointOperation(requestContext, uri);
             return;
         }
         S3AccessPoint ap = found.get();
@@ -372,7 +372,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     private void rewritePathStyleAccessPoint(ContainerRequestContext requestContext, URI uri,
                                              S3AccessPoint ap, String remainder) {
         if (!isSupportedAccessPointOperation(requestContext, uri, remainder)) {
-            abortUnsupportedAccessPointOperation(requestContext);
+            abortUnsupportedAccessPointOperation(requestContext, uri);
             return;
         }
         String slashOnlyKey = (remainder.isEmpty() || "/".equals(remainder))
@@ -477,7 +477,24 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
     }
 
-    private static void abortUnsupportedAccessPointOperation(ContainerRequestContext requestContext) {
+    private static void abortUnsupportedAccessPointOperation(ContainerRequestContext requestContext, URI uri) {
+        String method = requestContext.getMethod();
+        if ("DELETE".equalsIgnoreCase(method) && (uri.getRawQuery() == null || uri.getRawQuery().isEmpty())) {
+            String xml = new XmlBuilder()
+                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                    .start("Error")
+                    .elem("Code", "MethodNotAllowed")
+                    .elem("Message", "The specified method is not allowed against this resource.")
+                    .elem("Method", method)
+                    .elem("RequestId", AwsRequestIds.current())
+                    .end("Error")
+                    .build();
+            requestContext.abortWith(Response.status(405)
+                    .type(MediaType.APPLICATION_XML)
+                    .entity(xml)
+                    .build());
+            return;
+        }
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("Error")

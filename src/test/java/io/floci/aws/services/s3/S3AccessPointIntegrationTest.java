@@ -197,13 +197,33 @@ class S3AccessPointIntegrationTest {
             .then()
                     .statusCode(200);
 
+            // Second delete without a policy still succeeds
+            given()
+                    .header("x-amz-account-id", ACCOUNT)
+            .when()
+                    .delete("/v20180820/accesspoint/" + apName + "/policy")
+            .then()
+                    .statusCode(200);
+
             given()
                     .header("x-amz-account-id", ACCOUNT)
             .when()
                     .get("/v20180820/accesspoint/" + apName + "/policy")
             .then()
                     .statusCode(404)
-                    .body(containsString("NoSuchAccessPointPolicy"));
+                    .body(containsString("<Code>NoSuchAccessPointPolicy</Code>"))
+                    .body(containsString("<Message>The specified accesspoint policy does not exist</Message>"))
+                    .body(containsString("<AccessPointName>" + apName + "</AccessPointName>"));
+
+            given()
+                    .header("x-amz-account-id", ACCOUNT)
+            .when()
+                    .get("/v20180820/accesspoint/" + apName + "/policyStatus")
+            .then()
+                    .statusCode(404)
+                    .body(containsString("<Code>NoSuchAccessPointPolicy</Code>"))
+                    .body(containsString("<Message>The specified accesspoint policy does not exist</Message>"))
+                    .body(containsString("<AccessPointName>" + apName + "</AccessPointName>"));
 
             // 6. Data-plane routing via standard AP virtual host
             given()
@@ -255,14 +275,16 @@ class S3AccessPointIntegrationTest {
                     .statusCode(403)
                     .body(containsString("<Code>AccessDenied</Code>"));
 
-            // 6c. Bucket management operations through an access point are rejected with 400 InvalidRequest
+            // 6c. Bucket management operations through an access point are rejected
             given()
                     .header("Host", apName + "-" + ACCOUNT + ".s3-accesspoint.us-east-1.localhost")
             .when()
                     .delete("/")
             .then()
-                    .statusCode(400)
-                    .body(containsString("<Code>InvalidRequest</Code>"));
+                    .statusCode(405)
+                    .body(containsString("<Code>MethodNotAllowed</Code>"))
+                    .body(containsString(
+                            "<Message>The specified method is not allowed against this resource.</Message>"));
 
             given()
                     .header("Host", apName + "-" + ACCOUNT + ".s3-accesspoint.us-east-1.localhost")
@@ -482,15 +504,38 @@ class S3AccessPointIntegrationTest {
                     .statusCode(404)
                     .body(containsString("<Code>NoSuchAccessPoint</Code>"));
 
-            // 10. Deleting bucket while access point is attached fails with 409 InvalidBucketState
+            // 10. Deleting bucket through an access point alias or ARN fails with 405 MethodNotAllowed
+            given()
+            .when()
+                    .delete("/" + alias)
+            .then()
+                    .statusCode(405)
+                    .body(containsString("<Code>MethodNotAllowed</Code>"))
+                    .body(containsString(
+                            "<Message>The specified method is not allowed against this resource.</Message>"));
+
+            String encodedArnForDelete = "arn%3Aaws%3As3%3Aus-east-1%3A" + ACCOUNT + "%3Aaccesspoint%2F" + apName;
+            given()
+                    .urlEncodingEnabled(false)
+            .when()
+                    .delete("/" + encodedArnForDelete)
+            .then()
+                    .statusCode(405)
+                    .body(containsString("<Code>MethodNotAllowed</Code>"))
+                    .body(containsString(
+                            "<Message>The specified method is not allowed against this resource.</Message>"));
+
+            // 10b. Deleting bucket while access point is attached fails with 400 BucketHasAccessPointsAttached
             given().when().delete("/" + bucket + "/folder/vhost.txt").then().statusCode(204);
             given().when().delete("/" + bucket + "/arn.txt").then().statusCode(204);
             given()
             .when()
                     .delete("/" + bucket)
             .then()
-                    .statusCode(409)
-                    .body(containsString("InvalidBucketState"));
+                    .statusCode(400)
+                    .body(containsString("<Code>BucketHasAccessPointsAttached</Code>"))
+                    .body(containsString(
+                            "<Message>Bucket has access points attached and cannot be deleted.</Message>"));
 
             // 11. DeleteAccessPoint then DeleteBucket succeeds
             given()

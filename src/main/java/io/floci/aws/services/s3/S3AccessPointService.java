@@ -110,8 +110,8 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
                         throw new AwsException("InvalidRequest",
                                 "The specified bucket is not owned by the expected account.", 400);
                     }
-                    throw new AwsException("NoSuchBucket",
-                            "The specified bucket does not exist", 404);
+                    throw new AwsException("InvalidRequest",
+                            "Amazon S3 AccessPoint can only be created for existing bucket", 400);
                 }
 
                 String bucketRegion = bucketRegionOpt.get();
@@ -257,8 +257,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     public String getPolicy(String name, String accountId, String region) {
         String policy = get(name, accountId, region).getPolicy();
         if (policy == null || policy.isBlank()) {
-            throw new AwsException("NoSuchAccessPointPolicy",
-                    "The access point does not have a policy.", 404);
+            throw noSuchAccessPointPolicy();
         }
         return policy;
     }
@@ -266,8 +265,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     public synchronized void deletePolicy(String name, String accountId, String region) {
         S3AccessPoint accessPoint = get(name, accountId, region);
         if (accessPoint.getPolicy() == null || accessPoint.getPolicy().isBlank()) {
-            throw new AwsException("NoSuchAccessPointPolicy",
-                    "The access point does not have a policy.", 404);
+            return;
         }
         accessPoint.setPolicy(null);
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
@@ -277,8 +275,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         S3AccessPoint accessPoint = get(name, accountId, region);
         String policy = accessPoint.getPolicy();
         if (policy == null || policy.isBlank()) {
-            throw new AwsException("NoSuchAccessPointPolicy",
-                    "The access point does not have a policy.", 404);
+            throw noSuchAccessPointPolicy();
         }
         return isPolicyPublic(accessPoint, policy);
     }
@@ -320,12 +317,29 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     }
 
     private static void validateName(String name) {
-        if (name == null || !ACCESS_POINT_NAME.matcher(name).matches()
-                || name.length() < 3 || name.length() > 50
-                || name.endsWith(ALIAS_SUFFIX) || name.endsWith(EXT_ALIAS_SUFFIX)) {
-            throw new AwsException("InvalidAccessPointName",
-                    "The access point name is invalid.", 400);
+        if (name == null) {
+            throw new AwsException("InvalidRequest",
+                    "Your Amazon S3 AccessPoint name is invalid", 400);
         }
+        if (name.length() > 50 || hasUppercase(name)) {
+            throw new AwsException("InvalidURI",
+                    "Couldn't parse the specified URI.", 400);
+        }
+        if (!ACCESS_POINT_NAME.matcher(name).matches()
+                || name.length() < 3
+                || name.endsWith(ALIAS_SUFFIX) || name.endsWith(EXT_ALIAS_SUFFIX)) {
+            throw new AwsException("InvalidRequest",
+                    "Your Amazon S3 AccessPoint name is invalid", 400);
+        }
+    }
+
+    private static boolean hasUppercase(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isUpperCase(value.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void requireAccountId(String accountId) {
@@ -338,6 +352,11 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     private static AwsException noSuchAccessPoint() {
         return new AwsException("NoSuchAccessPoint",
                 "The specified accesspoint does not exist", 404);
+    }
+
+    private static AwsException noSuchAccessPointPolicy() {
+        return new AwsException("NoSuchAccessPointPolicy",
+                "The specified accesspoint policy does not exist", 404);
     }
 
     @Override

@@ -117,23 +117,43 @@ class S3AccessPointServiceTest {
 
     @Test
     void createValidatesNameDuplicateAndBucket() {
-        AwsException invalid = assertThrows(AwsException.class,
+        AwsException upper = assertThrows(AwsException.class,
                 () -> service.create("UPPER_CASE", "my-bucket", ACCOUNT, null, null, null));
-        assertEquals(400, invalid.getHttpStatus());
+        assertEquals("InvalidURI", upper.getErrorCode());
+        assertEquals(400, upper.getHttpStatus());
+
+        AwsException tooLong = assertThrows(AwsException.class,
+                () -> service.create("a".repeat(51), "my-bucket", ACCOUNT, null, null, null));
+        assertEquals("InvalidURI", tooLong.getErrorCode());
+        assertEquals(400, tooLong.getHttpStatus());
+
+        AwsException tooShort = assertThrows(AwsException.class,
+                () -> service.create("ab", "my-bucket", ACCOUNT, null, null, null));
+        assertEquals("InvalidRequest", tooShort.getErrorCode());
+        assertEquals("Your Amazon S3 AccessPoint name is invalid", tooShort.getMessage());
+        assertEquals(400, tooShort.getHttpStatus());
 
         // Reserved -s3alias and -ext-s3alias suffixes are rejected; consecutive hyphens are permitted
-        assertEquals(400, assertThrows(AwsException.class,
-                () -> service.create("reports-s3alias", "my-bucket", ACCOUNT, null, null, null)).getHttpStatus());
-        assertEquals(400, assertThrows(AwsException.class,
-                () -> service.create("reports-ext-s3alias", "my-bucket", ACCOUNT, null, null, null)).getHttpStatus());
+        AwsException reservedSuffix = assertThrows(AwsException.class,
+                () -> service.create("reports-s3alias", "my-bucket", ACCOUNT, null, null, null));
+        assertEquals("InvalidRequest", reservedSuffix.getErrorCode());
+        assertEquals("Your Amazon S3 AccessPoint name is invalid", reservedSuffix.getMessage());
+        assertEquals(400, reservedSuffix.getHttpStatus());
+
+        AwsException reservedExtSuffix = assertThrows(AwsException.class,
+                () -> service.create("reports-ext-s3alias", "my-bucket", ACCOUNT, null, null, null));
+        assertEquals("InvalidRequest", reservedExtSuffix.getErrorCode());
+        assertEquals(400, reservedExtSuffix.getHttpStatus());
+
         S3AccessPoint doubleHyphen = service.create("reports--2026", "my-bucket", ACCOUNT, null, null, null);
         assertEquals("reports--2026", doubleHyphen.getName());
         service.delete("reports--2026", ACCOUNT, REGION);
 
         AwsException missingBucket = assertThrows(AwsException.class,
                 () -> service.create("valid-ap", "no-such-bucket", ACCOUNT, null, null, null));
-        assertEquals("NoSuchBucket", missingBucket.getErrorCode());
-        assertEquals(404, missingBucket.getHttpStatus());
+        assertEquals("InvalidRequest", missingBucket.getErrorCode());
+        assertEquals("Amazon S3 AccessPoint can only be created for existing bucket", missingBucket.getMessage());
+        assertEquals(400, missingBucket.getHttpStatus());
 
         service.create("dup-ap", "my-bucket", ACCOUNT, null, null, null);
         AwsException duplicate = assertThrows(AwsException.class,
@@ -176,10 +196,18 @@ class S3AccessPointServiceTest {
         assertTrue(service.isPolicyPublic("pub-ap", ACCOUNT, REGION));
 
         service.deletePolicy("pub-ap", ACCOUNT, REGION);
+        // Deleting a policy when none is attached succeeds idempotently
+        service.deletePolicy("pub-ap", ACCOUNT, REGION);
         AwsException noPolicy = assertThrows(AwsException.class,
                 () -> service.getPolicy("pub-ap", ACCOUNT, REGION));
         assertEquals("NoSuchAccessPointPolicy", noPolicy.getErrorCode());
+        assertEquals("The specified accesspoint policy does not exist", noPolicy.getMessage());
         assertEquals(404, noPolicy.getHttpStatus());
+        AwsException noPolicyStatus = assertThrows(AwsException.class,
+                () -> service.isPolicyPublic("pub-ap", ACCOUNT, REGION));
+        assertEquals("NoSuchAccessPointPolicy", noPolicyStatus.getErrorCode());
+        assertEquals("The specified accesspoint policy does not exist", noPolicyStatus.getMessage());
+        assertEquals(404, noPolicyStatus.getHttpStatus());
     }
 
     @Test

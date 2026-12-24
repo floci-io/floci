@@ -636,7 +636,7 @@ public class S3ControlController {
                 .start("Error")
                 .elem("Code", e.getErrorCode())
                 .elem("Message", e.getMessage());
-        if ("NoSuchAccessPoint".equals(e.getErrorCode())
+        if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
                 && accessPointName != null && !accessPointName.isBlank()) {
             xml.elem("AccessPointName", accessPointName);
         }
