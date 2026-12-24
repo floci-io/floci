@@ -11,6 +11,7 @@ import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
 import io.floci.aws.services.dms.model.ResourceTag;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.testing.DmsTestCertificate;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

@@ -217,6 +217,10 @@ services:
     doc: docs/services/xray.md
     sources:
       - { path: services/xray/XrayController.java, mode: rest }
+  - service: rolesanywhere
+    doc: docs/services/rolesanywhere.md
+    sources:
+      - { path: services/rolesanywhere/RolesAnywhereController.java, mode: rest }
   - service: connect
     doc: docs/services/connect.md
     sources:

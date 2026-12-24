@@ -1,12 +1,12 @@
-package io.floci.aws.services.dms;
+package io.floci.aws.testing;
 
 import java.time.Instant;
 
-/** Self-signed X.509 certificates the DMS tests import, and what DMS reports for them. */
-final class DmsTestCertificate {
+/** Self-signed X.509 certificates the DMS and Roles Anywhere tests import, and what DMS reports for them. */
+public final class DmsTestCertificate {
 
     /** A self-signed RSA 2048 / SHA-256 certificate. */
-    static final String PEM = String.join("\n",
+    public static final String PEM = String.join("\n",
             "-----BEGIN CERTIFICATE-----",
             "MIIC9DCCAdygAwIBAgIUfzabzD8tJ09yniczWJ44kUZYWkAwDQYJKoZIhvcNAQEL",
             "BQAwGTEXMBUGA1UEAwwOZmxvY2ktZG1zLXRlc3QwIBcNMjYxMjA0MDk1MjQ4WhgP",
@@ -25,13 +25,15 @@ final class DmsTestCertificate {
             "eJEDR/wl9qt+TI8+F3R+6WOqdlG1gy8gEtxH/q2Gpii/6oM1sig8Q/XUlKIdEQ9T",
             "WjMC6tpZFTPj5/7onCJQx/lu6aM5rGd8w+5yDDXlRJok3kXIHzBLMw==",
             "-----END CERTIFICATE-----") + "\n";
-    static final Instant NOT_BEFORE = Instant.parse("2026-12-04T09:52:48Z");
-    static final Instant NOT_AFTER = Instant.parse("2126-11-10T09:52:48Z");
-    static final String SIGNING_ALGORITHM = "SHA256withRSA";
-    static final int KEY_LENGTH = 2048;
+    /** {@link #PEM} escaped for a JSON string. */
+    public static final String PEM_JSON = PEM.replace("\n", "\\n");
+    public static final Instant NOT_BEFORE = Instant.parse("2026-12-04T09:52:48Z");
+    public static final Instant NOT_AFTER = Instant.parse("2126-11-10T09:52:48Z");
+    public static final String SIGNING_ALGORITHM = "SHA256withRSA";
+    public static final int KEY_LENGTH = 2048;
 
     /** A self-signed EC P-256 / SHA-256 certificate: DMS reports no key length for an EC key. */
-    static final String EC_PEM = String.join("\n",
+    public static final String EC_PEM = String.join("\n",
             "-----BEGIN CERTIFICATE-----",
             "MIIBbjCCARSgAwIBAgIUA/SuCpO79dm2jSdeejhMwB0ae28wCgYIKoZIzj0EAwIw",
             "HDEaMBgGA1UEAwwRZmxvY2ktZG1zLXRlc3QtZWMwIBcNMjYxMjA0MTE1OTQxWhgP",
@@ -42,7 +44,7 @@ final class DmsTestCertificate {
             "KoZIzj0EAwIDSAAwRQIgCI9CgjzQTp0c0VjHSUKVcfq9drcGZRAuCr7SYGzwLj8C",
             "IQDaB+8eH1w9kLjOiXCwc4k+2pFTFR5wugaQ66PiW9ijUA==",
             "-----END CERTIFICATE-----") + "\n";
-    static final String EC_SIGNING_ALGORITHM = "SHA256withECDSA";
+    public static final String EC_SIGNING_ALGORITHM = "SHA256withECDSA";
 
     private DmsTestCertificate() {
     }

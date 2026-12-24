@@ -115,7 +115,8 @@ MODELS: tuple[str, ...] = (
     "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "lexv2-models",
     "lexv2-runtime", "macie2", "marketplace-catalog", "marketplace-deployment", "marketplace-discovery",
     "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch", "payment-cryptography-data",
-    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53",
+    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups",
+    "rolesanywhere", "route53",
     "rum", "s3", "s3control", "s3tables", "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2",
     "signer", "signin", "sso-oidc", "xray",
 )
@@ -674,7 +675,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
                          f"{sorted(refusals)}")
     documented = {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
                   "accessDenied": next(iter(refusals.values())),
-                  "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT))}
+                  "translations": Path(spec["translations"]).relative_to(REPO_ROOT).as_posix()}
     if "catalogIds" in spec:
         source = json.loads(Path(spec["catalogIds"]).read_text(encoding="utf-8"))
         label, spelling = catalog_id_spelling(source, operations, spec["catalogIds"])
@@ -685,7 +686,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             raise SystemExit(f"error: {spec['catalogIds']} passes a catalog ID to more than one member {sorted(named)}")
         located_catalog(operations, label, named.pop(),
                         lambda operation: inputs(scope, operation) if inputs is not None else set())
-        documented["catalogIds"] = str(Path(spec["catalogIds"]).relative_to(REPO_ROOT))
+        documented["catalogIds"] = Path(spec["catalogIds"]).relative_to(REPO_ROOT).as_posix()
         documented["spelled"] = {label: spelling}
     return {
         "credentialScope": scope,
@@ -920,8 +921,8 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
         "credentialScope": scope,
         "apiVersion": ref,
         "documented": {"page": spec["page"], "definitions": [definition], "reference": url,
-                       "members": str(Path(spec["members"]).relative_to(REPO_ROOT)),
-                       "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
+                       "members": Path(spec["members"]).relative_to(REPO_ROOT).as_posix(),
+                       "translations": Path(spec["translations"]).relative_to(REPO_ROOT).as_posix(),
                        "accessDenied": access_denied(text, response, definition),
                        "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
@@ -1165,7 +1166,7 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     return {
         "credentialScope": scope,
         "documented": {"page": source["_source"]["page"],
-                       "routes": str(where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where)},
+                       "routes": (where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where).as_posix()},
         "operations": dict(sorted(operations.items())),
     }
 
