@@ -500,7 +500,7 @@ class S3IntegrationTest {
      * that region and which the AWS SDK for .NET always sends there.
      */
     @Test
-    @Order(21)
+    @Order(33)
     void createBucketWithTheEuConstraintOnTheEuWest1Endpoint() {
         String bucket = "legacy-eu-constraint-bucket";
         String regionalAuth =
@@ -522,6 +522,48 @@ class S3IntegrationTest {
         .then()
             .statusCode(200)
             .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+        given()
+        .when()
+            .get("/" + bucket + "?location")
+        .then()
+            .statusCode(200)
+            .body(containsString(">EU</LocationConstraint>"));
+
+        given()
+        .when()
+            .delete("/" + bucket)
+        .then()
+            .statusCode(204);
+    }
+
+    @Test
+    @Order(34)
+    void createBucketWithTheEuConstraintOnGlobalEndpointReportsLegacyEu() {
+        String bucket = "legacy-eu-global-bucket";
+
+        given()
+            .contentType("application/xml")
+            .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("Location", equalTo("/" + bucket));
+
+        given()
+        .when()
+            .head("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+        given()
+        .when()
+            .get("/" + bucket + "?location")
+        .then()
+            .statusCode(200)
+            .body(containsString(">EU</LocationConstraint>"));
 
         given()
         .when()
