@@ -20,6 +20,7 @@ public class PrometheusWorkspace {
     private Instant createdAt;
     private String kmsKeyArn;
     private volatile Map<String, String> tags = new ConcurrentHashMap<>();
+    private String aliasClientToken;
 
     public PrometheusWorkspace() {
     }
@@ -41,6 +42,10 @@ public class PrometheusWorkspace {
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+    /** The clientToken of the alias update that last changed the alias, null for none. */
+    public String getAliasClientToken() { return aliasClientToken; }
+    public void setAliasClientToken(String aliasClientToken) { this.aliasClientToken = aliasClientToken; }
 
     public String getKmsKeyArn() { return kmsKeyArn; }
     public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }

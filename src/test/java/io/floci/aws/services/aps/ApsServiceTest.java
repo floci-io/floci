@@ -6,12 +6,17 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
+import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.function.ThrowingSupplier;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
@@ -34,6 +39,23 @@ class ApsServiceTest {
     private static final String EU_WEST_1 = "eu-west-1";
     private static final String RULES = Base64.getEncoder().encodeToString(
             "groups:\n- name: alerts\n  rules: []\n".getBytes(StandardCharsets.UTF_8));
+    private static final String OTHER_RULES = Base64.getEncoder().encodeToString(
+            "groups:\n- name: others\n  rules: []\n".getBytes(StandardCharsets.UTF_8));
+    private static final String DEFINITION = Base64.getEncoder().encodeToString("""
+            alertmanager_config: |
+              route:
+                receiver: default
+              receivers:
+                - name: default
+            """.getBytes(StandardCharsets.UTF_8));
+    private static final String OTHER_DEFINITION = Base64.getEncoder().encodeToString("""
+            alertmanager_config: |
+              route:
+                receiver: others
+              receivers:
+                - name: others
+            """.getBytes(StandardCharsets.UTF_8));
+    private static final String REUSED_TOKEN = "clientToken has already been used with a different request.";
 
     private final TlsCertificateManager certificates = Mockito.mock(TlsCertificateManager.class);
     /** No Cortex starts: what is written is stored, as without Docker. */
@@ -538,5 +560,319 @@ class ApsServiceTest {
             assertEquals(Map.of(), service.storedTags(arn.replace(":aps:", ":ecs:")));
         }
         assertEquals(Map.of(), service.storedTags("arn:aws:aps:us-east-1:000000000000:scraper/s-1"));
+    }
+
+    // Catches: a retried create answering ConflictException for the namespace it made, a retried put applying its rules
+    // again over a later put's, or a token reused with another request taken for a retry.
+    @Test
+    void aRetriedNamespaceCreateOrPutAnswersWhatItDidAndNeverUndoesALaterPut() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "retries", null, null).getWorkspaceId();
+        RuleGroupsNamespace created = service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES,
+                Map.of("team", "devops"), "c-1");
+        service.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, "p-1");
+        service.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES, "p-2");
+        service.tagResource(US_EAST_1, created.getArn(), Map.of("team", "metrics"));
+
+        RuleGroupsNamespace retried = service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES,
+                Map.of("team", "devops"), "c-1");
+        RuleGroupsNamespace retriedPut = service.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES,
+                "p-1");
+
+        assertEquals("arn:aws:aps:us-east-1:000000000000:rulegroupsnamespace/" + workspaceId + "/alerts",
+                retried.getArn());
+        assertEquals("ACTIVE", retried.getStatus());
+        assertEquals(Map.of("team", "devops"), retried.getTags());
+        assertEquals(created.getArn(), retriedPut.getArn());
+        assertEquals(Map.of("team", "devops"), retriedPut.getTags());
+        assertEquals(OTHER_RULES,
+                service.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts").getEncodedData());
+        for (Executable reused : List.<Executable>of(
+                () -> service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, null, "c-1"),
+                () -> service.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES, "p-1"))) {
+            AwsException conflict = assertThrows(AwsException.class, reused);
+            assertEquals("ConflictException", conflict.getErrorCode());
+            assertEquals(409, conflict.getHttpStatus());
+            assertEquals(REUSED_TOKEN, conflict.getMessage());
+        }
+    }
+
+    // Catches: a retried delete answering ResourceNotFoundException for the namespace the first one deleted, or
+    // deleting one created since under the same name.
+    @Test
+    void aRetriedNamespaceDeleteAnswersAsTheDeleteDidAndDeletesNothingMadeSince() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "deletes", null, null).getWorkspaceId();
+        service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, null);
+        service.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "d-1");
+        service.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES, null);
+
+        service.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "d-1");
+
+        assertEquals(OTHER_RULES,
+                service.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts").getEncodedData());
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> service.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "others", "d-1"));
+        assertEquals(REUSED_TOKEN, conflict.getMessage());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "others", "d-2")).getErrorCode());
+    }
+
+    // Catches: a retried create answering ConflictException for the definition it made, a retried put or delete undoing
+    // what came after it, or a token reused with another definition taken for a retry.
+    @Test
+    void aRetriedDefinitionRequestAnswersWhatItDidAndChangesNothingMadeSince() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "definitions", null, null).getWorkspaceId();
+        service.createAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION, "c-1");
+        service.putAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION, "p-1");
+        service.putAlertManagerDefinition(US_EAST_1, workspaceId, OTHER_DEFINITION, "p-2");
+
+        AlertManagerDefinition retried = service.createAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION,
+                "c-1");
+        AlertManagerDefinition retriedPut = service.putAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION,
+                "p-1");
+
+        assertEquals("ACTIVE", retried.getStatus());
+        assertEquals("ACTIVE", retriedPut.getStatus());
+        assertEquals(OTHER_DEFINITION,
+                service.describeAlertManagerDefinition(US_EAST_1, workspaceId).getEncodedData());
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> service.createAlertManagerDefinition(US_EAST_1, workspaceId, OTHER_DEFINITION, "c-1"));
+        assertEquals("ConflictException", conflict.getErrorCode());
+        assertEquals(REUSED_TOKEN, conflict.getMessage());
+
+        service.deleteAlertManagerDefinition(US_EAST_1, workspaceId, "d-1");
+        service.createAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION, null);
+        service.deleteAlertManagerDefinition(US_EAST_1, workspaceId, "d-1");
+
+        assertEquals(DEFINITION, service.describeAlertManagerDefinition(US_EAST_1, workspaceId).getEncodedData());
+    }
+
+    // Catches: a retried update setting its alias or configuration again, which undoes an update made after it.
+    @Test
+    void aRetriedAliasOrConfigurationUpdateNeverUndoesALaterOne() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "first", null, null).getWorkspaceId();
+        service.updateWorkspaceAlias(US_EAST_1, workspaceId, "second", "a-1");
+        service.updateWorkspaceAlias(US_EAST_1, workspaceId, "third", "a-2");
+        service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 30, null, null, "u-1");
+        service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 60, null, null, "u-2");
+
+        service.updateWorkspaceAlias(US_EAST_1, workspaceId, "second", "a-1");
+        service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 30, null, null, "u-1");
+
+        assertEquals("third", service.describeWorkspace(US_EAST_1, workspaceId).getAlias());
+        assertEquals(60, service.describeWorkspaceConfiguration(US_EAST_1, workspaceId).getRetentionPeriodInDays());
+        for (Executable reused : List.<Executable>of(
+                () -> service.updateWorkspaceAlias(US_EAST_1, workspaceId, "fourth", "a-1"),
+                () -> service.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 90, null, null, "u-1"))) {
+            AwsException conflict = assertThrows(AwsException.class, reused);
+            assertEquals(409, conflict.getHttpStatus());
+            assertEquals(REUSED_TOKEN, conflict.getMessage());
+        }
+    }
+
+    // Catches: a retried delete answering ResourceNotFoundException for the workspace the first one deleted, as it
+    // would if its receipt went with the workspace's, or the token reused for another workspace taken for a retry.
+    @Test
+    void aRetriedWorkspaceDeleteAnswersAsTheDeleteDidThoughTheWorkspaceIsGone() {
+        String first = service.createWorkspace(US_EAST_1, "first", null, null).getWorkspaceId();
+        String second = service.createWorkspace(US_EAST_1, "second", null, null).getWorkspaceId();
+        service.deleteWorkspace(US_EAST_1, first, "d-1");
+
+        service.deleteWorkspace(US_EAST_1, first, "d-1");
+
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> service.deleteWorkspace(US_EAST_1, second, "d-1"));
+        assertEquals("ConflictException", conflict.getErrorCode());
+        assertEquals(REUSED_TOKEN, conflict.getMessage());
+        assertEquals("second", service.describeWorkspace(US_EAST_1, second).getAlias());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.deleteWorkspace(US_EAST_1, first, "d-2")).getErrorCode());
+        // The token is the Region's, as CreateWorkspace's is.
+        String europe = service.createWorkspace(EU_WEST_1, "europe", null, null).getWorkspaceId();
+        service.deleteWorkspace(EU_WEST_1, europe, "d-1");
+        assertThrows(AwsException.class, () -> service.describeWorkspace(EU_WEST_1, europe));
+    }
+
+    @Test
+    void aClientTokenOutsideTheModelsConstraintsIsRefused() {
+        String workspaceId = service.createWorkspace(US_EAST_1, "tokens", null, null).getWorkspaceId();
+        Map<String, String> rules = Map.of("", "Member must have length greater than or equal to 1",
+                "has space", "must satisfy regular expression '[!-~]+'",
+                "x".repeat(65), "Member must have length less than or equal to 64");
+        for (Map.Entry<String, String> rule : rules.entrySet()) {
+            String token = rule.getKey();
+            for (Executable refused : List.<Executable>of(
+                    () -> service.createWorkspace(US_EAST_1, "other", null, null, token),
+                    () -> service.updateWorkspaceAlias(US_EAST_1, workspaceId, "renamed", token),
+                    () -> service.deleteWorkspace(US_EAST_1, workspaceId, token))) {
+                AwsException invalid = assertThrows(AwsException.class, refused, token);
+                assertEquals("ValidationException", invalid.getErrorCode());
+                assertEquals(400, invalid.getHttpStatus());
+                assertEquals("Invalid parameter at 'clientToken' failed to satisfy constraint: '"
+                        + rule.getValue() + "'", invalid.getMessage(), token);
+                assertEquals("FIELD_VALIDATION_FAILED", invalid.getExtendedData().get("reason"), token);
+            }
+        }
+        assertEquals("tokens", service.describeWorkspace(US_EAST_1, workspaceId).getAlias());
+    }
+
+    // Catches: a request whose receipt fails to be written after its change, as a stop in between leaves it, retried
+    // as a new request: 409 for the namespace or definition its first try made, 404 for what it deleted, or its change
+    // made again.
+    @Test
+    void aRetryOfARequestInterruptedAfterItsChangeAnswersWhatItDid() {
+        AccountAwareStorageBackend<RequestReceipt> receipts =
+                Mockito.spy(AccountAwareStorageBackend.<RequestReceipt>inMemory("000000000000"));
+        ApsService interrupted = serviceWith(Map.of("aps-request-receipts.json", receipts));
+        String workspaceId = interrupted.createWorkspace(US_EAST_1, "interrupted", null, null).getWorkspaceId();
+        List<Executable> requests = List.of(
+                () -> interrupted.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, null, "create-1"),
+                () -> interrupted.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES, "put-1"),
+                () -> interrupted.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "delete-1"),
+                () -> interrupted.createAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION, "create-1"),
+                () -> interrupted.putAlertManagerDefinition(US_EAST_1, workspaceId, OTHER_DEFINITION, "put-1"),
+                () -> interrupted.deleteAlertManagerDefinition(US_EAST_1, workspaceId, "delete-1"),
+                () -> interrupted.updateWorkspaceAlias(US_EAST_1, workspaceId, "renamed", "alias-1"),
+                () -> interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 30, null, null,
+                        "configuration-1"),
+                () -> interrupted.deleteWorkspace(US_EAST_1, workspaceId, "delete-1"));
+        for (Executable request : requests) {
+            failNextCompletedReceipt(receipts);
+            assertThrows(IllegalStateException.class, request);
+            assertDoesNotThrow(request);
+            assertDoesNotThrow(request);
+        }
+        assertThrows(AwsException.class, () -> interrupted.describeWorkspace(US_EAST_1, workspaceId));
+    }
+
+    // Catches: a retry of a request interrupted after its change run again over a request made after it: a later put
+    // undone, a later alias or configuration undone even where it put back what was there before, a namespace made
+    // again after the delete deleted, a namespace or definition the request made or changed made again, or 404,
+    // after a later delete, or the tags a later tag change set answered as the request's.
+    @Test
+    void aRetryOfAnInterruptedRequestNeverUndoesALaterOne() {
+        AccountAwareStorageBackend<RequestReceipt> receipts =
+                Mockito.spy(AccountAwareStorageBackend.<RequestReceipt>inMemory("000000000000"));
+        ApsService interrupted = serviceWith(Map.of("aps-request-receipts.json", receipts));
+        String workspaceId = interrupted.createWorkspace(US_EAST_1, "later", null, null).getWorkspaceId();
+        interrupted.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, null);
+
+        failNextCompletedReceipt(receipts);
+        Executable put = () -> interrupted.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES,
+                "put-1");
+        assertThrows(IllegalStateException.class, put);
+        interrupted.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, "put-2");
+        assertDoesNotThrow(put);
+        assertEquals(RULES, interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts")
+                .getEncodedData());
+
+        failNextCompletedReceipt(receipts);
+        Executable rename = () -> interrupted.updateWorkspaceAlias(US_EAST_1, workspaceId, "first", "alias-1");
+        assertThrows(IllegalStateException.class, rename);
+        interrupted.updateWorkspaceAlias(US_EAST_1, workspaceId, "later", "alias-2");
+        assertDoesNotThrow(rename);
+        assertEquals("later", interrupted.describeWorkspace(US_EAST_1, workspaceId).getAlias());
+
+        interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 60, null, null, "configuration-0");
+        failNextCompletedReceipt(receipts);
+        Executable configure = () -> interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 30, null,
+                null, "configuration-1");
+        assertThrows(IllegalStateException.class, configure);
+        interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 60, null, null, "configuration-2");
+        assertDoesNotThrow(configure);
+        assertEquals(60, interrupted.describeWorkspaceConfiguration(US_EAST_1, workspaceId).getRetentionPeriodInDays());
+
+        failNextCompletedReceipt(receipts);
+        Executable delete = () -> interrupted.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "delete-1");
+        assertThrows(IllegalStateException.class, delete);
+        interrupted.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", OTHER_RULES, null);
+        assertDoesNotThrow(delete);
+        assertEquals(OTHER_RULES, interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts")
+                .getEncodedData());
+
+        failNextCompletedReceipt(receipts);
+        Executable create = () -> interrupted.createRuleGroupsNamespace(US_EAST_1, workspaceId, "made", RULES, null,
+                "create-1");
+        assertThrows(IllegalStateException.class, create);
+        interrupted.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "made");
+        assertDoesNotThrow(create);
+        assertThrows(AwsException.class, () -> interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "made"));
+
+        failNextCompletedReceipt(receipts);
+        Executable putThenDeleted = () -> interrupted.putRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES,
+                "put-3");
+        assertThrows(IllegalStateException.class, putThenDeleted);
+        interrupted.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts");
+        assertDoesNotThrow(putThenDeleted);
+        assertThrows(AwsException.class,
+                () -> interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts"));
+
+        failNextCompletedReceipt(receipts);
+        ThrowingSupplier<RuleGroupsNamespace> tagged = () -> interrupted.createRuleGroupsNamespace(US_EAST_1,
+                workspaceId, "tagged", RULES, Map.of("team", "metrics"), "create-2");
+        assertThrows(IllegalStateException.class, tagged::get);
+        interrupted.tagResource(US_EAST_1,
+                interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "tagged").getArn(),
+                Map.of("env", "test"));
+        assertEquals(Map.of("team", "metrics"), assertDoesNotThrow(tagged).getTags());
+
+        failNextCompletedReceipt(receipts);
+        Executable define = () -> interrupted.createAlertManagerDefinition(US_EAST_1, workspaceId, DEFINITION,
+                "create-1");
+        assertThrows(IllegalStateException.class, define);
+        interrupted.deleteAlertManagerDefinition(US_EAST_1, workspaceId);
+        assertDoesNotThrow(define);
+        assertThrows(AwsException.class, () -> interrupted.describeAlertManagerDefinition(US_EAST_1, workspaceId));
+    }
+
+    // Catches: a retry of a request stopped before its change taken as done, so the change is never made, even where a
+    // later request changed the same resource in another member.
+    @Test
+    void aRetryOfARequestInterruptedBeforeItsChangeMakesIt() {
+        AccountAwareStorageBackend<RuleGroupsNamespace> namespaces =
+                Mockito.spy(AccountAwareStorageBackend.<RuleGroupsNamespace>inMemory("000000000000"));
+        AccountAwareStorageBackend<WorkspaceConfiguration> configurations =
+                Mockito.spy(AccountAwareStorageBackend.<WorkspaceConfiguration>inMemory("000000000000"));
+        ApsService interrupted = serviceWith(Map.of("aps-rule-groups-namespaces.json", namespaces,
+                "aps-workspace-configurations.json", configurations));
+        String workspaceId = interrupted.createWorkspace(US_EAST_1, "before", null, null).getWorkspaceId();
+        interrupted.createRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", RULES, null);
+
+        Mockito.doThrow(new IllegalStateException("stopped")).doCallRealMethod().when(namespaces)
+                .delete(Mockito.anyString());
+        Executable delete = () -> interrupted.deleteRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts", "delete-1");
+        assertThrows(IllegalStateException.class, delete);
+        assertEquals(RULES, interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts")
+                .getEncodedData());
+        assertDoesNotThrow(delete);
+        assertThrows(AwsException.class,
+                () -> interrupted.describeRuleGroupsNamespace(US_EAST_1, workspaceId, "alerts"));
+
+        Mockito.doThrow(new IllegalStateException("stopped")).doCallRealMethod().when(configurations)
+                .put(Mockito.anyString(), Mockito.any());
+        Executable retention = () -> interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, 30, null,
+                null, "configuration-1");
+        assertThrows(IllegalStateException.class, retention);
+        interrupted.updateWorkspaceConfiguration(US_EAST_1, workspaceId, null, null, null, 60, "configuration-2");
+        assertDoesNotThrow(retention);
+        WorkspaceConfiguration configured = interrupted.describeWorkspaceConfiguration(US_EAST_1, workspaceId);
+        assertEquals(30, configured.getRetentionPeriodInDays());
+        assertEquals(60, configured.getRuleQueryOffsetInSeconds());
+    }
+
+    /** Has the next write of a completed receipt fail, as a stop between a change and its receipt would leave it. */
+    private static void failNextCompletedReceipt(AccountAwareStorageBackend<RequestReceipt> receipts) {
+        Mockito.doThrow(new IllegalStateException("disk full")).doCallRealMethod().when(receipts)
+                .put(Mockito.anyString(), Mockito.argThat(receipt -> receipt != null && !receipt.isPending()));
+    }
+
+    /** The service over in-memory stores, with {@code stores} in place of the ones of their files. */
+    private ApsService serviceWith(Map<String, StorageBackend<String, ?>> stores) {
+        StorageFactory factory = Mockito.mock(StorageFactory.class);
+        when(factory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any())).thenAnswer(invocation ->
+                stores.getOrDefault(invocation.<String>getArgument(1),
+                        AccountAwareStorageBackend.inMemory("000000000000")));
+        return new ApsService(factory, new RegionResolver(US_EAST_1, "000000000000"),
+                new ApsEndpointFormatter(false, null, "http://localhost:4566"), certificates, cortex,
+                () -> "http://floci.test:4566");
     }
 }

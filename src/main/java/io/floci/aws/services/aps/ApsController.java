@@ -141,8 +141,9 @@ public class ApsController {
 
     @DELETE
     @Path("/workspaces/{workspaceId}")
-    public Response deleteWorkspace(@PathParam("workspaceId") String workspaceId) {
-        service.deleteWorkspace(regionResolver.getRegion(), workspaceId);
+    public Response deleteWorkspace(@PathParam("workspaceId") String workspaceId,
+                                    @QueryParam("clientToken") String clientToken) {
+        service.deleteWorkspace(regionResolver.getRegion(), workspaceId, clientToken);
         // The model documents "an HTTP 202 response with an empty HTTP body".
         return Response.status(202).build();
     }
@@ -153,7 +154,8 @@ public class ApsController {
                                          Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         String alias = asString(body.get("alias"), "alias");
-        service.updateWorkspaceAlias(regionResolver.getRegion(), workspaceId, alias);
+        service.updateWorkspaceAlias(regionResolver.getRegion(), workspaceId, alias,
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(204).build();
     }
 
@@ -165,7 +167,7 @@ public class ApsController {
         RuleGroupsNamespace namespace = service.createRuleGroupsNamespace(
                 regionResolver.getRegion(), workspaceId,
                 asString(body.get("name"), "name"), asString(body.get("data"), "data"),
-                asStringMap(body.get("tags"), "tags"));
+                asStringMap(body.get("tags"), "tags"), asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(toNamespaceMutationResponse(namespace)).build();
     }
 
@@ -208,15 +210,16 @@ public class ApsController {
         Map<String, Object> body = request != null ? request : Map.of();
         RuleGroupsNamespace namespace = service.putRuleGroupsNamespace(
                 regionResolver.getRegion(), workspaceId, name,
-                asString(body.get("data"), "data"));
+                asString(body.get("data"), "data"), asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(toNamespaceMutationResponse(namespace)).build();
     }
 
     @DELETE
     @Path("/workspaces/{workspaceId}/rulegroupsnamespaces/{name}")
     public Response deleteRuleGroupsNamespace(@PathParam("workspaceId") String workspaceId,
-                                              @PathParam("name") String name) {
-        service.deleteRuleGroupsNamespace(regionResolver.getRegion(), workspaceId, name);
+                                              @PathParam("name") String name,
+                                              @QueryParam("clientToken") String clientToken) {
+        service.deleteRuleGroupsNamespace(regionResolver.getRegion(), workspaceId, name, clientToken);
         return Response.status(202).build();
     }
 
@@ -226,7 +229,8 @@ public class ApsController {
                                                  Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         AlertManagerDefinition definition = service.createAlertManagerDefinition(
-                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"));
+                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"),
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(definitionStatusResponse(definition)).build();
     }
 
@@ -251,14 +255,16 @@ public class ApsController {
                                               Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         AlertManagerDefinition definition = service.putAlertManagerDefinition(
-                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"));
+                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"),
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(definitionStatusResponse(definition)).build();
     }
 
     @DELETE
     @Path("/workspaces/{workspaceId}/alertmanager/definition")
-    public Response deleteAlertManagerDefinition(@PathParam("workspaceId") String workspaceId) {
-        service.deleteAlertManagerDefinition(regionResolver.getRegion(), workspaceId);
+    public Response deleteAlertManagerDefinition(@PathParam("workspaceId") String workspaceId,
+                                                 @QueryParam("clientToken") String clientToken) {
+        service.deleteAlertManagerDefinition(regionResolver.getRegion(), workspaceId, clientToken);
         return Response.status(202).build();
     }
 
@@ -297,7 +303,8 @@ public class ApsController {
                 asLabelSetLimits(body.get("limitsPerLabelSet")),
                 asInteger(body.get("retentionPeriodInDays"), "retentionPeriodInDays"),
                 asInteger(body.get("outOfOrderTimeWindowInSeconds"), "outOfOrderTimeWindowInSeconds"),
-                asInteger(body.get("ruleQueryOffsetInSeconds"), "ruleQueryOffsetInSeconds"));
+                asInteger(body.get("ruleQueryOffsetInSeconds"), "ruleQueryOffsetInSeconds"),
+                asString(body.get("clientToken"), "clientToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("status", statusNode("ACTIVE", null));
         return Response.status(202).entity(response).build();
