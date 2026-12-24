@@ -1,18 +1,25 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * What SES may do to another service's resource, acting as {@code ses.amazonaws.com} or through a role it assumes, as
@@ -24,6 +31,7 @@ import java.util.Optional;
 public class SesServiceAccess {
 
     private static final String SES = "ses";
+    private static final String CREATE_IMPORT_JOB = "CreateImportJob";
 
     /**
      * What SES finds when it looks at a topic it is to publish to. Whether the topic exists ({@code NOT_FOUND}) is its
@@ -37,18 +45,25 @@ public class SesServiceAccess {
      */
     public enum DeliveryAccess { USABLE, CANNOT_ASSUME, CANNOT_ACCESS, NOT_FOUND }
 
+    private final EmulatorConfig config;
     private final SnsService snsService;
     private final KmsService kmsService;
+    private final S3Service s3Service;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final ServiceRoleAuthorizer serviceRoleAuthorizer;
+    private final IamConditionContextResolver conditionContext;
 
     @Inject
-    public SesServiceAccess(SnsService snsService, KmsService kmsService,
-                            ServiceCallAuthorizer serviceCallAuthorizer, ServiceRoleAuthorizer serviceRoleAuthorizer) {
+    public SesServiceAccess(EmulatorConfig config, SnsService snsService, KmsService kmsService, S3Service s3Service,
+                            ServiceCallAuthorizer serviceCallAuthorizer, ServiceRoleAuthorizer serviceRoleAuthorizer,
+                            IamConditionContextResolver conditionContext) {
+        this.config = config;
         this.snsService = snsService;
         this.kmsService = kmsService;
+        this.s3Service = s3Service;
         this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.serviceRoleAuthorizer = serviceRoleAuthorizer;
+        this.conditionContext = conditionContext;
     }
 
     /**
@@ -94,12 +109,96 @@ public class SesServiceAccess {
     }
 
     /**
+     * Whether the policy of the bucket holding {@code objectArn} lets SES read {@code object}, the version of the
+     * object it opened (null where S3 holds none), for an import job of {@code account}, as the SES developer guide's
+     * import steps give the grant ({@link IamAuthorizedActions#grantedForOperation}): what they give SES on the object,
+     * under the condition keys they condition it on, each valued at the account the import runs in
+     * ({@code aws:Referer}), with the version's tags as {@code s3:ExistingObjectTag/<key>} where the action takes them
+     * ({@link IamConditionContextResolver#existingObjectTags(String, Map)}). With IAM enforcement off every read is
+     * allowed.
+     */
+    public boolean mayReadForImport(String objectArn, S3Object object, String account) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        IamAuthorizedActions.OperationGrant grant = IamAuthorizedActions.grantedForOperation(SES, CREATE_IMPORT_JOB,
+                "s3");
+        return allowsEach(grant.actions(), action -> {
+            Map<String, List<String>> keys = new HashMap<>(grant.requestKeys(account));
+            Map<String, List<String>> tags = object == null ? null
+                    : IamConditionContextResolver.existingObjectTags(action, object.getTags());
+            if (tags != null) {
+                keys.putAll(tags);
+            }
+            return serviceCallAuthorizer.authorize(SES, action, objectArn, null, null, keys);
+        });
+    }
+
+    /**
+     * Whether the policy of the bucket {@code bucketArn} lets SES tell an object S3 holds none of apart from one it may
+     * not read, for an import job of {@code account}: S3 answers a read of a missing object "404 Not Found" only to a
+     * caller also granted the action the S3 API reference gives for that ({@link IamAuthorizedActions#missingObjectOf}:
+     * s3:ListBucket for the s3:GetObject the guide's import steps give SES), and Access Denied otherwise. Decided on
+     * the bucket under the condition keys the steps condition SES's read on. True where the reference gives the read
+     * no such action, and with IAM enforcement off.
+     */
+    public boolean mayTellMissingForImport(String bucketArn, String account) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        IamAuthorizedActions.OperationGrant grant = IamAuthorizedActions.grantedForOperation(SES, CREATE_IMPORT_JOB,
+                "s3");
+        return grant.actions().stream().map(IamAuthorizedActions::missingObjectOf).flatMap(Optional::stream)
+                .distinct().allMatch(listing -> serviceCallAuthorizer.authorize(SES, listing, bucketArn, null, null,
+                        grant.requestKeys(account)) == Decision.ALLOW);
+    }
+
+    /**
+     * Whether the policy of {@code key}, the KMS key the object an import job of {@code account} reads is encrypted
+     * under, lets S3 decrypt the object for SES: each request S3 sends KMS for such an object on a read the guide's
+     * import steps give SES on the object ({@link IamAuthorizedActions#forwarded}: kms:Decrypt for s3:GetObject), for
+     * an action they give SES on the key, made as SES with the condition keys S3 sends it, the object's encryption
+     * context (the bucket's ARN for an object under an S3 Bucket Key) and the S3 endpoint it comes through among them.
+     * An AWS managed key's policy lets only the account's own principals use it through its service, so it refuses
+     * SES, as the guide says: "SES can only attain permission from a customer managed key, not a default KMS key". With
+     * IAM enforcement off every read is allowed.
+     */
+    public boolean mayDecryptForImport(S3Service.NamedKmsKey key, String account) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        IamAuthorizedActions.OperationGrant grant = IamAuthorizedActions.grantedForOperation(SES, CREATE_IMPORT_JOB,
+                "kms");
+        List<IamAuthorizedActions.Forwarded> sent = IamAuthorizedActions.grantedForOperation(SES, CREATE_IMPORT_JOB,
+                        "s3").actions().stream()
+                .flatMap(read -> IamAuthorizedActions.forwarded(read).stream())
+                .filter(use -> grant.actions().contains(use.action()))
+                .toList();
+        String keyArn = keyArn(key.name(), key.account(), key.region());
+        String partition = s3Service.bucketPartition(key.bucket());
+        return allowsEach(sent, use -> {
+            Map<String, List<String>> keys = new HashMap<>(conditionContext.forwardedConditions(use, keyArn,
+                    key.region(), partition, account, s3Service.forwardedKmsRequest(use.context(), key)));
+            keys.putAll(grant.requestKeys(account));
+            return serviceCallAuthorizer.authorize(SES, use.action(), keyArn, null, null, keys);
+        });
+    }
+
+    /**
      * Whether the policy of {@code resourceArn} allows SES each of {@code actions} for {@code sourceArn}, owned by
      * {@code sourceAccount}: false when there are none to allow, there being no grant to read.
      */
     public boolean granted(List<String> actions, String resourceArn, String sourceArn, String sourceAccount) {
-        return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize(
-                SES, action, resourceArn, sourceArn, sourceAccount) == Decision.ALLOW);
+        return allowsEach(actions, action -> serviceCallAuthorizer.authorize(SES, action, resourceArn, sourceArn,
+                sourceAccount));
+    }
+
+    /**
+     * Whether {@code decision} allows SES each of {@code uses}, the actions a grant gives it or the requests made for
+     * them: false when there are none to allow, there being no grant to read.
+     */
+    private static <T> boolean allowsEach(List<T> uses, Function<T, Decision> decision) {
+        return !uses.isEmpty() && uses.stream().allMatch(use -> decision.apply(use) == Decision.ALLOW);
     }
 
     /**
@@ -123,7 +222,11 @@ public class SesServiceAccess {
 
     private boolean mayUseKey(String keyIdOrArn, String account, String region, List<String> actions,
                               String sourceArn, String sourceAccount) {
-        String keyArn = kmsService.findKeyArnOfAccount(keyIdOrArn, account, region).orElse(keyIdOrArn);
-        return granted(actions, keyArn, sourceArn, sourceAccount);
+        return granted(actions, keyArn(keyIdOrArn, account, region), sourceArn, sourceAccount);
+    }
+
+    /** The ARN of the key {@code keyIdOrArn} names in {@code region} of {@code account}, or it as given for none. */
+    private String keyArn(String keyIdOrArn, String account, String region) {
+        return kmsService.findKeyArnOfAccount(keyIdOrArn, account, region).orElse(keyIdOrArn);
     }
 }

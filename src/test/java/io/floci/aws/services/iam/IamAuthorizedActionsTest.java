@@ -649,6 +649,27 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "BounceAction", "s3"));
     }
 
+    /**
+     * What an operation needs a resource's policy to allow the service, as the guide's procedure ending in it gives the
+     * statements: SES's import steps let it read the object for the account the import runs in as {@code aws:Referer},
+     * and decrypt the object's key.
+     */
+    @Test
+    void theFileGivesWhatAnOperationNeedsAResourcePolicyToAllowTheService() {
+        IamAuthorizedActions.OperationGrant object =
+                IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "s3");
+        assertEquals(List.of("s3:GetObject"), object.actions());
+        assertEquals(Map.of("aws:Referer", List.of("111122223333")), object.requestKeys("111122223333"));
+
+        IamAuthorizedActions.OperationGrant key =
+                IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "kms");
+        assertEquals(List.of("kms:Decrypt"), key.actions());
+        assertEquals(Map.of(), key.requestKeys("111122223333"));
+
+        assertEquals(List.of(), IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "sns").actions());
+        assertEquals(List.of(), IamAuthorizedActions.grantedForOperation("ses", "SendEmail", "s3").actions());
+    }
+
     /** What the key of an encrypted topic must allow SES, as the SES page the SNS guide's table links gives it. */
     @Test
     void theFileGivesWhatTheKeyOfAnEncryptedTopicMustAllowAPublishingService() {
@@ -688,6 +709,18 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
         assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * A read granted as an action, by a guide naming no operation, is told apart as every operation authorized as the
+     * action is: GetObject, HeadObject and SelectObjectContent, all s3:GetObject, by s3:ListBucket. An action no
+     * operation of a missing object is authorized as has none.
+     */
+    @Test
+    void aReadGrantedAsAnActionTellsAMissingObjectApartAsTheOperationsAuthorizedAsItDo() {
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObjectOf("s3:GetObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObjectOf("s3:PutObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObjectOf("sqs:ReceiveMessage"));
     }
 
     /**

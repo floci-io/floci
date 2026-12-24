@@ -2413,6 +2413,21 @@ public class IamConditionContextResolver {
                     bucket, key, versionId);
             return null;
         }
+        return objectTagConditions(tags);
+    }
+
+    /**
+     * {@code s3:ExistingObjectTag/<key>} for {@code action} on an object version already read whose tags are
+     * {@code tags}, where the action takes the key ({@link S3ControlTagConditionKeys}); null otherwise or for none. A
+     * service reading an object for itself checks the tags of the version it opened, as
+     * {@link #existingObjectTags(String, String)} checks the current one's.
+     */
+    public static Map<String, List<String>> existingObjectTags(String action, Map<String, String> tags) {
+        return S3ControlTagConditionKeys.takes(action, S3ControlTagConditionKeys.EXISTING_OBJECT_TAG)
+                ? objectTagConditions(tags) : null;
+    }
+
+    private static Map<String, List<String>> objectTagConditions(Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
             return null;
         }

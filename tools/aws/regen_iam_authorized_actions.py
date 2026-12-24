@@ -1417,6 +1417,64 @@ def service_shape_grants(documents: list[dict], source: dict | None,
     return {service: shapes for service, shapes in kept.items() if shapes}
 
 
+def _guide(page: str) -> str:
+    """The guide a page belongs to, as its address names it: the directory holding the page."""
+    return page.rsplit("/", 1)[0] + "/"
+
+
+def service_operation_grants(documents: list[dict], source: dict | None) -> dict[str, dict[str, dict[str, dict]]]:
+    """What a resource's policy must allow a service for one of the service's operations, by the service, the
+    operation and the namespace of the resource, from the statements a guide's procedure ending in the operation gives
+    (`operationGrants`): the actions every statement of the namespace allows (`_every_statement_allows`); the
+    condition keys the statements require under StringEquals, whose value the service sends (`context`: `account`, the
+    account the operation runs in, for a value the guide spells in the account field of an ARN, `accountFields`, as
+    the SES developer guide spells AWSACCOUNTID in "arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses"). SES's import
+    steps let ses.amazonaws.com s3:GetObject the object under aws:Referer AWSACCOUNTID, and kms:Decrypt the key: an
+    import job reads its object as SES, sending its account as aws:Referer. A statement conditioned otherwise, or
+    statements of a namespace conditioned differently, fail the generation; an operation the reference does not list
+    for the service does too, and a vendored file without the grants or the account fields. None without the file."""
+    if not source:
+        return {}
+    grants = source["operationGrants"]
+    accounts: dict[str, set[str]] = {}
+    for field in source["accountFields"]:
+        accounts.setdefault(_guide(field["page"]), set()).add(field["value"])
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, dict[str, dict]]] = {}
+    for service, operation in dict.fromkeys((grant["service"], grant["operation"]) for grant in grants):
+        document = by_name.get(service)
+        if document is None:
+            continue
+        if not any(listed.get("Name") == operation for listed in document.get("Operations") or []):
+            raise ValueError(f"the guide prepares {service}:{operation}, which the reference does not list")
+        mine = [grant for grant in grants if (grant["service"], grant["operation"]) == (service, operation)]
+        statements: dict[str, list[list[str]]] = {}
+        contexts: dict[str, list[dict[str, str]]] = {}
+        for grant in mine:
+            context = {}
+            for operator, keys in grant["conditions"].items():
+                for key, value in keys.items():
+                    if operator != "StringEquals" or not isinstance(value, str) \
+                            or value not in accounts.get(_guide(grant["page"]), set()):
+                        raise ValueError(f"{grant['page']} gives {service}:{operation} a statement conditioned on "
+                                         f"{operator} {key} {value!r}, which its guide spells in the account field "
+                                         f"of no ARN: no account the service sends")
+                    context[key] = "account"
+            for namespace, spelled in _grants_by_namespace(by_name, [grant]).items():
+                statements.setdefault(namespace, []).extend(spelled)
+                contexts.setdefault(namespace, []).extend(context for _ in spelled)
+        for namespace in sorted(statements):
+            if any(context != contexts[namespace][0] for context in contexts[namespace]):
+                raise ValueError(f"the guide gives {service}:{operation} statements in {namespace} conditioned "
+                                 f"differently: {contexts[namespace]}")
+            needed = {"actions": _every_statement_allows(statements[namespace])}
+            if contexts[namespace][0]:
+                needed["context"] = dict(sorted(contexts[namespace][0].items()))
+            if needed["actions"]:
+                found.setdefault(service, {}).setdefault(operation, {})[namespace] = needed
+    return {service: dict(sorted(operations.items())) for service, operations in sorted(found.items())}
+
+
 def topic_key_grants(documents: list[dict], source: dict | None) -> dict[str, list[str]]:
     """The actions the key encrypting an SNS topic must allow a service publishing to it, by the service: what the SNS
     developer guide's statement for AWS services publishing to an encrypted topic allows, and what the statements of
@@ -5943,6 +6001,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **({"aclGrants": grants} if grants else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+        "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
@@ -6245,6 +6304,21 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for shape, namespaces in shapes.items()):
             problems.append(f"serviceShapeGrants {service} is not the actions a resource's policy allows the service "
                             f"for what a botocore shape names, by the resource's namespace")
+    for service, operations in (document.get("serviceOperationGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(operations, dict) \
+                or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", operation) and isinstance(namespaces, dict)
+                           and namespaces and all(NAMESPACE_RE.match(namespace) and isinstance(needed, dict)
+                                                  and set(needed) <= {"actions", "context"}
+                                                  and isinstance(needed.get("actions"), list) and needed["actions"]
+                                                  and all(ACTION_RE.match(str(action))
+                                                          and str(action).startswith(namespace + ":")
+                                                          for action in needed["actions"])
+                                                  and all(isinstance(key, str) and value == "account"
+                                                          for key, value in (needed.get("context") or {}).items())
+                                                  for namespace, needed in namespaces.items())
+                           for operation, namespaces in operations.items()):
+            problems.append(f"serviceOperationGrants {service} is not what a resource's policy allows the service for "
+                            f"an operation, by the resource's namespace")
     for service, actions in (document.get("topicKeyGrants") or {}).items():
         if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", service) or not isinstance(actions, list) or not actions \
                 or not all(ACTION_RE.match(str(action)) for action in actions) \
@@ -7346,6 +7420,7 @@ def main(argv: list[str] | None = None) -> int:
                     **({"aclGrants": grants} if grants else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+                    "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),

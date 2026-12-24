@@ -743,3 +743,21 @@ with `InvalidLambdaFunction`. These
 actions are the ones the pages botocore's documentation of each action links give SES, from
 [Giving permissions to Amazon SES for email receiving](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html).
 The rules still route no mail.
+
+An import job reads its source object as `ses.amazonaws.com`, so with IAM enforcement on the bucket's policy must
+allow SES `s3:GetObject` on the object, with the import's account as `aws:Referer`, as the import steps of the SES
+Developer Guide give the statement for the
+[suppression list](https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html#sending-email-suppression-list-manual-add-bulk)
+and for [contact lists](https://docs.aws.amazon.com/ses/latest/dg/sending-email-list-management.html#configuring-list-management-bulk-import).
+The bucket's policy is decided with the object's tags as `s3:ExistingObjectTag/<key>`, as for S3's own `GetObject`.
+An object encrypted under KMS also needs its key's policy to allow SES `kms:Decrypt`, decided on the request S3
+sends KMS for the object: its encryption context holds the object's ARN as `aws:s3:arn` (the bucket's ARN for an
+object under an S3 Bucket Key), and `kms:ViaService` names S3's endpoint. An AWS managed key's policy
+lets only the account's own principals use it through its service, so an object under `aws/s3` refuses SES, as the
+guide says SES "can only attain permission from a customer managed key, not a default KMS key". Floci decides both
+policies when the job runs, on the version of the object it opens. A missing bucket is S3's `NoSuchBucket`. Where
+the bucket holds no such object, S3 answers `404 Not Found` only to a caller it also allows `s3:ListBucket` on the
+bucket, as the [GetObject API reference](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) says,
+and Access Denied otherwise: the guide's statement grants SES no `s3:ListBucket`, so a missing object is Access
+Denied unless the bucket's policy also allows SES that, with the import's account as `aws:Referer`. A refused read
+fails the job; no AWS source gives the `ErrorMessage` of a job refused its source, so Floci reports S3's own error.

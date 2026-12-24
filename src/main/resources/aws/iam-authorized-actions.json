@@ -5056,6 +5056,25 @@
       }
     }
   },
+  "serviceOperationGrants": {
+    "ses": {
+      "CreateImportJob": {
+        "kms": {
+          "actions": [
+            "kms:Decrypt"
+          ]
+        },
+        "s3": {
+          "actions": [
+            "s3:GetObject"
+          ],
+          "context": {
+            "aws:Referer": "account"
+          }
+        }
+      }
+    }
+  },
   "topicKeyGrants": {
     "cloudwatch": [
       "kms:GenerateDataKey",

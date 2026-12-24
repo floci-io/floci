@@ -145,8 +145,32 @@ public final class IamAuthorizedActions {
                  String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
+                 Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
                  Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks) {
+    }
+
+    /**
+     * What a resource's policy must allow a service for one of its operations, as a guide's procedure ending in the
+     * operation gives the statements ({@link #grantedForOperation}).
+     *
+     * @param actions the actions every statement of the resource's namespace allows the service
+     * @param context the condition keys the statements require, each with what the service sends as its value:
+     *                {@code account}, the account the operation runs in
+     */
+    public record OperationGrant(List<String> actions, Map<String, String> context) {
+
+        static final OperationGrant NONE = new OperationGrant(List.of(), Map.of());
+
+        /**
+         * The condition keys of {@link #context} with the value the service sends running in {@code account}, the
+         * account, as the table values each.
+         */
+        public Map<String, List<String>> requestKeys(String account) {
+            Map<String, List<String>> keys = new LinkedHashMap<>();
+            context.keySet().forEach(key -> keys.put(key, List.of(account)));
+            return keys;
+        }
     }
 
     /**
@@ -1212,6 +1236,18 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a resource of {@code namespace} must allow the service {@code service} in its policy for the service's
+     * operation {@code operation}, as a procedure of its guide ending in the operation gives the statements to add: SES's
+     * import steps, ending in CreateImportJob, let {@code ses.amazonaws.com} s3:GetObject the object under
+     * {@code aws:Referer}, the account the import runs in, and kms:Decrypt the object's key. Nothing to
+     * allow where the guide gives none.
+     */
+    public static OperationGrant grantedForOperation(String service, String operation, String namespace) {
+        return Holder.TABLE.serviceOperationGrants().getOrDefault(service, Map.of()).getOrDefault(operation, Map.of())
+                .getOrDefault(namespace, OperationGrant.NONE);
+    }
+
+    /**
      * The actions the key encrypting an SNS topic must allow the service {@code service} for it to publish to the
      * topic, as the Amazon SNS developer guide gives them for AWS services publishing to an encrypted topic, narrowed
      * by the page of the service's own guide its table links: kms:GenerateDataKey and kms:Decrypt for SES. None where
@@ -1254,6 +1290,24 @@ public final class IamAuthorizedActions {
      */
     public static Optional<String> missingObject(String namespace, String operation) {
         return Optional.ofNullable(Holder.TABLE.missingObject().get(namespace + ":" + operation));
+    }
+
+    /**
+     * The action whose grant lets a read granted as {@code action} of an object that does not exist be told apart
+     * from one the caller may not read ({@link #missingObject}), for a caller the table names no operation of, such as
+     * a service a guide grants the read: the one action the table gives every operation authorized as {@code action}
+     * it gives one for, s3:ListBucket for s3:GetObject (GetObject, HeadObject and SelectObjectContent). Empty where it
+     * gives none, or where those operations' differ.
+     */
+    public static Optional<String> missingObjectOf(String action) {
+        Set<String> found = new HashSet<>();
+        Holder.TABLE.missingObject().forEach((operation, listing) -> {
+            int colon = operation.indexOf(':');
+            if (action.equals(actionFor(operation.substring(0, colon), operation.substring(colon + 1)))) {
+                found.add(listing);
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
     }
 
     /**
@@ -1794,6 +1848,7 @@ public final class IamAuthorizedActions {
                 postObjectTaggingHeader(document.path("postObjectTaggingHeader")),
                 aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
+                serviceOperationGrants(document.path("serviceOperationGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
                 resourceRequests(document.path("resourceRequests")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
@@ -1833,6 +1888,33 @@ public final class IamAuthorizedActions {
             service.getValue().properties().forEach(shape -> shapes.put(shape.getKey(),
                     serviceGrants(shape.getValue(), service.getKey())));
             found.put(service.getKey(), Map.copyOf(shapes));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants(JsonNode services) {
+        Map<String, Map<String, Map<String, OperationGrant>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, Map<String, OperationGrant>> operations = new LinkedHashMap<>();
+            service.getValue().properties().forEach(operation -> {
+                Map<String, OperationGrant> namespaces = new LinkedHashMap<>();
+                operation.getValue().properties().forEach(namespace -> {
+                    JsonNode grant = namespace.getValue();
+                    Map<String, String> context = new LinkedHashMap<>();
+                    grant.path("context").properties().forEach(key -> context.put(key.getKey(),
+                            JsonNodes.asText(key.getValue(), "")));
+                    List<String> actions = texts(grant.path("actions"));
+                    if (actions.isEmpty() || !actions.stream().allMatch(action -> action.startsWith(
+                            namespace.getKey() + ":")) || !context.values().stream().allMatch("account"::equals)) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives serviceOperationGrants."
+                                + service.getKey() + "." + operation.getKey() + "." + namespace.getKey()
+                                + " no actions of its namespace, or a key valued at no account");
+                    }
+                    namespaces.put(namespace.getKey(), new OperationGrant(actions, Map.copyOf(context)));
+                });
+                operations.put(operation.getKey(), Map.copyOf(namespaces));
+            });
+            found.put(service.getKey(), Map.copyOf(operations));
         });
         return Map.copyOf(found);
     }
