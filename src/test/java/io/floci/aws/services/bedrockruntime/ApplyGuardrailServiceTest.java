@@ -305,6 +305,35 @@ class ApplyGuardrailServiceTest {
         assertEquals(1, piiUnits(output));
     }
 
+    private static JsonNode firstPiiEntity(JsonNode response) {
+        return response.path("assessments").path(0).path("sensitiveInformationPolicy").path("piiEntities").path(0);
+    }
+
+    @Test
+    void anEntityWithOnlyActionNoneBlocksTheInput() {
+        String id = guardrailWith(piiPolicy(entity("EMAIL", "NONE")));
+
+        JsonNode input = service.apply(REGION, id, "DRAFT", request("INPUT", "Mail a@example.com now."));
+
+        assertEquals("GUARDRAIL_INTERVENED", input.path("action").stringValue());
+        assertEquals(List.of("in"), outputs(input));
+        JsonNode entry = firstPiiEntity(input);
+        assertEquals("BLOCKED", entry.path("action").stringValue());
+        assertTrue(entry.path("detected").asBoolean());
+    }
+
+    @Test
+    void anInputActionNoneDetectsWithoutIntervening() {
+        String id = guardrailWith(piiPolicy(entity("EMAIL", "BLOCK").put("inputAction", "NONE")));
+
+        JsonNode input = service.apply(REGION, id, "DRAFT", request("INPUT", "Mail a@example.com now."));
+
+        assertEquals("NONE", input.path("action").stringValue());
+        JsonNode entry = firstPiiEntity(input);
+        assertEquals("NONE", entry.path("action").stringValue());
+        assertTrue(entry.path("detected").asBoolean());
+    }
+
     @Test
     void anInputActionAnonymizeMasksTheInput() {
         String id = guardrailWith(piiPolicy(entity("EMAIL", "ANONYMIZE").put("inputAction", "ANONYMIZE")));

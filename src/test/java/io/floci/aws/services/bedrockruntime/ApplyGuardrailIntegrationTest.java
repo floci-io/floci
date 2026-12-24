@@ -273,6 +273,17 @@ class ApplyGuardrailIntegrationTest {
         assertEquals(List.of(), piiEntities(control));
     }
 
+    @Test
+    void aPiiWhoseOnlyActionIsNoneStillBlocksTheInput() {
+        String id = withPii(GuardrailPiiEntityType.EMAIL, GuardrailSensitiveInformationAction.NONE).guardrailId();
+
+        ApplyGuardrailResponse response = apply(id, "DRAFT", GuardrailContentSource.INPUT, "Mail a@example.com now.");
+
+        assertEquals(GuardrailAction.GUARDRAIL_INTERVENED, response.action());
+        assertEquals("BLOCKED", piiEntities(response).getFirst().actionAsString());
+        assertEquals(List.of(BLOCKED_INPUT), outputs(response));
+    }
+
     /** apply-guardrail-benign-input-no-intervention, for the policies Floci evaluates */
     @Test
     void benignInputPassesAGuardrailWithEveryEvaluatedPolicy() {

@@ -49,7 +49,7 @@ InvokeModel and InvokeModelWithResponseStream refuse an `X-Amzn-Bedrock-Trace` h
 
 - Custom words match case-insensitively, only as whole words: a longer word that contains one does not match. A word disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, and one whose action for the `source` is `NONE` is reported without intervening.
 - Regexes match anywhere in the text. `BLOCK` intervenes, `ANONYMIZE` replaces each match with `{name}`, the regex's name, and `NONE` only reports. Overlapping matches are replaced by the earlier one's name.
-- PII entities whose format the [Bedrock user guide][pii-guide] or a standard it names pins, listed below, act like regexes: `ANONYMIZE` replaces each match with `{TYPE}`, such as `{EMAIL}`, and each match is reported in `piiEntities` with its `type`. Each entity follows its `inputAction` or `outputAction`, and `action` when that is unset. An entity with no `inputAction` whose `action` is `ANONYMIZE` is not evaluated on `INPUT`: the text passes and no PII units are billed. This was recorded for `EMAIL`; Floci applies it to every type.
+- PII entities whose format the [Bedrock user guide][pii-guide] or a standard it names pins, listed below, act like regexes: `ANONYMIZE` replaces each match with `{TYPE}`, such as `{EMAIL}`, and each match is reported in `piiEntities` with its `type`. Each entity follows its `inputAction` or `outputAction`, and `action` when that is unset, with two exceptions on `INPUT` for an entity with no `inputAction`: one whose `action` is `ANONYMIZE` is not evaluated, so the text passes and no PII units are billed, and one whose `action` is `NONE` blocks like `BLOCK`. Both were recorded for `EMAIL`; Floci applies them to every type.
 
 | PII type | Found when | Source of the format |
 |---|---|---|
@@ -78,11 +78,11 @@ InvokeModel and InvokeModelWithResponseStream refuse an `X-Amzn-Bedrock-Trace` h
 
 Every other PII type needs context to be told apart from ordinary text and is not evaluated: `ADDRESS`, `AGE`, `NAME`, `PHONE`, `USERNAME`, `PASSWORD`, `DRIVER_ID`, `LICENSE_PLATE`, `CREDIT_DEBIT_CARD_CVV`, `CREDIT_DEBIT_CARD_EXPIRY`, `PIN`, `SWIFT_CODE` (an eight-letter uppercase word fits its format), `AWS_SECRET_KEY` (AWS documents no format), `US_BANK_ACCOUNT_NUMBER`, `US_PASSPORT_NUMBER`, `CA_HEALTH_NUMBER` and `UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER`. AWS detects PII with a model that reads context, so it may flag text these rules miss, and miss text they find.
 
-AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, and `piiEntities` answered as `[]` beside a regex match. Everything else here is Floci's choice:
+AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, `piiEntities` answered as `[]` beside a regex match, an `EMAIL` entity whose `action` is `NONE` and that sets no `inputAction` blocking `INPUT` like `BLOCK`, and an entity with `inputAction` `NONE` reporting its match with `detected` true and action `NONE` without intervening. Everything else here is Floci's choice:
 
-- The `INPUT` rule above for every type other than `EMAIL`, and an explicit `inputAction` `ANONYMIZE` masking `INPUT` and billing.
+- The two `INPUT` exceptions above for every type other than `EMAIL`, and an explicit `inputAction` `ANONYMIZE` masking `INPUT` and billing.
 - An entity disabled for the `source` (`inputEnabled` or `outputEnabled` false) bills nothing; an entity of a type Floci does not evaluate still bills but never intervenes.
-- An entity whose action is `NONE` reports each match with `detected` true; a hit of PII entities only answers `regexes` as `[]`.
+- An entity whose action for the `source` is `NONE` reports each match with `detected` true; a hit of PII entities only answers `regexes` as `[]`.
 - Which separators each type accepts, and the case: an email address, a MAC address and a URL's host match in any case, a URL's `http`, `https` and `www.` only in lowercase, and the other types' letters only in uppercase. The user guide's NHS numbers of 11 to 17 digits, credit card numbers given by their last four digits, IPv6 addresses and URLs whose host is one are not found.
 - A regex match and a PII match that overlap are masked together by the earlier one, the regex's on the same start. `outputScope` `FULL` does not list undetected PII entities, since the model requires each entry's `match`. Within each text block, entities are reported in the order they are configured, each one's matches in text order.
 
