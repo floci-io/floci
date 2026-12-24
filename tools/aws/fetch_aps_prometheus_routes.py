@@ -85,8 +85,8 @@ def service_prefix(reference: str) -> str:
     return found.pop()
 
 
-def guide_links(reference: str, namespace: str) -> dict[str, str]:
-    """Each action of the reference's actions table linked to a page of the user guide, with that page."""
+def action_links(reference: str, url: str, namespace: str) -> dict[str, str]:
+    """Each action of the actions table of the reference page at `url` with the page its cell links to."""
     for table in TABLE_RE.finditer(reference):
         headings = [text(heading) for heading in re.findall(r"<th[^>]*>(.*?)</th>", table.group(1), re.S)]
         if REQUIRED_HEADING not in headings:
@@ -99,13 +99,20 @@ def guide_links(reference: str, namespace: str) -> dict[str, str]:
             cell = re.search(r"<td[^>]*>(.*?)</td>", row, re.S).group(1)
             link = LINK_RE.search(cell)
             if link is not None and link.group("name") != started.group(1):
-                raise ValueError(f"{REFERENCE} links {started.group(1)} as '{link.group('name')}': its layout changed")
-            if link is not None and link.group("url").startswith(GUIDE):
+                raise ValueError(f"{url} links {started.group(1)} as '{link.group('name')}': its layout changed")
+            if link is not None:
                 links[f"{namespace}:{started.group(1)}"] = link.group("url")
-        if not links:
-            raise ValueError(f"{REFERENCE} links no action to the AMP user guide: its layout changed")
         return links
-    raise ValueError(f"{REFERENCE} gives no table headed '{REQUIRED_HEADING}': its layout changed")
+    raise ValueError(f"{url} gives no table headed '{REQUIRED_HEADING}': its layout changed")
+
+
+def guide_links(reference: str, namespace: str) -> dict[str, str]:
+    """Each action of the reference's actions table linked to a page of the user guide, with that page."""
+    links = {action: url for action, url in action_links(reference, REFERENCE, namespace).items()
+             if url.startswith(GUIDE)}
+    if not links:
+        raise ValueError(f"{REFERENCE} links no action to the AMP user guide: its layout changed")
+    return links
 
 
 def endpoint(page: str, routes: set[str]) -> dict:

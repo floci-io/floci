@@ -6493,6 +6493,77 @@ def test_vendored_operations_the_generator_cannot_pair_fail_rather_than_dropping
         _vendored(document, pages, tmp_path)
 
 
+API = "https://docs.aws.amazon.com/AmazonS3/latest/API/"
+OBJECT_LAMBDA_PAGES = {
+    "through": [{"sentence": "Making requests through Amazon S3 Object Lambda Access Points works the same as making "
+                             "requests through other access points."}],
+    "links": {"s3-object-lambda:GetObject": API + "API_GetObject.html",
+              "s3-object-lambda:GetObjectVersion": API + "API_GetObject.html",
+              "s3-object-lambda:ListBucketVersions": API + "API_ListObjectVersions.html",
+              "s3-object-lambda:WriteGetObjectResponse": API + "API_WriteGetObjectResponse.html"},
+}
+OBJECT_LAMBDA = service("s3-object-lambda", {}, ["GetObject", "GetObjectVersion", "ListBucketVersions",
+                                                 "WriteGetObjectResponse"])
+
+
+def object_lambda_s3(**operations) -> dict:
+    """An `s3` reference document whose operations list the actions given, each of the s3 client."""
+    listed = operations or {"GetObject": ["s3:GetObject", "s3-object-lambda:GetObject"],
+                            "HeadObject": ["s3:GetObject", "s3-object-lambda:GetObject"],
+                            "ListObjectVersions": ["s3:ListBucketVersions"],
+                            "WriteGetObjectResponse": []}
+    document = service("s3", listed, ["GetObject", "ListBucketVersions"])
+    for operation in document["Operations"]:
+        operation["SDK"] = [{"Name": "s3", "Method": operation["Name"], "Package": "Boto3"}]
+    return document
+
+
+def _listed(documents, pages, tmp_path):
+    written = tmp_path / "s3-object-lambda.json"
+    written.write_text(json.dumps(pages), encoding="utf-8")
+    return r.with_listed_operations(documents, {"s3-object-lambda": written})
+
+
+def test_a_namespace_whose_requests_are_another_services_operations_takes_those_listed_and_linked(tmp_path):
+    _, document = _listed([object_lambda_s3(), OBJECT_LAMBDA], OBJECT_LAMBDA_PAGES, tmp_path)
+
+    listed = {operation["Name"]: ([each["Name"] for each in operation["AuthorizedActions"]],
+                                  [sdk["Name"] for sdk in operation["SDK"]]) for operation in document["Operations"]}
+    # The s3 document's listing first; a link adds an operation no listing pairs, and one to the page of an
+    # operation the listing pairs with another action (GetObjectVersion's) is left out.
+    assert listed == {"GetObject": (["GetObject"], ["s3"]), "HeadObject": (["GetObject"], ["s3"]),
+                      "ListObjectVersions": (["ListBucketVersions"], ["s3"]),
+                      "WriteGetObjectResponse": (["WriteGetObjectResponse"], ["s3"])}
+    assert r.authorized_actions_from([document])["s3-object-lambda"] == {
+        "HeadObject": "s3-object-lambda:GetObject", "ListObjectVersions": "s3-object-lambda:ListBucketVersions"}
+
+
+@pytest.mark.parametrize("documents, pages, message", [
+    ([object_lambda_s3(), {**OBJECT_LAMBDA, "Operations": [{"Name": "GetObject", "AuthorizedActions": []}]}],
+     OBJECT_LAMBDA_PAGES, "now lists operations for s3-object-lambda"),
+    ([object_lambda_s3(), OBJECT_LAMBDA], {**OBJECT_LAMBDA_PAGES, "through": []},
+     "no longer say its requests are made through it"),
+    ([object_lambda_s3(GetObject=["s3-object-lambda:GetObject", "s3-object-lambda:GetObjectVersion"]), OBJECT_LAMBDA],
+     OBJECT_LAMBDA_PAGES, "lists GetObject as authorized by .*, not one action the namespace publishes"),
+    ([object_lambda_s3(GetObject=["s3-object-lambda:GetObjects"]), OBJECT_LAMBDA], OBJECT_LAMBDA_PAGES,
+     "not one action the namespace publishes"),
+    ([object_lambda_s3(), OBJECT_LAMBDA],
+     {**OBJECT_LAMBDA_PAGES, "links": {"s3-object-lambda:GetObject": API + "RESTObjectGET.html"}},
+     "links s3-object-lambda:GetObject to .*, not a published action to the page of an operation"),
+])
+def test_listed_operations_the_generator_cannot_pair_fail_rather_than_dropping_a_check(documents, pages, message,
+                                                                                     tmp_path):
+    with pytest.raises(ValueError, match=message):
+        _listed(documents, pages, tmp_path)
+
+
+def test_listed_operations_of_several_clients_give_a_linked_one_no_client_and_are_refused(tmp_path):
+    s3 = object_lambda_s3()
+    s3["Operations"][1]["SDK"] = [{"Name": "s3control", "Package": "Boto3"}]
+    with pytest.raises(ValueError, match="of the clients \\['s3', 's3control'\\], not one"):
+        _listed([s3, OBJECT_LAMBDA], OBJECT_LAMBDA_PAGES, tmp_path)
+
+
 def test_a_copy_whose_vendored_page_names_an_action_on_its_source_reads_it_whatever_version_it_copies(tmp_path):
     pages = {**S3EXPRESS_PAGES, "permissions": [
         *S3EXPRESS_PAGES["permissions"],

@@ -889,6 +889,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
     monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {})
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
@@ -8708,3 +8709,107 @@ def test_the_generated_table_pairs_s3s_object_and_bucket_reads_with_their_access
     assert "s3:GetObject" in points["attached"]["Amazon S3 recovery point in AWS Backup"]
     assert "s3:PutObject" not in points["attached"]["Amazon S3 recovery point in AWS Backup"]
     assert document["tagParents"]["s3"]["accesspointobject"]["type"] == "accesspoint"
+
+
+
+def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_path):
+    # An access point source's fetcher gives its pages in order; the Object Lambda one, written with vendored_sources,
+    # by URL, and its source names a `page` and those it `also` reads.
+    ordered = tmp_path / "ordered.json"
+    ordered.write_text(json.dumps({"_source": {"pages": ["https://a", "https://b"], "fetcher": "fetch_a.py"}}))
+    by_url = tmp_path / "by-url.json"
+    by_url.write_text(json.dumps({"_source": {"page": "https://c", "also": ["https://d"], "fetcher": "fetch_c.py"}}))
+    seen = []
+    fetchers = {
+        "a": SimpleNamespace(fetch_all=lambda: ["A", "B"], stale=lambda source, *pages: seen.append(pages) or True),
+        "c": SimpleNamespace(fetch_all=lambda: {"https://c": "C", "https://d": "D"},
+                             stale=lambda source, pages: seen.append(pages) or False)}
+    assert r.verify_sources({"a": ordered, "c": by_url}, fetchers) == [
+        "https://a and https://b and the pages they link to no longer give what ordered.json holds for a: run "
+        "fetch_a.py"]
+    assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
+
+RECORD_STATEMENTS = [
+    {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
+     "calledVia": ["view.amazonaws.com"]},
+    {"page": "p", "actions": ["store:Get*"], "resource": "arn:aws:store:us-east-1:111122223333:point/p/*",
+     "calledVia": ["view.amazonaws.com"]},
+]
+
+
+def record_models(operations: tuple[str, ...] = ("Get",), function: str = r"arn:aws:fn:[^:]+:\d{12}:function:.*"):
+    return {
+        "store": {"metadata": {"endpointPrefix": "store"}, "operations": {}, "shapes": {}},
+        "control": {"metadata": {"endpointPrefix": "control"},
+                    "operations": {"GetViewConfiguration": {"output": {"shape": "Out"}}},
+                    "shapes": {"Out": {"type": "structure", "members": {"Configuration": {"shape": "Config"}}},
+                               "Config": {"type": "structure", "members": {"Point": {"shape": "PointArn"},
+                                                                           "Steps": {"shape": "Steps"}}},
+                               "PointArn": {"type": "string", "pattern": r"arn:[^:]+:store:[^:]*:\d{12}:point/.*"},
+                               "Steps": {"type": "list", "member": {"shape": "Step"}},
+                               "Step": {"type": "structure", "members": {"Operations": {"shape": "Operations"},
+                                                                         "Function": {"shape": "FunctionArn"}}},
+                               "Operations": {"type": "list", "member": {"shape": "Operation"}},
+                               "Operation": {"type": "string", "enum": list(operations)},
+                               "FunctionArn": {"type": "string", "pattern": function}}},
+    }
+
+
+def record_documents(invoke: str = "Invoke"):
+    return [
+        {"Name": "view", "Actions": [{"Name": "Get", "Resources": [{"Name": "viewpoint"}]},
+                                     {"Name": "Put", "Resources": [{"Name": "viewpoint"}]}]},
+        {"Name": "store", "Actions": [{"Name": "GetViewConfiguration", "Resources": [{"Name": "viewpoint"}]}],
+         "Operations": [{"Name": "GetViewConfiguration", "SDK": [{"Name": "control"}],
+                         "AuthorizedActions": [{"Name": "GetViewConfiguration", "Service": "store"}]}]},
+        {"Name": "fn", "Actions": [{"Name": invoke, "Resources": [{"Name": "function"}]}]},
+    ]
+
+
+# The store's requests a request may make through one of its access points: its `Answer`, which a function makes to
+# the view, is none (S3's WriteGetObjectResponse).
+RECORD_POINTS = {"store": {"operations": {"store:Get": {}, "store:Put": {}}}}
+
+
+def record_forwarded(monkeypatch, tmp_path, statements=None, models=None, documents=None, points=None):
+    source = tmp_path / "view.json"
+    source.write_text(json.dumps({"delegation": [{"page": "p", "sentence": "s"}],
+                                  "calledVia": RECORD_STATEMENTS if statements is None else statements}))
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {"view": source})
+    found = record_models() if models is None else models
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {c: found[c] for c in clients if c in found})
+    return r.record_forwarded(record_documents() if documents is None else documents,
+                              {"view:Get": {}, "view:Put": {}, "view:Answer": {}}, {"view": ["store"]}, tmp_path,
+                              RECORD_POINTS if points is None else points)
+
+
+def test_a_request_asks_what_the_record_of_its_resource_holds_for_it_and_is_delegated_otherwise(monkeypatch, tmp_path):
+    asked = {"of": "viewpoint", "record": "control:GetViewConfiguration", "calledVia": "view.amazonaws.com"}
+    assert record_forwarded(monkeypatch, tmp_path) == {
+        "view:Get": {**asked, "forwarded": [{"action": "fn:Invoke", "type": "function",
+                                             "member": "Configuration.Steps[].Function",
+                                             "for": "Configuration.Steps[].Operations"}],
+                     "delegated": "Configuration.Point"},
+        # The steps name Get alone, so a Put is always delegated.
+        "view:Put": {**asked, "delegated": "Configuration.Point"},
+    }
+    # A request the store takes through none of its access points is made to no view.
+    assert set(record_forwarded(monkeypatch, tmp_path, points={"store": {"operations": {"store:Get": {}}}})) == {
+        "view:Get"}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], calledVia=["other.amazonaws.com"])]},
+     "not one service"),
+    ({"models": record_models(function=r"arn:aws:lambda:.*")}, "not one"),
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], actions=["fn:Get"])]},
+     "not one statement of its own service's actions"),
+    ({"models": record_models(operations=("Get", "Delete"))}, "is in no one list"),
+    ({"documents": record_documents(invoke="Run")}, "no action the Service Reference lists"),
+    ({"models": {**record_models(), "store": {"metadata": {"endpointPrefix": "elsewhere"}, "operations": {},
+                                               "shapes": {}}}}, r"to \[\], not one service"),
+])
+def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monkeypatch, tmp_path, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        record_forwarded(monkeypatch, tmp_path, **changed)
+
