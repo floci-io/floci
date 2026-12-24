@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumInterceptor;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
+import io.floci.aws.services.redshift.spectrum.SpectrumSqlException;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
@@ -32,6 +33,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -996,5 +998,119 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('Z', fromPump.nextMessage().type());
         be.join();
         assertNotNull(put.get(), "the simulator should have written one S3 object");
+    }
+
+    @Test
+    @Timeout(10)
+    void extendedShowModelRewritesBeforeRegisteringParse() throws Exception {
+        String sql = "SHOW MODEL ALL";
+        String rewritten = "SELECT v.\"Schema Name\", v.\"Model Name\" FROM (VALUES (E'public', E'm1')) "
+                + "AS v(\"Schema Name\", \"Model Name\")";
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.isShowModel(sql)).thenReturn(true);
+        when(preparation.rewriteShowModel(eq(sql), any(), any()))
+                .thenReturn(Optional.of(rewritten));
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(3000);
+        testBackendEnd.setSoTimeout(3000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("s1", sql, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parse, sql));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+
+        assertEquals('H', backendIn.nextMessage().type());
+        PostgresWireDecoder.FrontendMessage forwarded = backendIn.nextMessage();
+        assertEquals('P', forwarded.type());
+        assertEquals(rewritten, backendIn.decodeParse(forwarded).sql());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('1', new byte[0]);
+        writeBackendFrame('Z', new byte[]{'I'});
+
+        assertEquals('1', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+    }
+
+    @Test
+    @Timeout(10)
+    void extendedShowModelErrorDoesNotStallSubsequentStatements() throws Exception {
+        String sql = "SHOW MODEL missing_model";
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.isShowModel(sql)).thenReturn(true);
+        when(preparation.rewriteShowModel(eq(sql), any(), any()))
+                .thenThrow(new SpectrumSqlException("42704", "Model \"public.missing_model\" does not exist"));
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(3000);
+        testBackendEnd.setSoTimeout(3000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("", sql, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parse, sql));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+
+        assertEquals('H', backendIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('Z', new byte[]{'I'});
+
+        PostgresWireDecoder.FrontendMessage err = clientIn.nextMessage();
+        assertEquals('E', err.type());
+        assertTrue(new String(err.body(), StandardCharsets.UTF_8).contains("42704"));
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        PostgresWireDecoder.ParseMessage next = new PostgresWireDecoder.ParseMessage("", "SELECT 1", List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(next, "SELECT 1"));
+        testClientEnd.getOutputStream().flush();
+        PostgresWireDecoder.FrontendMessage nextForwarded = backendIn.nextMessage();
+        assertEquals('P', nextForwarded.type());
+        assertEquals("SELECT 1", backendIn.decodeParse(nextForwarded).sql());
+        writeBackendFrame('1', new byte[0]);
+        assertEquals('1', clientIn.nextMessage().type());
+    }
+
+    @Test
+    @Timeout(10)
+    void extendedShowModelReturns58030WhenBackendOwnershipTimesOut() throws Exception {
+        String sql = "SHOW MODEL ALL";
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.isShowModel(sql)).thenReturn(true);
+        openSockets();
+        s3Stub = Mockito.mock(S3Service.class);
+        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
+                bridgeClientEnd, bridgeBackendEnd, interceptor, new ReentrantLock(true), 200L);
+        bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT 1"));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', backendIn.nextMessage().type());
+
+        PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("", sql, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parse, sql));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('H', backendIn.nextMessage().type());
+
+        // Hold SELECT 1 open past the 200ms ownership budget, then finish it so writeParseSpectrumError can flush 58030.
+        Thread.sleep(400L);
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        PostgresWireDecoder.FrontendMessage err = clientIn.nextMessage();
+        assertNotNull(err);
+        assertEquals('E', err.type());
+        assertTrue(new String(err.body(), StandardCharsets.UTF_8).contains("58030"));
+        verify(preparation, never()).rewriteShowModel(any(), any(), any());
     }
 }

@@ -90,10 +90,63 @@ class RedshiftMlStatementParserTest {
         for (String sql : List.of(
                 "CREATE MODEL m FROM (SELECT 1) TARGET y SAGEMAKER 'bucket' IAM_ROLE default",
                 "CREATE MODEL m FUNCTION f(int) RETURNS int AUTO ON SAGEMAKER 'ep' IAM_ROLE default",
-                "CREATE MODEL m FUNCTION f(int) RETURNS int MODEL_TYPE XGBOOST SAGEMAKER 'ep' IAM_ROLE default")) {
+                "CREATE MODEL m FUNCTION f(int) RETURNS int MODEL_TYPE XGBOOST SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int PROBLEM_TYPE REGRESSION SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int OBJECTIVE 'MSE' SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int S3_BUCKET 's3://b' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int PREPROCESSORS '[]' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int HYPERPARAMETERS '{}' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int KMS_KEY_ID 'k' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int TARGET y IAM_ROLE default")) {
             SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(sql));
             assertEquals("0A000", error.sqlState());
+            assertTrue(error.getMessage().contains("BYOM remote inference"),
+                    "Expected BYOM message for: " + sql + ", got: " + error.getMessage());
         }
+    }
+
+    @Test
+    void parsesReturnTypesWithModifiersAndRejectsUnbalancedParens() {
+        ExternalStatement.CreateModel varcharModel = (ExternalStatement.CreateModel) parser.parse("""
+                CREATE MODEL m_varchar
+                FUNCTION predict_str (int)
+                RETURNS VARCHAR(256)
+                SAGEMAKER 'ep'
+                IAM_ROLE default
+                """).orElseThrow();
+        assertEquals("character varying(256)", varcharModel.returnType());
+
+        ExternalStatement.CreateModel decimalModel = (ExternalStatement.CreateModel) parser.parse("""
+                CREATE MODEL m_decimal
+                FUNCTION predict_num (int)
+                RETURNS DECIMAL(10, 2)
+                SAGEMAKER 'ep'
+                IAM_ROLE default
+                """).orElseThrow();
+        assertEquals("numeric(10,2)", decimalModel.returnType());
+
+        SpectrumSqlException unbalanced = assertThrows(SpectrumSqlException.class, () -> parser.parse("""
+                CREATE MODEL m_bad
+                FUNCTION predict_bad (int)
+                RETURNS VARCHAR(256
+                SAGEMAKER 'ep'
+                IAM_ROLE default
+                """));
+        assertEquals("42601", unbalanced.sqlState());
+    }
+
+    @Test
+    void acceptsQualifiedSuperInDropFunctionAndRejectsInLambdaUdf() {
+        ExternalStatement.DropFunction drop = (ExternalStatement.DropFunction) parser
+                .parse("DROP FUNCTION public.predict(pg_catalog.super)").orElseThrow();
+        assertEquals("public", drop.schemaName());
+        assertEquals("predict", drop.functionName());
+        assertEquals(List.of("pg_catalog.super"), drop.argumentTypes());
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                "CREATE EXTERNAL FUNCTION f(pg_catalog.super) RETURNS int STABLE LAMBDA 'f'"
+                        + " IAM_ROLE 'arn:aws:iam::000000000000:role/r'"));
+        assertEquals("0A000", error.sqlState());
     }
 
     @Test

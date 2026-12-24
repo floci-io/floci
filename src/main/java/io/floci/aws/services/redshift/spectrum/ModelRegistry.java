@@ -40,6 +40,17 @@ public class ModelRegistry extends SchemaBindingRegistry<ModelBinding> {
                         && binding.argumentTypes().equals(argumentTypes));
     }
 
+    public List<ModelBinding> modelsInSchema(SpectrumSession session, String schemaName) {
+        return list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
+                .filter(binding -> binding.schemaName().equals(schemaName))
+                .toList();
+    }
+
+    public boolean hasModelsInSchema(SpectrumSession session, String schemaName) {
+        return list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
+                .anyMatch(binding -> binding.schemaName().equals(schemaName));
+    }
+
     public void unbindModel(ModelBinding binding) {
         unbind(binding.accountId(), binding.clusterKey(), binding.databaseName(), binding.bindingName());
     }

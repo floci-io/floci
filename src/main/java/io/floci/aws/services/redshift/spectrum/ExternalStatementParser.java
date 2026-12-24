@@ -45,6 +45,9 @@ public class ExternalStatementParser {
     private static final Pattern SHOW_MODEL_ONE = Pattern.compile(
             "(?is)^\\s*SHOW\\s+MODEL\\s+" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s*;?\\s*$");
     private static final Set<String> MODEL_CLAUSES = Set.of("SAGEMAKER", "IAM_ROLE", "SETTINGS");
+    private static final Set<String> UNSUPPORTED_MODEL_CLAUSES = Set.of(
+            "AUTO", "MODEL_TYPE", "PROBLEM_TYPE", "OBJECTIVE", "S3_BUCKET",
+            "PREPROCESSORS", "HYPERPARAMETERS", "KMS_KEY_ID", "TARGET", "FROM");
     private static final Pattern CREATE_INTEGRATION_DATABASE = Pattern.compile(
             "(?is)^\\s*CREATE\\s+DATABASE\\s+" + NAME + "\\s+FROM\\s+INTEGRATION\\s+'((?:''|[^'])*)'"
                     + "(?:\\s+DATABASE\\s+('(?:''|[^'])*'|" + NAME + "))?"
@@ -643,9 +646,22 @@ public class ExternalStatementParser {
         pos = skipWhitespace(tail, keywordEnd);
         StringBuilder returnTypeText = new StringBuilder();
         while (pos < tail.length()) {
+            if (tail.charAt(pos) == '(') {
+                int closeParen = matchingParen(tail, pos);
+                if (closeParen < 0) {
+                    throw new SpectrumSqlException("42601", "Unbalanced parentheses in RETURNS data type");
+                }
+                returnTypeText.append(tail, pos, closeParen + 1);
+                pos = skipWhitespace(tail, closeParen + 1);
+                continue;
+            }
             int tokenEnd = readClauseKeywordEnd(tail, pos);
+            if (tokenEnd == pos) {
+                throw new SpectrumSqlException("42601", "Unexpected token in CREATE MODEL RETURNS clause");
+            }
             String token = tail.substring(pos, tokenEnd);
-            if (MODEL_CLAUSES.contains(token.toUpperCase(Locale.ROOT))) {
+            String upper = token.toUpperCase(Locale.ROOT);
+            if (MODEL_CLAUSES.contains(upper) || UNSUPPORTED_MODEL_CLAUSES.contains(upper)) {
                 break;
             }
             returnTypeText.append(returnTypeText.isEmpty() ? "" : " ").append(token);
@@ -669,7 +685,7 @@ public class ExternalStatementParser {
             pos = skipWhitespace(tail, end);
             switch (keyword) {
                 case "AUTO", "MODEL_TYPE", "PROBLEM_TYPE", "OBJECTIVE", "S3_BUCKET",
-                        "PREPROCESSORS", "HYPERPARAMETERS", "KMS_KEY_ID", "TARGET" ->
+                        "PREPROCESSORS", "HYPERPARAMETERS", "KMS_KEY_ID", "TARGET", "FROM" ->
                         throw new SpectrumSqlException("0A000",
                                 "Only BYOM remote inference with SAGEMAKER is supported for CREATE MODEL");
                 case "SAGEMAKER" -> {

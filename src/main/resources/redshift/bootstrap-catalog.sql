@@ -776,32 +776,91 @@ CREATE OR REPLACE FUNCTION floci_internal.upsert_ml_model(
     p_user_name text,
     p_life_cycle text,
     p_is_refreshable integer
-) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+    v_existing_owner text;
+    v_owner text;
+BEGIN
+    IF NOT v_is_super AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_namespace n
+        WHERE n.nspname = p_schema_name
+          AND pg_catalog.has_schema_privilege(session_user, n.oid, 'CREATE')
+    ) THEN
+        RAISE EXCEPTION 'permission denied for schema %', p_schema_name USING ERRCODE = '42501';
+    END IF;
+    SELECT m.user_name INTO v_existing_owner
+    FROM floci_internal.ml_models m
+    WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
+    IF FOUND AND NOT v_is_super AND NOT pg_catalog.pg_has_role(session_user, v_existing_owner, 'USAGE') THEN
+        RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
+    END IF;
+    v_owner := CASE WHEN v_is_super THEN COALESCE(NULLIF(p_user_name, ''), session_user) ELSE session_user END;
     INSERT INTO floci_internal.ml_models (schema_name, model_name, user_name, life_cycle, is_refreshable)
-    VALUES ($1, $2, $3, $4, $5)
+    VALUES (p_schema_name, p_model_name, v_owner, p_life_cycle, p_is_refreshable)
     ON CONFLICT (schema_name, model_name) DO UPDATE SET
         user_name = EXCLUDED.user_name,
         life_cycle = EXCLUDED.life_cycle,
         is_refreshable = EXCLUDED.is_refreshable;
+END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION floci_internal.upsert_ml_model(text, text, text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.upsert_ml_model(text, text, text, text, integer) TO PUBLIC;
 
 CREATE OR REPLACE FUNCTION floci_internal.delete_ml_model(p_schema_name text, p_model_name text)
-RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    DELETE FROM floci_internal.ml_models WHERE schema_name = $1 AND model_name = $2;
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+    v_existing_owner text;
+BEGIN
+    SELECT m.user_name INTO v_existing_owner
+    FROM floci_internal.ml_models m
+    WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
+    IF FOUND AND NOT v_is_super
+            AND NOT pg_catalog.pg_has_role(session_user, v_existing_owner, 'USAGE')
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname = p_schema_name
+                  AND pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE')
+            ) THEN
+        RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
+    END IF;
+    DELETE FROM floci_internal.ml_models WHERE schema_name = p_schema_name AND model_name = p_model_name;
+END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION floci_internal.delete_ml_model(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_model(text, text) TO PUBLIC;
 
-CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info AS
+CREATE OR REPLACE FUNCTION floci_internal.delete_ml_models_in_schema(p_schema_name text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+BEGIN
+    IF NOT v_is_super
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = p_schema_name)
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname = p_schema_name
+                  AND pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE')
+            ) THEN
+        RAISE EXCEPTION 'must be owner of schema %', p_schema_name USING ERRCODE = '42501';
+    END IF;
+    DELETE FROM floci_internal.ml_models WHERE schema_name = p_schema_name;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_models_in_schema(text) TO PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info WITH (security_barrier = true) AS
 SELECT
     current_database()::char(128) AS database_name,
-    schema_name::char(128) AS schema_name,
-    user_name::char(128) AS user_name,
-    model_name::char(128) AS model_name,
-    life_cycle::char(20) AS life_cycle,
-    is_refreshable::integer AS is_refreshable
-FROM floci_internal.ml_models;
+    m.schema_name::char(128) AS schema_name,
+    m.user_name::char(128) AS user_name,
+    m.model_name::char(128) AS model_name,
+    m.life_cycle::char(20) AS life_cycle,
+    m.is_refreshable::integer AS is_refreshable
+FROM floci_internal.ml_models m
+JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
+WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
 
 GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;

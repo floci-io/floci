@@ -64,7 +64,7 @@ final class ExternalFunctionTypes {
             modifier = "(" + matcher.group(1) + (matcher.group(2) == null ? "" : "," + matcher.group(2)) + ")";
             text = text.substring(0, matcher.start());
         }
-        String base = allowSuper && "super".equals(text) ? SUPER_TYPE : CANONICAL.get(text);
+        String base = allowSuper && isSuperName(text) ? SUPER_TYPE : CANONICAL.get(text);
         if (base == null) {
             throw new SpectrumSqlException("0A000", "Data type \"" + declared.trim()
                     + "\" is not supported for a Lambda UDF");
@@ -98,5 +98,10 @@ final class ExternalFunctionTypes {
         } catch (SpectrumSqlException unsupported) {
             return false;
         }
+    }
+
+    private static boolean isSuperName(String text) {
+        return "super".equals(text) || SUPER_TYPE.equals(text) || "\"super\"".equals(text)
+                || text.matches("^\"?pg_catalog\"?\\s*\\.\\s*\"?super\"?$");
     }
 }

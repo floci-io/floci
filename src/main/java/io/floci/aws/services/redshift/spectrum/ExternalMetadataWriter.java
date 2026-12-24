@@ -73,11 +73,11 @@ public class ExternalMetadataWriter {
     }
 
     public void upsertMlModel(BackendSql backend, ModelBinding binding) {
-        run(backend, upsertMlModelSql(binding), true);
+        run(backend, upsertMlModelSql(binding), false);
     }
 
     public void deleteMlModel(BackendSql backend, String schemaName, String modelName) {
-        run(backend, deleteMlModelSql(schemaName, modelName), true);
+        run(backend, deleteMlModelSql(schemaName, modelName), false);
     }
 
     String upsertMlModelSql(ModelBinding binding) {
@@ -89,12 +89,15 @@ public class ExternalMetadataWriter {
         return "SELECT floci_internal.delete_ml_model(" + literal(schemaName) + ", " + literal(modelName) + ")";
     }
 
+    String deleteMlModelsInSchemaSql(String schemaName) {
+        return "SELECT floci_internal.delete_ml_models_in_schema(" + literal(schemaName) + ")";
+    }
+
     private void run(BackendSql backend, String sql, boolean tolerateMissingBootstrapTables) {
         try {
             backend.execute(sql);
         } catch (SpectrumReadException exception) {
-            if (!tolerateMissingBootstrapTables
-                    || (!"42P01".equals(exception.sqlState()) && !"42883".equals(exception.sqlState()))) {
+            if (!tolerateMissingBootstrapTables || !"42P01".equals(exception.sqlState())) {
                 throw exception;
             }
             LOG.warnv("Spectrum metadata tables are missing; restart the cluster to re-run the catalog bootstrap: {0}",
