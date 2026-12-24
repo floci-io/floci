@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.config.DecoderConfig;
 import io.restassured.config.RestAssuredConfig;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -502,47 +503,27 @@ class S3IntegrationTest {
     @Test
     @Order(33)
     void createBucketWithTheEuConstraintOnTheEuWest1Endpoint() {
-        String bucket = "legacy-eu-constraint-bucket";
-        String regionalAuth =
-                "AWS4-HMAC-SHA256 Credential=test/20260325/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test";
-
-        given()
-            .header("Authorization", regionalAuth)
-            .contentType("application/xml")
-            .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
-        .when()
-            .put("/" + bucket)
-        .then()
-            .statusCode(200)
-            .header("Location", equalTo("/" + bucket));
-
-        given()
-        .when()
-            .head("/" + bucket)
-        .then()
-            .statusCode(200)
-            .header("x-amz-bucket-region", equalTo("eu-west-1"));
-
-        given()
-        .when()
-            .get("/" + bucket + "?location")
-        .then()
-            .statusCode(200)
-            .body(containsString(">EU</LocationConstraint>"));
-
-        given()
-        .when()
-            .delete("/" + bucket)
-        .then()
-            .statusCode(204);
+        assertLegacyEuBucketLifecycle("legacy-eu-constraint-bucket",
+                "AWS4-HMAC-SHA256 Credential=test/20260325/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test");
     }
 
     @Test
     @Order(34)
     void createBucketWithTheEuConstraintOnGlobalEndpointReportsLegacyEu() {
-        String bucket = "legacy-eu-global-bucket";
+        assertLegacyEuBucketLifecycle("legacy-eu-global-bucket", null);
+    }
 
-        given()
+    /**
+     * Creates a bucket with the legacy {@code EU} constraint using the given Authorization header
+     * (none for the global endpoint), checks that it is placed in eu-west-1 while GetBucketLocation
+     * still reports {@code EU}, then deletes it.
+     */
+    private void assertLegacyEuBucketLifecycle(String bucket, String authorization) {
+        RequestSpecification create = given();
+        if (authorization != null) {
+            create = create.header("Authorization", authorization);
+        }
+        create
             .contentType("application/xml")
             .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
         .when()
