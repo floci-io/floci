@@ -55,6 +55,18 @@ class AwsQueryListsTest {
     }
 
     @Test
+    void sentValuesKeepABlankMember() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Subnets.member.4", "last");
+        params.putSingle("Subnets.member.1", "");
+        params.putSingle("Subnets.member.2.SubnetId", "a field");
+
+        assertEquals(List.of("", "last"), AwsQueryLists.sentValues(params, "Subnets", null));
+        assertEquals(List.of("last"),
+                AwsQueryLists.sentValues(params, List.of("Subnets.member.4"), "Subnets", null));
+    }
+
+    @Test
     void membersCarryThePrefixTheirFieldsArriveUnderAndTheIndexAsSpelled() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Tags.member.7.Key", "team");

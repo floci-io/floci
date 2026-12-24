@@ -305,7 +305,7 @@ public class AwsQueryController {
             return false;
         }
         return formParams.getFirst("LoadBalancerName") != null
-                || formParams.getFirst("LoadBalancerNames.member.1") != null;
+                || !AwsQueryLists.members(formParams, "LoadBalancerNames", null).isEmpty();
     }
 
     /**

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,12 +40,23 @@ public final class AwsQueryLists {
 
     /** The non-blank values of the members of {@code list}, as {@link #memberKeys} reads them, in order. */
     public static List<String> values(MultivaluedMap<String, String> params, String list, String member) {
-        Pattern keys = memberKeys(list, member);
-        return params.keySet().stream()
-                .filter(key -> keys.matcher(key).matches())
+        return sentValues(params, list, member).stream().filter(value -> !value.isBlank()).toList();
+    }
+
+    /** As {@link #values}, a blank value included, for a service that refuses one rather than passing over it. */
+    public static List<String> sentValues(MultivaluedMap<String, String> params, String list, String member) {
+        return sentValues(params, params.keySet(), list, member);
+    }
+
+    /** As {@link #sentValues(MultivaluedMap, String, String)}, among {@code keys} rather than a whole request's. */
+    public static List<String> sentValues(MultivaluedMap<String, String> params, Collection<String> keys, String list,
+                                          String member) {
+        Pattern pattern = memberKeys(list, member);
+        return keys.stream()
+                .filter(key -> pattern.matcher(key).matches())
                 .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
                 .map(params::getFirst)
-                .filter(value -> value != null && !value.isBlank())
+                .filter(Objects::nonNull)
                 .toList();
     }
 

@@ -5521,10 +5521,12 @@ floci populates:
   plural, its name followed by `s`: `lambda:Layer`, "the ARN of a version of an AWS Lambda layer", from each of a
   `CreateFunction`'s `Layers`, `ecs:subnet` from each of a `CreateService`'s
   `networkConfiguration.awsvpcConfiguration.subnets`, and `elasticloadbalancing:Subnet` and
-  `elasticloadbalancing:SecurityGroup` from each of a load balancer's `Subnets` and `SecurityGroups`. An ELBv2
-  `CreateLoadBalancer` or `SetSubnets` naming its subnets in `SubnetMappings` gives `elasticloadbalancing:Subnet` none
-  of them. These keys read every numbered value of the list, where Elastic Load Balancing applies the values up to the
-  first missing number, in the `.member.N` form alone. An
+  `elasticloadbalancing:SecurityGroup` from each of a load balancer's `Subnets` and `SecurityGroups`. A
+  list botocore documents as one of two members of which the request gives one is read too, by the field of each of its
+  structures that is of the shape of the other's values: an ELBv2 `CreateLoadBalancer` or `SetSubnets`, whose API
+  reference says "You must specify either subnets or subnet mappings", gives `elasticloadbalancing:Subnet` the `SubnetId`
+  of each of its `SubnetMappings`, and a Classic `CreateLoadBalancer`, which has no such member, none by it. These keys
+  read every numbered value of the list, past a gap, as both Elastic Load Balancing APIs' handlers do. An
   operation AWS
   authorizes under another action's name is read from its own request, for the keys of that action its request
   names: `Converse`, authorized as `bedrock:InvokeModel`, carries its tier in its body, and `StartAsyncInvoke`,

@@ -1097,7 +1097,10 @@ public class IamConditionContextResolver {
      * request of {@code api} is read as: its own, where it is one of them; else, for a request in Query's wire
      * protocol, which names its API by a {@code Version} the caller writes, the one Query API among them, as the
      * handler serving that API runs the request whatever Version it declares, or none (an SES SendEmail declaring
-     * 2011-01-01 is sent as v1's). Null where the request's API is not known.
+     * 2011-01-01 is sent as v1's). Where several Query APIs are among them and the Version names none (Elastic Load
+     * Balancing's 2012-06-01 and 2015-12-01, whose CreateLoadBalancer the handler then tells apart by its members), it
+     * is read as each of them, so no member the handler takes escapes the check. Null where the request's API is not
+     * known.
      */
     private static Predicate<String> apiReads(Set<String> apis, RequestResources.Api api, ContainerRequestContext ctx) {
         if (api != null && apis.stream().anyMatch(api::reads) || !RequestResources.queryWire(ctx)) {
@@ -1105,7 +1108,10 @@ public class IamConditionContextResolver {
         }
         List<String> query = apis.stream().filter(one -> one.indexOf('/') > 0
                 && "query".equals(RequestResources.Api.family(one.substring(0, one.indexOf('/'))))).toList();
-        return query.size() == 1 ? query.getFirst()::equals : api == null ? null : api::reads;
+        if (!query.isEmpty()) {
+            return query::contains;
+        }
+        return api == null ? null : api::reads;
     }
 
     /**

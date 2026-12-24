@@ -14,7 +14,11 @@ it. Two readings say which, and where:
   change types"); a key another service defines is that service's to fill. The member must carry a value or a list of
   values where the request reader reads it: in the body, or at the top level of the query string; in a flat form only
   at the top level, a list there as its numbered values (`sts:TransitiveTagKeys`, AssumeRole's
-  `TransitiveTagKeys.member.1` and on). In a namespace
+  `TransitiveTagKeys.member.1` and on). A list botocore documents as one of two members of which the request gives
+  one ("You must specify either subnets or subnet mappings") gives the key as the other does, by the field of each of
+  its structures that is of the shape of the other's values: `elasticloadbalancing:Subnet`, from each of
+  CreateLoadBalancer's `Subnets` or the `SubnetId` of each of its `SubnetMappings` (`alternate_members`), whose request
+  is read for the members its own API has (`apis_carrying`). In a namespace
   `PATH_KEY_NAMESPACES` grants, a key naming a path of members is read from the request's top level, step by step
   (`codebuild:vpcConfig.vpcId`, CreateProject's `vpcConfig.vpcId`), and a key holding a variable once for each entry
   of the map or element of the list it names, the variable being the entry's key or the element's member of the
@@ -165,7 +169,8 @@ evaluated for a call nobody signs.
 format, the values of a member that leave its place, and the separator before it, out of the format (`DRAFT`, of a
 guardrail's version), and `protocols` the protocol each action's request is read in, that of the SDK client whose
 model gives its members; an action two clients' models give members of in two protocols (SES's SendEmail, v1's Query
-form and v2's JSON body) reads each member in a request of its own API alone (`memberApis`). `addressForms` gives a
+form and v2's JSON body), or a member only one of its APIs has (`apis_carrying`), reads each member in a request of
+its own API alone (`memberApis`). `addressForms` gives a
 key a vendored source reads as an address how each value is read: its bare address (`addrSpec`) or the display name
 in front of it (`displayName`); `memberHeaders` gives, for an action whose key a vendored source reads from the
 header lines of a raw message where its members hold no value, the member carrying the message, the lines, and
@@ -259,6 +264,8 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # A place of a key's member that is a format of members, as the table writes it: the member whose value it holds, as
 # the resolver reads it (a path, or a header after ^).
 MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
+# botocore's sentence on two members of a request, of which it gives one (`alternate_members`).
+EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<other>[a-z ]+?)(?:, but not both)?\.")
 
 # CONDITION_SOURCES: the namespaces whose documentation says which request member carries a key, where neither
 # botocore nor the Service Reference says it, with their botocore model and the vendored page that says so. Granted
@@ -1159,6 +1166,59 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
         return None
     path = next(iter(found))
     return clients[path], path
+
+
+def alternate_members(operation: str, path: str, models: dict[str, dict]) -> dict[str, str]:
+    """The members of `operation`'s request that name what the list at `path`, a key's own, names, in a request giving
+    them in its place, each with the first SDK client whose request has it: the field of a list of structures where
+    botocore documents both lists with the sentence that one or the other is given (`EITHER_RE`, "You must specify
+    either subnets or subnet mappings"), naming the two, and the structure has one field of the shape of the list's
+    values. ELBv2's CreateLoadBalancer and SetSubnets give `elasticloadbalancing:Subnet` each `SubnetId` of their
+    `SubnetMappings`, where they give no `Subnets`."""
+    found: dict[str, str] = {}
+    for client, model in sorted(models.items()):
+        if "input" not in model["operations"].get(operation, {}):
+            continue
+        shapes = model["shapes"]
+        members = shapes[model["operations"][operation]["input"]["shape"]].get("members", {})
+        if path not in members or shapes[members[path]["shape"]].get("type") != "list":
+            continue
+        value = shapes[members[path]["shape"]]["member"]["shape"]
+        for name, member in sorted(members.items()):
+            if name == path or shapes[member["shape"]].get("type") != "list" \
+                    or not all(_either(each) == {path.lower(), name.lower()} for each in (members[path], member)):
+                continue
+            fields = [field for field, spec in shapes[shapes[member["shape"]]["member"]["shape"]]
+                      .get("members", {}).items() if spec["shape"] == value]
+            if len(fields) == 1:
+                found.setdefault(f"{name}.*.{fields[0]}", client)
+    return found
+
+
+def apis_carrying(operation: str, paths: dict[str, str], models: dict[str, dict]) -> dict[str, list[str]]:
+    """The APIs, each its protocol and API version, whose request of `operation` has each member of `paths`, botocore's
+    path by the member as the request carries it; empty where every API serving the operation has every one of them.
+    Both Elastic Load Balancing APIs serve CreateLoadBalancer, and `SubnetMappings` is in the request of
+    `query/2015-12-01` alone, so a Classic request adding it gives `elasticloadbalancing:Subnet` nothing by it."""
+    def has(model: dict, path: str) -> bool:
+        try:
+            _path_shape(model, model["operations"][operation]["input"]["shape"], path)
+        except KeyError:
+            return False
+        return True
+
+    serving = {f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}": model
+               for model in models.values() if "input" in model["operations"].get(operation, {})}
+    carrying = {carried: sorted(api for api, model in serving.items() if has(model, path))
+                for carried, path in paths.items()}
+    return carrying if any(len(apis) < len(serving) for apis in carrying.values()) else {}
+
+
+def _either(member: dict) -> set[str]:
+    """The two members botocore documents a member as one of, one of which a request gives (`EITHER_RE`), each as the
+    sentence names it, without its spaces; none where it says so of none."""
+    found = EITHER_RE.search(member.get("documentation") or "")
+    return {found[each].replace(" ", "").lower() for each in ("one", "other")} if found else set()
 
 
 def _part_named(action: str, operation: str, local: str, model: dict) -> str:
@@ -2554,7 +2614,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`, `qualifiers`,
     `sameResourceKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and
     botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
-    too (`available_keys`), each its protocol and API version.
+    too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
@@ -2568,6 +2628,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}
+    # Each member a key is named by, at the path botocore gives it, and the actions one is read in place of another in.
+    named_at: dict[str, dict[str, str]] = {}
+    alternated: set[str] = set()
     for namespace, service in SERVICES.items():
         for client in sorted({client for named in service["clients"].values() for client in named}):
             model = _model(data, client)
@@ -2643,6 +2706,17 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 shapes.setdefault(action, {})[carried] = shape
                 types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
             _read_in(protocols, read_apis, action, model, [carried])
+            named_at.setdefault(action, {})[carried] = found[1]
+            for path, client in alternate_members(operation, found[1], models).items():
+                model = models[client]
+                request = model["operations"][operation]["input"]["shape"]
+                alternate, shape = flat_carried(model, request, path, protocol) if protocol in FLAT_PROTOCOLS \
+                    else named_carried(model, request, path)
+                members[action][key].append(alternate)
+                shapes[action][alternate] = shape
+                types[action][alternate] = model["shapes"][shape]["type"]
+                named_at[action][alternate] = path
+                alternated.add(action)
     qualifiers: dict[str, dict] = {}
     for action, keys in actions.items():
         service = SERVICES.get(action.split(":", 1)[0], NO_SERVICE)
@@ -2675,6 +2749,11 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
         model = _model(data, carriers[action])
         _read_in(protocols, read_apis, action, model, sorted({each["in"] for each in read.values()}))
     _apis_of_protocols(protocols, read_apis, members, member_apis, headers)
+    for action in sorted(alternated):
+        namespace, operation = action.split(":", 1)
+        limited = apis_carrying(operation, named_at[action], _models(data, namespace))
+        if limited:
+            member_apis.setdefault(action, {}).update(limited)
     caller = sorted({key for keys in actions.values() for key in keys
                      if key in SERVICES.get(key.split(":", 1)[0], NO_SERVICE)["caller"]})
     defaults, taken = {}, {}

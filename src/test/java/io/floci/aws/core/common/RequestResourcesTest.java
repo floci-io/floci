@@ -1482,12 +1482,24 @@ class RequestResourcesTest {
 
     @Test
     void aFormsListIsReadFromOneToTheFirstMissingNumber() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:application/";
+        assertEquals(List.of(prefix + "a", prefix + "b"), of("elasticbeanstalk:DescribeApplications", form(
+                "Action=DescribeApplications&ApplicationNames.member.1=a&ApplicationNames.member.2=b"
+                        + "&ApplicationNames.member.4=c")));
+    }
+
+    /**
+     * Both Elastic Load Balancing APIs' handlers read each list through AwsQueryLists, so each resource a tag call
+     * names is checked, the one after a gap too.
+     */
+    @Test
+    void anElasticLoadBalancingFormsListIsReadPastAGapAsItsHandlersReadIt() {
         String first = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/a/1";
         String second = "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/b/2";
-        assertEquals(List.of(first, second), of("elasticloadbalancing:AddTags", form("Action=AddTags"
-                + "&ResourceArns.member.1=" + first + "&ResourceArns.member.2=" + second
-                + "&ResourceArns.member.4=arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/c/3"
-                + "&Tags.member.1.Key=team")));
+        String third = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/c/3";
+        assertEquals(List.of(first, second, third), of("elasticloadbalancing:AddTags", form("Action=AddTags"
+                + "&ResourceArns.member.1=" + first + "&ResourceArns.2=" + second
+                + "&ResourceArns.member.4=" + third + "&Tags.member.1.Key=team")));
         // A classic load balancer goes by its name.
         assertEquals(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/classic"),
                 of("elasticloadbalancing:DeleteLoadBalancer",
@@ -1584,13 +1596,13 @@ class RequestResourcesTest {
 
     /**
      * An ARN inside a structure, or inside each of a list's structures, names its resource as a top-level one does:
-     * {@code SetRulePriorities} acts on the rules its priorities name, read to the first element without one, as
-     * its handler loops, and an alias acts on the state machine its versions are of.
+     * {@code SetRulePriorities} acts on the rules its priorities name, an element without one passed over, as its
+     * handler passes over it, and an alias acts on the state machine its versions are of.
      */
     @Test
     void anArnInsideAStructureNamesItsResource() {
         String prefix = "arn:aws:elasticloadbalancing:us-east-1:000000000000:listener-rule/app/web/abc/def/";
-        assertEquals(List.of(prefix + "1", prefix + "2"), of("elasticloadbalancing:SetRulePriorities", form(
+        assertEquals(List.of(prefix + "1", prefix + "2", prefix + "4"), of("elasticloadbalancing:SetRulePriorities", form(
                 "Action=SetRulePriorities&RulePriorities.member.1.RuleArn=" + prefix + "1&RulePriorities.member.1.Priority=5"
                         + "&RulePriorities.member.2.RuleArn=" + prefix + "2&RulePriorities.member.2.Priority=6"
                         + "&RulePriorities.member.3.Priority=7&RulePriorities.member.4.RuleArn=" + prefix + "4")));

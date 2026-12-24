@@ -56,9 +56,10 @@ public final class RequestResources {
 
     /**
      * The namespaces whose Query handler reads every list it serves through {@link AwsQueryLists}, past a gap, where
-     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's.
+     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's, and those of both
+     * Elastic Load Balancing APIs, ElbClassicQueryHandler and ElbV2QueryHandler.
      */
-    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:");
+    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:", "elasticloadbalancing:");
 
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
