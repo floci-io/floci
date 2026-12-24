@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A service is named by its name or its whole ARN; anything that only ends in its name is another service. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
-class EcsServiceReferenceTest {
+class EcsReferenceServiceTest {
 
     private static final String REGION = EcsServiceFixtures.REGION;
     private static final String CLUSTER = "main";
@@ -67,9 +67,10 @@ class EcsServiceReferenceTest {
             "arn:aws:ecs:us-east-1:000000000000:task/main/prod",
             "arn:aws:s3:::main/prod"})
     void whatOnlyEndsInItsNameNamesNoService(String reference) {
-        assertNotFound(() -> ecs.updateService(CLUSTER, reference, null, 0, null, REGION));
-        assertNotFound(() -> ecs.deleteService(CLUSTER, reference, true, REGION));
-        assertNotFound(() -> ecs.replaceServiceDeploymentConfiguration(CLUSTER, reference, Map.of(), REGION));
+        assertNotFound("Service not found.", () -> ecs.updateService(CLUSTER, reference, null, 0, null, REGION));
+        assertNotFound("", () -> ecs.deleteService(CLUSTER, reference, true, REGION));
+        assertNotFound("Service not found.",
+                () -> ecs.replaceServiceDeploymentConfiguration(CLUSTER, reference, Map.of(), REGION));
 
         assertEquals("ACTIVE", stored().getStatus());
         assertEquals(1, stored().getDesiredCount());
@@ -80,8 +81,8 @@ class EcsServiceReferenceTest {
         ecs.createCluster("other", REGION);
         ecs.createService("other", NAME, "app", 1, LaunchType.FARGATE, List.of(), null, REGION);
 
-        assertNotFound(() -> ecs.updateService("other", ARN, null, 0, null, REGION));
-        assertNotFound(() -> ecs.deleteService("other", ARN, true, REGION));
+        assertNotFound("Service not found.", () -> ecs.updateService("other", ARN, null, 0, null, REGION));
+        assertNotFound("", () -> ecs.deleteService("other", ARN, true, REGION));
 
         assertEquals("ACTIVE", ecs.describeServices("other", List.of(NAME), REGION).getFirst().getStatus());
     }
@@ -90,7 +91,9 @@ class EcsServiceReferenceTest {
         return ecs.describeServices(CLUSTER, List.of(NAME), REGION).getFirst();
     }
 
-    private static void assertNotFound(Executable call) {
-        assertEquals("ServiceNotFoundException", assertThrows(AwsException.class, call).getErrorCode());
+    private static void assertNotFound(String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals("ServiceNotFoundException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 }
