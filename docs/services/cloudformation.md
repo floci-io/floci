@@ -24,6 +24,14 @@ uses 3,600 seconds. Updates preserve the role's identity, and failed updates
 restore its previous duration. The limit controls new STS sessions without
 changing credentials already issued.
 
+## IAM role description
+
+`AWS::IAM::Role` applies a change to `Description` to the existing role. An update that removes the
+property clears the description, which `GetRole` then returns as an empty string. A description set
+outside the stack stays when the template never declared one. When the update fails, the rollback puts
+the previous description back, unless it was changed again after the update: then the later value stays
+and the stack ends in `UPDATE_ROLLBACK_FAILED`. A role that had no description ends with an empty one.
+
 ## IAM managed policy updates
 
 `AWS::IAM::ManagedPolicy` applies a change to `PolicyDocument`, `Roles`, `Users` or `Groups` in place,

@@ -487,6 +487,138 @@ class IamRoleCfnProvisionerTest {
         assertEquals("prior", realIam.listRoleTags("app-role").get("team"));
     }
 
+    @Test
+    void rollbackKeepsADescriptionChangedAfterTheUpdateAndUndoesTheRest() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        StackResource r = resource();
+        owner.provision(r, described("before", 7200), ctx());
+        owner.provision(r, described("after", 14400, added), ctx());
+        realIam.updateRoleDescription("app-role", "later");
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+
+        assertEquals("ConcurrentModification", failure.getErrorCode());
+        assertEquals("Cannot restore the description of role app-role because it was changed after the update.",
+                failure.getMessage());
+        IamRole role = realIam.getRole("app-role");
+        assertEquals("later", role.getDescription());
+        assertEquals(7200, role.getMaxSessionDuration());
+        assertEquals(List.of(), role.getAttachedPolicyArns());
+        assertTrue(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void rollbackLeavesADescriptionTheUpdateDidNotChangeAlone() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described("same", 7200), ctx());
+        owner.provision(r, described("same", 14400), ctx());
+        realIam.updateRoleDescription("app-role", "later");
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals("later", realIam.getRole("app-role").getDescription());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    /** IAM has no call that removes a description, so undoing an added one leaves it empty. */
+    @Test
+    void retriedRollbackAcceptsTheEmptyDescriptionTheFirstOneLeft() {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        StackResource r = resource();
+        owner.provision(r, described(null, 7200), ctx());
+        owner.provision(r, described("added", 7200, added), ctx());
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .doCallRealMethod().when(realIam).detachRolePolicy("app-role", added);
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+        assertEquals("", realIam.getRole("app-role").getDescription());
+
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
+    }
+
+    @Test
+    void failedUpdateOfTheRoleItselfRestoresTheDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described("before", 7200), ctx());
+
+        assertThrows(AwsException.class, () -> owner.provision(r, described("after", 14400,
+                "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
+
+        assertEquals("before", realIam.getRole("app-role").getDescription());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("before", realIam.getRole("app-role").getDescription());
+    }
+
+    /** The failed update could not put the description back, so the stack rollback does. */
+    @Test
+    void rollbackRestoresTheDescriptionAFailedUpdateCouldNotPutBack() {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described("before", 7200), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+        doThrow(new AwsException("ServiceFailure", "restore failed", 500))
+                .doCallRealMethod().when(realIam).updateRole("app-role", "before", 0, roleId);
+
+        assertThrows(AwsException.class, () -> owner.provision(r, described("after", 7200,
+                "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
+        assertEquals("after", realIam.getRole("app-role").getDescription());
+
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("before", realIam.getRole("app-role").getDescription());
+    }
+
+    /** The snapshot of a skipped rollback stays, so the description to go back to is older than the last update. */
+    @Test
+    void rollbackAfterASkippedOneRestoresTheOldestDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described("first", 7200), ctx());
+        owner.provision(r, described("skipped", 7200), ctx());
+        assertThrows(AwsException.class, () -> owner.provision(r, described("failed", 7200,
+                "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
+        assertEquals("skipped", realIam.getRole("app-role").getDescription());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+    }
+
+    @Test
+    void updateToAnEmptyDescriptionSetsItOnARoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, described(null, 7200), ctx());
+
+        owner.provision(r, described("", 7200), ctx());
+
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertTrue(owner.rollbackUpdate(r));
+    }
+
+    private JsonNode described(String description, int duration, String... managedPolicyArns) {
+        ObjectNode properties = mapper.createObjectNode().put("RoleName", "app-role")
+                .put("MaxSessionDuration", duration);
+        if (description != null) {
+            properties.put("Description", description);
+        }
+        properties.set("ManagedPolicyArns", mapper.valueToTree(managedPolicyArns));
+        return properties;
+    }
+
     private JsonNode managedPolicies(String... arns) {
         return mapper.valueToTree(Map.of("RoleName", "app-role", "ManagedPolicyArns", List.of(arns)));
     }
