@@ -4808,7 +4808,8 @@ trust policy and the value it sits in matches nothing.
   wherever it is listed. The same holds for `RegisterDaemonTaskDefinition`'s containers, a SageMaker
   `CreateTrainingJob`'s input channels (`sagemaker:FileSystemId`, `sagemaker:FileSystemType` and
   `sagemaker:FileSystemAccessMode`, read from one channel together), Bedrock AgentCore
-  `BatchDeleteMemoryRecords`'s records (`bedrock-agentcore:namespace`) and Marketplace `StartChangeSet`'s changes
+  `BatchCreateMemoryRecords`, `BatchUpdateMemoryRecords` and `BatchDeleteMemoryRecords`'s records
+  (`bedrock-agentcore:namespace`, `bedrock-agentcore:sourceNamespace`) and Marketplace `StartChangeSet`'s changes
   (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
   types the Service Authorization Reference gives.
 - Condition key names match without regard to letter case, but a request can carry one key in
@@ -5761,8 +5762,8 @@ floci populates:
   username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
   read: the page names the `accessScope` structure, not which of its values the key holds.
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
-  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
-  Tables).
+  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`: Bedrock
+  AgentCore, EKS, the IoT Jobs data plane and S3 Tables).
 - `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin`, `kms:MultiRegion` and `kms:MultiRegionKeyType` on every action
   acting on a key: the key's `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion` and its `MultiRegionConfiguration`'s
   `MultiRegionKeyType`, read from the key KMS holds, as `DescribeKey` gives them. The Service Reference lists the keys
@@ -5917,6 +5918,20 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
+  names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
+  `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or
+  `BatchUpdateMemoryRecords` is each record's `namespaces`, `bedrock-agentcore:sourceNamespace` its
+  `sourceNamespaces`, lists AWS bounds at one value, `bedrock-agentcore:strategyId` the `memoryStrategyId` a `ListMemoryRecords` or
+  `RetrieveMemoryRecords` names, and `bedrock-agentcore:namespaceVariable/orgname` the value of `orgname` in the
+  `extractionConfig.namespaceVariables` of a `CreateEvent` or `IngestData`. No member is named as these four are, so a
+  vendored source, `tools/aws/sources/bedrock-agentcore-condition-keys.json`, written by
+  `tools/aws/fetch_bedrock_agentcore_conditions.py` from the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html) and the
+  [AgentCore developer
+  guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/specify-long-term-memory-organization.html),
+  gives them. As the guide says, a key is there only when the request gives its value: `StartMemoryExtractionJob`,
+  which names its job by ID alone, carries none of the actor, session and strategy the Service Reference lists on it.
 - `s3tables:namespace` and `s3tables:tableName`: the namespace and the table's name an S3 Tables request names, in
   the labels of its path (`DeleteTable`, `GetTableMetadataLocation`, `RenameTable` and the other table operations) or
   its query (`GetTable`, `ListTables`, `ListTableMigrations`), and on S3 Tables' Iceberg REST endpoint where its

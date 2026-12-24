@@ -46,6 +46,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -523,6 +524,56 @@ class NamedRequestConditionKeysIntegrationTest {
     private RequestSpecification rest(String accessKeyId, String service) {
         return given().port(endpoint.getPort()).contentType("application/json")
                 .header("Authorization", auth(accessKeyId, service));
+    }
+
+    /**
+     * AgentCore's memory event reads carry their actor and session in the path, decoded as the handler decodes them,
+     * and none by a member a caller adds to the query or the body; an event stored gives them in its body, with each
+     * custom namespace variable under its name.
+     */
+    @Test
+    void anAgentCoreEventsActorSessionAndNamespaceVariablesAreRead() {
+        String memory = "/memories/missing-0123456789";
+        String denied = "/actor/team%2Falice/sessions/";
+        String byActor = deniedWhen("bedrock-agentcore:*",
+                "{\"StringEquals\":{\"bedrock-agentcore:actorId\":\"team/alice\"}}").accessKeyId();
+        for (String actor : new String[]{denied, "/actor/bob/sessions/"}) {
+            boolean refused = actor.equals(denied);
+            String event = memory + actor + "s1/events/0000001#0a";
+            agentCore(byActor, refused, "GET", event, "");
+            agentCore(byActor, refused, "DELETE", event, "");
+            agentCore(byActor, refused, "POST", memory + actor + "s1?actorId=bob", "{\"actorId\":\"team/alice\"}");
+        }
+        String bySession = deniedWhen("bedrock-agentcore:*",
+                "{\"StringEquals\":{\"bedrock-agentcore:sessionId\":\"s1\"}}").accessKeyId();
+        agentCore(bySession, true, "POST", memory + "/actor/bob/sessions/s1", "{}");
+        agentCore(bySession, false, "POST", memory + "/actor/bob/sessions/s2", "{}");
+        String written = "{\"actorId\":\"%s\",\"sessionId\":\"%s\",\"eventTimestamp\":1700000000,\"payload\":[]}";
+        agentCore(byActor, true, "POST", memory + "/events", written.formatted("team/alice", "s1"));
+        agentCore(byActor, false, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, true, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, false, "POST", memory + "/events", written.formatted("bob", "s2"));
+
+        String byTenant = deniedWhen("bedrock-agentcore:CreateEvent",
+                "{\"StringNotEquals\":{\"bedrock-agentcore:namespaceVariable/orgname\":\"acme\"}}").accessKeyId();
+        String stored = "{\"actorId\":\"bob\",\"eventTimestamp\":1700000000,\"payload\":[],"
+                + "\"extractionConfig\":{\"namespaceVariables\":{%s}}}";
+        agentCore(byTenant, false, "POST", memory + "/events", stored.formatted("\"orgname\":\"acme\""));
+        agentCore(byTenant, true, "POST", memory + "/events",
+                stored.formatted("\"orgname\":\"globex\",\"teamname\":\"acme\""));
+        agentCore(byTenant, true, "POST", memory + "/events", stored.formatted(""));
+    }
+
+    /** Sends an AgentCore request and checks whether IAM refuses it; the memory it names does not exist. */
+    private void agentCore(String accessKeyId, boolean refused, String method, String path, String body) {
+        RequestSpecification request = rest(accessKeyId, "bedrock-agentcore").urlEncodingEnabled(false);
+        String sent = path.replace("#", "%23");
+        ValidatableResponse answered = (body.isEmpty() ? request : request.body(body)).request(method, sent).then();
+        if (refused) {
+            answered.statusCode(403).body(containsString("not authorized to perform"));
+        } else {
+            answered.statusCode(not(equalTo(403))).body(not(containsString("not authorized to perform")));
+        }
     }
 
     /**
