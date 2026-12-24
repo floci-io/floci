@@ -2695,7 +2695,9 @@ def test_the_vendored_ses_sends_botocore_and_the_generated_table_agree():
             if "headers" in read:
                 assert table["memberHeaders"][action][entry["key"]] == read["headers"]
             else:
-                assert entry["key"] not in table["memberHeaders"].get(action, {})
+                # Any raw message the key is read from is another API's: v2's SendEmail reads its Content.Raw.Data.
+                header = table["memberHeaders"].get(action, {}).get(entry["key"])
+                assert header is None or table["memberApis"][action][header["in"]] != ["query/2010-12-01"]
     # v2's SendEmail is read for v2 alone, in its own body.
     assert table["memberApis"]["ses:SendEmail"]["TenantName"] == ["rest-json/2019-09-27"]
 
@@ -2720,6 +2722,11 @@ def test_the_vendored_ses_addresses_botocore_and_the_generated_table_agree():
             own = [path for path in table["members"][action][entry["key"]]
                    if table["memberApis"].get(action, {}).get(path, [api]) == [api]]
             assert own == spelled
+            if "headers" in read:
+                # A raw message standing in for the members is read in the client's own request, for its API alone.
+                header = table["memberHeaders"][action][entry["key"]]
+                assert header == {**read["headers"], "in": r.named_carried(model, shape, read["headers"]["in"])[0]}
+                assert table["memberApis"][action][header["in"]] == [api]
     assert table["members"]["ses:SendEmail"]["ses:Recipients"][-3:] == [
         "Destination.ToAddresses.*", "Destination.CcAddresses.*", "Destination.BccAddresses.*"]
     assert table["members"]["ses:SendBounce"] == {"ses:FromAddress": ["BounceSender"]}

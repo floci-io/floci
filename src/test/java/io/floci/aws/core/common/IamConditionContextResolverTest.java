@@ -54,6 +54,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -225,6 +226,34 @@ class IamConditionContextResolverTest {
                         "ses:FeedbackAddress", List.of("bounce@example.com")),
                 resolver.requestConditions("ses:SendRawEmail", new SentRequest(null, form), "us-east-1",
                         "000000000000"));
+    }
+
+    /**
+     * A v2 raw send leaving its {@code FromEmailAddress} out is read for its message's first From line, and one
+     * leaving its {@code Destination} out for every address of its To, Cc and Bcc lines, as a capture on AWS shows
+     * such a send taking its sender and recipients from them; a member it gives is read alone, its message's lines
+     * aside. No line stands in for its {@code FeedbackForwardingEmailAddress}.
+     */
+    @Test
+    void aV2RawSendIsReadForItsMessagesLinesWhereItsMembersGiveNone() {
+        String message = "From: \"Header\" <header@example.com>\r\nFrom: other@example.com\r\n"
+                + "To: a@example.com, B <b@example.com>\r\nCc: c@example.com\r\n"
+                + "Return-Path: <bounce@example.com>\r\nSubject: s\r\n\r\nbody";
+        ObjectNode body = mapper.createObjectNode();
+        body.putObject("Content").putObject("Raw").put("Data",
+                Base64.getEncoder().encodeToString(message.getBytes(StandardCharsets.UTF_8)));
+        Map<String, List<String>> read = resolver.requestConditions("ses:SendEmail", SentRequest.json(body),
+                "us-east-1", "000000000000");
+        assertEquals(List.of("header@example.com"), read.get("ses:FromAddress"));
+        assertEquals(List.of("Header"), read.get("ses:FromDisplayName"));
+        assertEquals(List.of("a@example.com", "b@example.com", "c@example.com"), read.get("ses:Recipients"));
+        assertNull(read.get("ses:FeedbackAddress"));
+        body.put("FromEmailAddress", "me@example.com");
+        body.putObject("Destination").putArray("ToAddresses").add("x@example.com");
+        read = resolver.requestConditions("ses:SendEmail", SentRequest.json(body), "us-east-1", "000000000000");
+        assertEquals(List.of("me@example.com"), read.get("ses:FromAddress"));
+        assertNull(read.get("ses:FromDisplayName"));
+        assertEquals(List.of("x@example.com"), read.get("ses:Recipients"));
     }
 
     /**

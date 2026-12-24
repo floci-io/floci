@@ -69,8 +69,11 @@ MEMBERS_RE = re.compile(rf"^Each member of the (?P<parameter>{NAME}) parameter i
                         rf"override\.$")
 SETTINGS_RE = re.compile(rf"^.*, through the (?P<settings>{NAMES}) settings\.$")
 REQUIRES_RE = re.compile(rf"^A request that contains an? (?P<category>{NAME}) override requires both of the following:$")
-OWN_RE = re.compile(rf"^Permission to send the email, such as (?P<actions>{ACTIONS}) on the identity and configuration "
-                    rf"set that the request uses\.$")
+# What a send's own permission is granted on, "the identity and configuration set": each resource type, its words
+# joined by a hyphen as the Service Reference spells a type ("configuration set", `configuration-set`).
+THINGS = r"[a-z]+(?: [a-z]+)*"
+OWN_RE = re.compile(rf"^Permission to send the email, such as (?P<actions>{ACTIONS}) on the (?P<on>{THINGS} and "
+                    rf"{THINGS}) that the request uses\.$")
 ANYWHERE_RE = re.compile(rf"^Permission for the (?P<action>{ACTION}) action\. This action has no [A-Z]+ resource of its "
                          rf'own, so you must grant it on "Resource": "\*"\.$')
 KEYS_RE = re.compile(rf"^(?:.*, )?use the following condition keys with the (?P<action>{ACTION}) action\. Each key "
@@ -147,7 +150,8 @@ def categories(page: str) -> list[dict]:
 
 def requirements(page: str) -> list[dict]:
     """Each sentence saying what a request containing a category's override requires, with the category, the actions
-    its first item names as the send's own, and the action its second names, granted on any resource."""
+    its first item names as the send's own, the resource types it says each is granted on, what the request uses
+    (`on`), and the action its second names, granted on any resource."""
     found = []
     for end, paragraph in paragraphs(page):
         last = sentences(paragraph)[-1] if paragraph else ""
@@ -161,7 +165,9 @@ def requirements(page: str) -> list[dict]:
             raise ValueError(f"{PAGE} says '{last}' and then {items}, not the send's own permission and one action "
                              f"granted on any resource: its wording changed")
         found.append({"sentence": last, "category": match.group("category"), "items": items,
-                      "own": names(own[0].group("actions")), "action": anywhere[1].group("action")})
+                      "own": names(own[0].group("actions")),
+                      "on": ["-".join(thing.split()) for thing in own[0].group("on").split(" and ")],
+                      "action": anywhere[1].group("action")})
     if not found:
         raise ValueError(f"{PAGE} says no request containing an override requires an action: its wording changed")
     return found

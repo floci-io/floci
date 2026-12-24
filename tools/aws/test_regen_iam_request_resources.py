@@ -893,6 +893,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
+    monkeypatch.setattr(r, "ALIKE_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1123,6 +1124,68 @@ def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_a
          "request": {"SendThing": {"paths": ["Source"]}}}]}))
     with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
+ALIKE = {"sentence": "Permission to send, such as svc:SendThing or svc:SendMany on the thing that the request uses.",
+         "category": "Tracking", "items": [], "own": ["svc:SendThing", "svc:SendMany"], "on": ["thing"],
+         "action": "svc:ApplyOverrides"}
+COVERS = ("<p>It is the ARN of the identity that is associated with the sending authorization policy that permits you "
+          "to use the email address specified in the <code>FromAddress</code> parameter.</p>")
+
+
+def alike_build(isolated, tmp_path, requirements: list[dict], many: dict[str, str] | None = None,
+                described: str = "<p>The \"From\" address.</p>") -> tuple[dict, Path]:
+    """SendThing checked on the thing its FromAddress names unless its FromArn names one, as a source reads the key,
+    and a source naming sends checked alike on what their request uses (`requirements`), with SendMany's request
+    (`many`, SendThing's where not given), its FromAddress documented as `described`."""
+    api = model({"SendThing": {"FromAddress": "String", "FromArn": "String"},
+                 "SendMany": many or {"FromAddress": "String", "FromArn": "String"}}, protocol="rest-json")
+    for name in ("SendThing", "SendMany"):
+        members = api["shapes"][name + "In"]["members"]
+        if "FromArn" in members:
+            members["FromArn"]["documentation"] = COVERS
+        if "FromAddress" in members:
+            members["FromAddress"]["documentation"] = described if name == "SendMany" else "<p>The \"From\" address. </p>"
+    root = tmp_path / f"alike-{len(list(tmp_path.iterdir()))}"
+    write_models(root, {"svc": api})
+    keys = root / "keys.json"
+    keys.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}]}))
+    overrides = root / "overrides.json"
+    overrides.write_text(json.dumps({"requirements": requirements}))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (SimpleNamespace(__name__="fetch_svc", OUTPUT=keys,
+                                                                 MODEL=Path("svc/2020-01-01")),))
+    isolated.setattr(r, "ALIKE_SOURCES", (SimpleNamespace(__name__="fetch_overrides", OUTPUT=overrides),))
+    return r.build([reference("svc", {"SendThing": ["thing"], "SendMany": ["thing"]}, {"thing": FORMATS["thing"]})],
+                   "test", root, "botocore test"), root
+
+
+def test_a_send_a_source_says_is_checked_alike_with_another_reads_its_key_as_that_one_does(isolated, tmp_path):
+    # SES's configuration overrides page: "Permission to send the email, such as ses:SendEmail or ses:SendBulkEmail
+    # on the identity and configuration set that the request uses", so v2's SendBulkEmail is checked on the identity
+    # of its FromEmailAddress as v2's SendEmail is, its own FromEmailAddressIdentityArn covering the address. A
+    # documentation differing in markup and spacing alone is the same.
+    document, root = alike_build(isolated, tmp_path, [ALIKE])
+    spec = {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress",
+            "unless": [{"member": "FromArn", "covers": "FromAddress"}], "apis": ["rest-json/2020-01-01"]}
+    assert document["keyResources"] == {"svc:SendMany": [{**spec, "readAs": "svc:SendThing"}],
+                                        "svc:SendThing": [spec]}
+    assert r.validate(document) == []
+    assert r.derive(document, root) == []
+    for read_as in ("svc:SendMany", "svc:SendNone"):
+        document["keyResources"]["svc:SendMany"][0]["readAs"] = read_as
+        assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), read_as
+    # A type the source names not, or a send it names not, is read alike with none.
+    for requirement in ({**ALIKE, "on": ["set"]}, {**ALIKE, "own": ["svc:SendThing"]}):
+        assert "svc:SendMany" not in alike_build(isolated, tmp_path, [requirement])[0]["keyResources"]
+
+
+@pytest.mark.parametrize("many,described", [({"FromArn": "String"}, "<p>The \"From\" address.</p>"),
+                                            ({"FromAddress": "String", "FromArn": "String"}, "<p>The reply-to.</p>")])
+def test_a_send_named_alike_whose_request_carries_not_the_member_the_key_is_read_from_is_refused(isolated, tmp_path,
+                                                                                                 many, described):
+    with pytest.raises(ValueError, match="its rest-json/2020-01-01 request carries no FromAddress as svc:SendThing's does"):
+        alike_build(isolated, tmp_path, [ALIKE], many, described)
 
 
 def defaulting(tmp_path, defaults: list[dict], applied: list[dict] | None = None) -> SimpleNamespace:
