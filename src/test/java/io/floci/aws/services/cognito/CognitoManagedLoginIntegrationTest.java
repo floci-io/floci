@@ -197,8 +197,13 @@ class CognitoManagedLoginIntegrationTest {
     void customDomainChoiceBasedLoginOffersRegistrationAndEnforcesRequiredName() throws Exception {
         String poolId = emailPool(Map.of(
                 "Schema", List.of(Map.of("Name", "name", "AttributeDataType", "String", "Required", true)),
+                "LambdaConfig", Map.of("PostAuthentication", POST_AUTHENTICATION_ARN,
+                        "PreTokenGeneration", PRE_TOKEN_GENERATION_ARN),
                 "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
         String clientId = choiceBasedClient(poolId);
+        for (String arn : List.of(POST_AUTHENTICATION_ARN, PRE_TOKEN_GENERATION_ARN)) {
+            when(lambdaService.invoke(anyString(), eq(arn), any(), any())).thenReturn(triggerResponse(Map.of()));
+        }
         String domain = "signup-" + System.nanoTime() + ".teos.localhost.floci.io";
         cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
         Response login = loginPage(domain, "/oauth2/authorize", authorizeRequest(clientId));
@@ -214,9 +219,20 @@ class CognitoManagedLoginIntegrationTest {
         assertEquals("/confirm", formAction(confirm.asString()));
         assertEquals("/login", URI.create(pageLink(confirm, "Back to sign in")).getPath());
         String pin = confirmationCode(email, 0);
-        Response back = post(domain, confirm, Map.of("confirmation", pin));
-        back.then().statusCode(200);
-        assertNull(input(back.asString(), "password"));
+        Response wrong = post(domain, confirm, Map.of("confirmation", differentCode(pin)));
+        wrong.then().statusCode(400);
+        assertNull(wrong.getCookie("cognito"));
+        verify(lambdaService, never()).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        Response signedIn = post(domain, wrong, Map.of("confirmation", pin));
+        verify(lambdaService).invoke(anyString(), eq(POST_AUTHENTICATION_ARN), any(), any());
+        verify(lambdaService, never()).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        assertNotNull(signedIn.getCookie("cognito"));
+        assertEquals("client-state", queryOf(signedIn.getHeader("Location")).get("state"));
+        JsonNode token = jwtPayload(redeem(domain, clientId, code(signedIn), VERIFIER)
+                .then().statusCode(200).extract().path("id_token"));
+        assertEquals("client-nonce", token.path("nonce").asString());
+        verify(lambdaService).invoke(anyString(), eq(PRE_TOKEN_GENERATION_ARN), any(), any());
+        assertEquals(1, emailsTo(email).size());
         assertEquals("Alice", userAttribute(poolId, email, "name"));
     }
 

@@ -2835,7 +2835,8 @@ class CognitoServiceTest {
     void signUpRollsBackUserWhenDispatchFails() {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
-        when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
+        when(verificationCodeService.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION),
+                any(), any()))
                 .thenReturn("123456");
         doThrow(new RuntimeException("SES unavailable")).when(messageDispatcher)
                 .dispatch(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), eq("123456"), any(), any(),
@@ -6606,7 +6607,8 @@ class CognitoServiceTest {
         private CognitoService createVerificationEnabledService() {
             VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
             CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
-            when(verificationCodeService.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
+            when(verificationCodeService.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION),
+                    any(), any()))
                     .thenReturn("123456");
             return new CognitoService(
                     new InMemoryStorage<>(),

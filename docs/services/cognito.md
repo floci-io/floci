@@ -441,7 +441,7 @@ passwordless pool generates a password. `TemporaryPasswordValidityDays` is not e
 | Action | Description |
 |--------|-------------|
 | SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. |
-| ConfirmSignUp | Confirms a pending self-service signup. |
+| ConfirmSignUp | Confirms a pending self-service signup and returns a first sign-in session for eligible OTP users. |
 | ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. |
 | GetUser | Returns attributes for the authenticated access-token user, and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
 | GetUserAuthFactors | Returns the authenticated access-token user's sign-in factors: `PASSWORD` when the user has a password, `EMAIL_OTP` and `SMS_OTP` when the email or phone number is verified, whatever the pool's `AllowedFirstAuthFactors` allows, as on AWS, `WEB_AUTHN` once the user has registered a passkey, and `SOFTWARE_TOKEN` once `VerifySoftwareToken` has confirmed an authenticator. The access token must carry the `aws.cognito.signin.user.admin` scope. `UserMFASettingList` and `PreferredMfaSetting` report the SMS, email and software-token MFA preferences set with `SetUserMFAPreference`. |
@@ -651,8 +651,17 @@ and puts the default back when its `Policies` has no `SignInPolicy`. A `PREFERRE
 the list, because the policy leaves it out or the user has not set it up, gets `SELECT_CHALLENGE` and
 the list, as on AWS; one that names no challenge Cognito supports fails with
 `InvalidParameterException`. A `SELECT_CHALLENGE` answer outside the list fails with
-`InvalidParameterException`. It requires the user pool's tier to be Essentials or higher. The `ConfirmSignUp` session as a first-factor
-shortcut is not implemented yet.
+`InvalidParameterException`. It requires the user pool's tier to be Essentials or higher.
+
+After a successful email or SMS code confirmation, `ConfirmSignUp` returns a `Session` when the
+client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it as the top-level
+`Session` in `InitiateAuth` or `AdminInitiateAuth` with `AuthFlow=USER_AUTH`. The session identifies
+the user and factor and expires according to the client's `AuthSessionValidity`. It can be used
+once, with the original pool and client. Floci checks the user, verified contact and current
+sign-in policy again before authentication. A valid session supplies proof of authentication.
+As described in the [Cognito sign-in guide](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-authentication-flow-methods.html),
+Floci ignores `AuthParameters` in this case, including `USERNAME` and `SECRET_HASH`, even for clients
+with a secret.
 
 Any other `AuthFlow` value is rejected with `InvalidParameterException` and no tokens are issued.
 
@@ -994,7 +1003,9 @@ verification by code, both sign-in forms link to `/signup`. It accepts the same 
 parameters as `/oauth2/authorize`. The form collects email, password and name, requiring
 name when the pool does. Pools requiring other fields or confirmation by link are excluded.
 The `/confirm` page accepts the email code and offers resend. Both pages link back to
-sign-in with the original OAuth request. Confirmation alone opens no browser session.
+sign-in with the original OAuth request. When email OTP is an eligible first factor, managed
+login uses the confirmation code for the first sign-in and returns the authorization code
+without sending a second email. Otherwise confirmation returns to the sign-in form.
 
 When password sign-in and self-service recovery are available, **Forgot password?** links
 to `/forgotPassword`. It calls `ForgotPassword` and redirects to `/confirmforgotPassword`
