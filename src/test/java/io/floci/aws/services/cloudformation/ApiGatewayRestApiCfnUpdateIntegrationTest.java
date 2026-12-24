@@ -178,6 +178,25 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
         }
     }
 
+    @Test
+    void aFailedUpdatePutsThePolicyBackThoughItsDocumentStays() {
+        String stack = "apigw-cfn-restapi-body-policy-rollback-it";
+        String body = """
+                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
+                  "x-amazon-apigateway-policy":%s}""".formatted(policy("444455556666"));
+        try {
+            stackAction(stack, "CreateStack",
+                    API_AND_ITEMS_TEMPLATE.formatted(body + ",\"Policy\":" + policy("111122223333"), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(body, FAILING_RESOURCE));
+            outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
+            assertPolicyNames(apiId, "111122223333");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
     private static String describedAs(String description, String endpointType) {
         return ",\"Description\":\"" + description
                 + "\",\"EndpointConfiguration\":{\"Types\":[\"" + endpointType + "\"]}";

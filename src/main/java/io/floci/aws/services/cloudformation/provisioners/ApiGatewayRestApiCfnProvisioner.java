@@ -381,11 +381,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         JsonNode snapshot = readSnapshot(resource);
+        restore(resource.getPhysicalId(), snapshot);
+        // The settings and the policy are back; the definition an OpenAPI document replaced has no copy.
         if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
             return false;
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
-        restore(resource.getPhysicalId(), snapshot);
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -653,7 +654,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Patches the API back to the name, description and endpoint configuration {@code snapshot}
-     * holds, and to its resource policy when the update wrote or cleared one (an empty value clears it).
+     * holds, and to its resource policy when the update or its OpenAPI document may have changed it (an
+     * empty value clears it).
      */
     private void restore(String apiId, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
@@ -664,7 +666,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
         operations.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, apiId).getEndpointConfiguration(),
                 JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
-        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)) {
+        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
+                || JsonNodes.asBoolean(snapshot.path("body"), false)) {
             JsonNode before = snapshot.path("policy");
             operations.add(replacePatchOp("/policy", before.isString() ? JsonNodes.asText(before) : ""));
         }
