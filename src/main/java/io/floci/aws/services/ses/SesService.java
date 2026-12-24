@@ -1907,7 +1907,7 @@ public class SesService {
 
     /**
      * Builds the functional one-click unsubscribe URL served by Floci's {@code /_aws/ses/unsubscribe}
-     * endpoint. Unlike AWS's opaque hosted URL, the list, topic, and address are carried as readable
+     * endpoint. Unlike AWS's opaque hosted URL, the list, topic, address, and account are carried as readable
      * query parameters so the link is directly usable and testable against the local emulator.
      */
     private String buildUnsubscribeUrl(String region, ListManagementOptions listManagement, String address) {
@@ -1919,6 +1919,7 @@ public class SesService {
         if (listManagement.topicName() != null && !listManagement.topicName().isBlank()) {
             sb.append("&topic=").append(urlEncode(listManagement.topicName()));
         }
+        sb.append("&accountId=").append(urlEncode(callerAccountId()));
         return sb.toString();
     }
 

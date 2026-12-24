@@ -199,6 +199,7 @@ class SesServiceListManagementTest {
         assertTrue(html.contains("http://localhost:4566/_aws/ses/unsubscribe?"), html);
         assertTrue(html.contains("contactList=" + LIST), html);
         assertTrue(html.contains("topic=Sports"), html);
+        assertTrue(html.contains("accountId=000000000000"), html);
         assertFalse(html.contains("{{amazonSESUnsubscribeUrl}}"), "placeholder must be replaced");
     }
 
