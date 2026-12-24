@@ -49,6 +49,18 @@ fails the whole request. An update takes out only the keys the stack applied,
 so a tag added outside the stack stays, and a failed update puts the prior tags
 of the touched keys back.
 
+## IAM role update rollback
+
+When a later resource fails an update of an `AWS::IAM::Role`, the rollback also puts back
+`ManagedPolicyArns`, `Policies`, `AssumeRolePolicyDocument` and `PermissionsBoundary`. A managed
+policy the update attached is detached, and one it detached is attached again. A policy that was
+attached outside the stack before the update stays, also when the update declared it. If a policy
+to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
+the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when an inline
+policy, the trust policy or the boundary that the update changed was changed again afterwards: the
+later change stays. An edit to anything the update did not change also stays, and does not fail the
+rollback.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
