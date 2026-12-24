@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
+import io.floci.aws.core.common.Rs256Jwk;
 import io.quarkus.runtime.Startup;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -46,7 +46,7 @@ class TrustedCognitoPools {
                 Map<String, PublicKey> byId = new HashMap<>();
                 for (JsonNode key : keys) {
                     String kid = required(key, "kid");
-                    PublicKey rsa = JwtSignatureVerifier.rs256Key(issuer, kid, key);
+                    PublicKey rsa = Rs256Jwk.verificationKey(key);
                     if (rsa == null || key.has("d") || byId.putIfAbsent(kid, rsa) != null) {
                         throw new IllegalArgumentException("Invalid or duplicate Cognito public key for " + pool);
                     }

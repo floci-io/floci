@@ -171,6 +171,31 @@ class CognitoAuthValidatorTest {
     }
 
     @Test
+    void externalPinDoesNotMaskLocalLookupErrors() throws Exception {
+        validator = validatorWith(trust(List.of(signingKey())));
+        when(cognitoService.describeUserPool(POOL_ID))
+                .thenThrow(new AwsException("InternalErrorException", "Lookup failed", 500));
+        Map<String, Object> claims = baseClaims();
+        claims.put("iss", EXTERNAL);
+        assertEquals(401, assertThrows(AppSyncTransportException.class,
+                () -> validator.matchesProvider(claims, config)).getHttpStatus());
+        unauthorized(signedJwt(claims, KEY_ID, privateKey));
+    }
+
+    @Test
+    void rejectsKeysThatCannotVerifyRs256() {
+        Map<String, Object> key = signingKey();
+        key.put("key_ops", List.of("encrypt"));
+        assertThrows(IllegalArgumentException.class, () -> trust(List.of(key)));
+        key.put("key_ops", List.of("verify"));
+        key.put("alg", "RS512");
+        assertThrows(IllegalArgumentException.class, () -> trust(List.of(key)));
+        key.put("alg", "RS256");
+        key.put("n", "invalid!");
+        assertThrows(IllegalArgumentException.class, () -> trust(List.of(key)));
+    }
+
+    @Test
     void rejectsDuplicateAndNonSigningKeysAtLoadTime() {
         Map<String, Object> key = signingKey();
         assertThrows(IllegalArgumentException.class, () -> trust(List.of(key, key)));

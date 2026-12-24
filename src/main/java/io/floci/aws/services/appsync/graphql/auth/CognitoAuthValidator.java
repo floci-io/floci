@@ -91,13 +91,10 @@ public class CognitoAuthValidator {
 
     private PublicKey signingKey(String poolId, Map<String, Object> config, String issuer, String kid)
             throws GeneralSecurityException {
-        UserPool pool;
-        try {
-            pool = cognitoService.describeUserPool(poolId);
-        } catch (AwsException e) {
+        UserPool pool = localPool(poolId);
+        if (pool == null) {
             TrustedCognitoPools.Trust trust = trustedPools.find(config, issuer);
-            if (!"ResourceNotFoundException".equals(e.getErrorCode()) || trust == null
-                    || !trust.keys().containsKey(kid)) {
+            if (trust == null || !trust.keys().containsKey(kid)) {
                 throw AppSyncAuth.unauthorized();
             }
             return trust.keys().get(kid);
@@ -130,7 +127,22 @@ public class CognitoAuthValidator {
         if (iss == null) {
             return false;
         }
-        return iss.equals(expectedIssuer(config)) || trustedPools.find(config, iss) != null;
+        if (iss.equals(expectedIssuer(config))) {
+            return true;
+        }
+        // A shadowed pin must not claim a token meant for another provider, such as OIDC.
+        return trustedPools.find(config, iss) != null && localPool((String) config.get("userPoolId")) == null;
+    }
+
+    private UserPool localPool(String poolId) {
+        try {
+            return cognitoService.describeUserPool(poolId);
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw AppSyncAuth.unauthorized();
+        }
     }
 
     /**
