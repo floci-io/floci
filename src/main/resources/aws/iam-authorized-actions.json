@@ -6557,6 +6557,39 @@
       }
     ]
   },
+  "exporterGrants": {
+    "kafkaConfiguration": [
+      {
+        "action": "kafka-cluster:Connect",
+        "type": "cluster",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}",
+        "member": "clusterArn"
+      },
+      {
+        "action": "kafka-cluster:DescribeTopic",
+        "type": "topic",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}",
+        "member": "topicFilter",
+        "name": "TopicName"
+      },
+      {
+        "action": "kafka-cluster:DescribeGroup",
+        "type": "group",
+        "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:group/${ClusterName}/${ClusterUuid}/${GroupName}",
+        "member": "consumerGroupFilter",
+        "name": "GroupName"
+      }
+    ]
+  },
+  "clusterPolicyRefusals": {
+    "kafka": [
+      {
+        "shape": "ClusterType",
+        "value": "SERVERLESS",
+        "namespace": "kafka-cluster"
+      }
+    ]
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

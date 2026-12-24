@@ -38,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -1953,33 +1955,139 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * A send naming no configuration set is checked on the default its sending identity records, as the SES developer
+     * guide says a default configuration set "automatically applies its rules to all messages that you send from the
+     * email identity" and SES "checks permission for it on every send": each v1 send, from the identity of its Source
+     * or, a raw one giving none, of its message's From line, and v2's SendEmail, from its FromEmailAddress, whatever
+     * ARN names the identity. A send naming a set, by its member alone, is checked on that set instead; an empty one
+     * names none, as the send reads it.
+     */
+    @Test
+    void aSendNamingNoConfigurationSetIsCheckedOnItsSendingIdentitysDefault() {
+        String defaulted = "arn:aws:ses:us-east-1:000000000000:configuration-set/defaulted";
+        String named = "arn:aws:ses:us-east-1:000000000000:configuration-set/named";
+        String from = "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com";
+        String owner = "arn:aws:ses:us-east-1:000000000000:identity/example.com";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.describedByKey(any(), eq("sender@example.com"), eq("ConfigurationSetName"), any(),
+                eq("us-east-1"))).thenReturn(Optional.of(defaulted));
+        String source = "&Source=" + encoded("Sender <sender@example.com>");
+        for (String operation : List.of("SendEmail", "SendTemplatedEmail", "SendBulkTemplatedEmail", "SendRawEmail")) {
+            assertEquals(List.of(defaulted, from), sesSend(operation, source, stored), operation);
+            // The identity an ARN names is read with the request's other members, ahead of the key's.
+            assertEquals(List.of(owner, defaulted), sesSend(operation, source + "&SourceArn=" + encoded(owner),
+                    stored), operation);
+            assertEquals(List.of(defaulted, from), sesSend(operation, source + "&ConfigurationSetName=", stored),
+                    operation);
+            assertEquals(List.of(named, from), sesSend(operation, source + "&ConfigurationSetName=named", stored),
+                    operation);
+            assertEquals(List.of(from), sesSend(operation, source, null), operation);
+        }
+        String message = Base64.getEncoder().encodeToString("From: Sender <sender@example.com>\r\n\r\nbody"
+                .getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of(defaulted, from), sesSend("SendRawEmail", "&RawMessage.Data=" + encoded(message), stored));
+        assertEquals(List.of(defaulted, from), RequestResources.of("ses:SendEmail",
+                json("{\"FromEmailAddress\": \"Sender <sender@example.com>\"}"), "aws", "us-east-1", "000000000000",
+                stored));
+        assertEquals(List.of(named, from), RequestResources.of("ses:SendEmail",
+                json("{\"FromEmailAddress\": \"sender@example.com\", \"ConfigurationSetName\": \"named\"}"), "aws",
+                "us-east-1", "000000000000", stored));
+        // An address whose identity records no default names no set.
+        assertEquals(List.of("arn:aws:ses:us-east-1:000000000000:identity/other@example.com"),
+                sesSend("SendEmail", "&Source=other%40example.com", stored));
+    }
+
+    /**
+     * A send's default is read with only the members naming its identity instead, and the raw message whose headers
+     * stand in for them, as the table gives them for its operation: a member a v1 SendEmail does not read, another
+     * account's {@code FromArn} or a {@code RawMessage.Data} naming a set of its own, withholds no default its send
+     * uses.
+     */
+    @Test
+    void aSendsDefaultIsReadWithOnlyTheMembersNamingItsIdentityInstead() {
+        List<SentRequest> read = new ArrayList<>();
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.describedByKey(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            read.add(call.getArgument(3));
+            return Optional.empty();
+        });
+        String message = Base64.getEncoder().encodeToString("X-SES-CONFIGURATION-SET: other\r\nFrom: sender@example.com"
+                .concat("\r\n\r\nbody").getBytes(StandardCharsets.UTF_8));
+        String members = "&Source=sender%40example.com&Destination.ToAddresses.member.1=to%40example.com"
+                + "&SourceArn=" + encoded("arn:aws:ses:us-east-1:000000000000:identity/example.com")
+                + "&FromArn=" + encoded("arn:aws:ses:us-east-1:111122223333:identity/example.com")
+                + "&ReturnPathArn=" + encoded("arn:aws:ses:us-east-1:111122223333:identity/example.com")
+                + "&RawMessage.Data=" + encoded(message);
+        Map<String, Set<String>> naming = Map.of("SendEmail", Set.of("SourceArn"), "SendTemplatedEmail",
+                Set.of("SourceArn"), "SendBulkTemplatedEmail", Set.of("SourceArn"), "SendRawEmail",
+                Set.of("SourceArn", "FromArn", "RawMessage.Data"));
+        naming.forEach((operation, kept) -> {
+            read.clear();
+            sesSend(operation, members, stored);
+            assertEquals(1, read.size(), operation);
+            assertNull(read.getFirst().body(), operation);
+            assertEquals(kept, read.getFirst().form().keySet(), operation);
+        });
+        read.clear();
+        RequestResources.of("ses:SendEmail", json("""
+                {"FromEmailAddress": "sender@example.com",
+                 "FromEmailAddressIdentityArn": "arn:aws:ses:us-east-1:111122223333:identity/example.com",
+                 "FeedbackForwardingEmailAddressIdentityArn": "arn:aws:ses:us-east-1:111122223333:identity/example.com",
+                 "Destination": {"ToAddresses": ["to@example.com"]}, "Content": {"Raw": {"Data": "AA=="}}}"""),
+                "aws", "us-east-1", "000000000000", stored);
+        // Sent with no route, the body is read for both APIs' entries, v1's keeping none of its members.
+        assertEquals(Set.of(Set.of(), Set.of("FromEmailAddressIdentityArn", "Content")), read.stream()
+                .map(request -> request.body().properties().stream().map(Map.Entry::getKey)
+                        .collect(Collectors.toSet())).collect(Collectors.toSet()));
+    }
+
+    /**
      * The table gives a resource a condition key's value names only of a type with a format, filling one of its
      * variables, from a key the request condition keys table reads the operation's request for, giving way to
-     * members the operation reads an ARN from, for named APIs; it refuses any other, which could never be read.
+     * members the operation reads an ARN from, for named APIs, with what it records by default of a type the operation
+     * acts on, read from a member of a description, for a request leaving members out; it refuses any other, which
+     * could never be read.
      */
     @Test
     void aKeyResourceIsGivenOnlyForAVariableOfItsTypeFilledFromAKeyItsRequestCarries() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""
                 {
                   "namespaces": {"ses": ["ses"]},
-                  "arnFormats": {"ses": {"identity": "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"}},
+                  "arnFormats": {"ses": {
+                    "identity": "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}",
+                    "configuration-set": "arn:${Partition}:ses:${Region}:${Account}:configuration-set/${Name}",
+                    "template": "arn:${Partition}:ses:${Region}:${Account}:template/${TemplateName}"}},
                   "keyResources": {"ses:SendRawEmail": [{"type": "identity", "variable": "IdentityName",
                     "key": "ses:FromAddress", "unless": [{"member": "SourceArn", "covers": "Source"}],
-                    "apis": ["query/2010-12-01"]}]},
-                  "operations": {"ses:SendRawEmail": {"types": ["identity"],
+                    "apis": ["query/2010-12-01"], "defaults": [{"type": "configuration-set",
+                      "described": "ConfigurationSetName", "when": {"ConfigurationSetName": [null]}}]}]},
+                  "operations": {"ses:SendRawEmail": {"types": ["identity", "configuration-set"],
                     "resources": [{"types": ["identity"], "arn": "SourceArn"}]}}
                 }
                 """);
         assertEquals(List.of(new RequestResourceMembers.KeyResource("identity", "IdentityName", "ses:FromAddress",
                         List.of(new RequestResourceMembers.Unless(new Member("SourceArn", false), false)),
-                        List.of("query/2010-12-01"))),
+                        List.of("query/2010-12-01"), List.of(new RequestResourceMembers.KeyDefault("configuration-set",
+                                "ConfigurationSetName", List.of(new Member("ConfigurationSetName", false)))))),
                 parse(document.toString()).keyResources().get("ses:SendRawEmail"));
+        ObjectNode undefaulted = document.deepCopy();
+        ((ObjectNode) undefaulted.path("keyResources").path("ses:SendRawEmail").path(0)).remove("defaults");
+        assertEquals(List.of(), parse(undefaulted.toString()).keyResources().get("ses:SendRawEmail").getFirst()
+                .defaults());
+        String set = "{\"type\": \"configuration-set\", \"described\": \"ConfigurationSetName\", "
+                + "\"when\": {\"ConfigurationSetName\": [null]}}";
         for (String refused : List.of("{\"type\": \"template\"}", "{\"variable\": \"TemplateName\"}",
                 "{\"key\": \"ses:NoSuchKey\"}",
                 "{\"unless\": [{\"member\": \"FromArn\", \"covers\": \"Source\"}]}",
                 "{\"unless\": [{\"member\": \"SourceArn\", \"covers\": \"ReturnPath\"}]}",
                 "{\"unless\": [{\"member\": \"SourceArn\", \"covers\": \"^Sender\"}]}", "{\"apis\": []}",
-                "{\"apis\": [\"query\"]}")) {
+                "{\"apis\": [\"query\"]}", "{\"defaults\": []}", "{\"defaults\": \"configuration-set\"}",
+                "{\"defaults\": [" + set.replace("\"configuration-set\"", "\"template\"") + "]}",
+                "{\"defaults\": [" + set.replace("\"configuration-set\"", "\"pool\"") + "]}",
+                "{\"defaults\": [" + set.replace("\"described\": \"ConfigurationSetName\"", "\"described\": \"a b\"")
+                        + "]}",
+                "{\"defaults\": [" + set.replace("[null]", "[\"named\"]") + "]}",
+                "{\"defaults\": [" + set.replace("{\"ConfigurationSetName\": [null]}", "{}") + "]}")) {
             ObjectNode changed = document.deepCopy();
             ObjectNode spec = (ObjectNode) changed.path("keyResources").path("ses:SendRawEmail").path(0);
             MAPPER.readTree(refused).properties().forEach(field -> spec.set(field.getKey(), field.getValue()));
@@ -1988,8 +2096,12 @@ class RequestResourceMembersTest {
     }
 
     private static List<String> sesSend(String operation, String members) {
+        return sesSend(operation, members, null);
+    }
+
+    private static List<String> sesSend(String operation, String members, StoredResourceArns stored) {
         return RequestResources.of("ses:" + operation, sesQuery(operation, "2010-12-01", members), "aws",
-                "us-east-1", "000000000000");
+                "us-east-1", "000000000000", stored);
     }
 
     private static ContainerRequestContext sesQuery(String operation, String version, String members) {

@@ -1480,6 +1480,35 @@ class MskServiceTest {
         assertTrue(policyStorage.get(clusterArn).isEmpty());
     }
 
+    // Catches: a serverless cluster keeping a policy with kafka-cluster actions, which the AMP user guide says it does
+    // not accept, or a provisioned cluster or one of other actions refused alike.
+    @Test
+    void aServerlessClusterDoesNotAcceptAPolicyWithKafkaClusterActions() {
+        Serverless serverless = new Serverless();
+        serverless.setVpcConfigs(List.of(new VpcConfig()));
+        CreateClusterV2Request request = new CreateClusterV2Request();
+        request.setClusterName("serverless-policy");
+        request.setServerless(serverless);
+        String serverlessArn = mskService.createCluster(request).getClusterArn();
+        String provisionedArn = mskService.createCluster("provisioned-policy").getClusterArn();
+        String connect = POLICY.replace("\"kafka:DescribeClusterV2\"",
+                "[\"kafka:DescribeClusterV2\", \"kafka-cluster:Connect\"]");
+        String everything = POLICY.replace("\"Action\": \"kafka:DescribeClusterV2\"",
+                "\"NotAction\": \"kafka:*\"");
+        // IAM reads an action whatever the case of its letters.
+        String capitalized = POLICY.replace("\"kafka:DescribeClusterV2\"", "\"Kafka-Cluster:Connect\"");
+
+        for (String policy : List.of(connect, everything, capitalized)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> mskService.putClusterPolicy(serverlessArn, null, policy), policy);
+            assertEquals("BadRequestException", error.getErrorCode());
+            assertTrue(error.getMessage().contains("kafka-cluster"), error.getMessage());
+        }
+        assertTrue(policyStorage.get(serverlessArn).isEmpty());
+        mskService.putClusterPolicy(serverlessArn, null, POLICY);
+        mskService.putClusterPolicy(provisionedArn, null, connect);
+    }
+
     @Test
     void aClusterWithoutAPolicyAnswersNotFoundAndADeleteRemovesIt() {
         String clusterArn = mskService.createCluster("policy-deleted").getClusterArn();

@@ -9313,9 +9313,6 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
-    defaulted = default_resources(operations, data, formats)
-    operations = {operation: {**entry, "resources": entry["resources"] + defaulted.get(operation, [])}
-                  for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
@@ -9567,26 +9564,36 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
                                                     "unless": [{"member": member, "covers": covers}
                                                                for member, covers in sorted(unless)],
                                                     "apis": [api]})
-    return dict(sorted(found.items()))
+    return with_key_defaults(dict(sorted(found.items())), operations, data, formats)
 
 
 # The vendored sources naming what a request's sending identity uses by default where the request leaves a member out
 # (`defaults`): the SES developer guide's transactional email page, whose v2 SendEmail "omits ConfigurationSetName, so
 # SES uses the sending identity's default configuration set", which its policy lists "because SES checks permission
-# for it on every send".
+# for it on every send"; and where the source says that default applies to all that is sent from the identity
+# (`applied`: the configuration sets page, "A default configuration set automatically applies its rules to all messages
+# that you send from the email identity associated with that configuration set"), every send checked on the identity
+# a key's value names (`KEY_RESOURCE_SOURCES`), the actions of Mail Manager's role among them ("allow ses:SendEmail and
+# ses:SendRawEmail for the sending identity. Include the configuration-set resource when the sending identity uses a
+# default configuration set").
 DEFAULT_SOURCES = (fetch_ses_address_conditions,)
 
 
-def default_resources(operations: dict[str, dict], data: Path,
+def with_key_defaults(keyed: dict[str, list[dict]], operations: dict[str, dict], data: Path,
                       formats: dict[str, dict[str, str]]) -> dict[str, list[dict]]:
-    """By operation, the resources a vendored source says it uses as its sending identity records them by default
-    where its request leaves a member out (`DEFAULT_SOURCES`), each read after the operation's others: through the one
-    member the source reads the key naming the identity from (its `identity`, `ses:FromAddress`, a v2 SendEmail's
-    `FromEmailAddress`), as the identity records it in the member of the description botocore answers with
-    (`described`: GetEmailIdentity's `ConfigurationSetName`), for a request giving none of that member (`when`), of
-    the source's API where the operation's resources are read by API. A source reads the defaults of its own client's
-    requests alone."""
-    found: dict[str, list[dict]] = {}
+    """The resources a key's value names (`key_resources`), each that a vendored source says a send from it uses what it
+    records by default where the request leaves a member out (`DEFAULT_SOURCES`) with that default (`defaults`): the
+    type, as the identity records it in the member of the description botocore answers with (`described`:
+    GetEmailIdentity's `ConfigurationSetName`), for a request giving none of that member (`when`). The sends are the
+    source's own (the transactional page's v2 SendEmail, of the source's API), or, where the source says the default
+    applies to all that is sent from the identity (`applied`), each the identity the source names (`identity`) is
+    named by its key's value on, whose request has the member in each API it is read for and whose operation acts on
+    the type: SES's v1 sends, checked on the identity of their From address, and its v2 SendEmail. The source's own
+    send, and each action it names whose policy has to include the default, has to be one."""
+    requests: dict[str, dict] = {}
+    for source in KEY_RESOURCE_SOURCES:
+        model = load_service_model(data, source.MODEL)
+        requests[f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}"] = model
     for source in DEFAULT_SOURCES:
         document = json.loads(source.OUTPUT.read_text(encoding="utf-8"))
         named = document["identity"]
@@ -9598,25 +9605,40 @@ def default_resources(operations: dict[str, dict], data: Path,
                     for member in model["shapes"][spec["output"]["shape"]].get("members", {})}
         for default in document.get("defaults", []):
             operation = f"{namespace}:{default['operation']}"
-            spec = model["operations"].get(default["operation"], {})
-            request = model["shapes"][spec["input"]["shape"]]["members"] if "input" in spec else {}
-            read = next((entry["request"].get(default["operation"], {}) for entry in document["keys"]
-                         if entry["key"] == named["key"] and entry.get("client", client) == client), {})
-            members = sorted({path.split(".", 1)[0] for path in read.get("paths", [])})
-            entry = operations.get(operation)
-            if default["client"] != client or entry is None or len(members) != 1 or default["member"] not in request \
-                    or default["member"] not in answered or default["type"] not in entry.get("types", []) \
+            everywhere = any(each["type"] == default["type"] and "actions" not in each
+                             for each in document.get("applied", []))
+            reached: set[tuple[str, str]] = set()
+            for name, specs in keyed.items():
+                for spec in specs:
+                    if spec["type"] != named["type"] or spec["key"] != named["key"] \
+                            or not everywhere and (name != operation or api not in spec["apis"]) \
+                            or default["type"] not in operations.get(name, {}).get("types", []) \
+                            or not all(default["member"] in _request_members(requests.get(given), name)
+                                       for given in spec["apis"]):
+                        continue
+                    spec.setdefault("defaults", []).append({"type": default["type"], "described": default["member"],
+                                                            "when": {default["member"]: [None]}})
+                    reached.update((name, given) for given in spec["apis"])
+            if default["client"] != client or (operation, api) not in reached or default["member"] not in answered \
                     or default["type"] not in formats.get(namespace, {}):
                 raise ValueError(f"{source.__name__} says {operation} uses its identity's default {default['type']} "
-                                 f"where it gives no {default['member']}, which is not one member of the "
-                                 f"{client} request naming the identity, a member botocore answers with, and a type "
-                                 f"the operation acts on")
-            resource = {"types": [default["type"]], "through": members[0], "described": default["member"],
-                        "when": {default["member"]: [None]}}
-            if any("apis" in each for each in entry["resources"]):
-                resource["apis"] = [api]
-            found.setdefault(operation, []).append(resource)
-    return found
+                                 f"where it gives no {default['member']}, which is not a member of the {client} "
+                                 f"request of a send checked on the identity a key names, a member botocore answers "
+                                 f"with, and a type the operation acts on")
+            for each in document.get("applied", []):
+                actions = {operations[name]["action"] for name, _ in reached}
+                missing = [action for action in each.get("actions", []) if action not in actions]
+                if each["type"] == default["type"] and missing:
+                    raise ValueError(f"{source.__name__} says {', '.join(missing)} has to be granted the identity's "
+                                     f"default {default['type']}, which no send checked on the identity a key names "
+                                     f"uses")
+    return keyed
+
+
+def _request_members(model: dict | None, operation: str) -> dict:
+    """The members of the operation's request in the model, none where the model has no such request."""
+    spec = (model or {}).get("operations", {}).get(operation.split(":", 1)[1], {})
+    return model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
 
 
 def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
@@ -9929,7 +9951,7 @@ def validate(document: dict) -> list[str]:
     keyed = document.get("keyResources", {})
     if not isinstance(keyed, dict) or not all(
             operation in operations and isinstance(specs, list) and specs and all(
-                isinstance(spec, dict) and set(spec) == {"type", "variable", "key", "unless", "apis"}
+                isinstance(spec, dict) and set(spec) - {"defaults"} == {"type", "variable", "key", "unless", "apis"}
                 and spec["type"] in document.get("arnFormats", {}).get(namespace_of(operation), {})
                 and f"${{{spec['variable']}}}" in document["arnFormats"][namespace_of(operation)][spec["type"]]
                 and re.fullmatch(r"[\w-]+:\w+", str(spec["key"]))
@@ -9938,11 +9960,22 @@ def validate(document: dict) -> list[str]:
                     and re.fullmatch(r"\^?[\w-]+", str(unless["covers"]))
                     and any(resource.get("arn") == unless["member"] for resource in operations[operation]["resources"])
                     for unless in spec["unless"])
-                and isinstance(spec["apis"], list) and spec["apis"] for spec in specs)
+                and isinstance(spec["apis"], list) and spec["apis"]
+                and isinstance(spec.get("defaults", []), list) and ("defaults" not in spec or spec["defaults"]) and all(
+                    isinstance(default, dict) and set(default) == {"type", "described", "when"}
+                    and default["type"] in operations[operation].get("types", [])
+                    and default["type"] in document["arnFormats"][namespace_of(operation)]
+                    and isinstance(default["described"], str) and FILL_PATH_RE.match(default["described"])
+                    and isinstance(default["when"], dict) and default["when"] and all(
+                        isinstance(member, str) and FILL_PATH_RE.match(member) and values == [None]
+                        for member, values in default["when"].items())
+                    for default in spec.get("defaults", [])) for spec in specs)
             for operation, specs in keyed.items()):
         problems.append("keyResources is not, by operation the file reads, the resources a condition key's value "
                         "names, each with its type, the variable it fills, the key, the ARN members naming the "
-                        "resource instead with the place of the value each covers, and the APIs it is read for")
+                        "resource instead with the place of the value each covers, the APIs it is read for, and what "
+                        "it records by default that a request leaving a member out uses, of a type the operation acts "
+                        "on")
     for section in ("integerVariables", "withoutLeadingSlash", "lowercasedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
@@ -10468,7 +10501,10 @@ def derive(document: dict, data: Path) -> list[str]:
     headers = header_arns(document["operations"], document["namespaces"], data)
     if document.get("headerArns", {}) != headers:
         problems.append(f"headerArns differ from botocore: expected {json.dumps(headers)}")
-    keyed = key_resources(document["operations"], document["namespaces"], data, document["arnFormats"])
+    try:
+        keyed = key_resources(document["operations"], document["namespaces"], data, document["arnFormats"])
+    except ValueError as e:
+        return problems + [str(e)]
     if document.get("keyResources", {}) != keyed:
         problems.append(f"keyResources differ from the vendored sources and botocore: expected {json.dumps(keyed)}")
     alternates = alternate_formats(document["arnFormats"])
@@ -10540,10 +10576,6 @@ def derive(document: dict, data: Path) -> list[str]:
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
     except ValueError as e:
         return problems + [str(e)]
-    try:
-        defaulted = default_resources(document["operations"], data, document["arnFormats"])
-    except ValueError as e:
-        return problems + [str(e)]
     for operation, entry in document["operations"].items():
         namespace = namespace_of(operation)
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
@@ -10564,7 +10596,6 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
-        expected = {**expected, "resources": expected["resources"] + defaulted.get(operation, [])}
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

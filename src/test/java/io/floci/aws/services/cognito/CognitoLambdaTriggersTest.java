@@ -892,6 +892,39 @@ class CognitoLambdaTriggersTest {
                 any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
+    /** The first creation has stored no user while its trigger runs, but the sub it gives is taken. */
+    @Test
+    void aCreationThatOverlapsAnotherCannotGiveTheSameSub() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        Map<String, String> attributes = Map.of("sub", "one-user");
+        List<Throwable> refusals = new CopyOnWriteArrayList<>();
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    for (Callable<CognitoUser> creation : List.<Callable<CognitoUser>>of(
+                            () -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"),
+                            () -> {
+                                service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!", attributes, null);
+                                return null;
+                            })) {
+                        refusals.add(assertThrows(ExecutionException.class, () -> callFromFunction(creation))
+                                .getCause());
+                    }
+                    return lambdaError("Unhandled", "Refused");
+                })
+                .thenReturn(ok(Map.of()));
+
+        assertThrows(AwsException.class,
+                () -> service.adminCreateUser(pool.getId(), "alice", attributes, null, "SUPPRESS"));
+        assertEquals(List.of("Cannot modify the non-mutable attribute sub",
+                "Cannot modify the non-mutable attribute sub"), refusals.stream().map(Throwable::getMessage).toList());
+        assertEquals(0, service.listUsers(pool.getId(), null).size());
+
+        // The creation that failed gives the sub back.
+        assertEquals("one-user", CognitoService.subjectOf(
+                service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS")));
+    }
+
     @Test
     void overlappingAdminCreateUserForTheSameUsernameInvokesPreSignUpOnce() throws Exception {
         UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));

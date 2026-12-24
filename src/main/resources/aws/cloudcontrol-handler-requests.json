@@ -61,6 +61,29 @@
         }
       }
     },
+    "AWS::AppConfig::DeploymentStrategy": {
+      "identifier": [
+        "Id"
+      ],
+      "operations": {
+        "create": {
+          "call": "appconfig:CreateDeploymentStrategy",
+          "members": {}
+        },
+        "update": {
+          "call": "appconfig:UpdateDeploymentStrategy",
+          "members": {
+            "DeploymentStrategyId": "Id"
+          }
+        },
+        "delete": {
+          "call": "appconfig:DeleteDeploymentStrategy",
+          "members": {
+            "DeploymentStrategyId": "Id"
+          }
+        }
+      }
+    },
     "AWS::AppConfig::Environment": {
       "identifier": [
         "ApplicationId",

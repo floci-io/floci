@@ -1,10 +1,10 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -41,21 +41,28 @@ public class SesStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * What the identity a send from the address in {@code FromEmailAddress} uses records in {@code described}: its
-     * default {@code ConfigurationSetName}, as botocore names that member of GetEmailIdentity's answer, which names
-     * the configuration set a send naming none uses ({@link SesService#defaultConfigurationSetArn}); none for a send
-     * whose raw message names a set of its own, which the send uses instead, or a delegate sender's send, under
-     * another account's identity its {@code FromEmailAddressIdentityArn} names, to which SES applies no default.
-     * None for another member.
+     * What the identity a send from the address {@code value} uses records in {@code described}: its default
+     * {@code ConfigurationSetName}, as botocore names that member of GetEmailIdentity's answer, which names the
+     * configuration set a send naming none uses ({@link SesService#defaultConfigurationSetArn}); none for a send whose
+     * raw message names a set of its own, which the send uses instead, or a delegate sender's send, under another
+     * account's identity its sending-authorization ARN names (a v2 body's {@code FromEmailAddressIdentityArn}, a v1
+     * form's {@code SourceArn} or {@code FromArn}, or the raw message's headers standing in for them), to which SES
+     * applies no default. None for another member.
      */
     @Override
-    public Optional<String> described(String member, String value, String described, JsonNode request,
-                                      String region) {
-        if (!"FromEmailAddress".equals(member) || !"ConfigurationSetName".equals(described)) {
+    public Optional<String> describedByKey(String key, String value, String described, SentRequest request,
+                                           String region) {
+        if (!"ConfigurationSetName".equals(described)) {
             return Optional.empty();
         }
-        return ses.defaultConfigurationSetArn(value, SesV2Json.fromIdentityArn(request),
-                SesV2Json.rawMessageData(request), region);
+        if (request.body() != null) {
+            String identityArn = SesV2Json.fromIdentityArn(request.body());
+            return ses.defaultConfigurationSetArn(value, identityArn, identityArn,
+                    SesV2Json.rawMessageData(request.body()), region);
+        }
+        Map<String, String> form = request.form();
+        return ses.defaultConfigurationSetArn(value, form.get("SourceArn"), form.get("FromArn"),
+                form.get("RawMessage.Data"), region);
     }
 
     @Override

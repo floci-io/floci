@@ -3,7 +3,7 @@
     "emulator": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/state/native",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
     "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-24",
     "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties a request may set, those it must and the primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
   },
   "types": {
@@ -100,6 +100,38 @@
         "ApplicationId",
         "LocationUri",
         "Name"
+      ]
+    },
+    "AWS::AppConfig::DeploymentStrategy": {
+      "calls": {
+        "create": [
+          "appconfig:CreateDeploymentStrategy"
+        ],
+        "update": [
+          "appconfig:UpdateDeploymentStrategy"
+        ],
+        "delete": [
+          "appconfig:DeleteDeploymentStrategy"
+        ]
+      },
+      "identifier": [
+        "Id"
+      ],
+      "properties": [
+        "DeploymentDurationInMinutes",
+        "Description",
+        "FinalBakeTimeInMinutes",
+        "GrowthFactor",
+        "GrowthType",
+        "Name",
+        "ReplicateTo",
+        "Tags"
+      ],
+      "required": [
+        "DeploymentDurationInMinutes",
+        "GrowthFactor",
+        "Name",
+        "ReplicateTo"
       ]
     },
     "AWS::AppConfig::Environment": {

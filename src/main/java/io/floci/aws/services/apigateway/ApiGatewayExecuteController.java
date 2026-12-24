@@ -5,8 +5,6 @@ package io.floci.aws.services.apigateway;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion;
@@ -20,6 +18,7 @@ import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.HttpHeaderFields;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -228,10 +227,7 @@ public class ApiGatewayExecuteController {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                .build();
+        this.jsonPathConfiguration = JsonPaths.configuration(objectMapper);
         this.vtlEngine = vtlEngine;
         this.serviceRouter = serviceRouter;
         this.awsServiceIntegrationMapper = new AwsServiceIntegrationMapper(objectMapper);
@@ -2627,8 +2623,9 @@ public class ApiGatewayExecuteController {
             String jsonPath = "$." + source.substring("integration.response.body.".length());
             try {
                 JsonNode root = objectMapper.readTree(responseBody);
-                JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath);
-                return node.isMissingNode() ? null : JsonNodes.asText(node);
+                JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath,
+                        jsonPathConfiguration);
+                return bodyValueText(node);
             } catch (Exception e) {
                 return null;
             }
@@ -2830,14 +2827,19 @@ public class ApiGatewayExecuteController {
             String path = "$" + source.substring("method.request.body".length());
             Object resolved = JsonPath.using(jsonPathConfiguration).parse(root).read(path);
             JsonNode value = resolved instanceof JsonNode node ? node : objectMapper.valueToTree(resolved);
-            if (value.isMissingNode() || value.isNull()) {
-                return null;
-            }
-            return value.isContainer() ? value.toString() : JsonNodes.asText(value);
+            return bodyValueText(value);
         } catch (JacksonException | InvalidPathException exception) {
             LOG.debugv("Request body parameter {0} could not be resolved: {1}", source, exception.getMessage());
             return null;
         }
+    }
+
+    /** A value selected from a body as parameter text: null when missing or null, a container as its JSON. */
+    private static String bodyValueText(JsonNode value) {
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        return value.isContainer() ? value.toString() : JsonNodes.asText(value);
     }
 
     // ──────────────────────────── MOCK ────────────────────────────

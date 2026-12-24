@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -1727,5 +1728,25 @@ class IamPolicyEvaluatorTest {
     private static String allowOnly(String namespace) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":\"" + namespace + ":*\",\"Resource\":\"*\"}]}";
+    }
+
+    // Catches: a statement reaching a namespace through a glob, a bare *, or a NotAction that leaves part of it taken
+    // to reach none of it, a Deny's actions read differently from an Allow's, or an action's case read as IAM does
+    // not read it.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"Effect\": \"Allow\", \"Action\": [\"kafka:Describe*\", \"kafka-cluster:Connect\"]} | true",
+            "{\"Effect\": \"Allow\", \"Action\": \"kafka-*:Describe*\"} | true",
+            "{\"Effect\": \"Allow\", \"Action\": \"*\"} | true",
+            "{\"Effect\": \"Allow\", \"Action\": \"Kafka-Cluster:Connect\"} | true",
+            "{\"Effect\": \"Deny\", \"Action\": \"kafka-cluster:Connect\"} | true",
+            "{\"Effect\": \"Allow\", \"Action\": \"kafka:*\"} | false",
+            "{\"Effect\": \"Allow\", \"NotAction\": \"kafka:*\"} | true",
+            "{\"Effect\": \"Allow\", \"NotAction\": [\"kafka-cluster:Connect\", 7]} | true",
+            "{\"Effect\": \"Allow\", \"NotAction\": \"kafka-cluster:*\"} | false",
+            "{\"Effect\": \"Allow\"} | false"})
+    void aStatementReachesANamespaceByItsActionsOrWhatItsNotActionsLeave(String statement, boolean reaches) {
+        assertEquals(reaches, IamPolicyEvaluator.statementReachesNamespace(
+                JacksonConfig.jsonMapper().readTree(statement), "kafka-cluster"));
     }
 }
