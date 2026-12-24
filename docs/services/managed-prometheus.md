@@ -112,8 +112,10 @@ page lists and PreviewAnomalyDetector, which the guide documents with anomaly de
   service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
   --service aps` and the AWS SDKs' signers all do. A request that is not signed for `aps` is
   routed as before, to S3 for example.
-- The workspace must exist in the caller's account and region; otherwise the answer is
-  `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
+- The workspace must exist in the caller's account and region, or, with IAM enforcement on, be
+  another account's that its policy can share these APIs of (see [IAM](#iam));
+  `PreviewAnomalyDetector`, which no policy shares, finds the caller's alone. Otherwise the answer
+  is `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
   reach Cortex. Floci answers `PreviewAnomalyDetector` itself (see [Anomaly detectors](#anomaly-detectors)).
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
@@ -660,6 +662,17 @@ actions from what the guide documents of them.
   the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
   a control plane one or `aps:PreviewAnomalyDetector`, is ignored. A caller of the workspace's
   account needs no identity policy of its own for what the workspace policy allows.
+- A caller of another account reaches your workspace through those APIs, as AMP's
+  [launch of resource-based policies](https://aws.amazon.com/about-aws/whats-new/2025/08/amazon-managed-service-prometheus-resource-policies/)
+  describes: "allow-list non-workspace owner to perform any actions using Prometheus-compatible
+  APIs". Their paths name the workspace by its id alone, so a request for an action the
+  workspace policy can give is decided on the workspace of that id in whichever account holds it,
+  when the caller's own account holds none. As with any cross-account request, both the
+  workspace policy and the caller's own policies must allow it, conditions on `aws:ResourceTag`
+  reading the owner's workspace's tags, and the request reaches the owner's workspace and its
+  metrics. This needs IAM enforcement: without it no policy is decided, so a workspace is reached
+  from its own account only. The control plane, `DescribeWorkspace` included, still finds a
+  workspace in the caller's account only.
 - A workspace's alert manager publishes to SNS as AMP does, as its service principal
   `aps.amazonaws.com` acting for the workspace, which the topic's access policy has to allow, as
   the guide's
@@ -706,8 +719,6 @@ actions from what the guide documents of them.
 - **Not yet.** The publish is decided as `aps.amazonaws.com` in every Region; the Regional service
   principals the guide has a topic's owner name when the workspace and the topic are in Regions on
   either side of an opt-in Region are not used.
-- **Not yet.** A caller of another account reaches no workspace of yours, as the data plane finds the
-  workspace in the caller's account, so a workspace policy naming another account gives it nothing.
 
 ## Supported Operations
 

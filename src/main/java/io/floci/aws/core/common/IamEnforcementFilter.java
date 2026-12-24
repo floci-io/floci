@@ -526,7 +526,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             caller = caller.withScpLevels(scpLevels);
         }
 
-        List<String> resources = resolveResourceArns(credentialScope,
+        List<String> resources = resolveResourceArns(credentialScope, action,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
         if (accountRootPrincipal && scpLevels == null && !throughEndpoint(action, resources, region)
                 && resources.stream().noneMatch(resource ->
@@ -658,7 +658,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Set<String> ownResources = new LinkedHashSet<>();
             List<List<String>> partResources = new ArrayList<>();
             for (RequestResources.Target target : targets) {
-                partResources.add(resolveResourceArns(credentialScope, target.resources()));
+                partResources.add(resolveResourceArns(credentialScope, target.action(), target.resources()));
             }
             for (int index = 0; index < targets.size(); index++) {
                 RequestResources.Target target = targets.get(index);
@@ -1372,8 +1372,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     continue;
                 }
                 if (abortIfDenied(ctx, caller, principal, launch.action(), action, credentialScope,
-                        resolveResourceArns(credentialScope, List.of(resource)), List.of(context), region, accountId,
-                        akid, made)) {
+                        resolveResourceArns(credentialScope, launch.action(), List.of(resource)), List.of(context),
+                        region, accountId, akid, made)) {
                     return true;
                 }
             }
@@ -1397,8 +1397,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (RequestResources.Routed routed : arnBuilder.routedChecks(credentialScope, operation, ctx, region,
                 accountId, requestPartition())) {
             if (abortIfDenied(ctx, caller, principal, routed.action(), action, credentialScope,
-                    resolveResourceArns(credentialScope, List.of(routed.resource())), targetContexts, region,
-                    accountId, akid)) {
+                    resolveResourceArns(credentialScope, routed.action(), List.of(routed.resource())),
+                    targetContexts, region, accountId, akid)) {
                 return true;
             }
         }
@@ -3186,7 +3186,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private void decideServiceCall(ContainerRequestContext ctx, ServicePrincipalKeys.Key key, String action,
                                    String credentialScope, String operation, String region, String accountId) {
-        List<String> resources = granted(key, action) ? resolveResourceArns(credentialScope,
+        List<String> resources = granted(key, action) ? resolveResourceArns(credentialScope, action,
                 targetResources(credentialScope, operation, ctx, region, accountId)) : List.of();
         Map<String, List<String>> requestKeys = resources.isEmpty() ? null
                 : conditionContextResolver.resolve(credentialScope, action, ctx);
@@ -3293,10 +3293,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The request's resource ARNs as the resources are actually named, so that a policy written
-     * against a resource living in another partition than the request's still matches it.
+     * The request's resource ARNs, checked as {@code action}, as the resources are actually named, so that a policy
+     * written against a resource living in another partition than the request's still matches it, and one another
+     * account holds that the request reaches by its name is judged as that account's
+     * ({@link ResourcePolicyProvider#resolveResourceArn(String, String, String)}).
      */
-    private List<String> resolveResourceArns(String credentialScope, List<String> resourceArns) {
+    private List<String> resolveResourceArns(String credentialScope, String action, List<String> resourceArns) {
         if (resourcePolicyProviders == null || resourcePolicyProviders.isUnsatisfied()) {
             return resourceArns;
         }
@@ -3304,7 +3306,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (String resourceArn : resourceArns) {
             String arn = resourceArn;
             for (ResourcePolicyProvider provider : resourcePolicyProviders) {
-                arn = provider.resolveResourceArn(credentialScope, arn);
+                arn = provider.resolveResourceArn(credentialScope, action, arn);
             }
             resolved.add(arn);
         }

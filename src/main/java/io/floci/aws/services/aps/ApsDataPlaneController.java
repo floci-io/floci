@@ -1,8 +1,10 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -30,9 +33,13 @@ import java.util.function.Supplier;
  * the vendored API table lists, by forwarding each to Cortex as the workspace's tenant.
  *
  * <p>{@link ApsDataPlaneRouteFilter} moves a request signed for {@code aps} onto this controller's
- * internal prefix. The workspace must exist in the caller's account and region, or the request is
- * answered with the control plane's {@code ResourceNotFoundException} (404), as AMP's onboarding
- * guide describes a wrong workspace id in the URL being answered with Not Found. A method the table
+ * internal prefix. The workspace is the caller's of that id in the request's Region, or else, under IAM
+ * enforcement, the one another account holds there ({@link ApsService#reachedWorkspace}), as these APIs
+ * name it by its id alone and AMP lets callers of other accounts its policy names use them; IAM judges
+ * such a request as one on that account's workspace. Without enforcement no policy is decided, so a
+ * workspace is the caller's account's alone. When neither holds it, the request is answered with the control
+ * plane's {@code ResourceNotFoundException} (404), as AMP's onboarding guide describes a wrong
+ * workspace id in the URL being answered with Not Found. A method the table
  * does not list for the path is answered with 405 and the methods it does list; only the routes the
  * table lists reach Cortex, so none of Cortex's own administration endpoints can be called through
  * Floci.
@@ -54,22 +61,28 @@ public class ApsDataPlaneController {
     private final CortexSidecarClient cortex;
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
+    private final BooleanSupplier iamEnforcement;
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                                  CurrentVertxRequest currentVertxRequest) {
+                                  CurrentVertxRequest currentVertxRequest, EmulatorConfig config) {
         this(service, regionResolver, cortex, ApsPrometheusApis.table(),
-                () -> currentVertxRequest.getCurrent().request().query());
+                () -> currentVertxRequest.getCurrent().request().query(),
+                () -> config.services().iam().enforcementEnabled());
     }
 
-    /** Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}. */
+    /**
+     * Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}, and
+     * whether IAM decides requests, which lets one reach another account's workspace, from {@code iamEnforcement}.
+     */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                           ApsPrometheusApis apis, Supplier<String> rawQuery) {
+                           ApsPrometheusApis apis, Supplier<String> rawQuery, BooleanSupplier iamEnforcement) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
         this.apis = apis;
         this.rawQuery = rawQuery;
+        this.iamEnforcement = iamEnforcement;
     }
 
     @GET
@@ -113,11 +126,16 @@ public class ApsDataPlaneController {
                            InputStream body) {
         // The request's own Region, from its signature or, presigned, its X-Amz-Credential.
         String region = regionResolver.getRegion();
-        PrometheusWorkspace workspace = service.describeWorkspace(region, workspaceId);
         String routed = uriInfo.getPath().startsWith("/") ? uriInfo.getPath() : "/" + uriInfo.getPath();
         // The path the route filter moved, as the client sent it: /workspaces/<id>/...
         String path = routed.substring(ApsDataPlaneRouteFilter.INTERNAL_PREFIX.length());
         Optional<ApsPrometheusApis.Route> route = apis.route(method, path);
+        // Another account's workspace is reached only where IAM decided the request on it: for a method the table
+        // lists, as its route's action; for another, so the 405 below names the path's methods, as any of theirs.
+        PrometheusWorkspace workspace = service.reachedWorkspace(region, workspaceId, held -> iamEnforcement.getAsBoolean()
+                && (route.isPresent() ? givenByPolicy(route.get(), method, held)
+                        : apis.methods(path).stream().anyMatch(listed -> apis.route(listed, path)
+                                .filter(other -> givenByPolicy(other, listed, held)).isPresent())));
         if (route.isEmpty()) {
             Set<String> allowed = apis.methods(path);
             if (allowed.isEmpty()) {
@@ -141,6 +159,18 @@ public class ApsDataPlaneController {
             }
         }
         return response.build();
+    }
+
+    /**
+     * Whether the policy of {@code workspace}, another account's, can give the action IAM checks for a request of
+     * {@code method} on {@code route}, by the rule {@link ApsResourcePolicyProvider#resolveResourceArn} applies before
+     * IAM decides the request on that workspace: one it cannot give is decided on the caller's own, so it reaches no
+     * other.
+     */
+    static boolean givenByPolicy(ApsPrometheusApis.Route route, String method, PrometheusWorkspace workspace) {
+        String action = IamAuthorizedActions.actionFor(AwsArnUtils.parse(workspace.getArn()).service(), route.api(),
+                method);
+        return ApsResourcePolicyProvider.reachableFromAnotherAccount(action, workspace.getArn());
     }
 
     private static List<String> requestHeader(HttpHeaders headers, String name) {

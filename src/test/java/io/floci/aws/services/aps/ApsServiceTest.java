@@ -103,6 +103,65 @@ class ApsServiceTest {
         assertEquals(404, ex.getHttpStatus());
     }
 
+    // Catches: a Prometheus-compatible request naming another account's workspace by its id answered as not found,
+    // which no policy of the owner could then grant, one the caller may not share it for reaching it, the caller's own
+    // workspace no longer reached, another Region's workspace reached, or DescribeWorkspace reaching it too.
+    @Test
+    void aPrometheusCompatibleRequestReachesTheWorkspaceOfItsIdInWhicheverAccountHoldsIt() {
+        PrometheusWorkspace workspace = service.createWorkspace(US_EAST_1, "shared", null, null);
+        @SuppressWarnings("unchecked")
+        StorageBackend<String, PrometheusWorkspace> workspaces =
+                (StorageBackend<String, PrometheusWorkspace>) backendsByFile.get("aps-workspaces.json");
+        String key = workspaces.keys().stream().filter(stored -> stored.endsWith(workspace.getWorkspaceId()))
+                .findFirst().orElseThrow();
+        AccountAwareStorageBackend.putInAccount(workspaces, "111122223333", key, workspace);
+        workspaces.delete(key);
+
+        assertEquals(workspace.getArn(), service.reachedWorkspace(US_EAST_1, workspace.getWorkspaceId(),
+                held -> true).getArn());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.reachedWorkspace(US_EAST_1, workspace.getWorkspaceId(), held -> false)).getErrorCode());
+        assertEquals(workspace.getArn(), service.heldInAnyAccount(US_EAST_1, workspace.getWorkspaceId())
+                .orElseThrow().getArn());
+        assertThrows(AwsException.class, () -> service.describeWorkspace(US_EAST_1, workspace.getWorkspaceId()));
+        AwsException elsewhere = assertThrows(AwsException.class,
+                () -> service.reachedWorkspace(EU_WEST_1, workspace.getWorkspaceId(), held -> true));
+        assertEquals("ResourceNotFoundException", elsewhere.getErrorCode());
+        assertEquals(404, elsewhere.getHttpStatus());
+        assertTrue(service.heldInAnyAccount(US_EAST_1, "ws-missing").isEmpty());
+
+        PrometheusWorkspace own = service.createWorkspace(US_EAST_1, "own", null, null);
+        assertEquals(own.getArn(), service.reachedWorkspace(US_EAST_1, own.getWorkspaceId(), held -> false).getArn());
+    }
+
+    // Catches: the tags of another account's workspace, which a Prometheus-compatible request reaches and IAM decides
+    // on, read as none, so a tag condition on it is skipped; or another account's namespace, which none reaches, read.
+    @Test
+    void storedTagsReadAnotherAccountsWorkspaceButNotItsNamespace() {
+        String owner = "111122223333";
+        PrometheusWorkspace workspace = service.createWorkspace(US_EAST_1, "shared", Map.of("team", "metrics"), null);
+        RuleGroupsNamespace namespace = service.createRuleGroupsNamespace(US_EAST_1, workspace.getWorkspaceId(),
+                "alerts", RULES, Map.of("team", "metrics"));
+        for (String file : List.of("aps-workspaces.json", "aps-rule-groups-namespaces.json")) {
+            @SuppressWarnings("unchecked")
+            StorageBackend<String, Object> stored = (StorageBackend<String, Object>) backendsByFile.get(file);
+            for (String key : stored.keys()) {
+                Object value = stored.get(key).orElseThrow();
+                if (value instanceof PrometheusWorkspace held) {
+                    held.setArn(held.getArn().replace(":000000000000:", ":" + owner + ":"));
+                } else if (value instanceof RuleGroupsNamespace held) {
+                    held.setArn(held.getArn().replace(":000000000000:", ":" + owner + ":"));
+                }
+                AccountAwareStorageBackend.putInAccount(stored, owner, key, value);
+                stored.delete(key);
+            }
+        }
+
+        assertEquals(Map.of("team", "metrics"),
+                service.storedTags(workspace.getArn().replace(":000000000000:", ":" + owner + ":")));
+        assertEquals(Map.of(), service.storedTags(namespace.getArn().replace(":000000000000:", ":" + owner + ":")));
+    }
+
     @Test
     void describeWorkspaceAfterDeleteThrowsResourceNotFound() {
         PrometheusWorkspace workspace = service.createWorkspace(US_EAST_1, "doomed", null, null);
