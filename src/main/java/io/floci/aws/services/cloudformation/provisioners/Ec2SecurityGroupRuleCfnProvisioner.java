@@ -190,11 +190,13 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         IpPermission perm = new IpPermission();
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
-        if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
+        Integer fromPort = resolvePort(rule, "FromPort", engine);
+        if (fromPort != null) {
+            perm.setFromPort(fromPort);
         }
-        if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
+        Integer toPort = resolvePort(rule, "ToPort", engine);
+        if (toPort != null) {
+            perm.setToPort(toPort);
         }
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);
@@ -277,6 +279,18 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 .map(SecurityGroup::getGroupId)
                 .findFirst()
                 .orElse(groupName);
+    }
+
+    /**
+     * A port written as a literal number, or as an intrinsic naming one: a {@code Ref} to a
+     * {@code Number} parameter, an {@code Fn::If} branch, a mapping value. Reading the raw node
+     * with {@link JsonNodes#asInt} stored every intrinsic form as port 0 while the stack still
+     * reported success, so the value goes through the engine like every other property here,
+     * with {@link ProvisionContext#resolveOptionalInt} deciding what counts as absent
+     * ({@code AWS::NoValue} leaves the port unset) and refusing a value that is no integer.
+     */
+    private static Integer resolvePort(JsonNode rule, String name, CloudFormationTemplateEngine engine) {
+        return ProvisionContext.resolveOptionalInt(rule, name, engine);
     }
 
     private static String firstNonBlank(String preferred, String fallback) {
