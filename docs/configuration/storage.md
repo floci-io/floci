@@ -39,6 +39,7 @@ This is a batch/replay guarantee, not a claim of hardware power-loss durability.
 |---|---|---|
 | `FLOCI_STORAGE_MODE` | `memory` | Storage backend (`memory`, `persistent`, `hybrid`, `wal`) |
 | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Base directory for all persistent data |
+| `FLOCI_STORAGE_REGION_MIGRATION_FILE` | _(none)_ | JSON ownership mappings for versioned regional storage upgrades; see below |
 | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval (milliseconds) |
 
 ### Journaled stores under `persistent` mode
@@ -61,6 +62,62 @@ without any migration.
 When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
 
 This also applies to the journaled stores under `persistent` mode described above.
+
+## Versioned regional datasets
+
+Services using the shared regional storage view keep new data in a versioned dataset under
+`regional-v2/` inside the data directory. Region ownership is framed explicitly, including for
+custom labels enabled with `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS`. Account isolation remains
+unchanged. This format applies to those shared views, not to every service's storage layout.
+
+On first open, the factory copies existing regional records into a new generation, checkpoints
+it, then atomically publishes `ready.json`. Original files remain as upgrade inputs and backups.
+Live reads use only the completed generation, so deleting an imported record cannot restore an
+old backup value. An interrupted import without a ready receipt is retried from the original
+input. A ready receipt with missing or invalid data fails to open instead of silently restoring
+older state. Memory mode performs the same ownership conversion in memory without disk metadata.
+
+Published Region prefixes retain their previous interpretation. Other legacy keys belong to
+the default Region, even when their first path segment resembles a custom Region. For example,
+`lab-cd-1/item` stays a default-Region logical key unless explicitly mapped. Its original format
+cannot distinguish that key from an old custom-Region record named `item`.
+
+To recover known custom-Region ownership, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
+(`floci.storage.region-migration-file` in YAML):
+
+```json
+[
+  {
+    "file": "appconfig-applications.json",
+    "accountId": "000000000000",
+    "sourceRegion": "us-east-1",
+    "sourceKey": "lab-cd-1/application-id",
+    "targetRegion": "lab-cd-1",
+    "targetKey": "application-id"
+  }
+]
+```
+
+`file` identifies the original dataset filename. Keys are logical keys inside their named
+account and Region. Inspect the original record before assigning ownership: mappings move
+storage identities and preserve values, including any stored ARN or Region fields. They are
+not a cross-Region resource-copy API.
+
+Mappings apply when the dataset opens after a restart. Missing sources, duplicate sources or
+targets, and occupied targets stop the migration before a new generation becomes active.
+Mappings added later are applied to the current generation, preserving newer writes, rather
+than rebuilding from the old backup. Completed mappings are recorded in the receipt and do not
+run again. Removing a completed mapping from the input does not reverse it; a subsequent move
+must name the record's current account, Region and key.
+
+Keep enough disk space for the original input and a complete new generation. Floci removes the
+generations `ready.json` does not name, such as the staging copy of a failed import or the
+generation a later mapping import replaced, so at most one extra generation exists while an
+import runs. Retain the entire
+versioned directory when backing up data. Do not delete a readiness receipt to force another
+import: newer writes exist only in the versioned dataset. Older binaries do not read this layout;
+keep a pre-upgrade backup for any downgrade. Existing backend write, deletion and atomic-batch
+semantics continue to apply after migration.
 
 ## Per-Service Override
 

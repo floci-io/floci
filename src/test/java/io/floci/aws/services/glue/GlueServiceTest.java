@@ -41,6 +41,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
@@ -2633,20 +2634,28 @@ class GlueServiceTest {
         PersistentStorage<String, UserDefinedFunction> reloaded = new PersistentStorage<>(file, new TypeReference<>() {});
         reloaded.load();
         // As GlueService's own constructor builds it: the Region view over the account store.
-        setUp(new InMemoryStorage<>(), new RegionScopedStorage<>(
-                new AccountAwareStorageBackend<>(reloaded, null, ACCOUNT_ID), new RegionResolver(REGION, ACCOUNT_ID)));
+        StorageFactory regionalFactory = StorageFactories.open(tempDir, "persistent", ACCOUNT_ID);
+        RegionScopedStorage<UserDefinedFunction> functions = new RegionScopedStorage<>(regionalFactory,
+                new RegionResolver(REGION, ACCOUNT_ID), "glue", "functions.json", new TypeReference<>() {});
+        setUp(new InMemoryStorage<>(), functions);
+        try {
+            glueService.deleteDatabase("db1");
+            glueService.createDatabase(new Database("db1"));
 
-        glueService.deleteDatabase("db1");
-        glueService.createDatabase(new Database("db1"));
-
-        AwsException missing = assertThrows(AwsException.class,
-                () -> glueService.getUserDefinedFunction("db1", "legacy"));
-        assertEquals("EntityNotFoundException", missing.getErrorCode());
-        assertTrue(glueService.getUserDefinedFunctions("db1", ".*").isEmpty());
-        reloaded.load();
-        assertEquals(Set.of("111111111111/db1:legacy", ACCOUNT_ID + "/db1:neighbor:legacy"), reloaded.keys());
-        glueService.createUserDefinedFunction("db1", function("db1", "legacy"));
-        assertEquals("legacy", glueService.getUserDefinedFunction("db1", "legacy").getFunctionName());
+            AwsException missing = assertThrows(AwsException.class,
+                    () -> glueService.getUserDefinedFunction("db1", "legacy"));
+            assertEquals("EntityNotFoundException", missing.getErrorCode());
+            assertTrue(glueService.getUserDefinedFunctions("db1", ".*").isEmpty());
+            reloaded.load();
+            assertEquals(Set.of("db1:legacy", ACCOUNT_ID + "/db1:current", "111111111111/db1:legacy",
+                    ACCOUNT_ID + "/db1:neighbor:legacy"), reloaded.keys(), "legacy backup remains intact");
+            assertTrue(functions.readInAccount("111111111111", REGION, "db1:legacy").isPresent());
+            assertTrue(functions.readInAccount(ACCOUNT_ID, REGION, "db1:neighbor:legacy").isPresent());
+            glueService.createUserDefinedFunction("db1", function("db1", "legacy"));
+            assertEquals("legacy", glueService.getUserDefinedFunction("db1", "legacy").getFunctionName());
+        } finally {
+            regionalFactory.shutdownAll();
+        }
     }
 
     @Test
