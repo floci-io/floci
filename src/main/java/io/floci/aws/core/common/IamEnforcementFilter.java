@@ -2120,7 +2120,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
         return additionalResourceRefusal(signedCredential, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, null, conditions, connection);
+                resourceOwnerAccountId, null, conditions, connection, null);
     }
 
     /**
@@ -2325,8 +2325,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public void authorizeForwardedResource(String authorizationHeader, String action, String resource,
                                            Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, requestConditions,
-                null);
+        authorizeForwardedResource(authorizationHeader, action, resource, null, requestConditions);
+    }
+
+    /**
+     * {@link #authorizeForwardedResource(String, String, String, Map)} for a request the service makes in
+     * {@code region}, which can differ from the Region of the request being served: it is the one the condition keys
+     * that take the Region called hold. Null for the Region of the request being served.
+     */
+    public void authorizeForwardedResource(String authorizationHeader, String action, String resource, String region,
+                                           Map<String, List<String>> requestConditions) {
+        throwRefusal(additionalResourceRefusal(authorizationHeader, action, resource, null, null, null,
+                requestConditions, null, region));
     }
 
     /**
@@ -2387,7 +2397,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String name, String account, String region, JsonNode request) {
         return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target ->
                 additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null,
-                        forwardedContext(authorizationHeader, use, target, region, request), null)
+                        forwardedContext(authorizationHeader, use, target, region, request), null, null)
                         .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
                                 refusal.reason())));
     }
@@ -2539,16 +2549,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             DeniedEvent deniedEvent,
             Map<String, List<String>> requestConditions,
             RequestConnection connection) {
-        additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, deniedEvent, requestConditions, connection)
-                .ifPresent(refusal -> {
-                    throw new AwsException("AccessDenied", refusal.message(), 403);
-                });
+        throwRefusal(additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision,
+                resourceOwnerAccountId, deniedEvent, requestConditions, connection, null));
+    }
+
+    private static void throwRefusal(Optional<CallerRefusal> refused) {
+        refused.ifPresent(refusal -> {
+            throw new AwsException("AccessDenied", refusal.message(), 403);
+        });
     }
 
     /**
      * What {@link #authorizeAdditionalResource} throws as {@code AccessDenied}, returned: the policies' refusal of the
      * action, empty when they allow it or nothing is checked. A key that can no longer be used is thrown here too.
+     * {@code calledIn} is the Region the checked request is made in, null for that of the request being served.
      */
     private Optional<CallerRefusal> additionalResourceRefusal(
             String authorizationHeader,
@@ -2558,7 +2572,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resourceOwnerAccountId,
             DeniedEvent deniedEvent,
             Map<String, List<String>> requestConditions,
-            RequestConnection connection) {
+            RequestConnection connection,
+            String calledIn) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -2609,7 +2624,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // no action maps the route. For both, S3 refuses an unknown key itself, under S3 auth
             // enforcement by verifying the signature and under IAM enforcement alone by asking
             // whether IAM holds the key.
-            String region = requestRegion();
+            String region = calledIn == null ? requestRegion() : calledIn;
             // A service's key is decided as filter() decides it, by the resource's policy alone.
             Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
             if (serviceKey.isPresent()) {

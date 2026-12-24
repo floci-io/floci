@@ -60,7 +60,12 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Whether an integration may make a call.
+     * Whether a call made on a request that carries no caller identity may proceed. Neither a {@code $connect}
+     * authorizer nor a WebSocket route's integration has such an identity: an authorizer runs before the caller is
+     * known, and a WebSocket frame arrives over a connection no AWS principal signed. A REST request has one only on an
+     * {@code AWS_IAM} method. The caller-passthrough value names no role to call as there, so it decides nothing, and a
+     * resource naming it is left to the target's resource policy as one with no credentials is. An integration with a
+     * role calls as the role, which has to be one API Gateway can assume.
      *
      * @param credentials the integration's role ARN, or null or blank for none
      * @param action      the IAM action, such as {@code lambda:InvokeFunction}
@@ -70,16 +75,13 @@ public class ApiGatewayIntegrationAuthorizer {
      * @param sourceArn   the execute-api ARN of the request
      * @param accountId   the account that owns the API
      */
-    public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
-                           String accountId) {
+    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
+            String sourceArn, String accountId) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
-        if (credentials == null || credentials.isBlank()) {
+        if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
             return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
-        }
-        if (passesCallerThrough(credentials)) {
-            return true;
         }
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
@@ -89,20 +91,6 @@ public class ApiGatewayIntegrationAuthorizer {
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
         return refusal.isEmpty();
-    }
-
-    /**
-     * Whether a call made on a request that carries no caller identity may proceed. Neither a {@code $connect}
-     * authorizer nor a WebSocket route's integration has such an identity: an authorizer runs before the caller is
-     * known, and a WebSocket frame arrives over a connection no AWS principal signed. The caller-passthrough value
-     * names no role to call as there, so it decides nothing, and a resource naming it is left to the target's
-     * resource policy as one with no credentials is. A real role is still decided the way {@link #mayCall} decides
-     * it, and a REST or HTTP request, which can be SigV4-signed, keeps the passthrough meaning.
-     */
-    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
-            String sourceArn, String accountId) {
-        return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
-                accountId);
     }
 
     /**
@@ -183,7 +171,8 @@ public class ApiGatewayIntegrationAuthorizer {
             Map<String, List<String>> forwarded = new HashMap<>(context);
             IamConditionContextResolver.putForwardedCallValues(forwarded);
             try {
-                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), forwarded);
+                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), region,
+                        forwarded);
                 return Optional.empty();
             } catch (AwsException denied) {
                 return Optional.of(denied.getMessage());

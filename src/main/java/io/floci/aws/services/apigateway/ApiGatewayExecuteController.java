@@ -735,7 +735,7 @@ public class ApiGatewayExecuteController {
         Response response = switch (integrationType.toUpperCase(Locale.ROOT)) {
             case "AWS_PROXY" -> invokeProxy(scope, region, apiId, httpMethod, path, proxy, stageName,
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
-                    iamIdentity);
+                    iamIdentity, verifiedCredential);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity, verifiedCredential);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
@@ -805,14 +805,15 @@ public class ApiGatewayExecuteController {
                                  Integration integration, HttpHeaders headers,
                                  UriInfo uriInfo, byte[] body,
                                  AuthorizerResult authorizerResult, ResolvedApiKey resolvedApiKey,
-                                 ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+                                 ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity,
+                                 String verifiedCredential) {
         String functionName = functionNameFromUri(integration.getUri());
         if (functionName == null) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
         if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path,
-                iamIdentity)) {
+                verifiedCredential)) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -1712,11 +1713,13 @@ public class ApiGatewayExecuteController {
      * in the function's Region rather than the API's, as Lambda checks it for a cross-Region API; a
      * function reference without a Region is taken to be in the API's. An integration with
      * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
-     * from the stage; one without is decided by the function policy alone.
+     * from the stage; one without is decided by the function policy alone. {@code verifiedCredential} is the
+     * credential an {@code AWS_IAM} method verified the signature of, which an integration passing the caller through
+     * invokes as.
      */
     private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
                                         String apiId, String stageName, String httpMethod, String requestPath,
-                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+                                        String verifiedCredential) {
         if (integrationAuthorizer == null) {
             return true;
         }
@@ -1731,11 +1734,15 @@ public class ApiGatewayExecuteController {
         // once one was authenticated: an AWS_IAM method with a verified signature. On any other method nothing
         // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
         // is. The WebSocket plane, which has no caller at all, decides the same way.
-        return iamIdentity != null
-                ? integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
-                        sourceArn, source.accountId())
-                : integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
-                        functionArn, source.region(), sourceArn, source.accountId());
+        String caller = IntegrationCaller.of(credentials, verifiedCredential).authorization();
+        if (caller == null) {
+            return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
+                    functionArn, source.region(), sourceArn, source.accountId());
+        }
+        // Lambda runs the call in the function's account, which may be another than the API's.
+        SentRequest invoke = SentRequest.json(objectMapper.createObjectNode().put("FunctionName", functionArn));
+        return integrationAuthorizer.serviceCallRefusal(credentials, "lambda", "Invoke", invoke, source.region(),
+                sourceArn, AwsArnUtils.parse(functionArn).accountId(), caller).isEmpty();
     }
 
     /**
@@ -2284,7 +2291,7 @@ public class ApiGatewayExecuteController {
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
                 if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
-                        httpMethod, path, iamIdentity)) {
+                        httpMethod, path, verifiedCredential)) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
                 }
