@@ -5,6 +5,7 @@ Run with: pytest tools/aws -q  (or: make iam-tag-on-create-test)
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -53,7 +54,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION",
+                 "GUIDE_TAGGING_FETCHERS"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -1041,6 +1043,34 @@ def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fai
         "action that only tags",
         "tag-member-descriptions.json gives svc:Gone a tagging action, while the reference lists no tagging action for "
         "it nor gives its own action the request's tags"]
+
+
+def test_an_operation_its_user_guide_says_needs_a_tagging_action_needs_the_one_named_that_only_tags(
+        corrections, monkeypatch, tmp_path):
+    # S3's page on tagging access points: "To allow tagging during the CreateAccessPoint API operation, you must create
+    # a policy that includes both the s3:TagResource and s3:CreateAccessPoint actions".
+    source = tmp_path / "svc-guide.json"
+    source.write_text(json.dumps({"tagOnCreate": [{"sentence": "To allow tagging during the CreatePlain API operation",
+                                                   "operation": "CreatePlain",
+                                                   "actions": ["svc:TagResource", "svc:CreatePlain"]}]}),
+                      encoding="utf-8")
+    monkeypatch.setattr(r, "GUIDE_TAGGING_FETCHERS", {"svc": SimpleNamespace(OUTPUT=source)})
+    documents = [reference("svc", {"CreatePlain": [], "CreateOther": []})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]},
+                "svc:CreateOther": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}}
+    found = r.with_stated_tagging(upstream, documents)
+    assert found["svc:CreatePlain"]["tagging"] == ["svc:TagResource"]
+    assert found["svc:CreateOther"] == upstream["svc:CreateOther"]
+    assert r.stated_tagging_problems(documents, upstream) == []
+    # A sentence for an operation the reference does not list needing a tagging action is a problem.
+    assert r.stated_tagging_problems(documents, {"svc:CreateOther": upstream["svc:CreateOther"]}) == [
+        "svc-guide.json says 'To allow tagging during the CreatePlain API operation', while the reference lists no "
+        "svc:CreatePlain needing a tagging action, or no action it names as one that only tags"]
+
+
+def test_s3s_create_access_point_needs_s3_tag_resource_for_its_tags():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert document["operations"]["s3:CreateAccessPoint"]["tagging"] == ["s3:TagResource"]
 
 
 TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]

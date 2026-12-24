@@ -22,6 +22,8 @@ public class RequestContext {
     private String s3AccessPointArn;
     private String s3AccessPointBucket;
     private String s3AccessPointBucketAccountId;
+    private String s3AccessPointOperation;
+    private String s3AccessPointRequestedName;
     /**
      * What this request's MFA members amounted to, or null until something asks. Held here because
      * the enforcement filter and the STS operation both read it and a code is spent when it
@@ -189,6 +191,31 @@ public class RequestContext {
      */
     public String getS3AccessPointBucketAccountId() {
         return s3AccessPointBucketAccountId;
+    }
+
+    /**
+     * The operation a request routed through an S3 access point was matched to, as {@code <namespace>:<Operation>},
+     * which says what it is checked on through the access point; null before it is matched, or for a request through
+     * none.
+     */
+    public String getS3AccessPointOperation() {
+        return s3AccessPointOperation;
+    }
+
+    public void setS3AccessPointOperation(String s3AccessPointOperation) {
+        this.s3AccessPointOperation = s3AccessPointOperation;
+    }
+
+    /**
+     * The name a request routed through an S3 access point gave it in place of a bucket's: its alias, or its ARN for a
+     * request naming it by ARN or by name on its own host; null for a request through none.
+     */
+    public String getS3AccessPointRequestedName() {
+        return s3AccessPointRequestedName;
+    }
+
+    public void setS3AccessPointRequestedName(String s3AccessPointRequestedName) {
+        this.s3AccessPointRequestedName = s3AccessPointRequestedName;
     }
 
     public void setS3AccessPointRoute(String accessPointArn, String bucket, String bucketAccountId) {

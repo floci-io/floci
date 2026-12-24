@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AccessPointRequests;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -9,6 +10,8 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -20,12 +23,16 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -75,6 +82,16 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     public S3AccessPoint create(String name, String bucketName, String accountId,
                                 String bucketAccountId, String vpcId,
                                 String publicAccessBlockXml) {
+        return create(name, bucketName, accountId, bucketAccountId, vpcId, publicAccessBlockXml, Map.of());
+    }
+
+    /**
+     * {@link #create} with the tags the request gives the access point: "You can tag access points when you create
+     * them".
+     */
+    public S3AccessPoint create(String name, String bucketName, String accountId,
+                                String bucketAccountId, String vpcId,
+                                String publicAccessBlockXml, Map<String, String> tags) {
         validateName(name);
         requireAccountId(accountId);
         if (bucketName == null || bucketName.isBlank()) {
@@ -133,6 +150,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
                 S3AccessPoint accessPoint = new S3AccessPoint(
                         name, accountId, region, partition, bucketName, effectiveBucketAccount,
                         alias, networkOrigin, effectiveVpcId, effectivePab);
+                accessPoint.setTags(new LinkedHashMap<>(tags));
                 accessPointStore.putForAccount(accountId, storeKey, accessPoint);
                 aliasIndex.put(alias, new AliasTarget(accountId, region, name));
                 return accessPoint;
@@ -201,6 +219,56 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         return Optional.empty();
     }
 
+    /**
+     * The record of the access point the ARN {@code arn} names, each member as GetAccessPoint answers it
+     * ({@code NetworkOrigin}, a structure's as {@code VpcConfiguration.VpcId}), those it holds no value in left out;
+     * empty for an ARN naming no stored access point.
+     */
+    public Map<String, String> record(String arn) {
+        return findByArn(arn).map(S3AccessPointService::record).orElseGet(Map::of);
+    }
+
+    /**
+     * What the record of the access point {@code arn} names ({@link #record}) holds in each of {@code members}, those
+     * it holds no value in left out.
+     */
+    public Map<String, List<String>> recorded(String arn, Collection<String> members) {
+        Map<String, String> record = record(arn);
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        for (String member : members) {
+            String value = record.get(member);
+            if (value != null) {
+                found.put(member, List.of(value));
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Whether {@code accessPoint} allows a request made over {@code connection}, as the request resource table gives
+     * the members of its record that confine the connections it allows ({@link AccessPointRequests#allows}): "this
+     * access point will only allow connections from the specified VPC ID", a connection being from the VPC of the VPC
+     * endpoint it was made through, "the VPC that the VPC endpoint is attached to" (IAM's {@code aws:SourceVpc}).
+     */
+    public boolean allows(S3AccessPoint accessPoint, RequestConnection connection) {
+        RequestEndpoint endpoint = connection == null ? null : connection.endpoint();
+        return AccessPointRequests.allows(accessPoint.arn(), endpoint == null ? null : endpoint.vpcId(),
+                this::recorded);
+    }
+
+    private static Map<String, String> record(S3AccessPoint accessPoint) {
+        Map<String, String> record = new LinkedHashMap<>();
+        record.put("Name", accessPoint.getName());
+        record.put("Bucket", accessPoint.getBucket());
+        record.put("NetworkOrigin", accessPoint.getNetworkOrigin());
+        record.put("VpcConfiguration.VpcId", accessPoint.getVpcId());
+        record.put("Alias", accessPoint.getAlias());
+        record.put("AccessPointArn", accessPoint.arn());
+        record.put("BucketAccountId", accessPoint.getBucketAccountId());
+        record.values().removeIf(Objects::isNull);
+        return record;
+    }
+
     public Optional<S3AccessPoint> findByArn(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "s3", "accesspoint")) {
             return Optional.empty();
@@ -217,6 +285,11 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
                 .filter(ap -> parsed.partition().equals(ap.getPartition()));
     }
 
+    /** The access point the ARN {@code arn} names; NoSuchAccessPoint when it names none. */
+    public S3AccessPoint getByArn(String arn) {
+        return findByArn(arn).orElseThrow(S3AccessPointService::noSuchAccessPoint);
+    }
+
     public boolean hasAccessPointsForBucket(String bucketAccountId, String bucketName) {
         if (bucketName == null || bucketName.isBlank()) {
             return false;
@@ -228,6 +301,22 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
             }
         }
         return false;
+    }
+
+    /** The tags of the access point the ARN {@code arn} names; none for an ARN naming no stored access point. */
+    public Map<String, String> tags(String arn) {
+        return findByArn(arn).map(accessPoint -> Map.copyOf(accessPoint.getTags())).orElseGet(Map::of);
+    }
+
+    /**
+     * Applies {@code update} to the tags of the access point the ARN {@code arn} names, as TagResource and
+     * UntagResource change them; NoSuchAccessPoint when it names none.
+     */
+    public synchronized void updateTags(String arn, UnaryOperator<Map<String, String>> update) {
+        S3AccessPoint accessPoint = findByArn(arn).orElseThrow(S3AccessPointService::noSuchAccessPoint);
+        accessPoint.setTags(new LinkedHashMap<>(update.apply(Map.copyOf(accessPoint.getTags()))));
+        accessPointStore.putForAccount(accessPoint.getAccountId(),
+                key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
     }
 
     public synchronized void delete(String name, String accountId, String region) {
@@ -245,8 +334,10 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         }
         S3BucketPolicyValidator.validate(policy);
         S3AccessPoint accessPoint = get(name, accountId, region);
-        if (effectivePublicAccessBlock(accessPoint).blockPublicPolicy()
-                && isPolicyPublic(accessPoint, policy)) {
+        S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
+        S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
+        if (isPolicyPublic(accessPoint, policy)
+                && S3BlockPublicAccessRefusals.refuses("PutAccessPointPolicy", inForce, inForce, bucket)) {
             throw new AwsException("AccessDenied",
                     "Access Denied: public policies are prevented by the BlockPublicPolicy setting.", 403);
         }
@@ -281,7 +372,30 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     }
 
     boolean isPolicyPublic(S3AccessPoint accessPoint, String policy) {
-        return S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy);
+        return S3PublicAccessEvaluator.accessPointPolicyIsPublic(objectMapper, accessPoint, policy);
+    }
+
+    /**
+     * Whether {@code accessPoint} refuses a caller of the account {@code accountId} because its
+     * {@code RestrictPublicBuckets} restricts its public policy to the account that owns it: the S3 user guide says the
+     * setting "blocks all cross-account access to the access point or bucket (except by AWS service principals)" whose
+     * policy is public. The access point's own account is not refused.
+     */
+    boolean restrictsAccount(S3AccessPoint accessPoint, String accountId) {
+        return !accessPoint.getAccountId().equals(accountId) && restrictsPublicPolicy(accessPoint);
+    }
+
+    /** Whether {@code RestrictPublicBuckets} applies to {@code accessPoint}, its policy being public. */
+    boolean restrictsPublicPolicy(S3AccessPoint accessPoint) {
+        return effectivePublicAccessBlock(accessPoint).restrictPublicBuckets()
+                && isPolicyPublic(accessPoint, accessPoint.getPolicy());
+    }
+
+    /** The settings in force on {@code accessPoint}'s bucket where the access point's account owns it, else none. */
+    private S3BlockPublicAccessSettings sameAccountBucketPublicAccessBlock(S3AccessPoint accessPoint) {
+        return s3Service == null ? S3BlockPublicAccessSettings.NONE
+                : S3BlockPublicAccessSettings.NONE.mostRestrictive(s3Service.sameAccountBucketBlockPublicAccess(
+                        accessPoint.getBucket(), accessPoint.getBucketAccountId(), accessPoint.getAccountId()));
     }
 
     S3BlockPublicAccessSettings effectivePublicAccessBlock(S3AccessPoint accessPoint) {
@@ -349,7 +463,8 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         }
     }
 
-    private static AwsException noSuchAccessPoint() {
+    /** S3's answer for an access point that does not exist, wherever a request names one. */
+    static AwsException noSuchAccessPoint() {
         return new AwsException("NoSuchAccessPoint",
                 "The specified accesspoint does not exist", 404);
     }

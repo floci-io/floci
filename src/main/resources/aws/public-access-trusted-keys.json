@@ -3,6 +3,7 @@
     "source": "tools/aws/sources/public-access-trusted-keys.json",
     "pages": [
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html",
       "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/rbp-block-public-access.html",
@@ -12,8 +13,9 @@
       "dsql": "PutClusterPolicy on AWS (eu-west-1, 2026-10-20) kept a policy allowing dsql:DbConnect to \"AWS\": \"*\" as not public when one of these keys was pinned to a fixed value, aws:SourceIp to a range of /8 or narrower; DsqlClusterPoliciesTest holds each document and its verdict.",
       "s3": "GetBucketPolicyStatus answered IsPublic false for 16 buckets with all four Block Public Access settings on, each policy allowing \"AWS\": \"*\" under ArnLike on aws:PrincipalArn with a role-name wildcard inside a fixed 12-digit account, and IAM Access Analyzer's check-no-public-access answered PASS for the same policy (issue #8231)."
     },
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
     "generator": "tools/aws/regen_public_access_trusted_keys.py",
-    "note": "Each service's trusted condition keys, as AWS spells them: pinned to a fixed value, one keeps a resource policy that allows everyone from being public. `type` is the data type AWS gives the key, absent for a key AWS documents none for; `fixedAccount` marks a key whose value may hold a wildcard as long as the account ID is fixed."
+    "note": "Each service's trusted condition keys, as AWS spells them: pinned to a fixed value, one keeps a resource policy that allows everyone from being public. `type` is the data type AWS gives the key, absent for a key AWS documents none for; `fixedAccount` marks a key whose value may hold a wildcard as long as the account ID is fixed. `accessPointPolicies` gives, by service, the network origins whose access point is never public and the keys whose value naming a set of access points leaves an access point policy public. `blockPublicAccess` gives, by service, the URIs of the predefined groups a grant to which makes an ACL public (`publicAclGrantees`); by setting, whether an access point's setting acts as its bucket's for a request made through it (`passthrough`) and the calls the setting refuses, each with the ways it is refused: on the resource the call is made on (`{}`) or in the scope the guide's sentence names, in its words; and the calls said to return the effective permissions under a setting."
   },
   "services": {
     "dsql": {
@@ -177,6 +179,75 @@
         "type": "ARN",
         "fixedAccount": true
       }
+    }
+  },
+  "accessPointPolicies": {
+    "s3": {
+      "nonPublicNetworkOrigins": [
+        "VPC"
+      ],
+      "publicSetKeys": [
+        "s3:DataAccessPointArn"
+      ]
+    }
+  },
+  "blockPublicAccess": {
+    "s3": {
+      "settings": {
+        "BlockPublicAcls": {
+          "passthrough": true,
+          "refuses": {
+            "CopyObject": [
+              {}
+            ],
+            "CreateBucket": [
+              {}
+            ],
+            "CreateMultipartUpload": [
+              {}
+            ],
+            "PutBucketAcl": [
+              {}
+            ],
+            "PutObject": [
+              {}
+            ],
+            "PutObjectAcl": [
+              {}
+            ]
+          }
+        },
+        "BlockPublicPolicy": {
+          "passthrough": false,
+          "refuses": {
+            "PutAccessPointPolicy": [
+              {},
+              {
+                "scope": "for all of the bucket's same-account access points"
+              },
+              {
+                "scope": "that are made through the access point"
+              }
+            ],
+            "PutBucketPolicy": [
+              {},
+              {
+                "scope": "that are made through the access point"
+              }
+            ]
+          }
+        }
+      },
+      "effectivePermissions": {
+        "IgnorePublicAcls": [
+          "GetBucketAcl",
+          "GetObjectAcl"
+        ]
+      },
+      "publicAclGrantees": [
+        "http://acs.amazonaws.com/groups/global/AllUsers",
+        "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"
+      ]
     }
   }
 }

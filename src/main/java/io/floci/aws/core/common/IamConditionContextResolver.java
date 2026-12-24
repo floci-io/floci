@@ -225,8 +225,17 @@ public class IamConditionContextResolver {
         if (stored == null) {
             return null;
         }
-        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, stored)),
-                containerTagKeys(resource, stored::storedTags));
+        return resourceTags(resource, stored::storedTags);
+    }
+
+    /**
+     * {@link #resourceTags(String)} with the tags {@code tagsOf} gives each resource, for a service deciding its own
+     * resource's policy with the tags it holds, as S3 decides an access point's.
+     */
+    public static Map<String, List<String>> resourceTags(String resource,
+                                                         Function<String, Map<String, String>> tagsOf) {
+        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, tagsOf)),
+                containerTagKeys(resource, tagsOf));
     }
 
     /**
@@ -249,13 +258,14 @@ public class IamConditionContextResolver {
      * request-resources table gives it as its tag parent ({@code tagParents}), its own taking precedence, as API
      * Gateway's Developer Guide says of a stage's tags and its REST API's; its own alone when it has no parent.
      */
-    private static Map<String, String> withInheritedTags(String resource, StoredResourceArns stored) {
-        Map<String, String> own = stored.storedTags(resource);
+    private static Map<String, String> withInheritedTags(String resource,
+                                                         Function<String, Map<String, String>> tagsOf) {
+        Map<String, String> own = tagsOf.apply(resource);
         Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
         if (parent.isEmpty()) {
             return own;
         }
-        Map<String, String> tags = new LinkedHashMap<>(stored.storedTags(parent.get()));
+        Map<String, String> tags = new LinkedHashMap<>(tagsOf.apply(parent.get()));
         tags.putAll(own);
         return tags;
     }
@@ -2716,6 +2726,51 @@ public class IamConditionContextResolver {
 
     /** The keys of each resource a request reaches through a thing it names, kept on it once read. */
     private record Routed(Map<String, Map<String, List<String>>> keys) {
+    }
+
+    /**
+     * Puts in {@code context} the condition keys of the access point a request of {@code operation} is checked with on
+     * {@code resource} ({@link AccessPointRequests#keys}), each in place of any key of the same name, case aside: of
+     * the access point the request was made through, where its operation is one a request may make through one
+     * ({@link RequestContext#getS3AccessPointArn}), so every resource it is checked on, the bucket underneath
+     * included, holds them; else of the access point {@code resource} names
+     * ({@link AccessPointRequests#accessPointOf}).
+     * The access point's record is what its namespace's stored resources give, and a member an operation making it
+     * specifies is read from the request's body.
+     */
+    public void putAccessPointKeys(String operation, String resource, ContainerRequestContext ctx,
+                                   Map<String, List<String>> context) {
+        String routed = requestContext == null ? null : requestContext.getS3AccessPointArn();
+        String accessPoint = routed != null && AccessPointRequests.servedThrough(operation) ? routed
+                : AccessPointRequests.accessPointOf(resource);
+        if (accessPoint == null) {
+            return;
+        }
+        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(accessPoint).service());
+        Map<String, List<String>> keys = AccessPointRequests.keys(operation, accessPoint,
+                (arn, members) -> stored == null ? Map.of() : stored.recordedValues(arn, members),
+                member -> specifies(ctx, member));
+        keys.forEach((key, values) -> {
+            context.keySet().removeIf(key::equalsIgnoreCase);
+            context.put(key, values);
+        });
+    }
+
+    /**
+     * Whether the request's body specifies {@code member}: a field of its JSON body, or an element of its XML one;
+     * false for a check made off a request.
+     */
+    private static boolean specifies(ContainerRequestContext ctx, String member) {
+        if (ctx == null) {
+            return false;
+        }
+        JsonNode json = PassedRoles.jsonBody(ctx);
+        if (json != null && json.isObject()) {
+            return json.has(member);
+        }
+        String body = bodyText(ctx);
+        // An element is read whole, so a structure such as CreateAccessPoint's VpcConfiguration counts, as a leaf does.
+        return body != null && XmlParser.extractElementTree(body, member) != null;
     }
 
     /** The resources {@link #heldTargets} found for a request, kept on it under the action they were read for. */

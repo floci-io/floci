@@ -33,6 +33,18 @@ final class S3AccessPointLookup {
         }
     }
 
+    static String currentAccessPointOperation(Instance<RequestContext> requestContextInstance) {
+        if (requestContextInstance == null || !requestContextInstance.isResolvable()) {
+            return null;
+        }
+        try {
+            return requestContextInstance.get().getS3AccessPointOperation();
+        } catch (ContextNotActiveException ignored) {
+            // Outside an active HTTP request scope; no access point routing applies.
+            return null;
+        }
+    }
+
     static String routedBucketAccountId(Instance<RequestContext> requestContextInstance, String bucketName) {
         if (bucketName == null || requestContextInstance == null || !requestContextInstance.isResolvable()) {
             return null;

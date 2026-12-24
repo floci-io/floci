@@ -2,6 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.XmlParser;
 
+import java.util.List;
+import java.util.Set;
+
 /**
  * The four S3 Block Public Access flags, read back from a stored
  * {@code PublicAccessBlockConfiguration} document.
@@ -24,6 +27,11 @@ record S3BlockPublicAccessSettings(
 
     static final S3BlockPublicAccessSettings NONE =
             new S3BlockPublicAccessSettings(false, false, false, false);
+
+    private static final List<String> FLAGS = List.of("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy",
+            "RestrictPublicBuckets");
+    /** The values of an XML Schema boolean, the type botocore gives each flag. */
+    private static final Set<String> XML_BOOLEANS = Set.of("true", "false", "1", "0");
 
     static S3BlockPublicAccessSettings parse(String configurationXml) {
         if (configurationXml == null || configurationXml.isBlank()) {
@@ -52,7 +60,25 @@ record S3BlockPublicAccessSettings(
         return blockPublicAcls || ignorePublicAcls || blockPublicPolicy || restrictPublicBuckets;
     }
 
+    /** Whether the flag botocore names {@code setting} is on; false for a name that is none of the four. */
+    boolean isOn(String setting) {
+        int at = FLAGS.indexOf(setting);
+        return at >= 0 && List.of(blockPublicAcls, ignorePublicAcls, blockPublicPolicy, restrictPublicBuckets).get(at);
+    }
+
+    /**
+     * Whether each flag {@code configurationXml} sets holds an XML Schema boolean, S3 refusing a document that does not
+     * "validate against our published schema"; a flag holding elements of its own holds none.
+     */
+    static boolean flagsAreBooleans(String configurationXml) {
+        return configurationXml == null || FLAGS.stream().allMatch(name -> {
+            XmlParser.XmlElement flag = XmlParser.extractElementTree(configurationXml, name);
+            return flag == null || flag.children().isEmpty() && XML_BOOLEANS.contains(flag.text());
+        });
+    }
+
     private static boolean flag(String configurationXml, String elementName) {
-        return Boolean.parseBoolean(XmlParser.extractFirst(configurationXml, elementName, "false"));
+        String value = XmlParser.extractFirst(configurationXml, elementName, "false").strip();
+        return "1".equals(value) || Boolean.parseBoolean(value);
     }
 }

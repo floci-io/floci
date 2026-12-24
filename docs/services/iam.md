@@ -5012,8 +5012,9 @@ floci populates:
   sets, regex pattern sets and rule groups, Lightsail for its instances, disks, static IPs and key pairs, API Gateway
   for its REST APIs, stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs
   and their stages,
-  S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only
-  after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus for its workspaces and rule
+  S3 for its access points and for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3
+  evaluating a bucket's key "only after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus
+  for its workspaces and rule
   groups namespaces. Tag keys
   differing only in case are one condition key holding every value. A V1 API Gateway resource has its REST API's,
   custom domain name's or usage plan's tags too, under its own, as the API Gateway Developer Guide says child
@@ -5021,12 +5022,16 @@ floci populates:
   one of those parents' its parent, from the guide's page vendored by `tools/aws/fetch_apigateway_tag_inheritance.py`.
   An S3 object likewise has its bucket's tags, the S3 User Guide controlling access to S3 resources "based on the
   bucket's tags", vendored by `tools/aws/fetch_s3_tag_inheritance.py`, the parent being the type the Service
-  Reference's formats say the object of the guide's example policy, `arn:aws:s3:::aws-s3-demo/*`, lies in. A key a
+  Reference's formats say the object of the guide's example policy, `arn:aws:s3:::aws-s3-demo/*`, lies in. An object
+  read through an access point has the access point's tags instead, the S3 User Guide saying `aws:ResourceTag`
+  "can only be used for S3 actions performed via an access point ARN for general purpose buckets and covers the
+  underlying access point tags only", vendored by `tools/aws/fetch_s3_access_points.py`. A key a
   page of the S3 User Guide on tagging says grants "permissions to specific data in buckets using tags" (or in table
   buckets, in vector buckets, or via access points), vendored by `tools/aws/fetch_s3_typed_tag_keys.py`, holds the
   tags of the type the Service Reference lists it on that the other types it lists it on lie in, and on those it reads
   the resource of that type whose resource path the resource's continues (`containerTagKeys`): an S3 object's
-  `s3:BucketTag/<key>` holds its bucket's tags, an S3 Tables table's `s3tables:TableBucketTag/<key>` its table
+  `s3:BucketTag/<key>` holds its bucket's tags, an object through an access point's `s3:AccessPointTag/<key>` its
+  access point's, an S3 Tables table's `s3tables:TableBucketTag/<key>` its table
   bucket's and an S3 Vectors index's `s3vectors:VectorBucketTag/<key>` its vector bucket's, while their
   `aws:ResourceTag/<key>` holds the table's and the index's own, as the S3 User Guide says of each.
   `s3:BucketTag/<key>` on an access point's object, whose ARN names no bucket, is not read. A table bucket's create,

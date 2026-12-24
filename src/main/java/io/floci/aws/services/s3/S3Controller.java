@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccessPointRequests;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
@@ -517,7 +518,11 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                s3Service.putPublicAccessBlock(bucket, new String(body, StandardCharsets.UTF_8));
+                String configuration = new String(body, StandardCharsets.UTF_8);
+                if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
+                    throw malformedXml();
+                }
+                s3Service.putPublicAccessBlock(bucket, configuration);
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "ownershipControls")) {
@@ -1840,7 +1845,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "delete")) {
                 return handleDeleteObjects(bucket, body, httpHeaders, uriInfo);
             }
-            if (contentType != null && contentType.startsWith("multipart/form-data")) {
+            if (browserUpload(contentType)) {
                 String effectiveHost = S3VirtualHostFilter.resolveHost(
                         httpHeaders.getHeaderString("Host"),
                         httpHeaders.getHeaderString("X-Forwarded-Host"),
@@ -2309,11 +2314,17 @@ public class S3Controller {
         }
     }
 
-    /** Evaluates one action on one DeleteObjects entry's object, answering a denial as S3 does per key. */
+    /**
+     * Evaluates one action on one DeleteObjects entry's object, and first on the object through the access point the
+     * request is made through ({@link AccessPointRequests#through}), as a single key's delete is checked on both, each
+     * with its own tags ({@link IamEnforcementFilter#authorizeEntryResource}); a denial is answered as S3 does per key.
+     */
     private void authorizeEntryIdentity(String iamCredential, String action, String bucket, String key) {
-        String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+        String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
         try {
-            iamEnforcementFilter.authorizeAdditionalResource(iamCredential, action, resource);
+            for (String resource : throughRequestAccessPoint(object)) {
+                iamEnforcementFilter.authorizeEntryResource(iamCredential, action, resource);
+            }
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
@@ -3768,6 +3779,7 @@ public class S3Controller {
         }
         withAccessPointRoute(sourceAp,
                 () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:CopyObject", sourceObject, authorization));
+        requireSameRegionThroughAccessPoint(sourceAp, sourceBucket, destBucket);
         authorizeCopiedTags(httpHeaders, uriInfo, sourceObject, sourceAp, destBucket, destKey, authorization);
         authorizeCopiedAnnotations(httpHeaders, uriInfo, sourceObject, sourceAp, destBucket, destKey,
                 annotationDirective, authorization);
@@ -3862,6 +3874,7 @@ public class S3Controller {
         S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
         withAccessPointRoute(sourceAp,
                 () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization));
+        requireSameRegionThroughAccessPoint(sourceAp, sourceBucket, destBucket);
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:UploadPartCopy",
                 () -> s3Service.uploadKmsKey(destBucket, destKey, uploadId),
                 () -> withAccessPointRoute(sourceAp,
@@ -4609,6 +4622,15 @@ public class S3Controller {
         }
     }
 
+    /**
+     * Whether a POST to a bucket with {@code contentType} is a browser upload, a form, which is served as the operation
+     * the generated table gives it ({@link IamAuthorizedActions#postObjectFields}) and checked as that operation is
+     * through an access point ({@link S3AccessPointOperationFilter} records it).
+     */
+    static boolean browserUpload(String contentType) {
+        return contentType != null && contentType.startsWith("multipart/form-data");
+    }
+
     private Response handlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         try {
             return doHandlePresignedPost(bucket, contentType, body, objectBaseUrl);
@@ -5090,8 +5112,15 @@ public class S3Controller {
         }
     }
 
-    private void validatePolicyConditions(String policyBase64, String bucket,
+    /**
+     * Checks a browser POST's policy conditions, its {@code bucket} condition against the name the request gives in
+     * place of a bucket: {@code bucket}, or the access point's name the request was routed by
+     * ({@link RequestContext#getS3AccessPointRequestedName}), as S3 takes an access point's in place of a bucket's.
+     */
+    private void validatePolicyConditions(String policyBase64, String routedBucket,
                                            Map<String, String> fields, int contentLength) {
+        String requestedName = requestContext == null ? null : requestContext.getS3AccessPointRequestedName();
+        String bucket = requestedName != null ? requestedName : routedBucket;
         try {
             byte[] decoded = Base64.getDecoder().decode(policyBase64);
             JsonNode policy = OBJECT_MAPPER.readTree(decoded);
@@ -5506,6 +5535,14 @@ public class S3Controller {
                 actions.add(action);
             }
         }
+        String throughPoint = requestContext == null ? null : requestContext.getS3AccessPointArn();
+        S3AccessPointService points = throughPoint == null ? null : s3Service.resolveAccessPointService();
+        S3AccessPoint sourcePoint = points == null ? null : points.findByArn(throughPoint).orElse(null);
+        if (sourcePoint != null && !s3Service.connectionAllowedBy(sourcePoint,
+                RequestConnection.ofCurrent(currentVertxRequest), read)) {
+            // The source's access point "will only allow connections from the specified VPC ID".
+            throw new AwsException("AccessDenied", "Access Denied", 403);
+        }
         String credential = iamCredential(httpHeaders, uriInfo);
         for (String action : actions) {
             authorizeSourceIdentity(credential, source, action, authorization);
@@ -5553,8 +5590,8 @@ public class S3Controller {
      * operation for telling a missing object apart ({@link IamAuthorizedActions#missingObject}), and with
      * {@code AccessDenied} otherwise. S3's own check covers the bucket policy (see
      * {@link S3Service#authorizeObjectDataRead}); IAM, when it enforces, checks that action here against the caller's
-     * identity policies, as request-level IAM checks only the read. A version a request names is not covered, nor is an
-     * unsigned request, which IAM does not check.
+     * identity policies, as request-level IAM checks only the read, on the access point the read is made through as
+     * well. A version a request names is not covered, nor is an unsigned request, which IAM does not check.
      */
     private void authorizeObjectDataRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation, String bucket,
                                          String key, String versionId, S3Service.RequestAuthorization authorization) {
@@ -5566,10 +5603,13 @@ public class S3Controller {
             return;
         }
         // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
-        // bucket's tags, as it does for an ordinary listing.
+        // bucket's tags, as it does for an ordinary listing, first on the access point the read is made through, by
+        // its policy, as a listing through it is.
         String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
         try {
-            iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), resource);
+            for (String checked : throughRequestAccessPoint(resource, listing.get())) {
+                iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), checked);
+            }
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
@@ -5602,15 +5642,22 @@ public class S3Controller {
         return withheld == null ? response : withheld.build();
     }
 
-    /** Whether the caller is allowed {@code action} on the object, as {@link #withoutUnallowedHeaders} asks it. */
+    /**
+     * Whether the caller is allowed {@code action} on the object, as {@link #withoutUnallowedHeaders} asks it, and
+     * first on the object through the access point the request is made through ({@link #throughRequestAccessPoint}),
+     * which the access point's policy decides.
+     */
     private boolean allowsObjectRead(String action, String bucket, String key, String versionId,
                                      HttpHeaders httpHeaders, UriInfo uriInfo,
                                      S3Service.RequestAuthorization authorization) {
         try {
             String credential = iamCredential(httpHeaders, uriInfo);
             if (credential != null && iamEnforcementFilter.enforces()) {
-                iamEnforcementFilter.authorizeEntryResource(credential, S3ObjectActions.forVersion(action, versionId),
-                        S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key));
+                String checkedAction = S3ObjectActions.forVersion(action, versionId);
+                for (String checked : throughRequestAccessPoint(
+                        S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key))) {
+                    iamEnforcementFilter.authorizeEntryResource(credential, checkedAction, checked);
+                }
             }
             s3Service.authorizeObjectRead(bucket, key, versionId, action, authorization);
             return true;
@@ -5663,26 +5710,69 @@ public class S3Controller {
     private void authorizeCopiedTag(String credential, boolean checksIdentity, String action, String destBucket,
                                     String destKey, S3Service.RequestAuthorization authorization) {
         if (checksIdentity) {
-            String resource = S3ResourceArns.object(
-                    s3Service.bucketPartition(destBucket), destBucket, destKey);
-            S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
-                    s3Service.signedPrincipalResourcePolicyDecision(destBucket, action, resource, authorization);
-            iamEnforcementFilter.authorizeAdditionalResource(credential, action, resource,
-                    resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
+            authorizeDestinationIdentity(credential, action, destBucket, destKey, authorization);
         }
         s3Service.authorizeObjectCreationSetting(destBucket, destKey, action, authorization.withoutRequestKeys(), null);
+    }
+
+    /**
+     * IAM's check of {@code action} on a copy's destination object for the caller {@code credential} names, against
+     * the caller's policies and the bucket's policy, and first on the object through the access point the copy writes
+     * through ({@link #throughRequestAccessPoint}), which the access point's policy decides with the access point's
+     * tags ({@link IamEnforcementFilter#authorizeEntryResource}).
+     */
+    private void authorizeDestinationIdentity(String credential, String action, String destBucket, String destKey,
+                                              S3Service.RequestAuthorization authorization) {
+        String resource = S3ResourceArns.object(s3Service.bucketPartition(destBucket), destBucket, destKey);
+        for (String checked : throughRequestAccessPoint(resource)) {
+            if (!checked.equals(resource)) {
+                iamEnforcementFilter.authorizeEntryResource(credential, action, checked);
+            }
+        }
+        S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
+                s3Service.signedPrincipalResourcePolicyDecision(destBucket, action, resource, authorization);
+        iamEnforcementFilter.authorizeAdditionalResource(credential, action, resource,
+                resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
+    }
+
+    /**
+     * {@code resource} and first the resource through the access point the request is made through that it pairs
+     * with for the request's operation ({@link AccessPointRequests#through}); {@code resource} alone for a request
+     * made through none.
+     */
+    private List<String> throughRequestAccessPoint(String resource) {
+        return throughRequestAccessPoint(resource, null);
+    }
+
+    /**
+     * {@link #throughRequestAccessPoint(String)} for a check of {@code action} the request makes besides its own
+     * ({@link AccessPointRequests#through(String, String, List, String)}).
+     */
+    private List<String> throughRequestAccessPoint(String resource, String action) {
+        return requestContext == null ? List.of(resource)
+                : AccessPointRequests.through(requestContext.getS3AccessPointOperation(), action, List.of(resource),
+                        requestContext.getS3AccessPointArn());
     }
 
     /**
      * IAM's check of {@code action} on a copy's source object for the caller {@code credential} names, against the
      * caller's policies and the source bucket's policy together, each with the tags of the version the copy reads as
      * {@code s3:ExistingObjectTag/<key>}, as that version's own read is checked; nothing for a request naming no
-     * credential, or with IAM enforcement off.
+     * credential, or with IAM enforcement off. A source read through an access point is checked first on the object
+     * through it, against the access point's policy ({@link S3Service#signedPrincipalAccessPointDecision}).
      */
     private void authorizeSourceIdentity(String credential, CopySourceRef source, String action,
                                          S3Service.RequestAuthorization authorization) {
         String resource = S3ResourceArns.object(
                 s3Service.bucketPartition(source.bucket()), source.bucket(), source.objectKey());
+        S3Service.ThroughAccessPointEvaluation through = s3Service.signedPrincipalAccessPointDecision(
+                source.bucket(), source.objectKey(), source.versionId(), action, resource, authorization);
+        if (through != null) {
+            // The source's tags are its object's, read from the bucket, while it is checked through the access point.
+            iamEnforcementFilter.authorizeObjectResource(credential, action, through.resourceArn(), resource,
+                    source.versionId(), through.evaluation().decision(),
+                    through.evaluation().resourceOwnerAccountId());
+        }
         S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
                 s3Service.signedPrincipalResourcePolicyDecision(source.bucket(), source.objectKey(),
                         source.versionId(), action, resource, authorization);
@@ -5735,11 +5825,7 @@ public class S3Controller {
                 withAccessPointRoute(sourceAp,
                         () -> authorizeSourceIdentity(credential, source, action, authorization));
             } else if (checksIdentity) {
-                String resource = S3ResourceArns.object(s3Service.bucketPartition(destBucket), destBucket, destKey);
-                S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
-                        s3Service.signedPrincipalResourcePolicyDecision(destBucket, action, resource, authorization);
-                iamEnforcementFilter.authorizeAdditionalResource(credential, action, resource,
-                        resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
+                authorizeDestinationIdentity(credential, action, destBucket, destKey, authorization);
             }
             if (companion.source()) {
                 withAccessPointRoute(sourceAp,
@@ -5997,10 +6083,29 @@ public class S3Controller {
                 : (AwsArnUtils.isArnFor(bucket, "s3", "accesspoint")
                         ? apService.findByArn(bucket)
                         : apService.findByAlias(bucket));
-        S3AccessPoint ap = found.orElseThrow(() -> new AwsException(
-                "NoSuchAccessPoint", "The specified access point does not exist.", 404));
+        S3AccessPoint ap = found.orElseThrow(S3AccessPointService::noSuchAccessPoint);
         return new ResolvedCopySource(
                 new CopySourceRef(ap.getBucket(), parsed.objectKey(), parsed.versionId()), ap);
+    }
+
+    /**
+     * Refuses a copy that reads its source or writes its destination through an access point between buckets of two
+     * Regions, as the API reference says of CopyObject's and UploadPartCopy's {@code x-amz-copy-source}: "Amazon S3
+     * supports copy operations using Access points only when the source and destination buckets are in the same AWS
+     * Region". It documents no error for one that is not, which Floci answers with {@code 400 InvalidRequest}, the
+     * code of a request an access point does not serve, and that sentence. A copy between buckets alone crosses
+     * Regions as before, and a bucket that is missing is left for the copy to report.
+     */
+    private void requireSameRegionThroughAccessPoint(S3AccessPoint sourceAp, String sourceBucket, String destBucket) {
+        if (sourceAp == null && (requestContext == null || requestContext.getS3AccessPointArn() == null)) {
+            return;
+        }
+        Optional<String> sourceRegion = withAccessPointRoute(sourceAp, () -> s3Service.findBucketRegion(sourceBucket));
+        Optional<String> destRegion = s3Service.findBucketRegion(destBucket);
+        if (sourceRegion.isPresent() && destRegion.isPresent() && !sourceRegion.get().equals(destRegion.get())) {
+            throw new AwsException("InvalidRequest", "Amazon S3 supports copy operations using Access points only "
+                    + "when the source and destination buckets are in the same AWS Region.", 400);
+        }
     }
 
     private void withAccessPointRoute(S3AccessPoint accessPoint, Runnable action) {

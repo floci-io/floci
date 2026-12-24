@@ -303,7 +303,8 @@ final class RequestResourceMembers {
                 at = each.end();
             }
             regex.append(Pattern.quote(resource.substring(at))).append('$');
-            Matcher matched = Pattern.compile(regex.toString()).matcher(AwsArnUtils.parse(arn).resource());
+            Matcher matched = Pattern.compile(regex.toString(), Pattern.DOTALL)
+                    .matcher(AwsArnUtils.parse(arn).resource());
             int index = names.indexOf(variable);
             return matched.matches() && index >= 0 ? matched.group(index + 1) : null;
         }
@@ -654,6 +655,34 @@ final class RequestResourceMembers {
     }
 
     /**
+     * What a request made through an access point of a namespace is checked on (the table's {@code accessPoints}, from
+     * the user guide's pages on access points and botocore): {@code type} is the access point's own type;
+     * {@code operations} gives each operation a request may make through one, with the access point type of each
+     * type its request names that the operation's action acts on an access point type in place of; {@code keys} what
+     * each condition key of an access point holds; {@code made} what one holds for an operation making the access
+     * point, by key; {@code confined} the members of its record, by their path, that confine the connections it allows
+     * to those from what the member specifies ("this access point will only allow connections from the specified VPC
+     * ID").
+     */
+    record AccessPoints(String type, Map<String, Map<String, String>> operations, Map<String, AccessPointKey> keys,
+                        Map<String, Map<String, MadeAccessPointKey>> made, List<String> confined) {
+    }
+
+    /**
+     * What a condition key of an access point holds, exactly one of: the access point's ARN, of type {@code arn}; the
+     * value its ARN gives {@code variable}; the access point's record's {@code member}.
+     */
+    record AccessPointKey(String arn, String variable, String member) {
+    }
+
+    /**
+     * What a key of an access point's record holds for an operation making it: {@code then} where its request
+     * specifies the member {@code specified}, and {@code otherwise} where it does not.
+     */
+    record MadeAccessPointKey(String specified, String then, String otherwise) {
+    }
+
+    /**
      * What a request naming a thing in {@code through} is checked on besides it, by the type of the thing (the
      * table's {@code routes}, from the user guide's pages on inference profiles: Converse's {@code modelId}, naming an
      * inference profile, whose foundation models it is checked on too).
@@ -817,7 +846,8 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
-                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources) {
+                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
+                 Map<String, AccessPoints> accessPoints) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -882,8 +912,8 @@ final class RequestResourceMembers {
             names.add(variable.group(1));
             at = variable.end();
         }
-        Matcher values = Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString())
-                .matcher(arn);
+        Matcher values = Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString(),
+                Pattern.DOTALL).matcher(arn);
         if (!values.matches()) {
             return Optional.empty();
         }
@@ -1264,7 +1294,77 @@ final class RequestResourceMembers {
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
-                keyResources(document.path("keyResources"), entries, formats, actsOn));
+                keyResources(document.path("keyResources"), entries, formats, actsOn),
+                accessPoints(document.path("accessPoints"), actsOn, formats));
+    }
+
+    /**
+     * By namespace, what a request made through an access point is checked on ({@link AccessPoints}); refused unless
+     * the access point's own type, and each type an operation's request names and the access point type it pairs it
+     * with, is a type of the namespace the operation acts on, each key holds one thing, a variable its type's format
+     * has, and each operation making the access point acts on its type.
+     */
+    private static Map<String, AccessPoints> accessPoints(JsonNode node, Map<String, List<String>> actsOn,
+                                                          Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, AccessPoints> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
+            JsonNode entry = namespace.getValue();
+            String type = JsonNodes.asText(entry.path("type"), "");
+            ArnFormat own = kinds.get(type);
+            if (own == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " accessPoints gives " + namespace.getKey()
+                        + " the access point type " + type + ", which it has no format for");
+            }
+            Map<String, Map<String, String>> operations = new LinkedHashMap<>();
+            entry.path("operations").properties().forEach(operation -> {
+                Map<String, String> paired = new LinkedHashMap<>();
+                operation.getValue().properties().forEach(pair -> paired.put(pair.getKey(),
+                        JsonNodes.asText(pair.getValue(), "")));
+                List<String> acted = actsOn.getOrDefault(operation.getKey(), List.of());
+                if (!operation.getKey().startsWith(namespace.getKey() + ":") || !acted.containsAll(paired.keySet())
+                        || !acted.containsAll(paired.values())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " accessPoints pairs " + paired + " for "
+                            + operation.getKey() + ", types it does not act on");
+                }
+                operations.put(operation.getKey(), Map.copyOf(paired));
+            });
+            Map<String, AccessPointKey> keys = new LinkedHashMap<>();
+            entry.path("keys").properties().forEach(key -> {
+                AccessPointKey held = new AccessPointKey(text(key.getValue(), "arn"), text(key.getValue(), "variable"),
+                        text(key.getValue(), "member"));
+                long given = Stream.of(held.arn(), held.variable(), held.member()).filter(Objects::nonNull).count();
+                if (given != 1 || held.arn() != null && !kinds.containsKey(held.arn())
+                        || held.variable() != null && !own.format().contains("${" + held.variable() + "}")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " accessPoints gives " + key.getKey() + " as "
+                            + key.getValue() + ", not one thing of an access point");
+                }
+                keys.put(key.getKey(), held);
+            });
+            Map<String, Map<String, MadeAccessPointKey>> made = new LinkedHashMap<>();
+            entry.path("made").properties().forEach(operation -> {
+                Map<String, MadeAccessPointKey> held = new LinkedHashMap<>();
+                operation.getValue().properties().forEach(key -> held.put(key.getKey(), new MadeAccessPointKey(
+                        text(key.getValue(), "specified"), text(key.getValue(), "then"),
+                        text(key.getValue(), "otherwise"))));
+                if (!actsOn.getOrDefault(operation.getKey(), List.of()).contains(type)
+                        || !keys.keySet().containsAll(held.keySet())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " accessPoints makes " + held.keySet() + " for "
+                            + operation.getKey() + ", no keys of an access point it makes");
+                }
+                made.put(operation.getKey(), Map.copyOf(held));
+            });
+            List<String> confined = new ArrayList<>();
+            entry.path("confined").forEach(member -> confined.add(JsonNodes.asText(member, "")));
+            found.put(namespace.getKey(), new AccessPoints(type, Map.copyOf(operations), Map.copyOf(keys),
+                    Map.copyOf(made), List.copyOf(confined)));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The text of {@code node}'s field {@code name}; null where it has none. */
+    private static String text(JsonNode node, String name) {
+        return node.hasNonNull(name) ? JsonNodes.asText(node.path(name), "") : null;
     }
 
     /**
@@ -2425,9 +2525,13 @@ final class RequestResourceMembers {
         for (String alternate : alternates) {
             regex.append("|(?:").append(pattern(alternate).pattern()).append(')');
         }
-        return Pattern.compile(regex.toString());
+        return Pattern.compile(regex.toString(), Pattern.DOTALL);
     }
 
+    /**
+     * The pattern of {@code format}, a variable taking any character, a line break too, as an S3 object key may hold
+     * one, so a resource of the type fits it whatever its name.
+     */
     private static Pattern pattern(String format, Set<String> integers) {
         StringBuilder regex = new StringBuilder("^");
         Matcher variable = VARIABLE.matcher(format);
@@ -2442,6 +2546,7 @@ final class RequestResourceMembers {
             regex.append(integers.contains(variable.group(1)) ? "(" + value + ")" : value);
             at = variable.end();
         }
-        return Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString());
+        return Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString(),
+                Pattern.DOTALL);
     }
 }

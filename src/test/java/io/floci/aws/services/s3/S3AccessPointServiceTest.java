@@ -3,7 +3,9 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.storage.InMemoryStorage;
@@ -12,6 +14,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,7 +74,8 @@ class S3AccessPointServiceTest {
         assertNotNull(created.getCreationDate());
 
         // Default PAB is all-true
-        S3BlockPublicAccessSettings pab = S3BlockPublicAccessSettings.parse(created.getPublicAccessBlockConfiguration());
+        S3BlockPublicAccessSettings pab =
+                S3BlockPublicAccessSettings.parse(created.getPublicAccessBlockConfiguration());
         assertTrue(pab.blockPublicAcls());
         assertTrue(pab.ignorePublicAcls());
         assertTrue(pab.blockPublicPolicy());
@@ -210,6 +216,34 @@ class S3AccessPointServiceTest {
         assertEquals(404, noPolicyStatus.getHttpStatus());
     }
 
+    /**
+     * "Setting BlockPublicPolicy for a bucket [...] also causes Amazon S3 to reject calls to PutAccessPointPolicy for
+     * all of the bucket's same-account access points": the bucket's setting refuses a public policy its access point's
+     * own setting allows, and lets it through once the bucket no longer blocks it.
+     */
+    @Test
+    void aSameAccountBucketsBlockPublicPolicyRefusesAPublicAccessPointPolicy() {
+        String publicPolicy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/open-ap/object/*"}]}""";
+        service.create("open-ap", "my-bucket", ACCOUNT, null, null,
+                "<PublicAccessBlockConfiguration><BlockPublicPolicy>false</BlockPublicPolicy>"
+                        + "</PublicAccessBlockConfiguration>");
+        when(s3Service.sameAccountBucketBlockPublicAccess("my-bucket", ACCOUNT, ACCOUNT))
+                .thenReturn(new S3BlockPublicAccessSettings(false, false, true, false));
+
+        AwsException blocked = assertThrows(AwsException.class,
+                () -> service.putPolicy("open-ap", ACCOUNT, REGION, publicPolicy));
+        assertEquals("AccessDenied", blocked.getErrorCode());
+        assertEquals(403, blocked.getHttpStatus());
+
+        when(s3Service.sameAccountBucketBlockPublicAccess("my-bucket", ACCOUNT, ACCOUNT))
+                .thenReturn(S3BlockPublicAccessSettings.NONE);
+        service.putPolicy("open-ap", ACCOUNT, REGION, publicPolicy);
+        assertTrue(service.isPolicyPublic("open-ap", ACCOUNT, REGION));
+    }
+
     @Test
     void putPolicyRejectsMalformedPolicyGrammar() {
         service.create("grammar-ap", "my-bucket", ACCOUNT, null, null, null);
@@ -308,5 +342,110 @@ class S3AccessPointServiceTest {
 
         assertTrue(service.findByAlias(closedAp.getAlias()).isEmpty());
         assertTrue(service.findByAlias(keptAp.getAlias()).isPresent());
+    }
+
+    @Test
+    void tagsGivenOnCreateAreKeptAndTagResourceAndUntagResourceChangeThem() {
+        S3AccessPoint created = service.create("tagged-ap", "my-bucket", ACCOUNT, null, null, null,
+                Map.of("project", "trinity"));
+        assertEquals(Map.of("project", "trinity"), service.tags(created.arn()));
+
+        service.updateTags(created.arn(), existing -> {
+            Map<String, String> updated = new LinkedHashMap<>(existing);
+            updated.put("env", "prod");
+            return updated;
+        });
+        assertEquals(Map.of("project", "trinity", "env", "prod"), service.tags(created.arn()));
+        assertEquals(Map.of("project", "trinity", "env", "prod"),
+                store.getForAccount(ACCOUNT, REGION + "/tagged-ap").orElseThrow().getTags());
+
+        service.updateTags(created.arn(), existing -> Map.of());
+        assertEquals(Map.of(), service.tags(created.arn()));
+        assertEquals(Map.of(), service.tags("arn:aws:s3:us-east-1:000000000000:accesspoint/missing"));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.updateTags("arn:aws:s3:us-east-1:000000000000:accesspoint/missing", Map::copyOf));
+        assertEquals("NoSuchAccessPoint", missing.getErrorCode());
+    }
+
+    @Test
+    void theRecordOfAnAccessPointHoldsItsMembersAsGetAccessPointAnswersThem() {
+        S3AccessPoint vpc = service.create("vpc-ap", "my-bucket", ACCOUNT, null, "vpc-0a1b2c", null);
+        assertEquals(Map.of("NetworkOrigin", List.of("VPC"), "VpcConfiguration.VpcId", List.of("vpc-0a1b2c")),
+                service.recorded(vpc.arn(), List.of("NetworkOrigin", "VpcConfiguration.VpcId", "Missing")));
+        S3AccessPoint internet = service.create("internet-ap", "my-bucket", ACCOUNT, null, null, null);
+        assertEquals(Map.of("NetworkOrigin", List.of("Internet")),
+                service.recorded(internet.arn(), List.of("NetworkOrigin", "VpcConfiguration.VpcId")));
+    }
+
+    @Test
+    void aVpcAccessPointAllowsOnlyAConnectionThroughAnEndpointOfItsVpc() {
+        S3AccessPoint vpc = service.create("vpc-only-ap", "my-bucket", ACCOUNT, null, "vpc-0a1b2c", null);
+        S3AccessPoint internet = service.create("open-ap", "my-bucket", ACCOUNT, null, null, null);
+        RequestConnection direct = new RequestConnection("10.0.0.5", false, Map.of());
+        assertFalse(service.allows(vpc, direct));
+        assertFalse(service.allows(vpc, direct.through(endpointIn("vpc-9z8y7x"))));
+        assertTrue(service.allows(vpc, direct.through(endpointIn("vpc-0a1b2c"))));
+        assertTrue(service.allows(internet, direct));
+    }
+
+    /**
+     * The S3 user guide's block public access page reads an access point policy as a bucket policy "except in the
+     * following situations": "An access point that has a VPC network origin is always considered non-public", and "An
+     * access point policy that grants access to a set of access points using s3:DataAccessPointArn is considered
+     * public", where the same grant keeps a bucket policy private.
+     */
+    @Test
+    void anAccessPointPolicyIsPublicByWhatTheBlockPublicAccessPageListsForAccessPoints() {
+        String toEveryone = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                  "Resource":"*"}]}""";
+        String toASet = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                  "Resource":"*","Condition":{"StringLike":{
+                    "s3:DataAccessPointArn":"arn:aws:s3:us-east-1:000000000000:accesspoint/*"}}}]}""";
+        String toOne = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                  "Resource":"*","Condition":{"StringEquals":{
+                    "s3:DataAccessPointArn":"arn:aws:s3:us-east-1:000000000000:accesspoint/internet-ap"}}}]}""";
+        S3AccessPoint internet = service.create("internet-ap", "my-bucket", ACCOUNT, null, null, null);
+        S3AccessPoint vpc = service.create("vpc-ap", "my-bucket", ACCOUNT, null, "vpc-0a1b2c", null);
+
+        assertTrue(service.isPolicyPublic(internet, toEveryone));
+        assertFalse(service.isPolicyPublic(vpc, toEveryone));
+        assertTrue(service.isPolicyPublic(internet, toASet));
+        assertFalse(S3PublicAccessEvaluator.policyIsPublic(new ObjectMapper(), toASet));
+        assertFalse(service.isPolicyPublic(internet, toOne));
+    }
+
+    /**
+     * RestrictPublicBuckets "blocks all cross-account access to the access point or bucket (except by AWS service
+     * principals)" whose policy is public: the access point's own account is not refused, nor anyone while its policy
+     * is not public or the setting is off.
+     */
+    @Test
+    void anAccessPointRestrictingItsPublicPolicyRefusesOnlyAnotherAccount() {
+        String toEveryone = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                  "Resource":"*"}]}""";
+        String restrictOnly = "<PublicAccessBlockConfiguration><BlockPublicPolicy>false</BlockPublicPolicy>"
+                + "<RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>";
+        String open = "<PublicAccessBlockConfiguration><BlockPublicPolicy>false</BlockPublicPolicy>"
+                + "<RestrictPublicBuckets>false</RestrictPublicBuckets></PublicAccessBlockConfiguration>";
+        S3AccessPoint restricted = service.create("restricted-ap", "my-bucket", ACCOUNT, null, null, restrictOnly);
+        S3AccessPoint unrestricted = service.create("open-ap", "my-bucket", ACCOUNT, null, null, open);
+        S3AccessPoint vpc = service.create("vpc-ap", "my-bucket", ACCOUNT, null, "vpc-0a1b2c", restrictOnly);
+
+        assertFalse(service.restrictsAccount(restricted, "222222222222"));
+        service.putPolicy("restricted-ap", ACCOUNT, REGION, toEveryone);
+        service.putPolicy("open-ap", ACCOUNT, REGION, toEveryone);
+        service.putPolicy("vpc-ap", ACCOUNT, REGION, toEveryone);
+        assertTrue(service.restrictsAccount(restricted, "222222222222"));
+        assertFalse(service.restrictsAccount(restricted, ACCOUNT));
+        assertFalse(service.restrictsAccount(unrestricted, "222222222222"));
+        assertFalse(service.restrictsAccount(vpc, "222222222222"));
+    }
+
+    private static RequestEndpoint endpointIn(String vpcId) {
+        return new RequestEndpoint("vpce-1", vpcId, null, "10.0.0.5", ACCOUNT, null, null, null);
     }
 }
