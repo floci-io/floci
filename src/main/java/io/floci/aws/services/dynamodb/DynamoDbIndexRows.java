@@ -14,12 +14,12 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * The rows of one global secondary index, stored like the items of a table: in a map sorted by a
+ * The rows of one secondary index, stored like the items of a table: in a map sorted by a
  * {@link DynamoDbSortableKey}, which holds the hash of the partition key, the index key, the hash that orders its
  * ties and the table key. That is the order DynamoDB reads in.
  * {@link DynamoDbTableItems} guards every call with its lock.
  */
-final class DynamoDbGsiRows {
+final class DynamoDbIndexRows {
 
     /** What decides which items the index holds and their order. A recreated index with the same key shares it. */
     record Key(List<String> partitionKeyNames, List<String> sortKeyNames, Map<String, String> keyTypes) {
@@ -37,7 +37,7 @@ final class DynamoDbGsiRows {
     private final NavigableMap<String, JsonNode> rows = new TreeMap<>();
     private final Map<String, String> rowKeysByItemKey = new HashMap<>();
 
-    DynamoDbGsiRows(TableDefinition table, DynamoDbAccessPath accessPath) {
+    DynamoDbIndexRows(TableDefinition table, DynamoDbAccessPath accessPath) {
         this.accessPath = accessPath;
         this.partitionKeyNames = accessPath.partitionKeyNames();
         this.indexKeyNames = Stream.concat(partitionKeyNames.stream(), accessPath.sortKeyNames().stream()).toList();
