@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -151,9 +152,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        // The value each tag gets, null for one the update removes.
-        Map<String, String> tagChanges = new LinkedHashMap<>(tagUpdates);
-        tagRemovals.forEach(key -> tagChanges.put(key, null));
+        // The value each tag gets, null for one the update removes. IAM ignores the case of a key, so a key
+        // that only changes case is one tag, kept under the key it had.
+        Map<String, String> tagChanges = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        tagChanges.putAll(tagUpdates);
+        for (String key : tagRemovals) {
+            tagChanges.remove(key);
+            tagChanges.put(key, null);
+        }
 
         // By name or ARN, with the ID the group or customer managed policy had at that moment.
         LinkedHashMap<String, String> groupsAddedByThisAttempt = new LinkedHashMap<>();
@@ -165,7 +171,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
         boolean tagMutationStarted = false;
 
-        final String userId = user.getUserId();
+        String userId = user.getUserId();
         final String pathToRestore = priorPath;
         final String userIdToRestore = priorUserId;
         final String boundaryToRestore = priorPermissionsBoundary;
@@ -560,13 +566,15 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreTags(IamUpdateUndo undo, JsonNode prior, JsonNode written, IamUser user) {
         String userName = user.getUserName();
+        Map<String, String> live = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        live.putAll(user.getTags());
         List<String> added = new ArrayList<>();
         Map<String, String> replaced = new LinkedHashMap<>();
         for (String key : written.propertyNames()) {
             undo.attempt(() -> {
                 String before = CfnRollback.snapshotText(prior, key);
                 if (!undo.needsRestore("tag " + key, before, CfnRollback.snapshotText(written, key),
-                        user.getTags().get(key))) {
+                        live.get(key))) {
                     return;
                 }
                 if (before == null) {

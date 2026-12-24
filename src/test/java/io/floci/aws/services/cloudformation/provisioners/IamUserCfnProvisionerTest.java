@@ -677,6 +677,37 @@ class IamUserCfnProvisionerTest {
         assertEquals(List.of(), user.getAttachedPolicyArns());
     }
 
+    /** IAM ignores the case of a tag key, so putting {@code team} back would write over {@code TEAM}. */
+    @Test
+    void rollbackKeepsATagAddedUnderAnotherCaseAfterTheUpdate() {
+        StackResource r = updated("\"Tags\": [{\"Key\": \"team\", \"Value\": \"before\"}]", "");
+        realIam.tagUser("app-user", Map.of("TEAM", "later"));
+
+        AwsException failure = refusedRollback(r);
+
+        assertEquals("ConcurrentModification", failure.getErrorCode());
+        assertEquals("Cannot restore the tag team of user app-user because it was changed after the update.",
+                failure.getMessage());
+        assertEquals(Map.of("TEAM", "later"), realIam.getUser("app-user").getTags());
+    }
+
+    /** The second rollback finds the tag as it was before the update, and does not take it for a later change. */
+    @Test
+    void retriedRollbackRestoresATagWhoseKeyChangedCase() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        StackResource r = updated("\"Tags\": [{\"Key\": \"team\", \"Value\": \"before\"}], " + managed(before),
+                "\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}], " + managed(after));
+        doThrow(new AwsException("ServiceFailure", "attach failed", 500))
+                .doCallRealMethod().when(realIam).attachUserPolicy("app-user", before);
+
+        assertEquals("attach failed", refusedRollback(r).getMessage());
+        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+    }
+
     /** The update changed only a tag, so what someone edits meanwhile is not its to restore. */
     @Test
     void rollbackLeavesWhatTheUpdateDidNotChangeAlone() {
