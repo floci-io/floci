@@ -4363,7 +4363,22 @@ operation whose S3 request may be made through an access point (all but WriteGet
 `lambda:InvokeFunction` on the function the access point's configuration (S3 Control's
 GetAccessPointConfigurationForObjectLambda) names for it, where a transformation names the operation (GetObject,
 HeadObject, ListObjects, ListObjectsV2), and otherwise the operation's own request through the supporting access point
-it names. Floci stores no Object Lambda access point, so nothing checks them yet. An
+it names. Floci stores no Object Lambda access point, so nothing checks them yet. A request through a Multi-Region
+Access Point is read as one through an access point is, from the S3 user guide's pages on their
+[permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html),
+[requests](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html) and
+[operations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html), vendored by
+`tools/aws/fetch_s3_multi_region_access_points.py` (`multiRegionAccessPoints.s3` of the request resource table): its
+ARN, `arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}`, is an access point's with no Region; each
+operation the operations page says "can accept Multi-Region Access Point ARNs", and CopyObject, which botocore and
+that page say takes one "only as a destination", is checked on the resource its request names and on that resource's
+access point form; the underlying policy is that of the bucket the request is routed to; and `s3:DataAccessPointArn`
+and `s3:DataAccessPointAccount` hold what they do through an access point. Its control plane operations are read as
+any others: GetMultiRegionAccessPoint and its policy reads find the point by its `Name`, the routes operations by the
+ARN their `Mrap` holds. The Block Public Access settings the permissions page lists are not read, and
+`s3:ListAllMyBuckets`, which the operations page says a request managing one needs, is not put: the Service
+Reference, botocore and the S3 required permissions table give each control plane operation its own action alone.
+Floci serves no Multi-Region Access Point, so nothing checks them yet. An
 operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
 operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
 thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.
