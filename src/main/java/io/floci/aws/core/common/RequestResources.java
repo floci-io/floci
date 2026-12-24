@@ -2769,6 +2769,16 @@ public final class RequestResources {
     }
 
     /**
+     * The values {@code arn} gives the variables of {@code format}, an ARN format of a generated table
+     * ({@code arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}}), by the variable's
+     * name, each as short as the ARN allows; empty when the format does not describe the ARN. What {@link #namedArn}
+     * fills a related format with.
+     */
+    public static Optional<Map<String, String>> variablesOf(String format, String arn) {
+        return arn == null ? Optional.empty() : RequestResourceMembers.variables(format, arn);
+    }
+
+    /**
      * The ARN a generated table's {@code format} gives in {@code region} and {@code accountId}, each other variable of
      * it past the partition taking its value in {@code filling}; empty when {@code filling} leaves one of its variables
      * out, so the caller names nothing rather than every resource.

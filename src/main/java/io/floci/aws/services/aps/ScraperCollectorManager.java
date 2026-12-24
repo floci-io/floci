@@ -26,10 +26,12 @@ import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.core.docker.ContainerTeardown;
@@ -60,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -135,6 +138,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     private final OpenSearchService openSearch;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleAssumptionAuthorizer roleAssumptions;
+    private final RoleResourceAccessAuthorizer roleAccess;
     private final VpcContainerLeases vpcLeases;
     /** Removes the collectors an earlier Floci left, warning once about a failure that repeats. */
     private final ContainerReconciler leftovers;
@@ -164,9 +168,9 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                                    ContainerCredentialsEndpoint endpoint, ContainerReachableEndpoint floci,
                                    ScraperLogShipper logShipper, MskService msk, RedpandaManager redpanda,
                                    OpenSearchService openSearch, ServiceRoleAuthorizer serviceRoles,
-                                   RoleAssumptionAuthorizer roleAssumptions) {
+                                   RoleAssumptionAuthorizer roleAssumptions, RoleResourceAccessAuthorizer roleAccess) {
         this(containerBuilder, lifecycleManager, config, regionResolver, eks, ec2, aps, sessions, endpoint, floci,
-                logShipper, msk, redpanda, openSearch, serviceRoles, roleAssumptions, Clock.systemUTC());
+                logShipper, msk, redpanda, openSearch, serviceRoles, roleAssumptions, roleAccess, Clock.systemUTC());
     }
 
     /** {@link #ScraperCollectorManager} on {@code clock}, for tests that renew a collector's session. */
@@ -175,7 +179,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                             ApsService aps, EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint,
                             ContainerReachableEndpoint floci, ScraperLogShipper logShipper, MskService msk,
                             RedpandaManager redpanda, OpenSearchService openSearch, ServiceRoleAuthorizer serviceRoles,
-                            RoleAssumptionAuthorizer roleAssumptions, Clock clock) {
+                            RoleAssumptionAuthorizer roleAssumptions, RoleResourceAccessAuthorizer roleAccess,
+                            Clock clock) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
@@ -192,6 +197,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         this.openSearch = openSearch;
         this.serviceRoles = serviceRoles;
         this.roleAssumptions = roleAssumptions;
+        this.roleAccess = roleAccess;
         this.vpcLeases = new VpcContainerLeases(ec2, "AMP scraper", lifecycleManager::getDockerClient);
         this.leftovers = new ContainerReconciler(lifecycleManager, LOG);
         this.clock = clock;
@@ -265,9 +271,16 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 return unmet;
             }
         }
+        Optional<ExporterRun> run = exporter == null ? Optional.empty() : exporterRun(accountId, region,
+                scraper.getRoleArn(), exporter, scraper.getOpenSearchDomainCreatedAt(), null);
+        Map<String, String> kept = run.map(ExporterRun::kept).orElse(Map.of());
+        // Minted anew at each start, for this start's configuration and exporter alone.
+        ExporterTls tls = run.isPresent() && exporter.kind().answersOverTls()
+                ? ExporterTls.mint(exporter.kind()) : null;
         Optional<String> configuration = cloudWatch
-                ? CloudWatchCollector.configuration(scraper, datasetArn, accountId, region, floci.baseUrl(), exporter)
-                : configuration(scraper, workspaceArn, exporter);
+                ? CloudWatchCollector.configuration(scraper, datasetArn, accountId, region, floci.baseUrl(), exporter,
+                        kept, tls)
+                : configuration(scraper, workspaceArn, floci.baseUrl(), exporter, kept, tls);
         if (configuration.isEmpty()) {
             return Optional.of("The scrape configuration is not a YAML mapping.");
         }
@@ -288,10 +301,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         }
 
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                writer, source, cloudWatch, exporter, scraper.getOpenSearchDomainCreatedAt());
+                writer, source, cloudWatch, exporter, scraper.getOpenSearchDomainCreatedAt(), scraper.getRoleArn());
+        collector.exporterTls = tls;
         try {
             return launch(collector, scraper, subnetIds, configuration.get(), writerSession.get(),
-                    sourceSession.get(), now, admitted);
+                    sourceSession.get(), now, admitted, run.orElse(null));
         } catch (NoAddress e) {
             // Docker removed the container already; no subnet gave it an address.
             discard(collector);
@@ -302,9 +316,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         }
     }
 
+    /** Starts the collector, and its managed exporter as {@code run} gives it, or none while that is null. */
     private Optional<String> launch(Collector collector, Scraper scraper, List<String> subnetIds, String configuration,
                                     SessionCredential writerSession, SessionCredential sourceSession, Instant now,
-                                    long admitted) {
+                                    long admitted, ExporterRun run) {
         Cluster cluster = collector.cluster;
         String token = cluster == null ? null : token(cluster, collector.region, sourceSession, now);
         byte[] caCertificate = cluster == null
@@ -328,12 +343,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                     .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
                     .withExtraHost(API_SERVER_HOST, cluster.getNodePrivateIp());
         }
-        Optional<ExporterRun> run = collector.exporter == null ? Optional.empty() : exporterRun(collector);
-        if (run.isPresent() && run.get().broker() != null && !resolvesContainerNames(
+        if (run != null && run.broker() != null && !resolvesContainerNames(
                 containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null))) {
             // Docker's default bridge resolves no container names, so the exporter, which shares this container's
             // hosts file with its network namespace, finds the broker's advertised name here.
-            spec.withExtraHost(run.get().broker().name(), run.get().broker().address());
+            spec.withExtraHost(run.broker().name(), run.broker().address());
         }
         if (collector.cloudWatch) {
             // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
@@ -374,17 +388,17 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             discard(collector);
             return failure;
         }
-        if (run.isPresent()) {
+        if (run != null) {
             try {
-                collector.exporterContainerId = startExporter(collector, run.get());
-                collector.exporterRun = run.get();
+                collector.exporterContainerId = startExporter(collector, run);
+                collector.exporterRun = run;
             } catch (RuntimeException e) {
                 discard(collector);
                 return Optional.of("The " + collector.exporter.kind().title() + " exporter did not start: "
                         + e.getMessage());
             }
         } else if (collector.exporter != null) {
-            LOG.infov("AMP scraper {0} starts its {1} exporter once what it collects from runs",
+            LOG.infov("AMP scraper {0} starts its {1} exporter once what it collects from runs and lets it read",
                     collector.scraperId, collector.exporter.kind().title());
         }
         boolean registered;
@@ -452,24 +466,76 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
-     * How the collector's exporter runs against what it collects from as that runs now: the broker of the scraper's
-     * Kafka cluster, or the node of the OpenSearch domain the scraper resolved. Empty while there is none to reach.
+     * {@link #exporterRun(String, String, String, ManagedExporter, Instant, ExporterRun)} for the collector's scraper,
+     * its exporter's run as it is while the broker cannot list.
      */
     private Optional<ExporterRun> exporterRun(Collector collector) {
-        JsonNode configuration = collector.exporter.configuration();
-        return switch (collector.exporter.kind()) {
-            case KAFKA -> msk.getClusterForAccount(collector.accountId, configuration.path("clusterArn").asString())
-                    .flatMap(redpanda::siblingBroker)
-                    .map(broker -> new ExporterRun(config.services().aps().kafkaExporterImage(),
-                            KafkaExporter.command(broker.bootstrap(), configuration), broker));
-            case OPENSEARCH -> openSearch.findDomainForAccount(collector.accountId,
-                            configuration.path("domainArn").asString())
+        return exporterRun(collector.accountId, collector.region, collector.serviceRoleArn, collector.exporter,
+                collector.openSearchDomainCreatedAt, collector.exporterRun);
+    }
+
+    /**
+     * How a scraper's exporter runs against what it collects from as that runs now: the broker of the scraper's Kafka
+     * cluster, as far as the cluster's policy lets the scraper's service-linked role, {@code serviceRoleArn}, read it
+     * ({@link #kafkaAccess}), or the node of the OpenSearch domain the scraper resolved, created at
+     * {@code openSearchDomainCreatedAt}. Empty while there is none to reach or the policy lets it read nothing. While
+     * the broker cannot list what the policy is decided on, the run stays {@code current}, the one running against that
+     * broker, or none, so a listing that fails once does not stop an exporter that runs.
+     */
+    private Optional<ExporterRun> exporterRun(String accountId, String region, String serviceRoleArn,
+                                              ManagedExporter exporter, Instant openSearchDomainCreatedAt,
+                                              ExporterRun current) {
+        JsonNode configuration = exporter.configuration();
+        return switch (exporter.kind()) {
+            case KAFKA -> msk.getClusterForAccount(accountId, configuration.path("clusterArn").asString())
+                    .flatMap(cluster -> redpanda.siblingBroker(cluster).flatMap(broker -> {
+                        try {
+                            return kafkaAccess(region, serviceRoleArn, exporter, cluster).map(access ->
+                                    new ExporterRun(config.services().aps().kafkaExporterImage(),
+                                            KafkaExporter.command(broker.bootstrap(), access), broker,
+                                            keptByLabel(access)));
+                        } catch (KafkaExporter.Unlisted e) {
+                            LOG.debugv("AMP keeps the managed Kafka exporter of MSK cluster {0} as it runs: {1}",
+                                    cluster.getClusterName(), e.getMessage());
+                            return Optional.ofNullable(current).filter(run -> broker.equals(run.broker()));
+                        }
+                    }));
+            case OPENSEARCH -> openSearch.findDomainForAccount(accountId, configuration.path("domainArn").asString())
                     .filter(domain -> !domain.isDeleted() && domain.getCreatedAt() != null
-                            && domain.getCreatedAt().equals(collector.openSearchDomainCreatedAt))
+                            && domain.getCreatedAt().equals(openSearchDomainCreatedAt))
                     .flatMap(this::nodeAddress)
                     .map(address -> new ExporterRun(config.services().aps().opensearchExporterImage(),
-                            OpenSearchExporter.command(address), null));
+                            OpenSearchExporter.command(address), null, Map.of()));
         };
+    }
+
+    /**
+     * What the managed Kafka exporter may read of {@code cluster}, as the AMP user guide says: the cluster's policy has
+     * to allow the scraper's service-linked role, {@code serviceRoleArn}, the actions it lists
+     * ({@link IamAuthorizedActions#exporterGrants}), "even if the scraper uses roleConfiguration to send metrics to a
+     * workspace in another account", each decided as a service acting as that role is
+     * ({@link RoleResourceAccessAuthorizer#resourceRefusal}), with what its broker lists
+     * ({@link KafkaExporter#access}). Without IAM enforcement nothing is decided and the configuration's filters stand.
+     */
+    private Optional<KafkaExporter.Access> kafkaAccess(String region, String serviceRoleArn, ManagedExporter exporter,
+                                                       MskCluster cluster) {
+        List<IamAuthorizedActions.ExporterGrant> grants = IamAuthorizedActions.exporterGrants(exporter.kind().member());
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.of(KafkaExporter.unchecked(grants, exporter.configuration()));
+        }
+        return KafkaExporter.access(grants, cluster.getClusterArn(), exporter.configuration(),
+                KafkaExporter.listing(redpanda, cluster),
+                (action, arn) -> roleAccess.resourceRefusal(serviceRoleArn, action, arn, region).isEmpty());
+    }
+
+    /**
+     * The resources {@code access} allows, by label, each label's names as a relabel regex matching exactly them once
+     * Prometheus anchors it ({@link KafkaExporter#anyOf}); empty when nothing was decided.
+     */
+    static Map<String, String> keptByLabel(KafkaExporter.Access access) {
+        Map<String, String> kept = new LinkedHashMap<>();
+        access.keptByLabel().forEach((label, names) -> kept.put(label, KafkaExporter.anyOf(new TreeSet<>(names))));
+        return kept;
     }
 
     /** The address of the domain's node on Floci's network; empty while it runs no container. */
@@ -490,7 +556,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
     /**
      * Starts the scraper's exporter in the collector's network namespace, where the configuration's job of its name
-     * finds it at its target and from where it reaches what it collects from; the ID of its container.
+     * finds it at its target and from where it reaches what it collects from, holding the certificates it answers that
+     * job alone with where it has them ({@link ExporterTls}); the ID of its container.
      */
     private String startExporter(Collector collector, ExporterRun run) {
         ContainerSpec spec = containerBuilder.newContainer(run.image())
@@ -500,7 +567,15 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 .withCmd(run.command())
                 .withLogRotation()
                 .build();
-        return lifecycleManager.createAndStart(spec).containerId();
+        ExporterTls tls = collector.exporterTls;
+        if (tls == null) {
+            return lifecycleManager.createAndStart(spec).containerId();
+        }
+        return lifecycleManager.createAndStart(spec, id -> {
+            copy(id, ExporterTls.AUTHORITY_FILE, tls.authorityPem().getBytes(StandardCharsets.UTF_8));
+            copy(id, ExporterTls.CERTIFICATE_FILE, tls.serverCertificatePem().getBytes(StandardCharsets.UTF_8));
+            copy(id, ExporterTls.KEY_FILE, tls.serverKeyPem().getBytes(StandardCharsets.UTF_8));
+        }).containerId();
     }
 
     /**
@@ -665,7 +740,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
                 role(scraper, configuredRole(scraper, "targetRoleArn"), "writer"),
                 role(scraper, configuredRole(scraper, "sourceRoleArn"), "source"), cloudWatch,
-                ManagedExporter.of(scraper.getExporters()), scraper.getOpenSearchDomainCreatedAt());
+                ManagedExporter.of(scraper.getExporters()), scraper.getOpenSearchDomainCreatedAt(),
+                scraper.getRoleArn());
         Instant now = clock.instant();
         collector.containerId = containerId;
         collector.exporterContainerId = exporterContainerId;
@@ -802,7 +878,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * credentials endpoint, which rotates it; one handed keys is stopped once they rotate, which keys carry no expiry
      * its SDK could renew on, and the reconcile that called this starts it again with the new session. A collector
      * whose exporter stopped, or reads what it collects from where that no longer runs, at another address or none,
-     * or that waits for it and finds it, is stopped too, to start again against it as it runs now.
+     * or other than its policy now lets it read, or that waits for it and finds it, is stopped too, to start again
+     * against it as it runs now.
      */
     private void renew(Collector collector, Instant now) {
         if (collector.exporter != null) {
@@ -939,6 +1016,16 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
                                           ManagedExporter exporter) {
+        return configuration(scraper, workspaceArn, flociBaseUrl, exporter, Map.of(), null);
+    }
+
+    /**
+     * As {@link #configuration(Scraper, String, String, ManagedExporter)}, the exporter's job keeping only the metrics
+     * naming what {@code kept} holds and reaching the exporter with {@code tls}, or none
+     * ({@link ManagedExporter#pointJob(MappingNode, Map, ExporterTls)}).
+     */
+    static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
+                                          ManagedExporter exporter, Map<String, String> kept, ExporterTls tls) {
         Node root;
         try {
             root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
@@ -961,13 +1048,9 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         members.add(CortexYaml.tuple(remoteWrite, "remote_write"));
         mapping.setValue(members);
         if (exporter != null) {
-            exporter.pointJob(mapping);
+            exporter.pointJob(mapping, kept, tls);
         }
         return Optional.of(CortexYaml.serialize(mapping));
-    }
-
-    private Optional<String> configuration(Scraper scraper, String workspaceArn, ManagedExporter exporter) {
-        return configuration(scraper, workspaceArn, floci.baseUrl(), exporter);
     }
 
     /**
@@ -1147,6 +1230,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         final Instant openSearchDomainCreatedAt;
         /** What its link-local address on the container credentials endpoint's network is held under. */
         final String endpointOwner;
+        /** The scraper's service-linked role, which its managed exporter reads what it collects from as. */
+        final String serviceRoleArn;
         volatile String containerId;
         volatile Closeable logFollow;
         volatile Instant tokenMintedAt;
@@ -1157,9 +1242,12 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         volatile String exporterContainerId;
         /** How its exporter runs, or null while it runs none. */
         volatile ExporterRun exporterRun;
+        /** The certificates its exporter answers its job alone with, or null while it runs none that does. */
+        volatile ExporterTls exporterTls;
 
         Collector(String accountId, String region, String scraperId, String scraperArn, Cluster cluster, Role writer,
-                  Role source, boolean cloudWatch, ManagedExporter exporter, Instant openSearchDomainCreatedAt) {
+                  Role source, boolean cloudWatch, ManagedExporter exporter, Instant openSearchDomainCreatedAt,
+                  String serviceRoleArn) {
             this.accountId = accountId;
             this.region = region;
             this.scraperId = scraperId;
@@ -1171,15 +1259,19 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             this.exporter = exporter;
             this.openSearchDomainCreatedAt = openSearchDomainCreatedAt;
             this.endpointOwner = scraperArn + "#collector#" + UUID.randomUUID();
+            this.serviceRoleArn = serviceRoleArn;
         }
     }
 
     /**
-     * How a collector's managed exporter runs: its image and arguments, and the Kafka broker it reads, which the
-     * collector names in its hosts file where Docker resolves no container names, or null. Equal while what it
-     * collects from runs where it did.
+     * How a collector's managed exporter runs: its image and arguments, the Kafka broker it reads, which the collector
+     * names in its hosts file where Docker resolves no container names, or null, and the metrics the collector keeps,
+     * by the label naming what the resource's policy allows and a regex of those values, which its configuration is
+     * written with; none when nothing was decided. Equal while what it collects from runs where it did and the policy
+     * lets it read the same.
      */
-    record ExporterRun(String image, List<String> command, RedpandaManager.SiblingBroker broker) {
+    record ExporterRun(String image, List<String> command, RedpandaManager.SiblingBroker broker,
+                       Map<String, String> kept) {
     }
 
     /**

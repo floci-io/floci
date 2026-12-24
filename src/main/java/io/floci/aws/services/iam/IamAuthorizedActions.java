@@ -121,7 +121,9 @@ public final class IamAuthorizedActions {
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
      * policy grants Elastic Load Balancing for access logs, what an EventBridge V2 subscriber's delivery role is
-     * checked for, and what an EventBridge rule needs to reach its targets.
+     * checked for, what an EventBridge rule needs to reach its targets, what a scraper's managed exporter needs the
+     * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
+     * exporter, and the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -148,7 +150,34 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks) {
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks,
+                 Map<String, List<ExporterGrant>> exporterGrants,
+                 Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals) {
+    }
+
+    /**
+     * An action a scraper's managed exporter needs the policy of what it reads to allow the scraper's service-linked
+     * role, as the AMP user guide lists it ("Add an Amazon MSK cluster policy that allows the scraper's service-linked
+     * role the following actions"): the action, the Service Reference's resource type and ARN format it is checked on,
+     * and the member of the exporter's configuration it is decided for. The action on the resource the configuration
+     * names ({@code clusterArn}) carries no {@code name}; one on what a member selects ({@code topicFilter}) carries
+     * the variable of its format that names each resource selected ({@code TopicName}), its other variables those of
+     * the named resource's format.
+     */
+    public record ExporterGrant(String action, String type, String arnFormat, String member, String name) {
+
+        /** Whether this action is decided on the resource the exporter's configuration names. */
+        public boolean onNamed() {
+            return name == null;
+        }
+    }
+
+    /**
+     * Clusters whose policy may not allow actions of a namespace, as the AMP user guide gives them ("Serverless
+     * clusters do not accept cluster policies with kafka-cluster actions"): the value of botocore's enumeration that
+     * names them ({@code ClusterType}, {@code SERVERLESS}), with the enumeration's name, and the namespace.
+     */
+    public record ClusterPolicyRefusal(String shape, String value, String namespace) {
     }
 
     /**
@@ -996,6 +1025,12 @@ public final class IamAuthorizedActions {
         if (table.onFailureDestinationRoleActions().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no onFailureDestinationRoleActions");
         }
+        if (table.exporterGrants().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no exporterGrants");
+        }
+        if (table.clusterPolicyRefusals().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
+        }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
@@ -1644,6 +1679,52 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the managed exporter a scraper's request names in {@code member} ({@code kafkaConfiguration}) needs the
+     * policy of what it reads to allow the scraper's service-linked role, in the order the AMP user guide lists it.
+     * None where the file gives none.
+     */
+    public static List<ExporterGrant> exporterGrants(String member) {
+        return Holder.TABLE.exporterGrants().getOrDefault(member, List.of());
+    }
+
+    /**
+     * The resource a managed exporter's configuration names, its cluster, when {@code arn} is the ARN of one of what a
+     * member of the configuration selects, a topic or a consumer group of it: the format of the action on what is
+     * selected describes {@code arn}, and the format of the action on the named resource, filled with the same values,
+     * gives the cluster's ARN. The AMP user guide grants those actions in the cluster's own policy, so the cluster's
+     * policy is what decides them. Empty for an ARN no such format describes.
+     */
+    public static Optional<String> exporterNamedResource(String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        for (List<ExporterGrant> grants : Holder.TABLE.exporterGrants().values()) {
+            ExporterGrant named = grants.stream().filter(ExporterGrant::onNamed).findFirst().orElseThrow();
+            for (ExporterGrant grant : grants) {
+                if (grant.onNamed()) {
+                    continue;
+                }
+                Optional<String> owner = RequestResources.variablesOf(grant.arnFormat(), arn)
+                        .flatMap(values -> RequestResources.namedArn(named.arnFormat(), values, parsed.partition(),
+                                parsed.region(), parsed.accountId()));
+                if (owner.isPresent()) {
+                    return owner;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The clusters of {@code namespace} ({@code kafka}) whose policy may not allow actions of another namespace, as the
+     * AMP user guide gives them. None where the file gives none.
+     */
+    public static List<ClusterPolicyRefusal> clusterPolicyRefusals(String namespace) {
+        return Holder.TABLE.clusterPolicyRefusals().getOrDefault(namespace, List.of());
+    }
+
+    /**
      * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
      * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
      * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
@@ -1858,7 +1939,52 @@ public final class IamAuthorizedActions {
                 serviceOperationGrants(document.path("serviceOperationGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
                 resourceRequests(document.path("resourceRequests")),
-                stepFunctionsTasks(document.path("stepFunctionsTasks")));
+                stepFunctionsTasks(document.path("stepFunctionsTasks")),
+                exporterGrants(document.path("exporterGrants")),
+                clusterPolicyRefusals(document.path("clusterPolicyRefusals")));
+    }
+
+    /**
+     * What each managed exporter needs the policy of what it reads to allow, by the request member naming it: one
+     * action on the resource its configuration names, the others each with the variable naming what a member selects.
+     */
+    private static Map<String, List<ExporterGrant>> exporterGrants(JsonNode members) {
+        Map<String, List<ExporterGrant>> found = new LinkedHashMap<>();
+        members.properties().forEach(member -> {
+            List<ExporterGrant> grants = new ArrayList<>();
+            member.getValue().forEach(entry -> grants.add(new ExporterGrant(
+                    JsonNodes.asText(entry.path("action"), ""), JsonNodes.asText(entry.path("type"), ""),
+                    JsonNodes.asText(entry.path("arnFormat"), ""), JsonNodes.asText(entry.path("member"), ""),
+                    entry.has("name") ? JsonNodes.asText(entry.path("name"), "") : null)));
+            long onNamed = grants.stream().filter(ExporterGrant::onNamed).count();
+            if (onNamed != 1 || grants.stream().anyMatch(grant -> grant.action().indexOf(':') <= 0
+                    || grant.arnFormat().isEmpty() || grant.member().isEmpty() || "".equals(grant.name()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives exporterGrants." + member.getKey() + " "
+                        + member.getValue() + ", not one action on the resource its configuration names and the others"
+                        + " each with the variable naming what it selects");
+            }
+            found.put(member.getKey(), List.copyOf(grants));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The clusters of each namespace whose policy may not allow actions of another namespace. */
+    private static Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals(JsonNode namespaces) {
+        Map<String, List<ClusterPolicyRefusal>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<ClusterPolicyRefusal> refusals = new ArrayList<>();
+            namespace.getValue().forEach(entry -> refusals.add(new ClusterPolicyRefusal(
+                    JsonNodes.asText(entry.path("shape"), ""), JsonNodes.asText(entry.path("value"), ""),
+                    JsonNodes.asText(entry.path("namespace"), ""))));
+            if (refusals.isEmpty() || refusals.stream().anyMatch(refusal -> refusal.value().isEmpty()
+                    || refusal.namespace().isEmpty() || refusal.namespace().equals(namespace.getKey()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives clusterPolicyRefusals." + namespace.getKey()
+                        + " " + namespace.getValue() + ", not the values of clusters refusing another namespace's"
+                        + " actions");
+            }
+            found.put(namespace.getKey(), List.copyOf(refusals));
+        });
+        return Map.copyOf(found);
     }
 
     private static Map<String, Map<String, ResourceRequest>> resourceRequests(JsonNode namespaces) {

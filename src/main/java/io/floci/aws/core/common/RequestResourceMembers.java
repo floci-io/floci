@@ -862,7 +862,7 @@ final class RequestResourceMembers {
     }
 
     /** The values an ARN gives a format's variables, each as short as the ARN allows; empty when it fits no format. */
-    private static Optional<Map<String, String>> variables(String format, String arn) {
+    static Optional<Map<String, String>> variables(String format, String arn) {
         StringBuilder regex = new StringBuilder("^");
         List<String> names = new ArrayList<>();
         Matcher variable = VARIABLE.matcher(format);
