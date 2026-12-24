@@ -186,6 +186,14 @@ final class SesV2Json {
         return request == null ? null : JsonNodes.asText(request.path("Content").path("Raw").path("Data"), null);
     }
 
+    /**
+     * The sending-authorization ARN a SendEmail or SendBulkEmail body names for its From address
+     * ({@code FromEmailAddressIdentityArn}), null for none.
+     */
+    static String fromIdentityArn(JsonNode request) {
+        return request == null ? null : JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null);
+    }
+
     /** Read an optional string member, rejecting a non-string value the way the AWS deserialization layer does. */
     static String parseOptionString(JsonNode node, String field) {
         if (node.isMissingNode() || node.isNull()) {

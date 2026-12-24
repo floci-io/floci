@@ -1,19 +1,24 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ses.model.BulkEmailEntry;
+import io.floci.aws.services.ses.model.BulkEmailEntryResult;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -22,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * which the developer guide's transactional email page says SES checks permission for on every send. An address's
  * default overrides its domain's, as the guide's page on configuration sets gives it, and the send itself picks it the
  * same way. A raw message naming a set in its {@code X-SES-CONFIGURATION-SET} header is sent with that set, as SES
- * "only defaults to the assigned configuration set when no other set is specified at the time of sending".
+ * "only defaults to the assigned configuration set when no other set is specified at the time of sending". A delegate
+ * sender's send uses no default: "A default configuration set isn't applied to email sent by a delegate sender".
  */
 class SesStoredResourceArnsTest {
 
@@ -119,6 +125,68 @@ class SesStoredResourceArnsTest {
                     + "allowed.", assertThrows(AwsException.class, () -> service.sendEmail(send(content, " ")))
                     .getMessage());
         }
+    }
+
+    /**
+     * A send naming another account's identity by its sending-authorization ARN is a delegate sender's, from "a
+     * verified identity he doesn't own", and uses no default, whether the ARN is the member or a raw message's
+     * {@code X-SES-SOURCE-ARN} header; one naming the caller's own identity, or one with no account, uses the default.
+     * The send picks it the same way: a deleted default refuses the caller's own send and not the delegate's.
+     */
+    @Test
+    void aDelegateSendersSendUsesNoDefault() {
+        service.setEmailIdentityConfigurationSet(ADDRESS, "address-set", REGION);
+        String delegated = "arn:aws:ses:us-east-1:111111111111:identity/" + ADDRESS;
+        String own = "arn:aws:ses:us-east-1:000000000000:identity/" + ADDRESS;
+
+        assertEquals(Optional.empty(), defaulted(ADDRESS, JSON.createObjectNode()
+                .put("FromEmailAddressIdentityArn", delegated)));
+        assertEquals(Optional.empty(), defaulted(ADDRESS, raw("X-SES-SOURCE-ARN: " + delegated + "\r\n")));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, JSON.createObjectNode()
+                .put("FromEmailAddressIdentityArn", own)));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, JSON.createObjectNode()
+                .put("FromEmailAddressIdentityArn", "arn:aws:ses:us-east-1::identity/" + ADDRESS)));
+
+        service.deleteConfigurationSet("address-set", REGION);
+        EmailContent simple = new EmailContent.Simple("s", "b", null, List.of());
+        assertEquals("Configuration set <address-set> does not exist.", assertThrows(AwsException.class,
+                () -> service.sendEmail(send(simple, null).toBuilder().sourceArn(own).build())).getMessage());
+        assertDoesNotThrow(() -> service.sendEmail(send(simple, null).toBuilder().sourceArn(delegated).build()));
+    }
+
+    /**
+     * Either ARN authorizing an address the send sends from makes it a delegate's: a v2 raw message naming another
+     * account's identity in its {@code X-SES-FROM-ARN} header uses no default, as does a v1 raw send of the caller's
+     * own Source and SourceArn whose FromArn names one, and a delegate's bulk send uses none for any entry. An ARN given
+     * as the member wins over its header, as the send reads them.
+     */
+    @Test
+    void aSendEitherOfWhoseSenderArnsIsAnotherAccountsUsesNoDefault() {
+        service.setEmailIdentityConfigurationSet(ADDRESS, "address-set", REGION);
+        String delegated = "arn:aws:ses:us-east-1:111111111111:identity/" + ADDRESS;
+        String own = "arn:aws:ses:us-east-1:000000000000:identity/" + ADDRESS;
+
+        assertEquals(Optional.empty(), defaulted(ADDRESS, raw("X-SES-FROM-ARN: " + delegated + "\r\n")));
+        assertEquals(Optional.empty(), defaulted(ADDRESS,
+                raw("X-SES-SOURCE-ARN: " + own + "\r\nX-SES-FROM-ARN: " + delegated + "\r\n")));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS,
+                ((ObjectNode) raw("X-SES-SOURCE-ARN: " + delegated + "\r\n")).put("FromEmailAddressIdentityArn", own)));
+
+        service.deleteConfigurationSet("address-set", REGION);
+        SendEmailRequest rawSend = SendEmailRequest.builder().source(ADDRESS).sourceArn(own).fromArn(delegated)
+                .toAddresses(List.of("to@example.net")).region(REGION).content(new EmailContent.Raw(message("")))
+                .build();
+        assertDoesNotThrow(() -> service.sendEmail(rawSend));
+        assertEquals("Configuration set <address-set> does not exist.", assertThrows(AwsException.class,
+                () -> service.sendEmail(rawSend.toBuilder().fromArn(own).build())).getMessage());
+
+        List<BulkEmailEntryResult> results = service.sendBulkEmail(SendBulkEmailRequest.builder()
+                .source(ADDRESS).sourceArn(delegated).region(REGION)
+                .defaultContent(new EmailContent.InlineTemplate("s", "t", null, null, List.of()))
+                .entries(List.of(new BulkEmailEntry(List.of("to@example.net"), null, null, null, null, null)))
+                .build());
+        assertEquals(List.of(BulkEmailEntryResult.Status.SUCCESS),
+                results.stream().map(BulkEmailEntryResult::getStatus).toList());
     }
 
     @Test

@@ -44,7 +44,9 @@ public class SesStoredResourceArns implements StoredResourceArns {
      * What the identity a send from the address in {@code FromEmailAddress} uses records in {@code described}: its
      * default {@code ConfigurationSetName}, as botocore names that member of GetEmailIdentity's answer, which names
      * the configuration set a send naming none uses ({@link SesService#defaultConfigurationSetArn}); none for a send
-     * whose raw message names a set of its own, which the send uses instead. None for another member.
+     * whose raw message names a set of its own, which the send uses instead, or a delegate sender's send, under
+     * another account's identity its {@code FromEmailAddressIdentityArn} names, to which SES applies no default.
+     * None for another member.
      */
     @Override
     public Optional<String> described(String member, String value, String described, JsonNode request,
@@ -52,7 +54,8 @@ public class SesStoredResourceArns implements StoredResourceArns {
         if (!"FromEmailAddress".equals(member) || !"ConfigurationSetName".equals(described)) {
             return Optional.empty();
         }
-        return ses.defaultConfigurationSetArn(value, SesV2Json.rawMessageData(request), region);
+        return ses.defaultConfigurationSetArn(value, SesV2Json.fromIdentityArn(request),
+                SesV2Json.rawMessageData(request), region);
     }
 
     @Override
