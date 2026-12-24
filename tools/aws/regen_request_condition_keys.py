@@ -103,6 +103,10 @@ it. Two readings say which, and where:
   - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
     `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
     the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
+  - `bedrock-agentcore`: a request writing memory records is checked with each record's `namespaces` as
+    `bedrock-agentcore:namespace` and its `sourceNamespaces` as `bedrock-agentcore:sourceNamespace`; one reading them by
+    their strategy with its `memoryStrategyId` as `bedrock-agentcore:strategyId`; and one storing an event with each of
+    its `extractionConfig.namespaceVariables` as `bedrock-agentcore:namespaceVariable/` and the variable's name.
   - `ses`: a CreateIngressPoint or UpdateIngressPoint request is checked with the ARNs of the traffic policy and the
     rule set it attaches as `ses:MailManagerTrafficPolicyArn` and `ses:MailManagerRuleSetArn`, read from its
     `TrafficPolicyId` and `RuleSetId`, which give them by their IDs, and a CreateIngressPoint request with the type it
@@ -223,6 +227,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import fetch_apigateway_conditions
+import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
@@ -401,6 +406,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_ecs_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
+    "bedrock-agentcore": [{"model": "bedrock-agentcore",
+                           "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
+                           "fetcher": fetch_bedrock_agentcore_conditions}],
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
@@ -748,9 +756,12 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # in theirs (RenameTable's `/tables/{tableBucketARN}/{namespace}/{name}/rename`), and the IoT Jobs data plane's
 # DescribeJobExecution and UpdateJobExecution carry their `jobId`, which its page gives `iot:JobId` as ("Filters access
 # by jobId for iotjobsdata:DescribeJobExecution and iotjobsdata:UpdateJobExecution APIs"), in theirs
-# (`/things/{thingName}/jobs/{jobId}`). Granted for each namespace whose path members a key is read from, by the
-# namespace of the action taking the key; another's are not read.
-PATH_MEMBER_NAMESPACES = ("eks", "iotjobsdata", "s3tables")
+# (`/things/{thingName}/jobs/{jobId}`). Bedrock AgentCore's GetEvent, DeleteEvent, ListEvents and ListSessions carry
+# their `actorId` and `sessionId`, which its page gives `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId` as
+# ("Filters access by Actor Id", "Filters access by Memory Session Id"), in theirs
+# (`/memories/{memoryId}/actor/{actorId}/sessions/{sessionId}`). Granted for each namespace whose path members a key is
+# read from, by the namespace of the action taking the key; another's are not read.
+PATH_MEMBER_NAMESPACES = ("bedrock-agentcore", "eks", "iotjobsdata", "s3tables")
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -1594,6 +1605,10 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                         # element botocore names the list's own by.
                         carried, shape = carried_member(model, top, within + ".*", True) if protocol == "rest-xml" \
                             else (carried + ".*", model["shapes"][shape]["member"]["shape"])
+                    if model["shapes"][shape].get("type") == "map" and "${" in key and exact:
+                        # A map a page gives a key ending in a variable by its path: each entry's value, under the
+                        # key its own key fills the variable of.
+                        carried, shape = carried + ".*()", model["shapes"][shape]["value"]["shape"]
                     yield action, key, carried + (f"#{document}" if document else ""), shape
 
 

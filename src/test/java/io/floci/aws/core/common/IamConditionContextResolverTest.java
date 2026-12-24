@@ -871,6 +871,42 @@ class IamConditionContextResolverTest {
         }
     }
 
+    /** AgentCore's memory record requests, which Floci serves none of: each record written is read apart. */
+    @Test
+    void anAgentCoreMemoryRecordsNamespacesAndStrategyAreRead() throws Exception {
+        String records = "/memories/mem-0123456789/memoryRecords";
+        String create = "bedrock-agentcore:BatchCreateMemoryRecords";
+        ContainerRequestContext created = webRequest("POST", records + "/batchCreate", """
+                {"records":[{"namespaces":["/org/acme/"]},{"namespaces":["/org/globex/"]}]}""");
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("floci.bufferedJsonBody", created.getProperty("floci.bufferedJsonBody"));
+        doAnswer(call -> properties.put(call.getArgument(0), call.getArgument(1)))
+                .when(created).setProperty(anyString(), any());
+        when(created.getProperty(anyString())).thenAnswer(call -> properties.get(call.getArgument(0)));
+        Map<String, List<String>> first = resolver.resolve("bedrock-agentcore", create, created);
+        assertEquals(Map.of("bedrock-agentcore:namespace", List.of("/org/acme/")), first);
+        assertEquals(List.of(Map.of("bedrock-agentcore:namespace", List.of("/org/globex/"))),
+                resolver.entryContexts(create, created, first));
+
+        assertEquals(Map.of("bedrock-agentcore:namespace", List.of("/org/acme/"),
+                        "bedrock-agentcore:sourceNamespace", List.of("/org/globex/")),
+                resolver.resolve("bedrock-agentcore", "bedrock-agentcore:BatchUpdateMemoryRecords",
+                        webRequest("POST", records + "/batchUpdate", """
+                                {"records":[{"memoryRecordId":"mem-1","namespaces":["/org/acme/"],
+                                "sourceNamespaces":["/org/globex/"]}]}""")));
+        assertEquals(Map.of("bedrock-agentcore:namespace", List.of("/org/acme/"),
+                        "bedrock-agentcore:strategyId", List.of("summary-1")),
+                resolver.resolve("bedrock-agentcore", "bedrock-agentcore:ListMemoryRecords",
+                        webRequest("POST", records, """
+                                {"namespace":"/org/acme/","memoryStrategyId":"summary-1"}""")));
+        // A search gives its strategy in its criteria; one beside them, which the request has no such member for, is
+        // no strategy it searches.
+        assertEquals(Map.of("bedrock-agentcore:strategyId", List.of("summary-1")),
+                resolver.resolve("bedrock-agentcore", "bedrock-agentcore:RetrieveMemoryRecords",
+                        webRequest("POST", "/memories/mem-0123456789/retrieve", """
+                                {"memoryStrategyId":"other","searchCriteria":{"memoryStrategyId":"summary-1"}}""")));
+    }
+
     private ContainerRequestContext webRequest(String method, String path, String body) throws Exception {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         UriInfo uriInfo = mock(UriInfo.class);

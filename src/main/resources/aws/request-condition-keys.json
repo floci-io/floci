@@ -119,8 +119,15 @@
     "batch:UpdateServiceJob": [
       "batch:SchedulingPriority"
     ],
+    "bedrock-agentcore:BatchCreateMemoryRecords": [
+      "bedrock-agentcore:namespace"
+    ],
     "bedrock-agentcore:BatchDeleteMemoryRecords": [
       "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:BatchUpdateMemoryRecords": [
+      "bedrock-agentcore:namespace",
+      "bedrock-agentcore:sourceNamespace"
     ],
     "bedrock-agentcore:CompleteResourceTokenAuth": [
       "bedrock-agentcore:userid"
@@ -139,13 +146,22 @@
     ],
     "bedrock-agentcore:CreateEvent": [
       "bedrock-agentcore:actorId",
+      "bedrock-agentcore:namespaceVariable/${VariableName}",
       "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:CreatePaymentManager": [
       "bedrock-agentcore:DiscoveryUrl"
     ],
+    "bedrock-agentcore:DeleteEvent": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
+    ],
     "bedrock-agentcore:DeleteMemoryRecord": [
       "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:GetEvent": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:GetMemoryRecord": [
       "bedrock-agentcore:namespace"
@@ -155,15 +171,28 @@
     ],
     "bedrock-agentcore:IngestData": [
       "bedrock-agentcore:actorId",
+      "bedrock-agentcore:namespaceVariable/${VariableName}",
+      "bedrock-agentcore:sessionId"
+    ],
+    "bedrock-agentcore:ListEvents": [
+      "bedrock-agentcore:actorId",
       "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:ListMemoryRecords": [
       "bedrock-agentcore:namespace",
-      "bedrock-agentcore:namespacePath"
+      "bedrock-agentcore:namespacePath",
+      "bedrock-agentcore:strategyId"
+    ],
+    "bedrock-agentcore:ListSessions": [
+      "bedrock-agentcore:actorId"
     ],
     "bedrock-agentcore:RetrieveMemoryRecords": [
       "bedrock-agentcore:namespace",
-      "bedrock-agentcore:namespacePath"
+      "bedrock-agentcore:namespacePath",
+      "bedrock-agentcore:strategyId"
+    ],
+    "bedrock-agentcore:StartMemoryExtractionJob": [
+      "bedrock-agentcore:strategyId"
     ],
     "bedrock-agentcore:UpdateAgentRuntime": [
       "bedrock-agentcore:securityGroups",
@@ -3412,10 +3441,19 @@
     "bedrock-agentcore:namespacePath": [
       "String"
     ],
+    "bedrock-agentcore:namespaceVariable/${VariableName}": [
+      "String"
+    ],
     "bedrock-agentcore:securityGroups": [
       "ArrayOfString"
     ],
     "bedrock-agentcore:sessionId": [
+      "String"
+    ],
+    "bedrock-agentcore:sourceNamespace": [
+      "String"
+    ],
+    "bedrock-agentcore:strategyId": [
       "String"
     ],
     "bedrock-agentcore:subnets": [
@@ -5891,9 +5929,22 @@
         "schedulingPriority"
       ]
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "records.*.namespaces.*"
+      ]
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "bedrock-agentcore:namespace": [
         "records.*.namespace"
+      ]
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "records.*.namespaces.*"
+      ],
+      "bedrock-agentcore:sourceNamespace": [
+        "records.*.sourceNamespaces.*"
       ]
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
@@ -5929,6 +5980,9 @@
       "bedrock-agentcore:actorId": [
         "actorId"
       ],
+      "bedrock-agentcore:namespaceVariable/${VariableName}": [
+        "extractionConfig.namespaceVariables.*()"
+      ],
       "bedrock-agentcore:sessionId": [
         "sessionId"
       ]
@@ -5938,9 +5992,25 @@
         "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
       ]
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
+      ]
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "bedrock-agentcore:namespace": [
         "?namespace"
+      ]
+    },
+    "bedrock-agentcore:GetEvent": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
       ]
     },
     "bedrock-agentcore:GetMemoryRecord": {
@@ -5957,8 +6027,19 @@
       "bedrock-agentcore:actorId": [
         "actorId"
       ],
+      "bedrock-agentcore:namespaceVariable/${VariableName}": [
+        "extractionConfig.namespaceVariables.*()"
+      ],
       "bedrock-agentcore:sessionId": [
         "sessionId"
+      ]
+    },
+    "bedrock-agentcore:ListEvents": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
       ]
     },
     "bedrock-agentcore:ListMemoryRecords": {
@@ -5967,6 +6048,14 @@
       ],
       "bedrock-agentcore:namespacePath": [
         "namespacePath"
+      ],
+      "bedrock-agentcore:strategyId": [
+        "memoryStrategyId"
+      ]
+    },
+    "bedrock-agentcore:ListSessions": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
       ]
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
@@ -5975,6 +6064,9 @@
       ],
       "bedrock-agentcore:namespacePath": [
         "namespacePath"
+      ],
+      "bedrock-agentcore:strategyId": [
+        "searchCriteria.memoryStrategyId"
       ]
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
@@ -11300,8 +11392,15 @@
     "batch:UpdateServiceJob": {
       "schedulingPriority": "Integer"
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "records.*.namespaces.*": "Namespace"
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "records.*.namespace": "Namespace"
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "records.*.namespaces.*": "Namespace",
+      "records.*.sourceNamespaces.*": "Namespace"
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
       "userIdentifier.userId": "UserIdType"
@@ -11320,13 +11419,22 @@
     },
     "bedrock-agentcore:CreateEvent": {
       "actorId": "ActorId",
+      "extractionConfig.namespaceVariables.*()": "NamespaceVariableValue",
       "sessionId": "SessionId"
     },
     "bedrock-agentcore:CreatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "?namespace": "Namespace"
+    },
+    "bedrock-agentcore:GetEvent": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
     },
     "bedrock-agentcore:GetMemoryRecord": {
       "?namespace": "Namespace"
@@ -11336,15 +11444,25 @@
     },
     "bedrock-agentcore:IngestData": {
       "actorId": "ActorId",
+      "extractionConfig.namespaceVariables.*()": "NamespaceVariableValue",
       "sessionId": "SessionId"
     },
+    "bedrock-agentcore:ListEvents": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
+    },
     "bedrock-agentcore:ListMemoryRecords": {
+      "memoryStrategyId": "MemoryStrategyId",
       "namespace": "Namespace",
       "namespacePath": "Namespace"
+    },
+    "bedrock-agentcore:ListSessions": {
+      "/actorId": "ActorId"
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
       "namespace": "Namespace",
-      "namespacePath": "Namespace"
+      "namespacePath": "Namespace",
+      "searchCriteria.memoryStrategyId": "MemoryStrategyId"
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
       "networkConfiguration.networkModeConfig.securityGroups.*": "SecurityGroupId",
@@ -13810,8 +13928,15 @@
     "batch:UpdateServiceJob": {
       "schedulingPriority": "integer"
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "records.*.namespaces.*": "string"
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "records.*.namespace": "string"
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "records.*.namespaces.*": "string",
+      "records.*.sourceNamespaces.*": "string"
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
       "userIdentifier.userId": "string"
@@ -13830,13 +13955,22 @@
     },
     "bedrock-agentcore:CreateEvent": {
       "actorId": "string",
+      "extractionConfig.namespaceVariables.*()": "string",
       "sessionId": "string"
     },
     "bedrock-agentcore:CreatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "/actorId": "string",
+      "/sessionId": "string"
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "?namespace": "string"
+    },
+    "bedrock-agentcore:GetEvent": {
+      "/actorId": "string",
+      "/sessionId": "string"
     },
     "bedrock-agentcore:GetMemoryRecord": {
       "?namespace": "string"
@@ -13846,15 +13980,25 @@
     },
     "bedrock-agentcore:IngestData": {
       "actorId": "string",
+      "extractionConfig.namespaceVariables.*()": "string",
       "sessionId": "string"
     },
+    "bedrock-agentcore:ListEvents": {
+      "/actorId": "string",
+      "/sessionId": "string"
+    },
     "bedrock-agentcore:ListMemoryRecords": {
+      "memoryStrategyId": "string",
       "namespace": "string",
       "namespacePath": "string"
+    },
+    "bedrock-agentcore:ListSessions": {
+      "/actorId": "string"
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
       "namespace": "string",
-      "namespacePath": "string"
+      "namespacePath": "string",
+      "searchCriteria.memoryStrategyId": "string"
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
       "networkConfiguration.networkModeConfig.securityGroups.*": "string",
@@ -16354,18 +16498,24 @@
     "backup:UpdateReportPlan": "rest-json",
     "batch:SubmitServiceJob": "rest-json",
     "batch:UpdateServiceJob": "rest-json",
+    "bedrock-agentcore:BatchCreateMemoryRecords": "rest-json",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "rest-json",
+    "bedrock-agentcore:BatchUpdateMemoryRecords": "rest-json",
     "bedrock-agentcore:CompleteResourceTokenAuth": "rest-json",
     "bedrock-agentcore:CreateAgentRuntime": "rest-json",
     "bedrock-agentcore:CreateBrowser": "rest-json",
     "bedrock-agentcore:CreateCodeInterpreter": "rest-json",
     "bedrock-agentcore:CreateEvent": "rest-json",
     "bedrock-agentcore:CreatePaymentManager": "rest-json",
+    "bedrock-agentcore:DeleteEvent": "rest-json",
     "bedrock-agentcore:DeleteMemoryRecord": "rest-json",
+    "bedrock-agentcore:GetEvent": "rest-json",
     "bedrock-agentcore:GetMemoryRecord": "rest-json",
     "bedrock-agentcore:GetWorkloadAccessTokenForUserId": "rest-json",
     "bedrock-agentcore:IngestData": "rest-json",
+    "bedrock-agentcore:ListEvents": "rest-json",
     "bedrock-agentcore:ListMemoryRecords": "rest-json",
+    "bedrock-agentcore:ListSessions": "rest-json",
     "bedrock-agentcore:RetrieveMemoryRecords": "rest-json",
     "bedrock-agentcore:UpdateAgentRuntime": "rest-json",
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
@@ -18121,7 +18271,9 @@
   },
   "entryLists": {
     "aws-marketplace:StartChangeSet": "ChangeSet",
+    "bedrock-agentcore:BatchCreateMemoryRecords": "records",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+    "bedrock-agentcore:BatchUpdateMemoryRecords": "records",
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",

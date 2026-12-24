@@ -1232,6 +1232,29 @@ def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path(
         assert document["members"][action] == {"iot:JobId": ["/jobId"]}
 
 
+def test_the_vendored_table_reads_every_agentcore_memory_key_a_request_carries():
+    members = json.loads(OUTPUT.read_text())["members"]
+    read = {action.split(":", 1)[1]: {key.split(":", 1)[1]: paths for key, paths in keys.items()}
+            for action, keys in members.items() if action.startswith("bedrock-agentcore:")}
+    in_path = {"actorId": ["/actorId"], "sessionId": ["/sessionId"]}
+    for operation in ("GetEvent", "DeleteEvent", "ListEvents"):
+        assert read[operation] == in_path
+    assert read["ListSessions"] == {"actorId": ["/actorId"]}
+    for operation in ("CreateEvent", "IngestData"):
+        assert read[operation] == {"actorId": ["actorId"], "sessionId": ["sessionId"],
+                                   "namespaceVariable/${VariableName}": ["extractionConfig.namespaceVariables.*()"]}
+    assert read["BatchCreateMemoryRecords"] == {"namespace": ["records.*.namespaces.*"]}
+    assert read["BatchUpdateMemoryRecords"] == {"namespace": ["records.*.namespaces.*"],
+                                                "sourceNamespace": ["records.*.sourceNamespaces.*"]}
+    # The operations the page does not name for the key read it by its own name.
+    assert read["BatchDeleteMemoryRecords"] == {"namespace": ["records.*.namespace"]}
+    assert read["GetMemoryRecord"] == {"namespace": ["?namespace"]}
+    assert read["ListMemoryRecords"]["strategyId"] == ["memoryStrategyId"]
+    assert read["RetrieveMemoryRecords"]["strategyId"] == ["searchCriteria.memoryStrategyId"]
+    # Its request gives a job by its ID alone, so it carries no strategy.
+    assert "StartMemoryExtractionJob" not in read
+
+
 def test_the_vendored_table_reads_each_marketplace_changes_type():
     document = json.loads(OUTPUT.read_text())
     assert "catalog:ChangeType" in document["actions"]["aws-marketplace:StartChangeSet"]
@@ -2262,7 +2285,9 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["entryLists"] == {"aws-marketplace:StartChangeSet": "ChangeSet",
+                                      "bedrock-agentcore:BatchCreateMemoryRecords": "records",
                                       "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+                                      "bedrock-agentcore:BatchUpdateMemoryRecords": "records",
                                       "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
                                       "ecs:RegisterTaskDefinition": "containerDefinitions",
                                       "events:PutEvents": "Entries", "sagemaker:CreateTrainingJob": "InputDataConfig"}
