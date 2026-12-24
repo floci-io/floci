@@ -20689,7 +20689,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
      * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
      * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
-     * one with 125, {@code gp3a} included), though the per-GiB limit still refuses more than the size takes. The
+     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though the per-GiB limit still refuses more than the size takes. The
      * volumes a launch's IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's,
      * as CreateVolume's does.
      */
