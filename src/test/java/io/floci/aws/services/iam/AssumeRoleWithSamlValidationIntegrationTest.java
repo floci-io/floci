@@ -392,6 +392,18 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     }
 
     @Test
+    void anUnknownRolesRefusalIsLoggedWithTheProviderAndSubject() {
+        ensureProviderRegistered();
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/never-created-" + UUID.randomUUID().toString().substring(0, 8);
+        String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
+
+        List<String> logged = trustRefusalsLogged(role, () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=" + PROVIDER + " subject=saml-subject action=sts:AssumeRoleWithSAML"
+                + " role=" + role + ", which does not exist"), logged);
+    }
+
+    @Test
     void trustPolicyRefusingTheAssertionsTagsIsLoggedForTheTagging() {
         String role = createRole(true);
         String assertion = assertionCarryingTags(role, tag("Project", "Automation"));

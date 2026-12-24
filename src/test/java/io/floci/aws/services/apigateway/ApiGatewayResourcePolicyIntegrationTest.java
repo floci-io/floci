@@ -482,13 +482,8 @@ class ApiGatewayResourcePolicyIntegrationTest {
 
     /** The refusals the enforcement filter logs naming {@code apiId} while {@code call} runs. */
     private static List<String> refusalsLogged(String apiId, Callable<?> call) {
-        return LogCapture.formatted(IamEnforcementFilter.class, () -> {
-            try {
-                call.call();
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        }).stream().filter(line -> line.startsWith("IAM enforcement DENY") && line.contains(apiId)).toList();
+        return LogCapture.formattedCalling(IamEnforcementFilter.class, call).stream()
+                .filter(line -> line.startsWith("IAM enforcement DENY") && line.contains(apiId)).toList();
     }
 
     private static String methodArn(String apiId, String verb, String pathPart) {

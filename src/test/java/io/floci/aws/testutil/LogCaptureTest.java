@@ -101,6 +101,42 @@ class LogCaptureTest {
     }
 
     @Test
+    void formattedCallingReadsWhatACallThatMayThrowLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+            logger.log(Level.INFO, "called {0}", "once");
+            return null;
+        });
+
+        assertEquals(List.of("called once"), logged);
+    }
+
+    @Test
+    void formattedCallingRethrowsACheckedExceptionWrapped() {
+        Exception checked = new Exception("checked");
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw checked;
+                }));
+
+        assertEquals(checked, thrown.getCause());
+    }
+
+    @Test
+    void formattedCallingRethrowsAnUncheckedExceptionAsItIs() {
+        IllegalArgumentException unchecked = new IllegalArgumentException("unchecked");
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw unchecked;
+                }));
+
+        assertEquals(unchecked, thrown);
+    }
+
+    @Test
     void listenFromThisThreadHandsOverEachRecordAsItIsLoggedAndLeavesOutAnotherThread() {
         Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
         List<String> events = new ArrayList<>();

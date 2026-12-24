@@ -220,6 +220,20 @@ class AssumeRoleTrustPolicyIntegrationTest {
                 + ":root action=sts:TagSession role=" + roleArn), logged);
     }
 
+    /** A role that does not exist is refused by STS, which logs that it does not exist. */
+    @Test
+    void anUnknownRolesRefusalIsLogged() {
+        String roleArn = "arn:aws:iam::" + ACCOUNT_B + ":role/never-created-"
+                + UUID.randomUUID().toString().substring(0, 8);
+
+        List<String> logged = loggedFor(StsQueryHandler.class, roleArn, () -> assumeRole(ACCOUNT_B, roleArn)
+                .statusCode(403)
+                .body(containsString("is not authorized to perform: sts:AssumeRole on resource: " + roleArn)));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT_B + ":root action=sts:AssumeRole role="
+                + roleArn + ", which does not exist"), logged);
+    }
+
     @Test
     void unknownRoleIsDenied() {
         String roleArn = "arn:aws:iam::" + ACCOUNT_B + ":role/never-created-"

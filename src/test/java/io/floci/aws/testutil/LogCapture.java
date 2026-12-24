@@ -5,6 +5,7 @@ import org.jboss.logmanager.ExtLogRecord;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +61,22 @@ public final class LogCapture {
      */
     public static List<String> formatted(Class<?> source, Runnable action) {
         return capture(source, action).stream().map(LogCapture::formatted).toList();
+    }
+
+    /**
+     * As {@link #formatted(Class, Runnable)}, for an action that may throw a checked exception, as a signed request
+     * does: the exception is rethrown wrapped in an {@link IllegalStateException}.
+     */
+    public static List<String> formattedCalling(Class<?> source, Callable<?> action) {
+        return formatted(source, () -> {
+            try {
+                action.call();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
     }
 
     /**

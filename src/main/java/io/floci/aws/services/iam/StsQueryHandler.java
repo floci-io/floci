@@ -70,6 +70,8 @@ import java.util.regex.Pattern;
 public class StsQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(StsQueryHandler.class);
+    /** Why a log line says a request naming a role that does not exist was refused. */
+    private static final String UNKNOWN_ROLE = "which does not exist";
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     /** Where the five task policies the guide names for a privileged session live. */
     private static final String ROOT_TASK_POLICY_PATH = "/root-task/";
@@ -199,7 +201,7 @@ public class StsQueryHandler {
         if (duplicateTags != null) {
             return duplicateTags;
         }
-        MfaOutcome mfa = authenticateMfa(params);
+        MfaOutcome mfa = authenticateMfa(params, "sts:AssumeRole", getParam(params, "RoleArn"));
         if (mfa.denial() != null) {
             return mfa.denial();
         }
@@ -589,9 +591,10 @@ public class StsQueryHandler {
      *
      * <p>The claim is read through the request's own holder rather than taken here, because the
      * policy for this call was evaluated before the operation ran and had to see the same device,
-     * and because a code is spent when it authenticates: one request is one claim.
+     * and because a code is spent when it authenticates: one request is one claim. A claim that
+     * fails is logged as {@code action} on {@code roleArn}, null for a call naming no role.
      */
-    private MfaOutcome authenticateMfa(MultivaluedMap<String, String> params) {
+    private MfaOutcome authenticateMfa(MultivaluedMap<String, String> params, String action, String roleArn) {
         String serialNumber = getParam(params, "SerialNumber");
         String tokenCode = getParam(params, "TokenCode");
         if (serialNumber == null && tokenCode == null) {
@@ -600,6 +603,8 @@ public class StsQueryHandler {
         RequestMfaClaim claim =
                 iamService.requestMfaClaim(requestContext, callerAccessKeyId(), serialNumber, tokenCode);
         if (claim.failed()) {
+            logStsRefusal(callerArn(), null, action, "role", roleArn,
+                    mfaFailure(claim.failure(), serialNumber, tokenCode != null));
             return new MfaOutcome(null, AwsQueryResponse.error("AccessDenied",
                     mfaRefusal(claim.failure()), AwsNamespaces.STS, 403));
         }
@@ -622,6 +627,19 @@ public class StsQueryHandler {
                 ? "MultiFactorAuthentication failed, unable to validate MFA code.  "
                         + "Please verify your MFA serial number is valid and associated with this user."
                 : "MultiFactorAuthentication failed with invalid MFA one time pass code. ";
+    }
+
+    /**
+     * What a log line says of a failed MFA claim: the device it named and which half failed, including a half the
+     * claim left out. Whether a code was sent is all it is told of the code.
+     */
+    private static String mfaFailure(RequestMfaClaim.Failure failure, String serialNumber, boolean codeSent) {
+        if (failure == RequestMfaClaim.Failure.CODE) {
+            return codeSent ? "MFA device " + serialNumber + " refused the code"
+                    : "no MFA code for device " + serialNumber;
+        }
+        return serialNumber == null ? "an MFA code naming no device"
+                : "MFA device " + serialNumber + " is not the caller's";
     }
 
     /** The MFA a call authenticated, or the refusal it earned. */
@@ -683,9 +701,8 @@ public class StsQueryHandler {
         String callerArn = caller.callerArn();
 
         if (role == null || !IamService.roleArnMatches(roleArn, role)) {
-            return AwsQueryResponse.error("AccessDenied",
-                    "User: " + callerArn + " is not authorized to perform: sts:AssumeRole on resource: " + roleArn,
-                    AwsNamespaces.STS, 403);
+            logStsRefusal(callerArn, null, "sts:AssumeRole", "role", roleArn, UNKNOWN_ROLE);
+            return notAuthorized(callerArn, "sts:AssumeRole", roleArn);
         }
         if (!config.services().iam().enforcementEnabled()) {
             return null;
@@ -757,8 +774,13 @@ public class StsQueryHandler {
     /** AssumeRole's refusal of {@code callerArn} by the role's trust policy, for {@code action}, logged. */
     private static Response trustRefusal(String callerArn, String action, String roleArn) {
         logTrustRefusal(callerArn, null, action, roleArn);
-        return AwsQueryResponse.error("AccessDenied", AccessDeniedMessages.notAuthorized(callerArn, action, roleArn,
-                null), AwsNamespaces.STS, 403);
+        return notAuthorized(callerArn, action, roleArn);
+    }
+
+    /** AssumeRole's refusal of {@code callerArn} for {@code action} on {@code roleArn}, naming the caller. */
+    private static Response notAuthorized(String callerArn, String action, String roleArn) {
+        return AwsQueryResponse.error("AccessDenied",
+                AccessDeniedMessages.notAuthorized(callerArn, action, roleArn, null), AwsNamespaces.STS, 403);
     }
 
     /**
@@ -794,6 +816,30 @@ public class StsQueryHandler {
             LOG.infov("IAM trust policy DENY: caller={0} subject={1} action={2} role={3}", loggedCaller,
                     SigV4RequestValidator.sanitizeForLog(subject), action, loggedRole);
         }
+    }
+
+    /**
+     * Logs a refusal STS makes outside any policy, at the level the enforcement filter logs a policy's refusal: the
+     * caller, the subject an identity provider names it by (null for none), the action, what the request names it
+     * on, as {@code field=value} (none for a null value), and why. Each of them may carry what the request sent, so
+     * each goes through the log sanitizer.
+     */
+    private static void logStsRefusal(String caller, String subject, String action, String field, String value,
+                                      String reason) {
+        String loggedCaller = SigV4RequestValidator.sanitizeForLog(caller);
+        String named = value == null ? "" : " " + field + "=" + SigV4RequestValidator.sanitizeForLog(value);
+        String loggedReason = SigV4RequestValidator.sanitizeForLog(reason);
+        if (subject == null) {
+            LOG.infov("STS DENY: caller={0} action={1}{2}, {3}", loggedCaller, action, named, loggedReason);
+        } else {
+            LOG.infov("STS DENY: caller={0} subject={1} action={2}{3}, {4}", loggedCaller,
+                    SigV4RequestValidator.sanitizeForLog(subject), action, named, loggedReason);
+        }
+    }
+
+    /** The ARN STS names the caller by, as {@code GetCallerIdentity} reports it. */
+    private String callerArn() {
+        return CallerIdentityArn.of(iamService, regionResolver, callerAccessKeyId(), regionResolver.getAccountId());
     }
 
     private String canonicalRoleArn(IamRole role, String accountId, String roleName) {
@@ -863,8 +909,8 @@ public class StsQueryHandler {
 
     private Response handleGetSessionToken(MultivaluedMap<String, String> params) {
         if (IamService.isTemporaryAccessKey(callerAccessKeyId())) {
-            return AwsQueryResponse.error("AccessDenied", IamService.sessionCredentialRefusal("GetSessionToken"),
-                    AwsNamespaces.STS, 403);
+            return sessionCredentialRefusal("sts:GetSessionToken",
+                    IamService.sessionCredentialRefusal("GetSessionToken"));
         }
         Response integerMembers =
                 validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
@@ -875,7 +921,7 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
-        MfaOutcome mfa = authenticateMfa(params);
+        MfaOutcome mfa = authenticateMfa(params, "sts:GetSessionToken", null);
         if (mfa.denial() != null) {
             return mfa.denial();
         }
@@ -939,7 +985,12 @@ public class StsQueryHandler {
         if (role == null) {
             role = iamService.findRole(accountId, roleName).orElse(null);
             if (role == null || !IamService.roleArnMatches(roleArn, role)) {
-                return accessDenied(roleArn);
+                // A token read unverified names its issuer and subject in claims nothing has checked.
+                logStsRefusal(tokenVerifier.peekIssuer(webIdentityToken).orElse("unknown"),
+                        unverifiedClaims == null ? null
+                                : claimValues(unverifiedClaims.path("sub")).stream().findFirst().orElse(null),
+                        "sts:AssumeRoleWithWebIdentity", "role", roleArn, UNKNOWN_ROLE);
+                return accessDenied("sts:AssumeRoleWithWebIdentity", roleArn);
             }
         }
 
@@ -1168,7 +1219,9 @@ public class StsQueryHandler {
         String roleAuthorizedByIdp = webIdentityRoleAuthorized(claims.claims(), roleArn);
 
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
-            return WebIdentityOutcome.deny(accessDenied(roleArn));
+            logStsRefusal(oidcProviderArn, claims.subject(), "sts:AssumeRoleWithWebIdentity", "role", roleArn,
+                    UNKNOWN_ROLE);
+            return WebIdentityOutcome.deny(accessDenied("sts:AssumeRoleWithWebIdentity", roleArn));
         }
 
         // The audience the token was accepted for, the response's Audience, read from the claim the generated table
@@ -1373,10 +1426,6 @@ public class StsQueryHandler {
                 "sts", accountId, "assumed-role/" + roleName + "/" + sessionName).toString();
     }
 
-    private static Response accessDenied(String roleArn) {
-        return accessDenied("sts:AssumeRoleWithWebIdentity", roleArn);
-    }
-
     /** The refusal this operation answers, for the assume itself or for the tagging it also needs. */
     private static Response accessDenied(String action, String roleArn) {
         return AwsQueryResponse.error("AccessDenied", federatedRefusal(action, roleArn), AwsNamespaces.STS, 403);
@@ -1427,8 +1476,12 @@ public class StsQueryHandler {
         String callerAccountId = regionResolver.getAccountId();
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
         String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : "UnknownRole";
-        IamRole role = iamService.findRole(accountId, roleName).orElseThrow(() ->
-                new AwsException("AccessDenied", federatedRefusal("sts:AssumeRoleWithSAML", roleArn), 403));
+        IamRole role = iamService.findRole(accountId, roleName).orElse(null);
+        if (role == null) {
+            logStsRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", "role", roleArn,
+                    UNKNOWN_ROLE);
+            throw new AwsException("AccessDenied", federatedRefusal("sts:AssumeRoleWithSAML", roleArn), 403);
+        }
         Map<String, List<String>> assertionClaims = Map.of(
                 "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),
@@ -1525,6 +1578,12 @@ public class StsQueryHandler {
         return auth == null ? null : accountResolver.extractAccessKeyId(auth);
     }
 
+    /** The refusal of a session credential calling {@code action}, which only a long-term key may, logged. */
+    private Response sessionCredentialRefusal(String action, String message) {
+        logStsRefusal(callerArn(), null, action, null, null, "which a session credential cannot call");
+        return AwsQueryResponse.error("AccessDenied", message, AwsNamespaces.STS, 403);
+    }
+
     private int longTermTokenDuration(MultivaluedMap<String, String> params) {
         int requested = getIntParam(params, "DurationSeconds", 43200);
         // Session registration treats an unheld long-term key as Floci's account-root credential.
@@ -1533,8 +1592,7 @@ public class StsQueryHandler {
 
     private Response handleGetFederationToken(MultivaluedMap<String, String> params) {
         if (IamService.isTemporaryAccessKey(callerAccessKeyId())) {
-            return AwsQueryResponse.error("AccessDenied", IamService.FEDERATION_TOKEN_SESSION_MESSAGE,
-                    AwsNamespaces.STS, 403);
+            return sessionCredentialRefusal("sts:GetFederationToken", IamService.FEDERATION_TOKEN_SESSION_MESSAGE);
         }
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
@@ -1669,18 +1727,25 @@ public class StsQueryHandler {
         }
         String targetPrincipal = getParam(params, "TargetPrincipal");
         String callerAccountId = regionResolver.getAccountId();
-        Response rootCaller = refuseRootCredentials(callerAccountId);
-        if (rootCaller != null) {
-            return rootCaller;
+        if (rootCredentials(callerAccountId)) {
+            return assumeRootRefusal(targetPrincipal, "Root user credentials cannot call sts:AssumeRoot."
+                    + " Call it as an IAM user or role with the sts:AssumeRoot permission.");
         }
-        RootAccessOrganization.Membership organization =
-                centralRootAccess.privilegedSessionOrganization(callerAccountId);
+        RootAccessOrganization.Membership organization;
+        try {
+            organization = centralRootAccess.privilegedSessionOrganization(callerAccountId);
+        } catch (AwsException e) {
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                logAssumeRootRefusal(targetPrincipal, e.getMessage());
+            }
+            throw e;
+        }
         String targetAccountId = accountOf(targetPrincipal);
         if (targetAccountId == null || !organization.memberAccountIds().contains(targetAccountId)
                 || organization.isManagementAccount(targetAccountId)) {
-            return AwsQueryResponse.error("AccessDenied", "User: " + callerAccountId + " is not authorized to"
+            return assumeRootRefusal(targetPrincipal, "User: " + callerAccountId + " is not authorized to"
                     + " perform: sts:AssumeRoot on " + targetPrincipal + " because it is not a member account"
-                    + " of the organization.", AwsNamespaces.STS, 403);
+                    + " of the organization.");
         }
         String taskPolicyArn = getParam(params, "TaskPolicyArn.arn");
         if (!namesARootTaskPolicy(taskPolicyArn)) {
@@ -1735,23 +1800,29 @@ public class StsQueryHandler {
     }
 
     /**
-     * "You cannot use root user credentials to call sts:AssumeRoot." Two credentials are the
-     * account root here and neither may open a session. One resolves to a root ARN, which is how a
-     * privileged session opening another is caught. The other is the bare 12-digit account-id key,
-     * which {@code IamEnforcementFilter} reads as "floci's account-root principal, never an IAM
-     * user's key": it resolves to no ARN at all, so the first test cannot see it, and refusing it
-     * is what leaves the operation to an IAM user or role of the management account, which is the
-     * caller AWS asks for.
+     * Whether the caller signs with root user credentials: "You cannot use root user credentials to
+     * call sts:AssumeRoot." Two credentials are the account root here and neither may open a session.
+     * One resolves to a root ARN, which is how a privileged session opening another is caught. The
+     * other is the bare 12-digit account-id key, which {@code IamEnforcementFilter} reads as "floci's
+     * account-root principal, never an IAM user's key": it resolves to no ARN at all, so the first
+     * test cannot see it, and refusing it is what leaves the operation to an IAM user or role of the
+     * management account, which is the caller AWS asks for.
      */
-    private Response refuseRootCredentials(String callerAccountId) {
+    private boolean rootCredentials(String callerAccountId) {
         String accessKeyId = callerAccessKeyId();
         boolean accountRootKey = accessKeyId != null && accessKeyId.equals(callerAccountId);
-        String callerArn = accountRootKey ? null : iamService.resolveCallerArn(accessKeyId).orElse(null);
-        if (!accountRootKey && !AwsArnShapes.isAccountRoot(callerArn)) {
-            return null;
-        }
-        return AwsQueryResponse.error("AccessDenied", "Root user credentials cannot call sts:AssumeRoot."
-                + " Call it as an IAM user or role with the sts:AssumeRoot permission.", AwsNamespaces.STS, 403);
+        return accountRootKey || AwsArnShapes.isAccountRoot(iamService.resolveCallerArn(accessKeyId).orElse(null));
+    }
+
+    /** AssumeRoot's refusal of the caller for {@code targetPrincipal}, with {@code message}, logged. */
+    private Response assumeRootRefusal(String targetPrincipal, String message) {
+        logAssumeRootRefusal(targetPrincipal, message);
+        return AwsQueryResponse.error("AccessDenied", message, AwsNamespaces.STS, 403);
+    }
+
+    /** Logs AssumeRoot's refusal of the caller for {@code targetPrincipal}: its message says why. */
+    private void logAssumeRootRefusal(String targetPrincipal, String message) {
+        logStsRefusal(callerArn(), null, "sts:AssumeRoot", "target", targetPrincipal, message);
     }
 
     /** True when the request arrived on the partition's global STS host rather than a Regional one. */
