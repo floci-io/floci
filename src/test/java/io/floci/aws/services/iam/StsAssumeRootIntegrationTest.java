@@ -338,9 +338,9 @@ class StsAssumeRootIntegrationTest {
                 + " role with the sts:AssumeRoot permission."), logged);
     }
 
-    /** The refusals STS logs for {@code target} while {@code request} runs. */
+    /** What STS logs for {@code target} while {@code request} runs: the test asserts the whole line. */
     private static List<String> refusalsLogged(String target, Runnable request) {
         return LogCapture.formatted(StsQueryHandler.class, request).stream()
-                .filter(line -> line.startsWith("STS DENY: ") && line.contains(" target=" + target + ",")).toList();
+                .filter(line -> line.contains(" target=" + target + ",")).toList();
     }
 }

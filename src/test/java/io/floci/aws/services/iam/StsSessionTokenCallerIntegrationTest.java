@@ -117,7 +117,7 @@ class StsSessionTokenCallerIntegrationTest {
                 request(issued, "sts", action, issuanceParams(action)).then().statusCode(403);
             }
             return null;
-        }).stream().filter(line -> line.startsWith("STS DENY") && line.contains(userArn)).toList();
+        }).stream().filter(line -> line.contains(userArn)).toList();
 
         assertEquals(List.of(
                 "STS DENY: caller=" + userArn + " action=sts:GetSessionToken, which a session credential cannot call",

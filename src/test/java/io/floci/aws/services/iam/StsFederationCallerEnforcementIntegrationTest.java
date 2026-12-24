@@ -170,10 +170,10 @@ class StsFederationCallerEnforcementIntegrationTest {
                 .extract().path("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
     }
 
-    /** The DENY lines the filter logs for {@code akid} while {@code request} runs. */
+    /** What the filter logs naming {@code akid} while {@code request} runs: the test asserts the whole line. */
     private static List<String> refusalsLogged(String akid, Callable<?> request) {
         return LogCapture.formattedCalling(IamEnforcementFilter.class, request).stream()
-                .filter(line -> line.startsWith("IAM enforcement DENY: akid=" + akid + " ")).toList();
+                .filter(line -> line.contains("akid=" + akid + " ")).toList();
     }
 
     private Credentials issue(String action) throws Exception {

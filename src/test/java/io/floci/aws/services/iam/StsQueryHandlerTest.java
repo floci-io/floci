@@ -955,7 +955,7 @@ class StsQueryHandlerTest {
 
         List<String> logged = LogCapture.formattedFromThisThread(StsQueryHandler.class,
                 () -> assertEquals(403, handler.handle("AssumeRoleWithWebIdentity", params).getStatus())).stream()
-                .filter(line -> line.startsWith("STS DENY")).toList();
+                .filter(line -> line.contains("NonexistentRole")).toList();
 
         assertEquals(List.of("STS DENY: caller=https://issuer.example subject=claimed-subject"
                 + " action=sts:AssumeRoleWithWebIdentity role=arn:aws:iam::000000000000:role/NonexistentRole,"

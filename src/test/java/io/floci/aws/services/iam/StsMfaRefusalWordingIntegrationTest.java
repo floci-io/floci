@@ -239,10 +239,10 @@ class StsMfaRefusalWordingIntegrationTest {
         return arn.substring(arn.lastIndexOf('/') + 1);
     }
 
-    /** The refusals STS logs naming {@code needle} while {@code request} runs. */
+    /** What STS logs naming {@code needle} while {@code request} runs: the test asserts the whole line. */
     private static List<String> refusalsLogged(String needle, Callable<?> request) {
         return LogCapture.formattedCalling(StsQueryHandler.class, request).stream()
-                .filter(line -> line.startsWith("STS DENY") && line.contains(needle)).toList();
+                .filter(line -> line.contains(needle)).toList();
     }
 
     private void remove(String action, Map<String, String> params) {
