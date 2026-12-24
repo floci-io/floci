@@ -522,7 +522,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         restoreInlinePolicies(undo, snapshot.path("otherConfiguration").path("inline"),
                 snapshot.path("changes").path("inline"), role);
         undo.addRemoved("managed", liveArns, policyArn -> {
-            undo.requireSamePolicy(policyArn);
+            undo.requireSamePolicy(policyArn, "restore it on");
             iamService.attachRolePolicy(roleName, policyArn);
         });
     }

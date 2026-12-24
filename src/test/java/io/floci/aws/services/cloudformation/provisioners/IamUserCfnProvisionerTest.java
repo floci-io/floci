@@ -7,11 +7,14 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -55,6 +59,10 @@ class IamUserCfnProvisionerTest {
     void configureInlinePolicyChanges() {
         IamInlinePolicyMock.configure(iam);
         when(iam.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
+        when(iam.getGroup(anyString())).thenAnswer(call -> new IamGroup("AGPA" + call.getArgument(0),
+                call.getArgument(0), "/", "arn"));
+        when(iam.withVerifiedUser(any(), any(), any())).thenAnswer(call ->
+                call.<Function<IamUser, Object>>getArgument(2).apply(iam.getUser(call.getArgument(0))));
     }
 
     private ProvisionContext ctx() {
@@ -104,6 +112,7 @@ class IamUserCfnProvisionerTest {
         IamUser user = new IamUser("AIDA" + userName, userName, path,
                 "arn:aws:iam::" + ACCOUNT_ID + ":user" + path + userName);
         when(iam.createUser(eq(userName), eq(path), any())).thenReturn(user);
+        when(iam.getUser(userName)).thenReturn(user);
         return user;
     }
 
@@ -749,6 +758,70 @@ class IamUserCfnProvisionerTest {
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(List.of("removed-renamed"), realIam.getUser("app-user").getGroupNames());
+    }
+
+    /** Someone attached another policy of the same ARN after the update, which is not the update's to detach. */
+    @Test
+    void rollbackKeepsAPolicyRecreatedAndAttachedAfterTheUpdate() {
+        String arn = createPolicy("added");
+        StackResource r = updated("", managed(arn));
+        realIam.detachUserPolicy("app-user", arn);
+        realIam.deletePolicy(arn);
+        createPolicy("added");
+        realIam.attachUserPolicy("app-user", arn);
+
+        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
+                + "refusing to detach it from user app-user.", refusedRollback(r).getMessage());
+
+        assertEquals(List.of(arn), realIam.getUser("app-user").getAttachedPolicyArns());
+    }
+
+    /** Another caller creates the group and changes the path while the update runs. */
+    @Test
+    void rollbackTellsTheUpdateFromChangesMadeWhileItRan() {
+        StackResource r = resource();
+        owner.provision(r, appUser(""), ctx());
+        String boundary = createPolicy("boundary");
+        doAnswer(call -> {
+            realIam.createGroup("developers", "/");
+            realIam.updateUser("app-user", null, "/outside/");
+            return call.callRealMethod();
+        }).when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        owner.provision(r, appUser("\"Groups\": [\"developers\"], \"PermissionsBoundary\": \"" + boundary + "\""),
+                updateCtx("app-user"));
+        assertEquals(List.of("developers"), realIam.getUser("app-user").getGroupNames());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
+        assertEquals("/outside/", realIam.getUser("app-user").getPath());
+    }
+
+    /** The boundary the update set goes only after what the update granted under it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void boundaryIsRemovedAfterTheGrantsOfTheUpdate(boolean updateFails) {
+        String arn = createPolicy("added");
+        StackResource r = resource();
+        owner.provision(r, appUser(""), ctx());
+        JsonNode after = appUser("\"PermissionsBoundary\": \"" + arn + "\", " + managed(arn) + ", "
+                + inline("app", DOCUMENT) + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"after\"}]");
+        List<List<Integer>> grants = new ArrayList<>();
+        doAnswer(call -> {
+            IamUser user = realIam.getUser("app-user");
+            grants.add(List.of(user.getAttachedPolicyArns().size(), user.getInlinePolicies().size()));
+            return call.callRealMethod();
+        }).when(realIam).deleteUserPermissionsBoundary(eq("app-user"), any());
+
+        if (updateFails) {
+            doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+            assertThrows(AwsException.class, () -> owner.provision(r, after, updateCtx("app-user")));
+        } else {
+            owner.provision(r, after, updateCtx("app-user"));
+            assertTrue(owner.rollbackUpdate(r));
+        }
+
+        assertEquals(List.of(List.of(0, 0)), grants);
     }
 
     /** The stack held more than the quota before it was enforced, and each document grows while the other shrinks. */

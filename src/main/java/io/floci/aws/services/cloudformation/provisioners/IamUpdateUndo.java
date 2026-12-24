@@ -86,7 +86,7 @@ final class IamUpdateUndo {
 
     void restoreBoundary(String live, Consumer<String> restore) {
         restoreValue("boundary", "permissions boundary", live, before -> {
-            requireSamePolicy(before);
+            requireSamePolicy(before, "restore it on");
             restore.accept(before);
         });
     }
@@ -127,18 +127,19 @@ final class IamUpdateUndo {
     }
 
     /**
-     * Refuses to put back a policy that was deleted and recreated under its ARN since the snapshot:
-     * the new one can grant what the principal never had. A snapshot stored without IDs is not checked.
+     * Refuses {@code action} for a policy that was deleted and recreated under its ARN since the
+     * snapshot: the new one can grant what the principal never had, and one attached since is not the
+     * update's to detach. A policy the snapshot stored no ID of is not checked.
      */
-    void requireSamePolicy(String policyArn) {
+    void requireSamePolicy(String policyArn, String action) {
         String priorId = policyArn == null ? null : CfnRollback.snapshotText(policyIds, policyArn);
         if (priorId == null) {
             return;
         }
         iamService.customerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
             throw new AwsException("EntityAlreadyExists", "Policy " + policyArn
-                    + " was replaced by a different policy of the same ARN; refusing to restore it on " + kind + " "
-                    + principal + ".", 409);
+                    + " was replaced by a different policy of the same ARN; refusing to " + action + " " + kind
+                    + " " + principal + ".", 409);
         });
     }
 
