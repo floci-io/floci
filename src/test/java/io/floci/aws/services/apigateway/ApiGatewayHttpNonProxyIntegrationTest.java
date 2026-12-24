@@ -161,6 +161,18 @@ class ApiGatewayHttpNonProxyIntegrationTest {
         return apiId;
     }
 
+    /** Configures the {@code 200} integration response of the API's POST {@code /widget} method. */
+    private void putIntegrationResponse(String apiId, String integrationResponse) {
+        String resourceId = given().when().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item.find { it.pathPart == 'widget' }.id");
+
+        given().contentType(ContentType.JSON)
+                .body(integrationResponse)
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId
+                        + "/methods/POST/integration/responses/200")
+                .then().statusCode(201);
+    }
+
     @AfterEach
     void cleanup() {
         for (String apiId : createdApis) {
@@ -248,16 +260,9 @@ class ApiGatewayHttpNonProxyIntegrationTest {
     void appliesResponseTemplateToTheBackendBody() {
         resetRecordings();
         String apiId = createHttpApi("http-nonproxy-resptemplate", "", false);
-
-        String resourceId = given().when().get("/restapis/" + apiId + "/resources")
-                .then().statusCode(200).extract().path("item.find { it.pathPart == 'widget' }.id");
-
-        given().contentType(ContentType.JSON)
-                .body("{\"selectionPattern\":\"\",\"responseTemplates\":{\"application/json\":"
-                        + "\"{\\\"renamed\\\":$input.json('$.widget')}\"}}")
-                .when().put("/restapis/" + apiId + "/resources/" + resourceId
-                        + "/methods/POST/integration/responses/200")
-                .then().statusCode(201);
+        putIntegrationResponse(apiId,
+                "{\"selectionPattern\":\"\",\"responseTemplates\":{\"application/json\":"
+                        + "\"{\\\"renamed\\\":$input.json('$.widget')}\"}}");
 
         given().contentType(ContentType.JSON).body("{}")
                 .when().post("/execute-api/" + apiId + "/test/widget")
@@ -269,16 +274,9 @@ class ApiGatewayHttpNonProxyIntegrationTest {
     void mapsBackendResponseHeaderToMethodResponseHeader() {
         resetRecordings();
         String apiId = createHttpApi("http-nonproxy-respparams", "", false);
-
-        String resourceId = given().when().get("/restapis/" + apiId + "/resources")
-                .then().statusCode(200).extract().path("item.find { it.pathPart == 'widget' }.id");
-
-        given().contentType(ContentType.JSON)
-                .body("{\"selectionPattern\":\"\",\"responseParameters\":"
-                        + "{\"method.response.header.X-Out\":\"integration.response.header.X-Backend-Id\"}}")
-                .when().put("/restapis/" + apiId + "/resources/" + resourceId
-                        + "/methods/POST/integration/responses/200")
-                .then().statusCode(201);
+        putIntegrationResponse(apiId,
+                "{\"selectionPattern\":\"\",\"responseParameters\":"
+                        + "{\"method.response.header.X-Out\":\"integration.response.header.X-Backend-Id\"}}");
 
         given().contentType(ContentType.JSON).body("{}")
                 .when().post("/execute-api/" + apiId + "/test/widget")
@@ -290,20 +288,13 @@ class ApiGatewayHttpNonProxyIntegrationTest {
     void mapsBackendBodyFieldsToMethodResponseHeaders() {
         resetRecordings();
         String apiId = createHttpApi("http-nonproxy-respbodyparams", "", false);
-
-        String resourceId = given().when().get("/restapis/" + apiId + "/resources")
-                .then().statusCode(200).extract().path("item.find { it.pathPart == 'widget' }.id");
-
-        given().contentType(ContentType.JSON)
-                .body("{\"selectionPattern\":\"\",\"responseParameters\":{"
+        putIntegrationResponse(apiId,
+                "{\"selectionPattern\":\"\",\"responseParameters\":{"
                         + "\"method.response.header.X-Widget\":\"integration.response.body.widget\","
                         + "\"method.response.header.X-First\":\"integration.response.body.part-ids[0]\","
                         + "\"method.response.header.X-Second\":\"integration.response.body.part-ids[1]\","
                         + "\"method.response.header.X-All\":\"integration.response.body.part-ids[*]\","
-                        + "\"method.response.header.X-Missing\":\"integration.response.body.missing\"}}")
-                .when().put("/restapis/" + apiId + "/resources/" + resourceId
-                        + "/methods/POST/integration/responses/200")
-                .then().statusCode(201);
+                        + "\"method.response.header.X-Missing\":\"integration.response.body.missing\"}}");
 
         given().contentType(ContentType.JSON).body("{}")
                 .when().post("/execute-api/" + apiId + "/test/widget")
