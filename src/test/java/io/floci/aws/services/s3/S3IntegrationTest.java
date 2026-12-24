@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.config.DecoderConfig;
 import io.restassured.config.RestAssuredConfig;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -487,6 +488,63 @@ class S3IntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString(">eu-west-1</LocationConstraint>"));
+
+        given()
+        .when()
+            .delete("/" + bucket)
+        .then()
+            .statusCode(204);
+    }
+
+    /**
+     * {@code EU} is the older name of {@code eu-west-1}, which S3 still accepts as a constraint for
+     * that region and which the AWS SDK for .NET always sends there.
+     */
+    @Test
+    @Order(33)
+    void createBucketWithTheEuConstraintOnTheEuWest1Endpoint() {
+        assertLegacyEuBucketLifecycle("legacy-eu-constraint-bucket",
+                "AWS4-HMAC-SHA256 Credential=test/20260325/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test");
+    }
+
+    @Test
+    @Order(34)
+    void createBucketWithTheEuConstraintOnGlobalEndpointReportsLegacyEu() {
+        assertLegacyEuBucketLifecycle("legacy-eu-global-bucket", null);
+    }
+
+    /**
+     * Creates a bucket with the legacy {@code EU} constraint using the given Authorization header
+     * (none for the global endpoint), checks that it is placed in eu-west-1 while GetBucketLocation
+     * still reports {@code EU}, then deletes it.
+     */
+    private void assertLegacyEuBucketLifecycle(String bucket, String authorization) {
+        RequestSpecification create = given();
+        if (authorization != null) {
+            create = create.header("Authorization", authorization);
+        }
+        create
+            .contentType("application/xml")
+            .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("Location", equalTo("/" + bucket));
+
+        given()
+        .when()
+            .head("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+        given()
+        .when()
+            .get("/" + bucket + "?location")
+        .then()
+            .statusCode(200)
+            .body(containsString(">EU</LocationConstraint>"));
 
         given()
         .when()

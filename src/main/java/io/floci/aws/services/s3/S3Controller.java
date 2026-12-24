@@ -150,6 +150,8 @@ public class S3Controller {
 
     /** The one region S3 treats specially in every partition: no LocationConstraint, idempotent CreateBucket. */
     private static final String US_EAST_1 = "us-east-1"; // partition-literal: S3's own global-endpoint rule
+    private static final String EU_WEST_1 = "eu-west-1"; // partition-literal: the Region S3's legacy EU location constraint names
+    private static final String LEGACY_EU_LOCATION_CONSTRAINT = "EU"; // legacy alias GetBucketLocation reports
 
     private static final Set<String> BUCKET_NAME_ERROR_CODES = Set.of(
             "NoSuchBucket", "BucketNotEmpty", "BucketAlreadyOwnedByYou", "InvalidBucketName",
@@ -630,7 +632,8 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-grant-write-acp"),
                     // CreateBucketConfiguration may carry a <Tags> array; AWS applies those tags to the new
                     // bucket, so a follow-up GetBucketTagging / ListTagsForResource must return them.
-                    creationTags);
+                    creationTags,
+                    reportedLocationConstraint(locationConstraint));
             String lockEnabled = httpHeaders.getHeaderString("x-amz-bucket-object-lock-enabled");
             if ("true".equalsIgnoreCase(lockEnabled)) {
                 s3Service.enableObjectLockOnCreate(bucket);
@@ -3063,6 +3066,11 @@ public class S3Controller {
      */
     static String bucketRegionForCreate(String locationConstraint, String endpointRegion) {
         boolean globalEndpoint = US_EAST_1.equals(endpointRegion);
+        if (isLegacyEuLocationConstraint(locationConstraint)) {
+            // The older name of eu-west-1, still accepted: "Configurations using the value EU will
+            // create a bucket in eu-west-1" (CreateBucketConfiguration in the S3 API reference).
+            locationConstraint = EU_WEST_1;
+        }
         if (locationConstraint == null) {
             if (!globalEndpoint) {
                 throw new AwsException("IllegalLocationConstraintException",
@@ -3086,15 +3094,15 @@ public class S3Controller {
     // --- Bucket Location ---
 
     private Response handleGetBucketLocation(String bucket) {
-        String region = s3Service.getBucketRegion(bucket);
+        String location = s3Service.getBucketLocation(bucket);
         String xml;
         // Null only for us-east-1, in every partition (GetBucketLocationOutput in the S3 model).
-        if (region == null || US_EAST_1.equals(region)) {
+        if (location == null || US_EAST_1.equals(location)) {
             xml = "<LocationConstraint xmlns=\"" + AwsNamespaces.S3 + "\"/>";
         } else {
             xml = new XmlBuilder()
                     .start("LocationConstraint", AwsNamespaces.S3)
-                    .raw(XmlBuilder.escape(region))
+                    .raw(XmlBuilder.escape(location))
                     .end("LocationConstraint")
                     .build();
         }
@@ -6343,7 +6351,15 @@ public class S3Controller {
                 "The XML you provided was not well-formed or did not validate against our published schema", 400);
     }
 
+    private static boolean isLegacyEuLocationConstraint(String value) {
+        return LEGACY_EU_LOCATION_CONSTRAINT.equalsIgnoreCase(value);
+    }
+
+    private static String reportedLocationConstraint(String locationConstraint) {
+        return isLegacyEuLocationConstraint(locationConstraint) ? LEGACY_EU_LOCATION_CONSTRAINT : null;
+    }
+
     private static boolean isValidLocationConstraint(String value) {
-        return "EU".equalsIgnoreCase(value) || AwsRegions.isRegionId(value);
+        return isLegacyEuLocationConstraint(value) || AwsRegions.isRegionId(value);
     }
 }

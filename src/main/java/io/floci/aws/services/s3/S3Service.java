@@ -809,23 +809,36 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                String grantFullControl, String grantReadAcp, String grantWriteAcp,
                                Map<String, String> tags) {
         return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
-                grantFullControl, grantReadAcp, grantWriteAcp, false, false, tags);
+                grantFullControl, grantReadAcp, grantWriteAcp, tags, null);
+    }
+
+    /**
+     * CreateBucket with the reported location constraint its body carried, so GetBucketLocation can
+     * return the legacy {@code EU} value for a bucket whose canonical Region is {@code eu-west-1}.
+     */
+    public Bucket createBucket(String bucketName, String region, String requestedOwnership,
+                               String cannedAcl, String grantRead, String grantWrite,
+                               String grantFullControl, String grantReadAcp, String grantWriteAcp,
+                               Map<String, String> tags, String locationConstraint) {
+        return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
+                grantFullControl, grantReadAcp, grantWriteAcp, false, false, tags, locationConstraint);
     }
 
     /** Creates an account-scoped Floci staging bucket, independently of the public bucket namespace. */
     public Bucket createInternalBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false, Map.of());
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false, Map.of(), null);
     }
 
     /** Creates service-owned S3 state without adding a bucket to the customer's ListBuckets result. */
     public Bucket createServiceOwnedBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true, Map.of());
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true, Map.of(), null);
     }
 
     private Bucket createBucket(String bucketName, String region, String requestedOwnership,
                                 String cannedAcl, String grantRead, String grantWrite,
                                 String grantFullControl, String grantReadAcp, String grantWriteAcp,
-                                boolean internal, boolean serviceOwned, Map<String, String> tags) {
+                                boolean internal, boolean serviceOwned, Map<String, String> tags,
+                                String locationConstraint) {
         requirePathSafeBucketName(bucketName);
         String ownership = requestedOwnership == null ? "BucketOwnerEnforced" : requestedOwnership;
         if (!OBJECT_OWNERSHIP_VALUES.contains(ownership)) {
@@ -849,11 +862,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         // Share deletion's name lock so checking availability and publishing an owner are atomic.
         return withLock(multipartBucketLock(bucketName).writeLock(),
-                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned, tags));
+                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned, tags,
+                        locationConstraint));
     }
 
     private Bucket createBucketLocked(String bucketName, String region, String ownership, String requestedAcl,
-                                      boolean internal, boolean serviceOwned, Map<String, String> tags) {
+                                      boolean internal, boolean serviceOwned, Map<String, String> tags,
+                                      String locationConstraint) {
         Optional<Bucket> existing = bucketStore.get(bucketName);
         if (existing.isPresent()) {
             Bucket bucket = existing.get();
@@ -873,6 +888,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         Bucket bucket = new Bucket(bucketName);
         bucket.setRegion(region);
+        bucket.setLocationConstraint(locationConstraint);
         bucket.setServiceOwned(serviceOwned);
         bucket.setOwnershipControlsConfiguration(ownershipControlsXml(ownership));
         bucket.setAcl(requestedAcl);
@@ -4559,6 +4575,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public String getBucketRegion(String bucketName) {
         ensureBucketExists(bucketName);
         return resolveBucket(bucketName).map(Bucket::getRegion).orElse(null);
+    }
+
+    /**
+     * The LocationConstraint GetBucketLocation reports: the legacy EU constraint when the bucket was
+     * created with it, otherwise the bucket's Region (null for us-east-1).
+     */
+    public String getBucketLocation(String bucketName) {
+        ensureBucketExists(bucketName);
+        return resolveBucket(bucketName)
+                .map(bucket -> bucket.getLocationConstraint() != null
+                        ? bucket.getLocationConstraint()
+                        : bucket.getRegion())
+                .orElse(null);
     }
 
     /**

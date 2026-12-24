@@ -37,6 +37,7 @@ public class Bucket {
     private String accelerateStatus; // "Enabled" or "Suspended"; null until first PUT
     private String abacStatus; // "Enabled" or "Disabled"; null until the first PutBucketAbac, read as "Disabled"
     private String region;
+    private String locationConstraint; // legacy "EU" creation constraint reported by GetBucketLocation
     private boolean serviceOwned;
     private WebsiteConfiguration websiteConfiguration;
     /** CloudWatch request metrics configurations, keyed by the id they were stored under. */
@@ -152,6 +153,9 @@ public class Bucket {
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+
+    public String getLocationConstraint() { return locationConstraint; }
+    public void setLocationConstraint(String locationConstraint) { this.locationConstraint = locationConstraint; }
 
     public WebsiteConfiguration getWebsiteConfiguration() { return websiteConfiguration; }
     public void setWebsiteConfiguration(WebsiteConfiguration websiteConfiguration) { this.websiteConfiguration = websiteConfiguration; }
