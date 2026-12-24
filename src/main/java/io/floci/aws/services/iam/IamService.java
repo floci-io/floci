@@ -125,9 +125,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public static final String FEDERATION_TOKEN_SESSION_MESSAGE = sessionCredentialRefusal("GetFederationToken");
 
-    private static final int USER_INLINE_POLICY_SIZE_LIMIT = 2_048;
-    private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = 5_120;
-    private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = 10_240;
+    private static final int USER_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("user");
+    private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("group");
+    private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
@@ -3303,7 +3303,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, String> inlinePolicies = policies.apply(original);
             synchronized (inlinePolicies) {
                 String previousDocument = inlinePolicies.get(policyName);
-                long previousSize = inlinePolicies.values().stream().mapToLong(IamService::nonWhitespaceLength).sum();
+                long previousSize = inlinePolicies.values().stream().mapToLong(IamQuotas::policySize).sum();
                 Map<String, String> previousSiblings = new LinkedHashMap<>(inlinePolicies);
                 previousSiblings.remove(policyName);
                 InlinePolicyKey candidateKey = new InlinePolicyKey(account, kind, principalId, policyName);
@@ -3456,19 +3456,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static long inlinePolicySize(Map<String, String> policies, String name, String document) {
         return policies.entrySet().stream()
                 .filter(entry -> !entry.getKey().equals(name))
-                .mapToLong(entry -> nonWhitespaceLength(entry.getValue()))
-                .sum() + nonWhitespaceLength(document);
-    }
-
-    private static int nonWhitespaceLength(String policyDocument) {
-        int size = 0;
-        for (int i = 0; i < policyDocument.length(); i++) {
-            char character = policyDocument.charAt(i);
-            if (character != ' ' && character != '\t' && character != '\n' && character != '\r') {
-                size++;
-            }
-        }
-        return size;
+                .mapToLong(entry -> IamQuotas.policySize(entry.getValue()))
+                .sum() + IamQuotas.policySize(document);
     }
 
     public String getRolePolicy(String roleName, String policyName) {

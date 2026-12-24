@@ -623,11 +623,15 @@ document AWS would refuse is stored.
 | DeleteRolePolicy | Deletes an inline policy from a role. |
 | ListRolePolicies | Lists inline policy names stored on a role. |
 
-Inline policies share an aggregate size limit per principal: 2,048 characters for a user,
-5,120 for a group, and 10,240 for a role. Whitespace does not count. A replacement counts
-instead of the previous document with the same policy name; exceeding the limit returns
-`LimitExceeded` (HTTP 409) and preserves the stored policies. These limits match the
-[AWS IAM quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html).
+Inline policies share an aggregate size limit per principal, the one the character limits of the
+[IAM and AWS STS quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+give each entity: 2,048 characters for a user, 5,120 for a group, and 10,240 for a role, white space
+not counted, as the same page notes. A replacement counts instead of the previous document with the
+same policy name; exceeding the limit returns `LimitExceeded` (HTTP 409) and preserves the stored
+policies. `tools/aws/fetch_iam_quotas.py` vendors the sizes and the note on white space into
+`src/main/resources/aws/iam-quotas.json`, which is what Floci reads them from, with every row of the
+page's tables and of the General Reference's table of
+[IAM quotas](https://docs.aws.amazon.com/general/latest/gr/iam-service.html).
 
 Every write that takes a policy document holds it to being one, which nothing here did before. All
 of them model `MalformedPolicyDocument` and none of them answered it, so a document that was no
