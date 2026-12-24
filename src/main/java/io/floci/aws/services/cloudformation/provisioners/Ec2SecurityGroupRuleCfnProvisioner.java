@@ -18,6 +18,8 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -83,24 +85,37 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         try {
             rules = authorize(ingress, ctx.region(), groupId, perm);
         } catch (AwsException e) {
-            // A change to the description alone names the very rule the previous run created, which EC2
-            // rejects as a duplicate. That rule already stands, so only its description is updated;
-            // a duplicate of any other rule is a real failure.
-            Optional<SecurityGroupRule> same = "InvalidPermission.Duplicate".equals(e.getErrorCode()) && hadPrevious
-                    ? findSameCidrRule(ctx.region(), groupId, previousRuleId, perm) : Optional.empty();
-            if (same.isEmpty()) {
+            if (!"InvalidPermission.Duplicate".equals(e.getErrorCode())) {
                 throw e;
             }
-            ObjectNode prior = JacksonConfig.jsonMapper().createObjectNode()
-                    .put("region", ctx.region()).put("groupId", groupId).put("ruleId", previousRuleId);
-            prior.put("description", same.get().getDescription());
-            r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
-            String description = perm.getIpRanges().isEmpty()
-                    ? perm.getIpv6Ranges().getFirst().getDescription() : perm.getIpRanges().getFirst().getDescription();
-            ec2Service.modifySecurityGroupRules(ctx.region(), groupId,
-                    List.of(Map.of("SecurityGroupRuleId", previousRuleId, "Description", description == null ? "" : description)));
-            r.getAttributes().put("Id", previousRuleId);
-            return;
+            // A change to the description alone names the very rule the previous run created, which EC2
+            // rejects as a duplicate. That rule already stands, so only its description is updated;
+            // a duplicate of any other rule is a real failure, except of the group's default egress.
+            Optional<SecurityGroupRule> same = hadPrevious
+                    ? findSameCidrRule(ctx.region(), groupId, previousRuleId, perm) : Optional.empty();
+            if (same.isPresent()) {
+                ObjectNode prior = JacksonConfig.jsonMapper().createObjectNode()
+                        .put("region", ctx.region()).put("groupId", groupId).put("ruleId", previousRuleId);
+                prior.put("description", same.get().getDescription());
+                r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
+                describe(ctx.region(), groupId, same.get(), perm);
+                r.getAttributes().put("Id", previousRuleId);
+                return;
+            }
+            SecurityGroupRule defaultRule = ingress ? null : findDefaultEgressRule(groupId, perm, ctx).orElse(null);
+            if (defaultRule == null) {
+                throw e;
+            }
+            describe(ctx.region(), groupId, defaultRule, perm);
+            if (hadPrevious) {
+                // The update can still fail, so the previous rule stands until it commits.
+                Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
+                r.setPhysicalId(defaultRule.getSecurityGroupRuleId());
+                r.getAttributes().put("Id", defaultRule.getSecurityGroupRuleId());
+                ReplacementCleanup.record(r, ctx, priorAttributes);
+                return;
+            }
+            rules = List.of(defaultRule);
         }
 
         if (hadPrevious) {
@@ -154,19 +169,82 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     /**
      * The recorded rule, if it is the CIDR rule {@code perm} declares, protocol and ports as the
-     * template spells them. shortcut: a template that respells the protocol (tcp to 6) in the same
-     * update is not recognised, and fails as the duplicate it is.
+     * template spells them; an all-traffic rule has no ports, whatever the template names. shortcut: a
+     * template that respells the protocol (tcp to 6) in the same update is not recognised, and fails as
+     * the duplicate it is.
      */
     private Optional<SecurityGroupRule> findSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
-        String cidr4 = perm.getIpRanges().isEmpty() ? null : perm.getIpRanges().getFirst().getCidrIp();
-        String cidr6 = perm.getIpv6Ranges().isEmpty() ? null : perm.getIpv6Ranges().getFirst().getCidrIpv6();
         return ec2Service.describeSecurityGroupRules(region, List.of(groupId), List.of(ruleId)).stream()
                 .filter(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
-                        && Objects.equals(rule.getFromPort(), perm.getFromPort())
-                        && Objects.equals(rule.getToPort(), perm.getToPort())
-                        && (cidr4 == null ? rule.getCidrIpv4() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), cidr4))
-                        && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6)))
+                        && ("-1".equals(rule.getIpProtocol())
+                                || Objects.equals(rule.getFromPort(), perm.getFromPort())
+                                && Objects.equals(rule.getToPort(), perm.getToPort()))
+                        && sameCidr(rule, perm))
                 .findFirst();
+    }
+
+    private static boolean sameCidr(SecurityGroupRule rule, IpPermission perm) {
+        String cidr4 = perm.getIpRanges().isEmpty() ? null : perm.getIpRanges().getFirst().getCidrIp();
+        String cidr6 = perm.getIpv6Ranges().isEmpty() ? null : perm.getIpv6Ranges().getFirst().getCidrIpv6();
+        return (cidr4 == null ? rule.getCidrIpv4() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), cidr4))
+                && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6));
+    }
+
+    /** Gives a CIDR rule that stands already the description {@code perm} declares for it. */
+    private void describe(String region, String groupId, SecurityGroupRule rule, IpPermission perm) {
+        String description = perm.getIpRanges().isEmpty()
+                ? perm.getIpv6Ranges().getFirst().getDescription() : perm.getIpRanges().getFirst().getDescription();
+        if (!Objects.equals(rule.getDescription(), description)) {
+            ec2Service.modifySecurityGroupRules(region, groupId, List.of(Map.of(
+                    "SecurityGroupRuleId", rule.getSecurityGroupRuleId(),
+                    "Description", description == null ? "" : description)));
+        }
+    }
+
+    /**
+     * The rule EC2 gave the stack's group when it was created, if that is what {@code perm} declares.
+     * The declared rule takes its place rather than failing as a duplicate: CDK writes one for every
+     * group with {@code disableInlineRules} and {@code allowAllOutbound}. A rule that a resource of the
+     * stack already declares, on its own or inline, is not the default any more.
+     */
+    private Optional<SecurityGroupRule> findDefaultEgressRule(String groupId, IpPermission perm, ProvisionContext ctx) {
+        Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
+        if (group.isEmpty()) {
+            return Optional.empty();
+        }
+        return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
+                .filter(rule -> rule.isEgress() && rule.getDescription() == null
+                        && "-1".equals(rule.getIpProtocol()) && "-1".equals(perm.getIpProtocol())
+                        && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
+                        && sameCidr(rule, perm))
+                .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
+                        && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
+                .findFirst();
+    }
+
+    /**
+     * True when the group declares the rule inline too and has no other record of it, as after an
+     * update that moved the rule into the group: the group did not authorize again what it had.
+     */
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Collection<StackResource> stackResources) {
+        String ruleId = resource.getPhysicalId();
+        if (ruleId == null || !ruleId.startsWith("sgr-")) {
+            return false;
+        }
+        SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).stream()
+                .findFirst().orElse(null);
+        if (rule == null || rule.getGroupId() == null || stackResources.stream()
+                .filter(group -> rule.getGroupId().equals(group.getPhysicalId()))
+                .noneMatch(group -> Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule))) {
+            return false;
+        }
+        String key = Ec2SecurityGroupCfnProvisioner.ruleKey(rule);
+        return ec2Service.describeSecurityGroupRules(region, List.of(rule.getGroupId()), List.of()).stream()
+                .noneMatch(other -> other.isEgress() == rule.isEgress()
+                        && !ruleId.equals(other.getSecurityGroupRuleId())
+                        && key.equals(Ec2SecurityGroupCfnProvisioner.ruleKey(other)));
     }
 
     @Override
