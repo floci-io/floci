@@ -7,6 +7,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
@@ -110,9 +111,12 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
             return value;
         }
         try {
-            long millis = OffsetDateTime.parse(value.stringValue()).toInstant().toEpochMilli();
-            return millis % 1000 == 0 ? NODES.numberNode(millis / 1000)
-                    : NODES.numberNode(BigDecimal.valueOf(millis, 3));
+            Instant instant = OffsetDateTime.parse(value.stringValue()).toInstant();
+            if (instant.getNano() == 0) {
+                return NODES.numberNode(instant.getEpochSecond());
+            }
+            return NODES.numberNode(BigDecimal.valueOf(instant.getEpochSecond())
+                    .add(BigDecimal.valueOf(instant.getNano(), 9).stripTrailingZeros()));
         } catch (DateTimeParseException e) {
             return value;
         }

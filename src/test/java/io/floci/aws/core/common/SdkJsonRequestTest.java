@@ -69,9 +69,11 @@ class SdkJsonRequestTest {
     @Test
     void aTimestampIsWrittenAsSecondsSinceTheEpoch() {
         JsonNode body = request("eventbridge", "putEvents", """
-                {"Entries":[{"Time":"2026-01-01T09:00:00+09:00"},{"Time":"2026-01-01T00:00:00.250Z"}]}""").body();
+                {"Entries":[{"Time":"2026-01-01T09:00:00+09:00"},{"Time":"2026-01-01T00:00:00.250Z"},
+                 {"Time":"2026-01-01T00:00:00.1239Z"}]}""").body();
 
-        assertEquals("{\"Entries\":[{\"Time\":1767225600},{\"Time\":1767225600.250}]}", body.toString());
+        assertEquals("{\"Entries\":[{\"Time\":1767225600},{\"Time\":1767225600.25},{\"Time\":1767225600.1239}]}",
+                body.toString());
     }
 
     @Test
