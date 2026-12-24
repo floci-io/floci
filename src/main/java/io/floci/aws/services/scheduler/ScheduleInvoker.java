@@ -510,7 +510,7 @@ public class ScheduleInvoker {
         if (overrides != null) {
             request.setOverrides(ecsJson.parseTaskOverride(overrides));
         }
-        ecsService.runTask(request, region);
+        RequestScopes.runAs(schedule.getAccountId(), region, () -> ecsService.runTask(request, region));
     }
 
     private boolean assumesRole(Schedule schedule) {

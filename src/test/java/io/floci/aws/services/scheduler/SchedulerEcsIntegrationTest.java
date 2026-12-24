@@ -2,8 +2,11 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.EcsRequests;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -13,19 +16,23 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
@@ -34,6 +41,7 @@ import static org.hamcrest.Matchers.nullValue;
 class SchedulerEcsIntegrationTest {
 
     private static final String ECS_TARGET_PREFIX = "AmazonEC2ContainerServiceV20141113.";
+    private static final String DEFAULT_ACCOUNT = "000000000000";
 
     @Inject
     ScheduleInvoker scheduleInvoker;
@@ -49,6 +57,9 @@ class SchedulerEcsIntegrationTest {
 
     @Inject
     EcsService ecsService;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     private SchedulerTestHarness harness;
     private final List<String> clusters = new ArrayList<>();
@@ -120,10 +131,39 @@ class SchedulerEcsIntegrationTest {
     }
 
     @Test
+    void runsTheTaskInTheSchedulesAccountOnly() {
+        String account = "000000000483";
+        String authorization = auth(account, REGION, "ecs");
+        String cluster = EcsRequests.cluster(cleanup, authorization);
+        EcsRequests.taskDefinition(authorization, cluster);
+
+        fireInto(account, cluster, DEFAULT_ACCOUNT);
+        EcsRequests.ecs(authorization, "ListTasks", Map.of("cluster", cluster)).statusCode(200)
+                .body("taskArns", empty());
+
+        fireInto(account, cluster, account);
+        String task = EcsRequests.ecs(authorization, "ListTasks", Map.of("cluster", cluster)).statusCode(200)
+                .body("taskArns", hasSize(1)).extract().path("taskArns[0]");
+        cleanup.register(() -> EcsRequests.ecs(authorization, "StopTask", Map.of("cluster", cluster, "task", task)));
+    }
+
+    /** Fires a schedule of {@code owner} once, whose target is {@code cluster} of {@code account}. */
+    private void fireInto(String account, String cluster, String owner) {
+        String arns = "arn:aws:ecs:" + REGION + ":" + account + ":";
+        String scheduleName = uniqueName("ecs-account");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        requestEcsSchedule(given().header("Authorization", auth(owner, REGION, "scheduler")), scheduleName, fireAt,
+                arns + "cluster/" + cluster, arns + "task-definition/" + cluster, null, null).statusCode(200);
+        cleanup.register(() -> RequestScopes.runAs(owner, REGION,
+                () -> schedulerService.deleteSchedule(scheduleName, null, REGION)));
+        RequestScopes.callAs(owner, REGION, () -> harness.dispatcherFor(scheduleName)).tick(fireAt);
+    }
+
+    @Test
     void refusesAnInputThatIsNoTaskOverride() {
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
 
-        requestEcsSchedule(uniqueName("ecs-bad-input"), fireAt, "arn:aws:ecs:us-east-1:000000000000:cluster/c",
+        requestEcsSchedule(given(), uniqueName("ecs-bad-input"), fireAt, "arn:aws:ecs:us-east-1:000000000000:cluster/c",
                 "arn:aws:ecs:us-east-1:000000000000:task-definition/t", null, "{\"Cpu\":\"256\"}")
                 .statusCode(400)
                 .body("__type", equalTo("ValidationException"))
@@ -134,12 +174,13 @@ class SchedulerEcsIntegrationTest {
 
     private void createEcsSchedule(String name, Instant fireAt, String clusterArn, String taskDefinitionArn,
                                    String group, String input) {
-        requestEcsSchedule(name, fireAt, clusterArn, taskDefinitionArn, group, input).statusCode(200);
+        requestEcsSchedule(given(), name, fireAt, clusterArn, taskDefinitionArn, group, input).statusCode(200);
         harness.trackSchedule(name);
     }
 
-    private static ValidatableResponse requestEcsSchedule(String name, Instant fireAt, String clusterArn,
-                                                          String taskDefinitionArn, String group, String input) {
+    private static ValidatableResponse requestEcsSchedule(RequestSpecification caller, String name, Instant fireAt,
+                                                          String clusterArn, String taskDefinitionArn, String group,
+                                                          String input) {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
         request.put("ScheduleExpression", atExpression(fireAt));
         request.putObject("FlexibleTimeWindow").put("Mode", "OFF");
@@ -155,7 +196,7 @@ class SchedulerEcsIntegrationTest {
         if (group != null) {
             ecsParameters.put("Group", group);
         }
-        return given().contentType("application/json").body(request.toString())
+        return caller.contentType("application/json").body(request.toString())
                 .when().post("/schedules/" + name)
                 .then();
     }
