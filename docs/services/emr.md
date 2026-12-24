@@ -1234,6 +1234,40 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
   `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
   `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
+* **Zeppelin**: "Use Apache Zeppelin as a notebook for interactive data exploration", and "Zeppelin server is found at
+  port 8890". No AWS image carries Zeppelin, so Floci runs it only with `zeppelin.enabled` on
+  (`FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED=true`), off by default, on a cluster whose `Applications` name Zeppelin, that
+  runs YARN (see **YARN**), and whose release's Spark is one Zeppelin 0.11.1's Spark interpreter takes, from 3.2 and
+  before 4.0, which `emr-5.36.2`'s 2.4.8 is not: its image then takes Apache's Zeppelin, downloaded as it is made,
+  checked by the SHA-512 Apache publishes, from `zeppelin.urls`, Apache's archive by default, which keeps Zeppelin
+  0.11.1, the version EMR ships from `emr-7.3.0`, in its build with the Spark interpreter. It is about 585 MB to
+  download, of which the 370 MB the server runs from goes into `/usr/lib/zeppelin`: its Spark, Python, Jupyter, Markdown
+  and Angular interpreters, without R's, as "Zeppelin on Amazon EMR does not support the SparkR interpreter", Flink's or
+  InfluxDB's. The server runs as Livy's does, in a container of its own from the cluster's image on the cluster's
+  network, with the cluster's Spark settings, the variables its `spark-env` exports and its instance profile's
+  credentials, so its Spark interpreter, a `spark-submit` in client mode in that container, is a YARN application on the
+  cluster. It runs on the image's Java. Floci starts it as the cluster becomes ready, and its `zeppelin-site.xml` is
+  Floci's, which keeps its notebooks, the web archives it unpacks and its interpreters' dependencies in
+  `/tmp/floci-zeppelin`, then the cluster's `zeppelin-site`; its Spark interpreter's `spark.submit.deployMode` is
+  `client` unless an interpreter setting saved in its UI gives another, as Zeppelin refuses a `yarn` master with none
+  and the driver runs beside the server, as EMR's beside Zeppelin on the primary node; its `zeppelin-env.sh` names the
+  image's Spark, YARN as the Spark interpreter's master, and PySpark's Python as the image's `spark-env.sh` names it,
+  Python 3, as "Python 3 is the default for Amazon EMR version 5.30.0 and later", unless the cluster's `spark-env`
+  exports another `PYSPARK_PYTHON`, then the cluster's `zeppelin-env`, then the address and port it listens on. It
+  listens on 8890, or the `ZEPPELIN_PORT` the cluster's `zeppelin-env` exports, else the `zeppelin.server.port` its
+  `zeppelin-site` names; a value that is not a port from 1 to 65535 gives way to the next. Clients outside the cluster
+  reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web UI, whose WebSocket Floci carries
+  too, and its REST API, which Floci's certificate covers with `*.emr-zeppelin.localhost` and
+  `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host answers with a `503`. A server
+  that ends while its cluster runs does not start again, and the host then answers with a `403` saying how it ended. The
+  server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
+  `AutoTerminationPolicy`; its Spark interpreter's YARN application does. Its notebooks go with its container (see
+  **Known limitations**). A cluster whose bootstrap actions ran while Floci's Zeppelin was off keeps the image they
+  left, without Zeppelin, and runs no Zeppelin server. A nightly check runs a note's `%spark`, `%pyspark` and `%sql`
+  paragraphs on an `emr-7.5.0` cluster's YARN through the cluster's host, and lists its notes over the web UI's
+  WebSocket.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
@@ -1526,6 +1560,18 @@ holding the driver and its executors, or a command or a script. The cluster itse
   applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
   over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
   client reaches it over HTTPS only through Floci with its TLS on.
+- **Zeppelin is Apache's 0.11.1 build, in a container of its own, and only with `zeppelin.enabled`.** Floci downloads
+  Apache's Zeppelin 0.11.1 for every release (see **Zeppelin**), where EMR ships each release's own, and runs none on
+  a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its server runs beside
+  the primary node rather than on it, so a step does not reach it at the primary node's port 8890. Its interpreters
+  are those of Apache's build with the Spark interpreter, without R, Flink and InfluxDB, so there is no `%sh`,
+  `%jdbc`, `%livy` or `%flink`. Its notebooks and interpreter settings are kept in the server's container, and go when
+  it stops, with its cluster's end or Floci's. The server serves plain HTTP, so a client reaches it over HTTPS only
+  through Floci with its TLS on. An `emr-5.36.2` cluster runs none, its Spark 2.4.8 being older than Zeppelin 0.11.1
+  takes. Floci gives up a request the server sends nothing back to for a minute with a `502`, as for the other
+  application interfaces it carries, so a paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers
+  once the paragraph has ended, is cut off when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it
+  without waiting.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one
@@ -1762,6 +1808,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_ZEPPELIN_ENABLED` | `false` | Run Apache Zeppelin's server on a `docker` cluster whose `Applications` name Zeppelin, in a container of its own on the cluster's network, its Spark interpreter on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_ZEPPELIN_URLS` | `https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz` | Where Floci downloads Zeppelin's binary distribution with the Spark interpreter from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_ZEPPELIN_SHA512` | `b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b`, `zeppelin-0.11.1-bin-netinst.tgz`'s | The SHA-512 the Zeppelin download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |

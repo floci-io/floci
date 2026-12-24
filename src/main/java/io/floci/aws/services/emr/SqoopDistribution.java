@@ -22,7 +22,7 @@ import java.util.Set;
  * and MariaDB Connector/J, so its {@code sqoop-env.sh} puts those two on Sqoop's class path ({@link #ENVIRONMENT}).
  */
 @ApplicationScoped
-public class SqoopDistribution {
+public class SqoopDistribution extends ApacheDistribution {
 
     /** The folder Sqoop goes in, under its own name. */
     static final String FOLDER = "/usr/lib";
@@ -46,37 +46,19 @@ public class SqoopDistribution {
     // What Sqoop runs from: its launchers, its configuration, its jars, at its top level and in lib, and its licence.
     // The docs, the sources and the test data stay out, Floci writing its own sqoop-env.sh (ENVIRONMENT).
     private static final ApacheDistribution.Layout LAYOUT = new ApacheDistribution.Layout(FOLDER, NAME,
-            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), true, List.of("conf/sqoop-env.sh"),
-            Map.of("conf/sqoop-env.sh", ENVIRONMENT));
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
-    // A download that sends nothing for this long has stalled, and the next URL is tried.
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
-
-    private final ApacheDistribution distribution;
+            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), Set.of(".jar"),
+            List.of("conf/sqoop-env.sh"), Map.of("conf/sqoop-env.sh", ENVIRONMENT));
 
     @Inject
     public SqoopDistribution(EmulatorConfig config) {
         this(config.services().emr().sqoop().urls(), config.services().emr().sqoop().sha512(), CONNECT_TIMEOUT,
-                READ_TIMEOUT, Path.of(System.getProperty("java.io.tmpdir")));
+                READ_TIMEOUT, downloads());
     }
 
     SqoopDistribution(List<String> urls, String sha512, Duration connectTimeout, Duration readTimeout,
                       Path downloads) {
-        this.distribution = new ApacheDistribution("Apache Sqoop", LAYOUT, urls, "SHA-512", sha512,
-                "floci.services.emr.sqoop.sha512", connectTimeout, readTimeout, downloads);
-    }
-
-    /** What the image's name says it holds: the distribution, by its checksum. */
-    String identity() {
-        return distribution.identity();
-    }
-
-    /**
-     * Downloads the distribution to a temporary file, which the caller deletes, from the first URL that gives it whole
-     * with its SHA-512 ({@link ApacheDistribution#download}).
-     */
-    Path download() throws IOException {
-        return distribution.download();
+        super("Apache Sqoop", LAYOUT, urls, "SHA-512", sha512, "floci.services.emr.sqoop.sha512", connectTimeout,
+                readTimeout, downloads);
     }
 
     /**

@@ -76,6 +76,8 @@ public class EmrCluster {
     private boolean bootstrapImageHasFlink;
     // Whether that image holds Floci's Sqoop, which one made while Floci had it off does not; Floci's own.
     private boolean bootstrapImageHasSqoop;
+    // Whether that image holds Floci's Zeppelin, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasZeppelin;
     // The image each core or task node's own bootstrap left, which it runs from, by node id, and those of the nodes the
     // cluster no longer has, which one being decommissioned may still run from, until the cluster ends; Floci's own.
     private Map<String, String> nodeBootstrapImages = new LinkedHashMap<>();
@@ -274,6 +276,11 @@ public class EmrCluster {
     public boolean isBootstrapImageHasSqoop() { return bootstrapImageHasSqoop; }
     public void setBootstrapImageHasSqoop(boolean bootstrapImageHasSqoop) {
         this.bootstrapImageHasSqoop = bootstrapImageHasSqoop;
+    }
+
+    public boolean isBootstrapImageHasZeppelin() { return bootstrapImageHasZeppelin; }
+    public void setBootstrapImageHasZeppelin(boolean bootstrapImageHasZeppelin) {
+        this.bootstrapImageHasZeppelin = bootstrapImageHasZeppelin;
     }
 
     public boolean isStorageCreated() { return storageCreated; }

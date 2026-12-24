@@ -353,6 +353,8 @@ final class EmrServiceFixture {
         final List<Boolean> hbase = new ArrayList<>();
         final List<Boolean> phoenix = new ArrayList<>();
         final List<Boolean> livy = new ArrayList<>();
+        // Whether each one asked for has Zeppelin's server, in the same order.
+        final List<Boolean> zeppelin = new ArrayList<>();
         // The Flink image each one asked for has EMR's Flink from, null for none, in the same order.
         final List<String> flinkImages = new ArrayList<>();
         // Each image released, by id.
@@ -368,6 +370,7 @@ final class EmrServiceFixture {
             hbase.add(contents.hbase());
             phoenix.add(contents.phoenix());
             livy.add(contents.livy());
+            zeppelin.add(contents.zeppelin());
             flinkImages.add(contents.flinkImage());
             if (failure != null) {
                 throw failure;
@@ -661,6 +664,20 @@ final class EmrServiceFixture {
     EmrService withLivy(boolean iamEnforced) {
         EmulatorConfig config = config(false);
         when(config.services().emr().livy().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam, scaling);
+    }
+
+    /**
+     * A new service on the same storage and clock, with Floci's Zeppelin on, Floci's Livy too where {@code livy}, and
+     * IAM enforcement as given.
+     */
+    EmrService withZeppelin(boolean livy, boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().zeppelin().enabled()).thenReturn(true);
+        when(config.services().emr().livy().enabled()).thenReturn(livy);
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,

@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -14,9 +12,7 @@ import java.time.Clock;
  * HTTPS, through Floci with its TLS on.
  */
 @ApplicationScoped
-public class EmrTrinoRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrTrinoRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrTrinoRoutes(EmrService clusters) {
@@ -24,21 +20,6 @@ public class EmrTrinoRoutes implements AppUiRoutes {
     }
 
     EmrTrinoRoutes(EmrService clusters, Clock clock) {
-        this.routes = EmrClusterHostRoutes.of(EmrTrino.ENGINE, clusters, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
+        super(EmrTrino.ENGINE, clusters, clock);
     }
 }

@@ -20,39 +20,23 @@ import java.util.Set;
  * Scala of the images' Spark, which Apache's archive keeps.
  */
 @ApplicationScoped
-public class LivyDistribution {
+public class LivyDistribution extends ApacheDistribution {
 
     // What the server runs from: its launcher, its jars, those it gives its sessions' drivers, its configuration's
     // templates, a log4j.properties among them, and its licence.
     static final ApacheDistribution.Layout LIVY = new ApacheDistribution.Layout("/usr/lib",
             EmrLivy.HOME.substring("/usr/lib/".length()), Set.of("bin", "conf", "jars", "repl_2.12-jars", "rsc-jars"),
-            Set.of("LICENSE", "NOTICE", "DISCLAIMER", "THIRD-PARTY"), false, List.of(), Map.of());
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
-    // A download that sends nothing for this long has stalled, and the next URL is tried.
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
-
-    private final ApacheDistribution livy;
+            Set.of("LICENSE", "NOTICE", "DISCLAIMER", "THIRD-PARTY"), Set.of(), List.of(), Map.of());
 
     @Inject
     public LivyDistribution(EmulatorConfig config) {
-        this(config.services().emr().livy(), CONNECT_TIMEOUT, READ_TIMEOUT,
-                Path.of(System.getProperty("java.io.tmpdir")));
+        this(config.services().emr().livy(), CONNECT_TIMEOUT, READ_TIMEOUT, downloads());
     }
 
     LivyDistribution(EmulatorConfig.EmrLivyConfig config, Duration connectTimeout, Duration readTimeout,
                      Path downloads) {
-        this.livy = new ApacheDistribution("Apache Livy", LIVY, config.urls(), "SHA-512", config.sha512(),
+        super("Apache Livy", LIVY, config.urls(), "SHA-512", config.sha512(),
                 "floci.services.emr.livy.sha512", connectTimeout, readTimeout, downloads);
-    }
-
-    /** What the image's name says it holds: the distribution, by its checksum. */
-    String identity() {
-        return livy.identity();
-    }
-
-    /** Downloads Livy's distribution to a temporary file, which the caller deletes ({@link ApacheDistribution}). */
-    Path download() throws IOException {
-        return livy.download();
     }
 
     /** Writes what the server runs from, of its downloaded zip {@code archive}, to {@code out}. */

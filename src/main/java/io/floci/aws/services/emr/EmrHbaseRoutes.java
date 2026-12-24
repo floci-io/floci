@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -15,9 +13,7 @@ import java.time.Clock;
  * ready, which waits for the master to finish initializing ({@link EmrHbase#masterReady}).
  */
 @ApplicationScoped
-public class EmrHbaseRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrHbaseRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrHbaseRoutes(EmrService clusters) {
@@ -25,22 +21,7 @@ public class EmrHbaseRoutes implements AppUiRoutes {
     }
 
     EmrHbaseRoutes(EmrService clusters, Clock clock) {
-        this.routes = new EmrClusterHostRoutes(EmrHbase.HOST_LABEL, EmrHbase.APPLICATION, clusters::hbaseCluster,
+        super(EmrHbase.HOST_LABEL, EmrHbase.APPLICATION, clusters::hbaseCluster,
                 clusters::webInterface, clusters::startPrimaryNode, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
     }
 }
