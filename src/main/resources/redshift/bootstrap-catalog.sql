@@ -778,24 +778,34 @@ CREATE OR REPLACE FUNCTION floci_internal.upsert_ml_model(
     p_is_refreshable integer
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
     v_existing_owner text;
     v_owner text;
 BEGIN
     IF NOT v_is_super AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_namespace n
         WHERE n.nspname = p_schema_name
-          AND pg_catalog.has_schema_privilege(session_user, n.oid, 'CREATE')
+          AND pg_catalog.has_schema_privilege(v_role, n.oid, 'CREATE')
     ) THEN
         RAISE EXCEPTION 'permission denied for schema %', p_schema_name USING ERRCODE = '42501';
     END IF;
     SELECT m.user_name INTO v_existing_owner
     FROM floci_internal.ml_models m
     WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
-    IF FOUND AND NOT v_is_super AND NOT pg_catalog.pg_has_role(session_user, v_existing_owner, 'USAGE') THEN
+    IF FOUND AND NOT v_is_super AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles r
+        WHERE r.rolname = v_existing_owner
+          AND pg_catalog.pg_has_role(v_role, r.oid, 'USAGE')
+    ) THEN
         RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
     END IF;
-    v_owner := CASE WHEN v_is_super THEN COALESCE(NULLIF(p_user_name, ''), session_user) ELSE session_user END;
+    v_owner := CASE WHEN v_is_super THEN COALESCE(NULLIF(p_user_name, ''), v_role) ELSE v_role END;
     INSERT INTO floci_internal.ml_models (schema_name, model_name, user_name, life_cycle, is_refreshable)
     VALUES (p_schema_name, p_model_name, v_owner, p_life_cycle, p_is_refreshable)
     ON CONFLICT (schema_name, model_name) DO UPDATE SET
@@ -810,18 +820,28 @@ GRANT EXECUTE ON FUNCTION floci_internal.upsert_ml_model(text, text, text, text,
 CREATE OR REPLACE FUNCTION floci_internal.delete_ml_model(p_schema_name text, p_model_name text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
     v_existing_owner text;
 BEGIN
     SELECT m.user_name INTO v_existing_owner
     FROM floci_internal.ml_models m
     WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
     IF FOUND AND NOT v_is_super
-            AND NOT pg_catalog.pg_has_role(session_user, v_existing_owner, 'USAGE')
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles r
+                WHERE r.rolname = v_existing_owner
+                  AND pg_catalog.pg_has_role(v_role, r.oid, 'USAGE')
+            )
             AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_namespace n
                 WHERE n.nspname = p_schema_name
-                  AND pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE')
+                  AND pg_catalog.pg_has_role(v_role, n.nspowner, 'USAGE')
             ) THEN
         RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
     END IF;
@@ -834,14 +854,20 @@ GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_model(text, text) TO PUBLIC;
 CREATE OR REPLACE FUNCTION floci_internal.delete_ml_models_in_schema(p_schema_name text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
 BEGIN
     IF NOT v_is_super
             AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = p_schema_name)
             AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_namespace n
                 WHERE n.nspname = p_schema_name
-                  AND pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE')
+                  AND pg_catalog.pg_has_role(v_role, n.nspowner, 'USAGE')
             ) THEN
         RAISE EXCEPTION 'must be owner of schema %', p_schema_name USING ERRCODE = '42501';
     END IF;

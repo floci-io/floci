@@ -1285,6 +1285,10 @@ public class SpectrumQueryPreparation {
         ModelBinding model = models.findModel(session, schema, show.modelName())
                 .orElseThrow(() -> new SpectrumSqlException("42704",
                         "Model \"" + schema + "." + show.modelName() + "\" does not exist"));
+        if (backend != null && usage.isEmpty()) {
+            throw new SpectrumSqlException("42704",
+                    "Model \"" + schema + "." + show.modelName() + "\" does not exist");
+        }
         if (backend != null && !"t".equals(usage.orElse(null))) {
             throw new SpectrumSqlException("42501", "permission denied for schema " + schema);
         }
