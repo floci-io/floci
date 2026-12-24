@@ -95,10 +95,6 @@ final class DynamoDbTableItems extends AbstractMap<String, JsonNode> {
         return Collections.unmodifiableNavigableMap(items.tailMap(from, inclusive));
     }
 
-    NavigableMap<String, JsonNode> subMap(String from, boolean fromInclusive, String to, boolean toInclusive) {
-        return Collections.unmodifiableNavigableMap(items.subMap(from, fromInclusive, to, toInclusive));
-    }
-
     /** The items between two positions, in the read direction from the first to the second. */
     NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
         return DynamoDbSortableKey.range(items, from, to, forward);
