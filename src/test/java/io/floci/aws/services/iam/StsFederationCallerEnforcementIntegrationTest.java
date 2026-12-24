@@ -144,7 +144,7 @@ class StsFederationCallerEnforcementIntegrationTest {
         Credentials issued = issue("AssumeRole");
         String session = identityOf(issued);
 
-        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, "akid=" + issued.key() + " ",
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, issued.key(),
                 () -> request(issued, "GetFederationToken", Map.of("Name", "refused")).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + session
@@ -157,7 +157,7 @@ class StsFederationCallerEnforcementIntegrationTest {
         Credentials issued = issue("GetSessionToken");
         String user = identityOf(issued);
 
-        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, "akid=" + issued.key() + " ",
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, issued.key(),
                 () -> request(issued, "ListUsers", Map.of()).then().statusCode(403));
 
         assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + user

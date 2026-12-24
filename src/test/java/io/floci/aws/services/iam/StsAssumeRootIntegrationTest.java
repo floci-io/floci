@@ -114,7 +114,7 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(2)
     void aPrivilegedSessionIsRefusedBeforeRootSessionsIsEnabled() {
-        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
                 () -> assumeRoot(managementKey, memberAccount, TASK_POLICY)
                         .when().post("/").then().statusCode(403)
                         .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
@@ -205,12 +205,12 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(8)
     void theCallerTheTargetAndTheTaskPolicyAreAllChecked() {
-        List<String> outsider = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+        List<String> outsider = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
                 () -> assumeRoot(outsiderKey, memberAccount, TASK_POLICY)
                         .when().post("/").then().statusCode(403)
                         .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
-        List<String> unrelated = LogCapture.formattedContaining(StsQueryHandler.class,
-                " target=" + UNRELATED_ACCOUNT + ",", () -> assumeRoot(managementKey, UNRELATED_ACCOUNT, TASK_POLICY)
+        List<String> unrelated = LogCapture.formattedContaining(StsQueryHandler.class, UNRELATED_ACCOUNT,
+                () -> assumeRoot(managementKey, UNRELATED_ACCOUNT, TASK_POLICY)
                         .when().post("/").then().statusCode(403)
                         .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + OUTSIDER + ":user/outsider-session-caller"
@@ -327,7 +327,7 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(13)
     void theAccountRootCannotOpenAPrivilegedSession() {
-        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, " target=" + memberAccount + ",",
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
                 () -> assumeRoot(MANAGEMENT, memberAccount, TASK_POLICY)
                         .when().post("/").then().statusCode(403)
                         .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
