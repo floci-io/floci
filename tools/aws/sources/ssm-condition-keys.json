@@ -1,0 +1,58 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssystemsmanager.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/getting-started-restrict-access-examples.html"
+    ],
+    "fetcher": "tools/aws/fetch_ssm_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each Systems Manager key whose row filters on a property of a document, with the property and the partitions the row gives and the row as it stands, and each tag Session Manager applies to a session, with the sentence giving its value."
+  },
+  "documentKeys": [
+    {
+      "key": "ssm:DocumentCategories",
+      "member": "CategoryEnum",
+      "row": "Filters access by verifying that a user has permission to access a document belonging to a specific category enum"
+    },
+    {
+      "key": "ssm:DocumentType",
+      "member": "DocumentType",
+      "partitions": [
+        "aws",
+        "aws-cn",
+        "aws-us-gov"
+      ],
+      "row": "Filters access by verifying that a user has permission to access a document belonging to a specific document type. Only available in \"aws\", \"aws-cn\", and \"aws-us-gov\" partitions"
+    }
+  ],
+  "sessionTags": {
+    "tags": [
+      {
+        "key": "ssm:resourceTag/aws:ssmmessages:session-id",
+        "tag": "aws:ssmmessages:session-id",
+        "policyVariable": "aws:userid",
+        "sentence": "resource tag is aws:ssmmessages:session-id , whose value is the user ID of the caller that started the session. This value matches the aws:userid policy variable."
+      },
+      {
+        "key": "ssm:resourceTag/aws:ssmmessages:target-id",
+        "tag": "aws:ssmmessages:target-id",
+        "idOf": "managed node",
+        "sentence": "resource tag is aws:ssmmessages:target-id , with which you specify the ID of the managed node that the user is allowed to end."
+      }
+    ],
+    "characters": [
+      "Unicode letters",
+      "0-9",
+      "space",
+      "_",
+      ".",
+      ":",
+      "/",
+      "=",
+      "+",
+      "-",
+      "@",
+      "\\"
+    ]
+  }
+}

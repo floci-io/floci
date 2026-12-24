@@ -599,10 +599,17 @@ final class RequestResourceMembers {
      * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only"). A key with an
      * {@code alias} holds that member where the resource has it, and {@code member} where it does not
      * ({@code ec2:Owner}, which the Service Authorization Reference gives as "amazon, aws-marketplace, or an AWS
-     * account ID": an image's {@code ImageOwnerAlias}, else its {@code OwnerId}).
+     * account ID": an image's {@code ImageOwnerAlias}, else its {@code OwnerId}). A key with {@code partitions} is
+     * read in those alone ({@code ssm:DocumentType}, "Only available in "aws", "aws-cn", and "aws-us-gov"
+     * partitions"), one with none in every partition.
      */
     record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
-                       boolean identityPoliciesOnly) {
+                       boolean identityPoliciesOnly, Set<String> partitions) {
+
+        /** Whether the key is read on a resource of {@code partition}. */
+        boolean readIn(String partition) {
+            return partitions.isEmpty() || partitions.contains(partition);
+        }
     }
 
     /**
@@ -1653,17 +1660,20 @@ final class RequestResourceMembers {
                     JsonNode alias = key.getValue().path("alias");
                     JsonNode arn = key.getValue().path("arn");
                     JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
+                    JsonNode partitions = key.getValue().path("partitions");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
                             || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
                                     || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
-                            || !identityOnly.isMissingNode() && !identityOnly.isBoolean()) {
+                            || !identityOnly.isMissingNode() && !identityOnly.isBoolean()
+                            || !partitions.isMissingNode() && (!partitions.isArray() || partitions.isEmpty())) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
                     keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
-                            arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false)));
+                            arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false),
+                            names(partitions)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
