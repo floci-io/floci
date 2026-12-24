@@ -459,28 +459,32 @@ class IamRoleCfnProvisionerTest {
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
     }
 
-    /** The role is replaced after the rollback restored the duration and before it restores the policies. */
+    /** Other tags took the room of the one the update removed, so IAM refuses to put it back. */
     @Test
-    void rollbackDoesNotWritePoliciesToARoleReplacedMeanwhile() {
-        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+    void rollbackDetachesThePolicyWhenATagCannotBeRestored() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
         String arn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
+        owner.provision(r, props("""
+                {"RoleName": "app-role", "MaxSessionDuration": 7200, "Tags": [{"Key": "team", "Value": "prior"}]}
+                """), ctx());
         owner.provision(r, managedPolicies(arn), ctx());
-        String originalId = realIam.getRole("app-role").getRoleId();
-        owner.provision(r, managedPolicies(), ctx());
-        doAnswer(invocation -> {
-            Object role = invocation.callRealMethod();
-            realIam.deleteRole("app-role");
-            realIam.createRole("app-role", "/", EMPTY_TRUST, null, 3600, Map.of());
-            return role;
-        }).when(realIam).updateRole("app-role", null, 3600, originalId);
+        Map<String, String> others = new HashMap<>();
+        for (int i = 0; i < 50; i++) {
+            others.put("other-" + i, "value");
+        }
+        realIam.tagRole("app-role", others);
 
         AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
 
-        assertEquals("EntityAlreadyExists", failure.getErrorCode());
-        assertNotEquals(originalId, realIam.getRole("app-role").getRoleId());
+        assertEquals("LimitExceeded", failure.getErrorCode());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+
+        realIam.untagRole("app-role", List.of("other-0"));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("prior", realIam.listRoleTags("app-role").get("team"));
     }
 
     private JsonNode managedPolicies(String... arns) {

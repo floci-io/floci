@@ -485,12 +485,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot = readSnapshot(resource);
         String roleName = JsonNodes.asText(snapshot.path("name"));
         String roleId = JsonNodes.asText(snapshot.path("id"));
-        iamService.updateRole(roleName, null, JsonNodes.asInt(snapshot.path("duration"), 0), roleId);
-        // Tags are put back from the snapshot the update took, like the duration: the touched keys
-        // that the role had get their prior value again, and one the update added is removed.
-        reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         boolean restored = iamService.withVerifiedRole(roleName, roleId, role -> {
-            restoreOtherConfiguration(snapshot, role);
+            // One step that is refused does not keep the others from running: the first failure is
+            // thrown at the end.
+            List<AwsException> failures = new ArrayList<>();
+            attempt(failures, () -> iamService.updateRole(roleName, null,
+                    JsonNodes.asInt(snapshot.path("duration"), 0), roleId));
+            // Tags are put back from the snapshot the update took, like the duration: the touched keys
+            // that the role had get their prior value again, and one the update added is removed.
+            attempt(failures, () -> reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot),
+                    CfnRollback.snapshotTags(snapshot)));
+            restoreOtherConfiguration(failures, snapshot, role);
+            if (!failures.isEmpty()) {
+                AwsException first = failures.removeFirst();
+                failures.forEach(first::addSuppressed);
+                throw first;
+            }
             // A snapshot without the update's changes cannot tell them from a later edit, so any
             // difference that is left may be a change the rollback did not undo.
             return snapshot.has("changes") || snapshot.path("otherConfiguration").equals(otherConfiguration(role));
@@ -507,15 +517,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Undoes the changes the update recorded to the trust policy, managed policies, boundary and
      * inline policies. Each is compared with the live role, so a retry continues where an earlier
-     * rollback stopped. One that cannot be undone does not keep the others from it: the first
-     * failure is thrown at the end.
+     * rollback stopped. One that cannot be undone is added to {@code failures}.
      */
-    private void restoreOtherConfiguration(JsonNode snapshot, IamRole role) {
+    private void restoreOtherConfiguration(List<AwsException> failures, JsonNode snapshot, IamRole role) {
         String roleName = role.getRoleName();
         String roleId = role.getRoleId();
         JsonNode prior = snapshot.path("otherConfiguration");
         JsonNode changes = snapshot.path("changes");
-        List<AwsException> failures = new ArrayList<>();
 
         if (changes.has("trust")) {
             attempt(failures, () -> {
@@ -555,12 +563,6 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     iamService.attachRolePolicy(roleName, policyArn);
                 });
             }
-        }
-
-        if (!failures.isEmpty()) {
-            AwsException first = failures.removeFirst();
-            failures.forEach(first::addSuppressed);
-            throw first;
         }
     }
 
