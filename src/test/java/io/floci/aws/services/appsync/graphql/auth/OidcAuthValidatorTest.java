@@ -2,21 +2,14 @@ package io.floci.aws.services.appsync.graphql.auth;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
-import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
-import io.floci.aws.services.appsync.model.AuthenticationType;
-import io.floci.aws.services.appsync.model.GraphqlApi;
-import io.floci.aws.services.cognito.CognitoService;
-import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
@@ -26,7 +19,6 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -38,15 +30,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * Follows {@code JwtSignatureVerifierTest}'s pattern: a real local {@code com.sun.net.httpserver}
@@ -81,12 +69,7 @@ class OidcAuthValidatorTest {
         server.start();
         issuer = "http://127.0.0.1:" + server.getAddress().getPort();
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        EmulatorConfig.SecurityConfig securityConfig = mock(EmulatorConfig.SecurityConfig.class);
-        when(config.security()).thenReturn(securityConfig);
-        when(securityConfig.allowPrivateJwtTargets()).thenReturn(true);
-        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
-        signatureVerifier = new JwtSignatureVerifier(mapper, config);
+        signatureVerifier = AuthTestFixtures.loopbackVerifier(mapper);
         validator = new OidcAuthValidator(new JwtClaimsDecoder(mapper), signatureVerifier,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -116,41 +99,6 @@ class OidcAuthValidatorTest {
         exchange.sendResponseHeaders(200, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
-    }
-
-    @Test
-    void localPoolShadowsItsExternalPinWithoutBlockingIndependentOidc(@TempDir Path directory) throws Exception {
-        String poolId = "us-east-1_example";
-        CognitoService cognito = mock(CognitoService.class);
-        when(cognito.getIssuer(poolId)).thenReturn("http://localhost:4566/" + poolId);
-        when(cognito.describeUserPool(poolId)).thenReturn(new UserPool());
-        Path file = directory.resolve("pools.json");
-        mapper.writeValue(file.toFile(), List.of(Map.of("awsRegion", "us-east-1", "userPoolId", poolId,
-                "issuer", issuer, "keys", List.of(Map.of("kid", KEY_ID, "kty", "RSA",
-                        "n", Base64Url.encodeUnsigned(publicKey.getModulus()),
-                        "e", Base64Url.encodeUnsigned(publicKey.getPublicExponent()))))));
-        JwtClaimsDecoder decoder = new JwtClaimsDecoder(mapper);
-        CognitoAuthValidator pools = new CognitoAuthValidator(decoder, cognito, Clock.fixed(NOW, ZoneOffset.UTC),
-                new TrustedCognitoPools(Optional.of(file.toString()), mapper));
-        AuthMiddleware middleware = new AuthMiddleware(null, null, pools, validator, null, decoder);
-        GraphqlApi api = new GraphqlApi();
-        api.setApiId("mixed");
-        api.setAuthenticationType(AuthenticationType.AMAZON_COGNITO_USER_POOLS);
-        api.setUserPoolConfig(Map.of("userPoolId", poolId, "awsRegion", "us-east-1"));
-        AuthRequestInfo info = new AuthRequestInfo("{ hello }", null, Map.of(), List.of("127.0.0.1"),
-                "req", "000000000000", "us-east-1", Map.of(), "{ hello }");
-        String token = signedJwt(baseClaims(issuer, "my-client"), KEY_ID, privateKey);
-        Map<String, String> headers = Map.of("Authorization", token);
-        assertEquals(401, assertThrows(AppSyncTransportException.class,
-                () -> middleware.authenticate(headers, api, info)).getHttpStatus());
-
-        AdditionalAuthenticationProvider oidc = new AdditionalAuthenticationProvider();
-        oidc.setAuthenticationType(AuthenticationType.OPENID_CONNECT);
-        oidc.setOpenIDConnectConfig(config(issuer, "my-client"));
-        api.setAdditionalAuthenticationProviders(List.of(oidc));
-        AppSyncAuthContext result = middleware.authenticate(headers, api, info);
-        assertEquals(AuthenticationType.OPENID_CONNECT, result.authenticationType());
-        assertEquals("sub-1", result.identity().get("sub"));
     }
 
     @Test

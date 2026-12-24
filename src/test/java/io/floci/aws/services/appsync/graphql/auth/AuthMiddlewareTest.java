@@ -1,19 +1,35 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.AuthenticationType;
 import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognito.model.UserPool;
+import io.floci.aws.testing.LocalOidcIssuer;
+import io.floci.aws.testing.ParallelLocks;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,16 +52,20 @@ class AuthMiddlewareTest {
     @Mock OidcAuthValidator oidcAuthValidator;
     @Mock LambdaAuthorizerValidator lambdaAuthorizerValidator;
 
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final JwtClaimsDecoder decoder = new JwtClaimsDecoder(mapper);
     private AuthMiddleware middleware;
     private AuthRequestInfo info;
 
     @BeforeEach
     void setUp() {
-        middleware = new AuthMiddleware(
-                apiKeyAuthValidator, iamAuthValidator, cognitoAuthValidator, oidcAuthValidator,
-                lambdaAuthorizerValidator, new JwtClaimsDecoder(JacksonConfig.jsonMapper()));
+        middleware = middlewareWith(cognitoAuthValidator, oidcAuthValidator);
         info = new AuthRequestInfo("{ hello }", null, Map.of(), List.of("127.0.0.1"),
                 "req", "000000000000", "us-east-1", Map.of(), "{ hello }");
+    }
+
+    private AuthMiddleware middlewareWith(CognitoAuthValidator pools, OidcAuthValidator oidc) {
+        return new AuthMiddleware(apiKeyAuthValidator, iamAuthValidator, pools, oidc, lambdaAuthorizerValidator, decoder);
     }
 
     @Test
@@ -188,6 +208,69 @@ class AuthMiddlewareTest {
 
         assertEquals(AppSyncAuth.AUTH_TYPE_LAMBDA, ctx.authType());
         assertEquals("green", ((Map<?, ?>) ctx.identity().get("resolverContext")).get("apple"));
+    }
+
+    @Nested
+    @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+    class ExternalCognito {
+        private static final String POOL_ID = "us-east-1_example";
+        private final Clock clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+        private final GraphqlApi api = api(AuthenticationType.AMAZON_COGNITO_USER_POOLS);
+
+        @Mock CognitoService cognito;
+        private LocalOidcIssuer issuer;
+        private CognitoAuthValidator pools;
+        private Map<String, String> headers;
+
+        @BeforeEach
+        void configurePool(@TempDir Path directory) throws Exception {
+            issuer = LocalOidcIssuer.start();
+            api.setUserPoolConfig(Map.of("userPoolId", POOL_ID, "awsRegion", "us-east-1",
+                    "defaultAction", "ALLOW", "appIdClientRegex", "client-1"));
+            when(cognito.getIssuer(POOL_ID)).thenReturn("http://localhost:4566/" + POOL_ID);
+            TrustedCognitoPools trusted = AuthTestFixtures.trust(directory, POOL_ID, issuer.url(),
+                    List.of(AuthTestFixtures.signingKey(issuer.keyId(), issuer.publicKey())));
+            pools = new CognitoAuthValidator(decoder, cognito, clock, trusted);
+            long now = clock.instant().getEpochSecond();
+            String claims = mapper.writeValueAsString(Map.of("iss", issuer.url(), "sub", "abc", "aud", "client-1",
+                    "iat", now - 10, "exp", now + 3600, "cognito:groups", List.of("Editors")));
+            headers = Map.of("Authorization", issuer.sign(claims));
+        }
+
+        @AfterEach
+        void stopIssuer() {
+            issuer.close();
+        }
+
+        @Test
+        void explicitlyTrustedExternalPoolPreservesIdentity() {
+            when(cognito.describeUserPool(POOL_ID))
+                    .thenThrow(new AwsException("ResourceNotFoundException", "User pool not found", 400));
+            AppSyncAuthContext context = middlewareWith(pools, oidcAuthValidator).authenticate(headers, api, info);
+            assertEquals(AuthenticationType.AMAZON_COGNITO_USER_POOLS, context.authenticationType());
+            assertEquals("abc", context.identity().get("sub"));
+            assertEquals(issuer.url(), context.identity().get("issuer"));
+            assertEquals(List.of("Editors"), context.identity().get("groups"));
+            assertEquals(0, issuer.requests());
+        }
+
+        @Test
+        void localPoolShadowsItsExternalPinWithoutBlockingIndependentOidc() {
+            when(cognito.describeUserPool(POOL_ID)).thenReturn(new UserPool());
+            try (JwtSignatureVerifier verifier = AuthTestFixtures.loopbackVerifier(mapper)) {
+                AuthMiddleware auth = middlewareWith(pools, new OidcAuthValidator(decoder, verifier, clock));
+                assertEquals(401, assertThrows(AppSyncTransportException.class,
+                        () -> auth.authenticate(headers, api, info)).getHttpStatus());
+
+                AdditionalAuthenticationProvider oidc = new AdditionalAuthenticationProvider();
+                oidc.setAuthenticationType(AuthenticationType.OPENID_CONNECT);
+                oidc.setOpenIDConnectConfig(Map.of("issuer", issuer.url(), "clientId", "client-1"));
+                api.setAdditionalAuthenticationProviders(List.of(oidc));
+                AppSyncAuthContext result = auth.authenticate(headers, api, info);
+                assertEquals(AuthenticationType.OPENID_CONNECT, result.authenticationType());
+                assertEquals("abc", result.identity().get("sub"));
+            }
+        }
     }
 
     private static GraphqlApi cognitoAndLambdaApi() {

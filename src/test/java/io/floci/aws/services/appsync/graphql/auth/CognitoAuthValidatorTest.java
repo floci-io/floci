@@ -4,8 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
-import io.floci.aws.services.appsync.model.AuthenticationType;
-import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.testing.ParallelLocks;
@@ -96,43 +94,16 @@ class CognitoAuthValidatorTest {
     }
 
     private Map<String, Object> signingKey() {
-        return new HashMap<>(Map.of("kid", KEY_ID, "alg", "RS256", "use", "sig", "kty", "RSA",
-                "n", Base64Url.encodeUnsigned(publicKey.getModulus()),
-                "e", Base64Url.encodeUnsigned(publicKey.getPublicExponent())));
+        return AuthTestFixtures.signingKey(KEY_ID, publicKey);
     }
 
     private TrustedCognitoPools trust(List<Map<String, Object>> keys) {
-        Path file = directory.resolve("pools.json");
-        mapper.writeValue(file.toFile(), List.of(Map.of("userPoolId", POOL_ID, "awsRegion", "us-east-1",
-                "issuer", EXTERNAL, "keys", keys)));
-        return new TrustedCognitoPools(Optional.of(file.toString()), mapper);
+        return AuthTestFixtures.trust(directory, POOL_ID, EXTERNAL, keys);
     }
 
     private void missingLocalPool() {
         when(cognitoService.describeUserPool(POOL_ID))
                 .thenThrow(new AwsException("ResourceNotFoundException", "User pool not found", 400));
-    }
-
-    @Test
-    void explicitlyTrustedExternalPoolPreservesIdentity() throws Exception {
-        missingLocalPool();
-        validator = validatorWith(trust(List.of(signingKey())));
-        Map<String, Object> claims = baseClaims();
-        claims.put("iss", EXTERNAL);
-        claims.put("cognito:groups", List.of("Editors"));
-        String token = signedJwt(claims, KEY_ID, privateKey);
-        AuthMiddleware middleware = new AuthMiddleware(null, null, validator, null, null, new JwtClaimsDecoder(mapper));
-        GraphqlApi api = new GraphqlApi();
-        api.setApiId("api-1");
-        api.setAuthenticationType(AuthenticationType.AMAZON_COGNITO_USER_POOLS);
-        api.setUserPoolConfig(config);
-        AuthRequestInfo info = new AuthRequestInfo("{ hello }", null, Map.of(), List.of("127.0.0.1"),
-                "req", "000000000000", "us-east-1", Map.of(), "{ hello }");
-        AppSyncAuthContext context = middleware.authenticate(Map.of("Authorization", token), api, info);
-        assertEquals(AuthenticationType.AMAZON_COGNITO_USER_POOLS, context.authenticationType());
-        assertEquals("abc", context.identity().get("sub"));
-        assertEquals(EXTERNAL, context.identity().get("issuer"));
-        assertEquals(List.of("Editors"), context.identity().get("groups"));
     }
 
     @Test
