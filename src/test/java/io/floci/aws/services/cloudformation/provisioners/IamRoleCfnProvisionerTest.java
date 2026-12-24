@@ -322,6 +322,31 @@ class IamRoleCfnProvisionerTest {
     }
 
     /** The policy the update detached is deleted, and another one takes its ARN before the rollback. */
+    /** The failed update removes what it wrote first, so a refused restore leaves the role without the policy. */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:PutObject", "s3:GetObject"})
+    void rollbackRestoresAnInlinePolicyTheFailedUpdateCouldNotPutBack(String action) {
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String template = """
+                {"RoleName": "app-role", "Policies": [{"PolicyName": "app", "PolicyDocument": %s}%s]}
+                """;
+        StackResource r = resource();
+        owner.provision(r, props(template.formatted(MANAGED_POLICY, "")), ctx());
+        String original = realIam.getRolePolicy("app-role", "app");
+        doThrow(new AwsException("LimitExceeded", "update refused", 409)).when(realIam).putRolePolicy(eq("app-role"), eq("second"), any());
+        doThrow(new AwsException("LimitExceeded", "restore refused", 409)).doCallRealMethod()
+                .when(realIam).restoreRolePolicy("app-role", "app", original);
+        assertThrows(AwsException.class, () -> owner.provision(r, props(template.formatted(
+                MANAGED_POLICY.replace("s3:GetObject", action),
+                ", {\"PolicyName\": \"second\", \"PolicyDocument\": " + MANAGED_POLICY + "}")), ctx()));
+        assertEquals(List.of(), realIam.listRolePolicies("app-role"));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(original, realIam.getRolePolicy("app-role", "app"));
+    }
+
     @Test
     void rollbackDoesNotAttachAPolicyRecreatedUnderTheSameArn() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);

@@ -297,6 +297,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                         "remove inline policy " + policyName + " on role " + resolvedRoleName,
                         () -> iamService.deleteRolePolicy(resolvedRoleName, policyName))) {
                     cleanupSucceeded = false;
+                } else {
+                    // Until the restore below succeeds, this attempt has left the role without it.
+                    inlineChanges.put(policyName, null);
                 }
             }
             Set<String> inlineToRestore = new LinkedHashSet<>(inlineRollback);
