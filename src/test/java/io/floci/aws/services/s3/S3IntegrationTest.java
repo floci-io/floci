@@ -495,6 +495,41 @@ class S3IntegrationTest {
             .statusCode(204);
     }
 
+    /**
+     * {@code EU} is the older name of {@code eu-west-1}, which S3 still accepts as a constraint for
+     * that region and which the AWS SDK for .NET always sends there.
+     */
+    @Test
+    @Order(21)
+    void createBucketWithTheEuConstraintOnTheEuWest1Endpoint() {
+        String bucket = "legacy-eu-constraint-bucket";
+        String regionalAuth =
+                "AWS4-HMAC-SHA256 Credential=test/20260325/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test";
+
+        given()
+            .header("Authorization", regionalAuth)
+            .contentType("application/xml")
+            .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("Location", equalTo("/" + bucket));
+
+        given()
+        .when()
+            .head("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+        given()
+        .when()
+            .delete("/" + bucket)
+        .then()
+            .statusCode(204);
+    }
+
     @Test
     @Order(22)
     void createBucketRejectsUsEast1LocationConstraint() {

@@ -148,6 +148,7 @@ public class S3Controller {
 
     /** The one region S3 treats specially in every partition: no LocationConstraint, idempotent CreateBucket. */
     private static final String US_EAST_1 = "us-east-1"; // partition-literal: S3's own global-endpoint rule
+    private static final String EU_WEST_1 = "eu-west-1"; // partition-literal: the Region S3's legacy EU location constraint names
 
     private static final Set<String> BUCKET_NAME_ERROR_CODES = Set.of(
             "NoSuchBucket", "BucketNotEmpty", "BucketAlreadyOwnedByYou", "InvalidBucketName",
@@ -3051,6 +3052,11 @@ public class S3Controller {
      */
     static String bucketRegionForCreate(String locationConstraint, String endpointRegion) {
         boolean globalEndpoint = US_EAST_1.equals(endpointRegion);
+        if ("EU".equalsIgnoreCase(locationConstraint)) {
+            // The older name of eu-west-1, still accepted: "Configurations using the value EU will
+            // create a bucket in eu-west-1" (CreateBucketConfiguration in the S3 API reference).
+            locationConstraint = EU_WEST_1;
+        }
         if (locationConstraint == null) {
             if (!globalEndpoint) {
                 throw new AwsException("IllegalLocationConstraintException",
