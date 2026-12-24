@@ -32,6 +32,7 @@ class CortexLimitsTest {
 
         assertTrue(flags.contains("-validation.max-labels-size-bytes=7168"), flags::toString);
         assertTrue(flags.contains("-distributor.max-recv-msg-size=1048576"), flags::toString);
+        assertTrue(flags.contains("-frontend.max-body-size=1048576"), flags::toString);
         assertTrue(flags.contains("-querier.max-fetched-data-bytes-per-query=5368709120"), flags::toString);
     }
 

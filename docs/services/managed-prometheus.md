@@ -220,8 +220,11 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   page (`make aps-quotas-sync`), and starts Cortex with them at their defaults: active series,
   ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
   tracker clusters, request size, query samples, series, bytes and time range, and the
-  Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
-  older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
+  Alertmanager's definition size, templates, aggregation groups, alerts and silences. The request
+  size, 1 MB "for ingestion or query", holds a remote write, which Cortex refuses with `400` and
+  `received message larger than max`, and the form body of a query API's request, which it
+  refuses with `413` and `http: request body too large`; AWS documents no answer of its own for
+  either. Samples older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
   for as it takes the request, each a `ServiceQuotaExceededException` (402) naming its code: an
   account has at most 25 workspaces in a Region (`L-8873DB23`; the refusal names no resource, as
   nothing documents one for a count of workspaces), a workspace holds at most 2000 rules
