@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * CreateVolume's errors and messages. Every refusal was measured with real ModifyVolume calls on a 1 GiB gp3 volume
  * (us-east-1, 2026-12-24); AWS's dry run checks none of them.
  */
-class Ec2ModifyVolumeChecksTest {
+class Ec2ModifyVolumeChecksServiceTest {
 
     private final Ec2Service service = mockModeService();
     private final Ec2QueryHandler handler = queryHandler(service);
@@ -69,7 +69,8 @@ class Ec2ModifyVolumeChecksTest {
 
     /**
      * A change that suits the target is accepted: the same size (measured), and changes within each range. A gp3 or
-     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them.
+     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them. A type in
+     * any case is taken, as CreateVolume takes it, and stored in lower case, so type filters find the volume.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -80,7 +81,8 @@ class Ec2ModifyVolumeChecksTest {
             "    | gp2      |      |     | gp2      |      |",
             "    | gp3a     |      |     | gp3a     | 3000 | 125",
             "    |          | 100  |     | gp3      | 3000 | 125",
-            "    |          |      | 0   | gp3      | 3000 | 125"})
+            "    |          |      | 0   | gp3      | 3000 | 125",
+            "    | GP3A     |      |     | gp3a     | 3000 | 125"})
     void aChangeThatSuitsTheTargetIsMade(String size, String volumeType, String iops, String throughput,
                                          String storedType, String storedIops, String storedThroughput) {
         String volume = gp3Volume();

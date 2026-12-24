@@ -20532,7 +20532,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public static void requireVolumeSizeInRange(String volumeType, int size) {
         requireCreatableVolumeType(volumeType);
-        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+        String type = volumeTypeOrGp2(volumeType);
         VolumeSizeRange range = VOLUME_SIZE_RANGES_GIB.get(type);
         if (size < range.min()) {
             throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: "
@@ -20573,10 +20573,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         requireThroughputInRange(volumeType, iops, throughput);
     }
 
+    /** {@code volumeType} in lower case, as the checks and their messages read it, gp2 when the request names none. */
+    static String volumeTypeOrGp2(String volumeType) {
+        return volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+    }
+
     /** Refuses {@code Iops} for a type that takes none, and none for an io1, io2 or io2a volume (measured). */
     private static void requireIopsCombination(String volumeType, Integer iops) {
         requireCreatableVolumeType(volumeType);
-        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+        String type = volumeTypeOrGp2(volumeType);
         if (iops != null && !VOLUME_IOPS_RANGES.containsKey(type)) {
             throw new AwsException("InvalidParameterCombination",
                     "The parameter iops is not supported for " + type + " volumes.", 400);
@@ -20589,7 +20594,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Refuses IOPS outside the type's range or IOPS per GiB (measured), {@code iops} suiting the type. */
     private static void requireIopsInRange(String volumeType, int size, Integer iops) {
-        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+        String type = volumeTypeOrGp2(volumeType);
         VolumeIopsRange iopsRange = VOLUME_IOPS_RANGES.get(type);
         if (iops != null) {
             if (iops < iopsRange.min()) {
@@ -20613,7 +20618,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * IOPS, counting at least gp3's 3000 baseline IOPS (measured).
      */
     private static void requireThroughputInRange(String volumeType, Integer iops, Integer throughput) {
-        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+        String type = volumeTypeOrGp2(volumeType);
         if (throughput == null) {
             return;
         }
@@ -20946,8 +20951,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InvalidParameterValue",
                         "Value (" + size + ") for parameter size is invalid.", 400);
             }
-            requireModifiableValue("iops", iops);
-            requireModifiableValue("throughput", throughput);
+            requireNotNegative("iops", iops);
+            requireNotNegative("throughput", throughput);
             requireCreatableVolumeType(volumeType);
             // Measured: Size 0 is refused as smaller, not as invalid.
             if (size != null && size < volume.getSize()) {
@@ -20955,15 +20960,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "New size cannot be smaller than existing size", 400);
             }
 
-            String targetVolumeType = volumeType != null ? volumeType : volume.getVolumeType();
-            String targetType = targetVolumeType.toLowerCase(Locale.ROOT);
+            // The type in lower case is what is checked and stored, so type filters and later checks find it.
+            String targetType = volumeTypeOrGp2(volumeType != null ? volumeType : volume.getVolumeType());
             int targetSize = size != null ? size : volume.getSize();
-            requireModifiableVolume(targetVolumeType, targetSize, iops != null ? iops : keptIops(volume, targetType),
+            requireModifiableVolume(targetType, targetSize, iops != null ? iops : keptIops(volume, targetType),
                     throughput != null ? throughput : keptThroughput(volume, targetType));
 
-            if (multiAttachEnabled != null && multiAttachEnabled && !"io1".equals(targetVolumeType) && !"io2".equals(targetVolumeType)) {
+            if (multiAttachEnabled != null && multiAttachEnabled && !"io1".equals(targetType) && !"io2".equals(targetType)) {
                 throw new AwsException("InvalidParameterCombination",
-                        "The parameter MultiAttachEnabled is not supported for " + targetVolumeType + " volumes", 400);
+                        "The parameter MultiAttachEnabled is not supported for " + targetType + " volumes", 400);
             }
 
             if (dryRun) {
@@ -21007,7 +21012,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             VolumeModification mod = new VolumeModification();
             mod.setVolumeId(volumeId);
             mod.setTargetSize(targetSize);
-            mod.setTargetVolumeType(targetVolumeType);
+            mod.setTargetVolumeType(targetType);
             mod.setTargetIops(targetIops);
             mod.setTargetThroughput(targetThroughput);
             mod.setTargetMultiAttachEnabled(targetMultiAttach);
@@ -21029,7 +21034,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
 
             volume.setSize(targetSize);
-            volume.setVolumeType(targetVolumeType);
+            volume.setVolumeType(targetType);
             volume.setIops(targetIops != null ? targetIops : 0);
             volume.setThroughput(targetThroughput);
             volume.setMultiAttachEnabled(targetMultiAttach);
@@ -21043,13 +21048,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a negative {@code Iops} or {@code Throughput} to ModifyVolume with CreateVolume's message (measured with
-     * real ModifyVolume calls).
+     * CreateVolume's and ModifyVolume's error for a negative {@code parameter} (measured for size, iops and throughput
+     * on CreateVolume, iops and throughput on ModifyVolume).
      */
-    private static void requireModifiableValue(String parameter, Integer value) {
+    public static void requireNotNegative(String parameter, Integer value) {
         if (value != null && value < 0) {
-            throw new AwsException("InvalidParameterValue", "Value (" + value + ") for parameter " + parameter
-                    + " is invalid. Value must be a positive integer.", 400);
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
+                    400);
         }
     }
 
@@ -21059,14 +21065,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * missing Iops).
      */
     private static Integer keptIops(Volume volume, String targetType) {
-        boolean sameType = targetType.equalsIgnoreCase(volume.getVolumeType());
-        return sameType && VOLUME_IOPS_RANGES.containsKey(targetType) && volume.getIops() > 0 ? volume.getIops() : null;
+        return keepsType(volume, targetType) && VOLUME_IOPS_RANGES.containsKey(targetType) && volume.getIops() > 0
+                ? volume.getIops() : null;
     }
 
     /** As {@link #keptIops}, for throughput (measured: 751 MiB/s on a 3000 IOPS gp3 volume is refused for the ratio). */
     private static Integer keptThroughput(Volume volume, String targetType) {
-        boolean sameType = targetType.equalsIgnoreCase(volume.getVolumeType());
-        return sameType && THROUGHPUT_VOLUME_TYPES.contains(targetType) ? volume.getThroughput() : null;
+        return keepsType(volume, targetType) && THROUGHPUT_VOLUME_TYPES.contains(targetType) ? volume.getThroughput() : null;
+    }
+
+    /** Whether a ModifyVolume to {@code targetType} leaves {@code volume}'s type as it is. */
+    private static boolean keepsType(Volume volume, String targetType) {
+        return targetType.equals(volumeTypeOrGp2(volume.getVolumeType()));
     }
 
     public List<VolumeModification> describeVolumesModifications(String region, List<String> volumeIds,
