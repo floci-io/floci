@@ -22,6 +22,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
@@ -66,6 +67,7 @@ import io.floci.aws.services.s3.model.Part;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
@@ -364,6 +366,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return multipartBucketLocks[Math.floorMod(bucketName.hashCode(), multipartBucketLocks.length)];
     }
 
+    /**
+     * Write lock serializing bucket lifecycle mutations ({@link #deleteBucket}) with operations
+     * that attach dependent resources (such as S3 Access Points) to the bucket.
+     */
+    Lock bucketLifecycleLock(String bucketName) {
+        return multipartBucketLock(bucketName).writeLock();
+    }
+
     private static <T> T withLock(Lock lock, Supplier<T> operation) {
         lock.lock();
         try {
@@ -458,6 +468,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private final long restoreCompletionDelaySeconds;
     /** Routes a request through the VPC endpoint its client's route sends it through; null routes none. */
     private final RequestEndpoints requestEndpoints;
+
+    @Inject
+    Instance<S3AccessPointService> accessPointServiceInstance;
+
+    @Inject
+    Instance<RequestContext> requestContextInstance;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -907,6 +923,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                     hasVersioningState
                             ? "The bucket you tried to delete is not empty. You must delete all versions in the bucket."
                             : "The bucket you tried to delete is not empty", 409);
+        }
+        S3AccessPointService apService = resolveAccessPointService();
+        if (apService != null && apService.hasAccessPointsForBucket(ownerId(), bucketName)) {
+            throw new AwsException("BucketHasAccessPointsAttached",
+                    "Bucket has access points attached and cannot be deleted.", 400);
         }
 
         // Outstanding uploads belong to this bucket incarnation. Do not let a later
@@ -1376,7 +1397,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // BlockPublicAcls fails a PutObject that carries a public ACL. The bucket and its owner
         // are already resolved here, so the settings are read without a second lookup.
         if (objectAcl != null && S3AclPublicAccessEvaluator.aclIsPublic(objectAcl)
-                && blockPublicAccessFor(bucket, bucketOwnerAccount).blockPublicAcls()) {
+                && (blockPublicAccessFor(bucket, bucketOwnerAccount).blockPublicAcls()
+                        || accessPointBlockPublicAccess(bucketName).blockPublicAcls())) {
             LOG.debugv("BlockPublicAcls rejected a public ACL on PutObject {0}/{1}", bucketName, key);
             throw accessDeniedException(bucketName, key);
         }
@@ -2516,6 +2538,29 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, bucket.getPolicy(), action, resourceArn,
                 bucketContext);
+    }
+
+    S3AccessPointService resolveAccessPointService() {
+        return S3AccessPointLookup.resolveService(accessPointServiceInstance);
+    }
+
+    private S3AccessPoint currentAccessPointForBucket(String bucketName) {
+        return S3AccessPointLookup.currentAccessPointForBucket(
+                accessPointServiceInstance, requestContextInstance, bucketName).orElse(null);
+    }
+
+    private String routedBucketAccountId(String bucketName) {
+        return S3AccessPointLookup.routedBucketAccountId(requestContextInstance, bucketName);
+    }
+
+    private S3BlockPublicAccessSettings accessPointBlockPublicAccess(String bucketName) {
+        S3AccessPoint accessPoint = currentAccessPointForBucket(bucketName);
+        if (accessPoint == null) {
+            return S3BlockPublicAccessSettings.NONE;
+        }
+        S3AccessPointService apService = resolveAccessPointService();
+        return apService == null ? S3BlockPublicAccessSettings.NONE
+                : apService.effectivePublicAccessBlock(accessPoint);
     }
 
     /**
@@ -3658,7 +3703,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (objectStore instanceof AccountAwareStorageBackend<?> aware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<S3Object> typed = (AccountAwareStorageBackend<S3Object>) aware;
-            String account = globalBucketNamespace ? bucketOwnerAccount : typed.accountId();
+            String account = bucketOwnerAccount != null ? bucketOwnerAccount : typed.accountId();
             String rawPrefix = AccountAwareStorageBackend.rawKey(account, fullPrefix);
             String rawNullPrefix = AccountAwareStorageBackend.rawKey(account, nullPrefix);
             String rawHistoryPrefix = AccountAwareStorageBackend.rawKey(account, historyPrefix);
@@ -3761,10 +3806,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public CopiedObject copyObjectVersion(String sourceBucket, String sourceKey,
                                           String destBucket, String destKey, String versionId,
                                           CopyObjectOptions options) {
+        return copyObjectVersion(sourceBucket, sourceKey, destBucket, destKey, versionId, options, null);
+    }
+
+    public CopiedObject copyObjectVersion(String sourceBucket, String sourceKey,
+                                          String destBucket, String destKey, String versionId,
+                                          CopyObjectOptions options, S3AccessPoint sourceAccessPoint) {
         CopyObjectOptions effectiveOptions = options != null ? options : new CopyObjectOptions();
-        CopySource source = pinCopySource(sourceBucket, sourceKey, versionId);
+        CopySource source = withAccessPointRoute(sourceAccessPoint,
+                () -> pinCopySource(sourceBucket, sourceKey, versionId));
         S3Object copy = copyPinnedSource(sourceBucket, sourceKey, destBucket, destKey, source, effectiveOptions);
         return new CopiedObject(copy, source.object().getVersionId());
+    }
+
+    private <T> T withAccessPointRoute(S3AccessPoint accessPoint, Supplier<T> action) {
+        return S3AccessPointLookup.withAccessPointRoute(requestContextInstance, accessPoint, action);
     }
 
     public S3Object copyObject(String sourceBucket, String sourceKey,
@@ -3858,7 +3914,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * by a rename, and the copy can store the file without reading it into memory. In memory mode
      * the bytes come with the object, as before.
      */
-    private record CopySource(S3Object object, Path pinnedFile) { }
+    private record CopySource(S3Object object, Path pinnedFile, String bucketAccountId) { }
 
     /** A copy's body, with the ETag and checksum to store it under (null to compute them from bytes). */
     private record CopyBody(ObjectBody body, String eTag, S3Checksum checksum) { }
@@ -3866,6 +3922,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private static final Pattern SINGLE_PART_ETAG = Pattern.compile("[0-9a-f]{32}");
 
     private CopySource pinCopySource(String bucketName, String key, String versionId) {
+        String bucketOwnerAccount = resolveBucketEntry(bucketName)
+                .orElseThrow(() -> noSuchBucket())
+                .account();
         // The size limit is checked on the metadata before anything is pinned: without hard links,
         // pinning copies the file, and a source too large to copy must not be duplicated to refuse it.
         S3Object metadata = getObjectMetadata(bucketName, key, versionId);
@@ -3873,7 +3932,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // Likewise an unrestored archive source: refuse it on the metadata, before a pin can copy the file.
         requireArchivedObjectReadable(metadata, ARCHIVED_COPY_SOURCE_MESSAGE);
         if (inMemory) {
-            return new CopySource(getObject(bucketName, key, versionId), null);
+            return new CopySource(getObject(bucketName, key, versionId), null, bucketOwnerAccount);
         }
         if ("null".equals(versionId)) {
             Snapshot<Path> snapshot = readNullVersionSnapshot(bucketName, key,
@@ -3881,23 +3940,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                             ? resolveVersionedPathForRead(location.accountId(), bucketName, key, "null")
                             : resolveObjectPathForRead(location.accountId(), bucketName, key)),
                     pinned -> deleteQuietly(pinned, "pinned null-version copy source of a read that raced an overwrite"));
-            return checkedCopySource(snapshot.object(), snapshot.body());
+            return checkedCopySource(snapshot.object(), snapshot.body(), bucketOwnerAccount);
         }
         if (versionId == null) {
             Snapshot<Path> snapshot = readLatestSnapshot(bucketName, key, versionId,
                     account -> pinFile(resolveObjectPathForRead(account, bucketName, key)),
                     pinned -> deleteQuietly(pinned, "pinned copy source of a read that raced an overwrite"));
-            return checkedCopySource(snapshot.object(), snapshot.body());
+            return checkedCopySource(snapshot.object(), snapshot.body(), bucketOwnerAccount);
         }
-        String bucketOwnerAccount = resolveBucketEntry(bucketName)
-                .orElseThrow(() -> noSuchBucket())
-                .account();
         S3Object obj = getObjectMetadata(bucketName, key, versionId);
         return checkedCopySource(obj, pinFile(
-                resolveVersionedPathForRead(bucketOwnerAccount, bucketName, key, versionId)));
+                resolveVersionedPathForRead(bucketOwnerAccount, bucketName, key, versionId)),
+                bucketOwnerAccount);
     }
 
-    private CopySource checkedCopySource(S3Object obj, Path pinned) {
+    private CopySource checkedCopySource(S3Object obj, Path pinned, String bucketAccountId) {
         long fileSize;
         try {
             fileSize = Files.size(pinned);
@@ -3910,7 +3967,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             throw new IllegalStateException("S3 object file for " + obj.getBucketName() + "/"
                     + obj.getKey() + " has " + fileSize + " bytes but metadata declares " + obj.getSize());
         }
-        return new CopySource(obj, pinned);
+        return new CopySource(obj, pinned, bucketAccountId);
     }
 
     /**
@@ -4152,7 +4209,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public ListVersionsResult listObjectVersions(String bucketName, String prefix, String delimiter, int maxKeys,
                                                  String keyMarker, String versionIdMarker) {
-        ensureBucketExists(bucketName);
+        AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName)
+                .orElseThrow(() -> noSuchBucket());
+        if (objectStore instanceof AccountAwareStorageBackend<?> aware
+                && !ownedBucket.account().equals(aware.accountId())) {
+            return RequestScopes.callAs(ownedBucket.account(),
+                    () -> listObjectVersionsInScope(bucketName, prefix, delimiter, maxKeys, keyMarker,
+                            versionIdMarker));
+        }
+        return listObjectVersionsInScope(bucketName, prefix, delimiter, maxKeys, keyMarker, versionIdMarker);
+    }
+
+    private ListVersionsResult listObjectVersionsInScope(String bucketName, String prefix, String delimiter,
+                                                         int maxKeys, String keyMarker, String versionIdMarker) {
 
         String keyPrefix = bucketName + "/";
         String fullPrefix = prefix != null ? keyPrefix + prefix : keyPrefix;
@@ -4314,6 +4383,29 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public Optional<String> findBucketRegion(String bucketName) {
         Optional<Bucket> bucket = resolveBucket(bucketName);
+        if (bucket.isEmpty()) {
+            return Optional.empty();
+        }
+        String region = bucket.get().getRegion();
+        if (region != null && !region.isBlank()) {
+            return Optional.of(region);
+        }
+        return regionResolver == null ? Optional.empty() : Optional.of(regionResolver.getDefaultRegion());
+    }
+
+    /**
+     * The Region of {@code bucketName} owned by {@code accountId}, empty when that account has no
+     * such bucket. Used by S3 Control operations that name an explicit {@code BucketAccountId}
+     * even when {@code global-bucket-namespace} is disabled.
+     */
+    public Optional<String> findBucketRegionForAccount(String accountId, String bucketName) {
+        String account = namedAccount(accountId);
+        AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
+        Optional<Bucket> bucket = aware != null
+                ? aware.getForAccount(account, bucketName)
+                : resolveBucketEntry(bucketName)
+                        .filter(entry -> account.equals(entry.account()))
+                        .map(AccountAwareStorageBackend.OwnedEntry::value);
         if (bucket.isEmpty()) {
             return Optional.empty();
         }
@@ -4492,7 +4584,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public ObjectAnnotation putObjectAnnotation(String bucketName, String key, String annotationName,
                                                 String versionId, byte[] payload, String ifMatch,
                                                 ChecksumAlgorithm checksumAlgorithm) {
-        Bucket bucket = requireBucket(bucketName);
+        Bucket bucket = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket);
         S3Object[] notificationTarget = {null};
         ObjectAnnotation annotation;
         String sequencer;
@@ -4516,27 +4608,29 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
             String parentKey = parentStoreKey(bucketName, key, versionId, parent);
             String storeKey = annotationStoreKey(parentKey, annotationName);
-            // Account-scoped, like every annotation write: in globalBucketNamespace mode a
-            // cross-account probe would let the caller bypass the per-version limit by reading
-            // another account's entry, while the put itself lands in the caller's partition.
-            boolean isUpdate = annotationStore.get(storeKey).isPresent();
-            // Check-then-act against concurrent annotation puts is safe: this method holds the
-            // bucket monitor, the same one storeObject's overwrite cleanup holds.
-            if (!isUpdate && countAnnotations(parentKey) >= MAX_ANNOTATIONS_PER_VERSION) {
-                throw new AwsException("AnnotationLimitExceeded",
-                        "The maximum number of annotations for this object version has been reached.", 400);
-            }
-
             ChecksumAlgorithm algorithm = checksumAlgorithm != null ? checksumAlgorithm : ChecksumAlgorithm.CRC64NVME;
             annotation = new ObjectAnnotation(bucketName, key, parent.getVersionId(),
                     annotationName, payload.length, S3Object.computeETag(payload), Instant.now(),
                     algorithm.name(), algorithm.compute(payload));
             annotation.setServerSideEncryption(parent.getServerSideEncryption());
 
-            // Write the payload before publishing metadata, mirroring storeObjectInternal's
-            // write-before-publish ordering.
-            writeAnnotationPayload(annotation, payload);
-            annotationStore.put(storeKey, annotation);
+            ObjectAnnotation toStore = annotation;
+            runInRoutedAccount(bucketName, () -> {
+                // Account-scoped, like every annotation write: in globalBucketNamespace mode a
+                // cross-account probe would let the caller bypass the per-version limit by reading
+                // another account's entry, while the put itself lands in the caller's partition.
+                boolean isUpdate = annotationStore.get(storeKey).isPresent();
+                // Check-then-act against concurrent annotation puts is safe: this method holds the
+                // bucket monitor, the same one storeObject's overwrite cleanup holds.
+                if (!isUpdate && countAnnotations(parentKey) >= MAX_ANNOTATIONS_PER_VERSION) {
+                    throw new AwsException("AnnotationLimitExceeded",
+                            "The maximum number of annotations for this object version has been reached.", 400);
+                }
+                // Write the payload before publishing metadata, mirroring storeObjectInternal's
+                // write-before-publish ordering.
+                writeAnnotationPayload(toStore, payload);
+                annotationStore.put(storeKey, toStore);
+            });
             LOG.debugv("Put annotation {0} on object: {1}/{2}", annotationName, bucketName, key);
             notificationTarget[0] = parent;
             sequencer = nextEventSequencer();
@@ -4549,20 +4643,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public ObjectAnnotation getObjectAnnotation(String bucketName, String key, String annotationName,
                                                 String versionId) {
-        Bucket bucket = requireBucket(bucketName);
+        Bucket bucket = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket);
         synchronized (bucket) {
             S3Object parent = resolveParentObject(bucketName, key, versionId);
             versionId = normalizeNullVersionId(versionId);
             validateAnnotationName(annotationName);
             String storeKey = annotationStoreKey(parentStoreKey(bucketName, key, versionId, parent), annotationName);
-            return annotationStore.get(storeKey)
+            return callInRoutedAccount(bucketName, () -> annotationStore.get(storeKey))
                     .orElseThrow(() -> new AwsException("NoSuchAnnotation",
                             "The specified annotation does not exist.", 404));
         }
     }
 
     public byte[] readObjectAnnotationPayload(ObjectAnnotation annotation) {
-        byte[] payload = readAnnotationPayload(annotation);
+        byte[] payload = callInRoutedAccount(annotation.getBucketName(), () -> readAnnotationPayload(annotation));
         if (payload == null) {
             throw new AwsException("NoSuchAnnotation",
                     "The specified annotation does not exist.", 404);
@@ -4574,7 +4668,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                                              String annotationPrefix,
                                                              Integer maxAnnotationResults,
                                                              String continuationToken, String versionId) {
-        Bucket bucket = requireBucket(bucketName);
+        Bucket bucket = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket);
         synchronized (bucket) {
             S3Object parent = resolveParentObject(bucketName, key, versionId);
             versionId = normalizeNullVersionId(versionId);
@@ -4587,7 +4681,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             String startAfter = decodeAnnotationContinuationToken(continuationToken);
 
             String parentKey = parentStoreKey(bucketName, key, versionId, parent);
-            List<ObjectAnnotation> matches = annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR))
+            List<ObjectAnnotation> matches = callInRoutedAccount(bucketName,
+                    () -> annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR)))
                     .stream()
                     .filter(a -> annotationPrefix == null || a.getAnnotationName().startsWith(annotationPrefix))
                     .sorted(Comparator.comparing(ObjectAnnotation::getAnnotationName))
@@ -4612,13 +4707,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public boolean hasObjectAnnotations(String bucketName, String key, String versionId) {
         S3Object object = getStoredObject(bucketName, key, versionId);
         String parentKey = annotationParentKey(object.getBucketName(), object.getKey(), object.getVersionId());
-        return !annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR)).isEmpty();
+        return callInRoutedAccount(bucketName,
+                () -> !annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR)).isEmpty());
     }
 
     /** Returns the parent object's versionId (null in non-versioned buckets) for the response header. */
     public String deleteObjectAnnotation(String bucketName, String key, String annotationName,
                                          String versionId, String ifMatch, boolean bypassGovernance) {
-        Bucket bucket = requireBucket(bucketName);
+        Bucket bucket = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket);
         S3Object[] notificationTarget = {null};
         String parentVersionId;
         String sequencer;
@@ -4634,16 +4730,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             validateAnnotationName(annotationName);
             String parentKey = parentStoreKey(bucketName, key, versionId, parent);
             String storeKey = annotationStoreKey(parentKey, annotationName);
-            // Account-scoped existence check, like the objectStore delete path: a cross-account
-            // probe would report another account's annotation, which this delete must not remove.
-            ObjectAnnotation existing = annotationStore.get(storeKey).orElse(null);
-            if (existing == null) {
+            boolean deleted = callInRoutedAccount(bucketName, () -> {
+                // Account-scoped existence check, like the objectStore delete path: a cross-account
+                // probe would report another account's annotation, which this delete must not remove.
+                ObjectAnnotation existing = annotationStore.get(storeKey).orElse(null);
+                if (existing == null) {
+                    return false;
+                }
+                annotationStore.delete(storeKey);
+                deleteAnnotationPayload(existing);
+                return true;
+            });
+            if (!deleted) {
                 // Deleting a nonexistent annotation is not an error (idempotent), but the parent
                 // object still had to exist and pass its precondition check above.
                 return parent.getVersionId();
             }
-            annotationStore.delete(storeKey);
-            deleteAnnotationPayload(existing);
             LOG.debugv("Deleted annotation {0} from object: {1}/{2}", annotationName, bucketName, key);
             parentVersionId = parent.getVersionId();
             notificationTarget[0] = parent;
@@ -4665,23 +4767,43 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /** Removes every annotation attached to one object version (metadata + payload). */
     private void deleteAllAnnotationsFor(String bucketName, String key, String versionId) {
-        if (annotationStore.isEmpty()) {
-            return;
-        }
-        String parentKey = annotationParentKey(bucketName, key, versionId);
-        for (ObjectAnnotation annotation : annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR))) {
-            annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
-            deleteAnnotationPayload(annotation);
-        }
+        runInRoutedAccount(bucketName, () -> {
+            if (annotationStore.isEmpty()) {
+                return;
+            }
+            String parentKey = annotationParentKey(bucketName, key, versionId);
+            for (ObjectAnnotation annotation
+                    : annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR))) {
+                annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
+                deleteAnnotationPayload(annotation);
+            }
+        });
     }
 
     /** Removes every annotation in a bucket (metadata + payload); used by DeleteBucket. */
     private void deleteAllAnnotationsForBucket(String bucketName) {
-        for (ObjectAnnotation annotation : annotationStore.scan(k -> k.startsWith(bucketName + "/"))) {
-            String parentKey = parentKeyOf(annotation);
-            annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
-            deleteAnnotationPayload(annotation);
+        runInRoutedAccount(bucketName, () -> {
+            for (ObjectAnnotation annotation : annotationStore.scan(k -> k.startsWith(bucketName + "/"))) {
+                String parentKey = parentKeyOf(annotation);
+                annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
+                deleteAnnotationPayload(annotation);
+            }
+        });
+    }
+
+    private <T> T callInRoutedAccount(String bucketName, Supplier<T> action) {
+        String routedAccount = routedBucketAccountId(bucketName);
+        if (routedAccount != null) {
+            return RequestScopes.callAs(routedAccount, action);
         }
+        return action.get();
+    }
+
+    private void runInRoutedAccount(String bucketName, Runnable action) {
+        callInRoutedAccount(bucketName, () -> {
+            action.run();
+            return null;
+        });
     }
 
     private int countAnnotations(String parentKey) {
@@ -5287,8 +5409,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return storedBucket(name).map(S3Service::abacTags).orElse(Map.of());
     }
 
-    /** The bucket of that name, read in place: the caller's, or with the global namespace any account's. */
+    /** The bucket of that name, read in place: the routed account's, the caller's, or with the global namespace any account's. */
     private Optional<Bucket> storedBucket(String bucketName) {
+        String bucketAccount = routedBucketAccountId(bucketName);
+        if (bucketAccount != null) {
+            return AccountAwareStorageBackend.readInAccount(bucketStore, bucketAccount, bucketName);
+        }
         Optional<Bucket> own = AccountAwareStorageBackend.readInAccount(bucketStore, ownerId(), bucketName);
         if (own.isPresent() || !globalBucketNamespace) {
             return own;
@@ -6364,10 +6490,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                   SseCustomerHeaders copySourceSseCustomerHeaders,
                                   SseCustomerHeaders sseCustomerHeaders,
                                   CopySourceConditions copySourceConditions) {
+        return uploadPartCopy(destBucket, destKey, uploadId, partNumber, sourceBucket, sourceKey, sourceVersionId,
+                copySourceRange, copySourceSseCustomerHeaders, sseCustomerHeaders, copySourceConditions, null);
+    }
+
+    public CopiedPart uploadPartCopy(String destBucket, String destKey, String uploadId, int partNumber,
+                                  String sourceBucket, String sourceKey, String sourceVersionId,
+                                  String copySourceRange,
+                                  SseCustomerHeaders copySourceSseCustomerHeaders,
+                                  SseCustomerHeaders sseCustomerHeaders,
+                                  CopySourceConditions copySourceConditions,
+                                  S3AccessPoint sourceAccessPoint) {
         // The source is streamed the way GetObject serves it, and only the copied range is read,
         // straight into the part the way a streamed UploadPart body is, so neither the source nor
         // the part has to fit in memory in the disk-backed modes.
-        try (ObjectRead read = openObject(sourceBucket, sourceKey, sourceVersionId)) {
+        try (ObjectRead read = withAccessPointRoute(sourceAccessPoint,
+                () -> openObject(sourceBucket, sourceKey, sourceVersionId))) {
             S3Object source = read.object();
             requireArchivedObjectReadable(source, ARCHIVED_COPY_SOURCE_MESSAGE);
             checkCopySourcePreconditions(source, copySourceConditions);
@@ -7224,7 +7362,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public NotificationConfiguration getBucketNotificationConfiguration(String bucketName) {
-        Bucket bucket = bucketStore.get(bucketName)
+        Bucket bucket = resolveBucket(bucketName)
                 .orElseThrow(() -> noSuchBucket());
         NotificationConfiguration config = bucket.getNotificationConfiguration();
         return config != null ? config : new NotificationConfiguration();
@@ -7329,7 +7467,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public String getBucketCors(String bucketName) {
-        Bucket bucket = bucketStore.get(bucketName)
+        Bucket bucket = resolveBucket(bucketName)
                 .orElseThrow(() -> noSuchBucket());
         if (bucket.getCorsConfiguration() == null) {
             throw new AwsException("NoSuchCORSConfiguration", "The CORS configuration does not exist", 404);
@@ -7360,7 +7498,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public Optional<CorsEvalResult> evaluateCors(String bucketName, String origin,
                                                   String requestMethod, List<String> requestHeaders) {
-        Bucket bucket = bucketStore.get(bucketName).orElse(null);
+        Bucket bucket = resolveBucket(bucketName).orElse(null);
         if (bucket == null || bucket.getCorsConfiguration() == null) return Optional.empty();
 
         String corsXml = bucket.getCorsConfiguration();
@@ -7821,10 +7959,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public String getBucketAcl(String bucketName) {
-        Bucket bucket = bucketStore.get(bucketName)
-                .orElseThrow(() -> noSuchBucket());
+        AccountAwareStorageBackend.OwnedEntry<Bucket> entry = resolveBucketEntry(bucketName)
+                .orElseThrow(S3Service::noSuchBucket);
+        Bucket bucket = entry.value();
+        String bucketOwner = entry.account() != null ? entry.account() : ownerId();
         return !ownershipIsEnforced(bucket) && bucket.getAcl() != null
-                ? bucket.getAcl() : defaultAclXml(ownerId(), DEFAULT_OWNER_DISPLAY_NAME);
+                ? bucket.getAcl() : defaultAclXml(bucketOwner, DEFAULT_OWNER_DISPLAY_NAME);
     }
 
     public void putBucketAcl(String bucketName, String bodyAcl, String cannedAcl, String grantRead,
@@ -8125,7 +8265,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     private S3BlockPublicAccessSettings blockPublicAccessFor(Bucket bucket, String bucketOwnerAccount) {
-        return bucketBlockPublicAccess(bucket).mostRestrictive(accountBlockPublicAccess(bucketOwnerAccount));
+        return bucketBlockPublicAccess(bucket)
+                .mostRestrictive(accountBlockPublicAccess(bucketOwnerAccount))
+                .mostRestrictive(accessPointBlockPublicAccess(bucket.getName()));
     }
 
     /** A bucket nobody configured enforces the default it reports; an explicit or deleted configuration does not. */
@@ -8136,7 +8278,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return S3BlockPublicAccessSettings.parse(bucket.getPublicAccessBlockConfiguration());
     }
 
-    private S3BlockPublicAccessSettings accountBlockPublicAccess(String accountId) {
+    S3BlockPublicAccessSettings accountBlockPublicAccess(String accountId) {
         if (accountId == null || accountId.isBlank()) {
             return S3BlockPublicAccessSettings.NONE;
         }
@@ -8155,7 +8297,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (acl == null || !S3AclPublicAccessEvaluator.aclIsPublic(acl)) {
             return;
         }
-        if (effectiveBlockPublicAccess(bucketName).blockPublicAcls()) {
+        if (effectiveBlockPublicAccess(bucketName).blockPublicAcls()
+                || accessPointBlockPublicAccess(bucketName).blockPublicAcls()) {
             LOG.debugv("BlockPublicAcls rejected a public ACL on bucket {0}", bucketName);
             throw accessDeniedException(bucketName, null);
         }
@@ -9566,6 +9709,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     private Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> resolveBucketEntry(String bucketName) {
+        String bucketAccount = routedBucketAccountId(bucketName);
+        if (bucketAccount != null && bucketStore instanceof AccountAwareStorageBackend<?> aware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
+            return typed.getForAccount(bucketAccount, bucketName)
+                    .map(bucket -> new AccountAwareStorageBackend.OwnedEntry<>(bucketAccount, bucket));
+        }
         if (globalBucketNamespace && bucketStore instanceof AccountAwareStorageBackend<?> aware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
@@ -9610,6 +9760,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * {@code globalBucketNamespace} is enabled, otherwise account-scoped.
      */
     private Optional<S3Object> resolveObject(String storeKey) {
+        int slash = storeKey.indexOf('/');
+        if (slash > 0) {
+            String bucketAccount = routedBucketAccountId(storeKey.substring(0, slash));
+            if (bucketAccount != null) {
+                return resolveObjectForAccount(bucketAccount, storeKey);
+            }
+        }
         String numericBucket = numericBucketName(storeKey);
         if (numericBucket != null) {
             return resolveBucketEntry(numericBucket)
@@ -10976,10 +11133,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // and payload must be read beforehand. The snapshot holds payload bytes in memory, the
         // same profile as the source body copy itself.
         boolean copyAnnotations = !"EXCLUDE".equalsIgnoreCase(effectiveOptions.getAnnotationDirective());
-        boolean selfCopy = sourceBucket.equals(destBucket);
+        AccountAwareStorageBackend.OwnedEntry<Bucket> destEntry = resolveBucketEntry(destBucket)
+                .orElseThrow(() -> noSuchBucket());
+        boolean selfCopy = sourceBucket.equals(destBucket)
+                && Objects.equals(copySource.bucketAccountId(), destEntry.account());
         // resolveBucket (not requireBucket): with globalBucketNamespace the bucket can belong to
         // another account, and this must be the same instance the write path (storeObject) locks.
-        Bucket sourceMonitor = resolveBucket(sourceBucket)
+        AccountAwareStorageBackend<Bucket> awareBuckets = accountAwareBucketStore();
+        Bucket sourceMonitor = (copySource.bucketAccountId() != null && awareBuckets != null
+                ? awareBuckets.getForAccount(copySource.bucketAccountId(), sourceBucket)
+                : resolveBucket(sourceBucket))
                 .orElseThrow(() -> noSuchBucket());
         List<AnnotationSnapshot> sourceAnnotations = List.of();
         if (copyAnnotations && !selfCopy) {
@@ -10987,7 +11150,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             // entries, so a monitor-guarded snapshot is enough. Holding the source monitor across
             // storeObject here would risk a deadlock with a concurrent reverse copy.
             synchronized (sourceMonitor) {
-                sourceAnnotations = snapshotAnnotations(source);
+                sourceAnnotations = snapshotAnnotations(source, copySource.bucketAccountId());
             }
         }
 
@@ -11000,7 +11163,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             S3Object[] result = {null};
             synchronized (sourceMonitor) {
                 if (copyAnnotations) {
-                    sourceAnnotations = snapshotAnnotations(source);
+                    sourceAnnotations = snapshotAnnotations(source, copySource.bucketAccountId());
                 }
                 result[0] = storeObjectCopy(destBucket, destKey, body, metadata,
                         effectiveContentType, effectiveStorageClass, effectiveContentEncoding,
@@ -11008,7 +11171,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         effectiveSseKmsKeyId, effectiveBucketKey, effectiveOptions, copyChecksumAlgorithm,
                         effectiveTags);
                 if (copyAnnotations) {
-                    restoreAnnotations(sourceAnnotations, destBucket, destKey, result[0]);
+                    restoreAnnotations(sourceAnnotations, destBucket, destKey, result[0], destEntry.account());
                 }
             }
             // Fired outside the bucket monitor, matching the cross-bucket path.
@@ -11033,7 +11196,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                     effectiveSseKmsKeyId, effectiveBucketKey, effectiveOptions, copyChecksumAlgorithm,
                     effectiveTags);
             if (copyAnnotations) {
-                restoreAnnotations(sourceAnnotations, destBucket, destKey, result[0]);
+                restoreAnnotations(sourceAnnotations, destBucket, destKey, result[0], destEntry.account());
             }
         }
         // Fired outside the bucket monitor, matching the self-copy path.
@@ -11111,6 +11274,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     private record AnnotationSnapshot(ObjectAnnotation metadata, byte[] payload) {}
 
+    private List<AnnotationSnapshot> snapshotAnnotations(S3Object source, String accountId) {
+        if (accountId != null) {
+            return RequestScopes.callAs(accountId, () -> snapshotAnnotations(source));
+        }
+        return snapshotAnnotations(source);
+    }
+
     private List<AnnotationSnapshot> snapshotAnnotations(S3Object source) {
         String sourceParentKey = annotationParentKey(source.getBucketName(), source.getKey(), source.getVersionId());
         List<AnnotationSnapshot> snapshots = new ArrayList<>();
@@ -11121,6 +11291,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             }
         }
         return snapshots;
+    }
+
+    private void restoreAnnotations(List<AnnotationSnapshot> snapshots, String destBucket, String destKey,
+                                    S3Object copy, String accountId) {
+        if (snapshots.isEmpty()) {
+            return;
+        }
+        if (accountId != null) {
+            RequestScopes.callAs(accountId, () -> {
+                restoreAnnotations(snapshots, destBucket, destKey, copy);
+                return null;
+            });
+            return;
+        }
+        restoreAnnotations(snapshots, destBucket, destKey, copy);
     }
 
     private void restoreAnnotations(List<AnnotationSnapshot> snapshots, String destBucket, String destKey,

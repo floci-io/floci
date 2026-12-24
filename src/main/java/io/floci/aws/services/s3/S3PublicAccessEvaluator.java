@@ -85,8 +85,7 @@ final class S3PublicAccessEvaluator {
      * the whole policy public, which is what {@code RestrictPublicBuckets} keys off.
      *
      * <p>A key whose value may hold a wildcard as long as the account ID is fixed also pins with an
-     * ARN whose 12-digit account is fixed. Floci does not model access points, so the different
-     * access-point-policy rule does not apply.
+     * ARN whose 12-digit account is fixed.
      */
     static boolean policyIsPublic(ObjectMapper objectMapper, String policy) {
         if (policy == null || policy.isBlank()) {

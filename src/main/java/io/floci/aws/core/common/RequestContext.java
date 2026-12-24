@@ -19,6 +19,9 @@ public class RequestContext {
     private String sessionToken;
     private Boolean iamGovernanceBypass;
     private String s3VirtualHostBucket;
+    private String s3AccessPointArn;
+    private String s3AccessPointBucket;
+    private String s3AccessPointBucketAccountId;
     /**
      * What this request's MFA members amounted to, or null until something asks. Held here because
      * the enforcement filter and the STS operation both read it and a code is spent when it
@@ -158,5 +161,39 @@ public class RequestContext {
 
     public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
         this.s3VirtualHostBucket = s3VirtualHostBucket;
+    }
+
+    /**
+     * The S3 access point ARN that {@code S3VirtualHostFilter} routed this data-plane request
+     * through, or null when the request targeted a bucket directly.
+     */
+    public String getS3AccessPointArn() {
+        return s3AccessPointArn;
+    }
+
+    public void setS3AccessPointArn(String s3AccessPointArn) {
+        this.s3AccessPointArn = s3AccessPointArn;
+    }
+
+    /**
+     * The backing bucket name for the S3 access point route, or null when the request did not
+     * arrive through an access point.
+     */
+    public String getS3AccessPointBucket() {
+        return s3AccessPointBucket;
+    }
+
+    /**
+     * The AWS account ID that owns the backing bucket for the S3 access point route, or null when
+     * the request did not arrive through an access point.
+     */
+    public String getS3AccessPointBucketAccountId() {
+        return s3AccessPointBucketAccountId;
+    }
+
+    public void setS3AccessPointRoute(String accessPointArn, String bucket, String bucketAccountId) {
+        this.s3AccessPointArn = accessPointArn;
+        this.s3AccessPointBucket = bucket;
+        this.s3AccessPointBucketAccountId = bucketAccountId;
     }
 }
