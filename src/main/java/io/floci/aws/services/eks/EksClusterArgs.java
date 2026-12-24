@@ -72,13 +72,15 @@ public final class EksClusterArgs {
     );
 
     /**
-     * Arguments Floci sets for kube-apiserver for IAM token webhook authentication, IRSA signing,
-     * and audit logging. Normalized without hyphens.
+     * Arguments Floci sets for kube-apiserver for IAM token webhook authentication, access policy
+     * authorization, IRSA signing, and audit logging. Normalized without hyphens.
      */
     static final Set<String> FLOCI_MANAGED_APISERVER_FLAGS = Set.of(
             "authenticationtokenwebhookconfigfile",
             "authenticationtokenwebhookversion",
             "authenticationtokenwebhookcachettl",
+            "authorizationwebhookconfigfile",
+            "authorizationwebhookversion",
             "serviceaccountissuer",
             "serviceaccountkeyfile",
             "serviceaccountsigningkeyfile",
@@ -106,12 +108,14 @@ public final class EksClusterArgs {
 
     /**
      * Flags refused outright because they conflict with the k3s embedded SQLite (kine) engine
-     * or bypass API server RBAC authorization.
+     * or bypass API server RBAC authorization: the authorizers, by mode or by a configuration
+     * file, which would replace Floci's.
      */
     static final Set<String> REFUSED_APISERVER_FLAGS = Set.of(
             "storagebackend",
             "etcdservers",
-            "authorizationmode"
+            "authorizationmode",
+            "authorizationconfig"
     );
 
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};

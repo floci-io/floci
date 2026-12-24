@@ -397,8 +397,12 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   is one the user guide's access entries setup names, `API` or `API_AND_CONFIG_MAP`, gives its
   service-linked role a `STANDARD` access entry on the cluster once it is `ACTIVE`, as AMP does, so
   `ListAccessEntries` lists it. The entry has the username EKS gives a role, and no Kubernetes
-  group or access policy: the access entry policy the guide prints is no EKS access policy. A
-  caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
+  group or access policy: the access entry policy the guide prints is no EKS access policy. That
+  policy's rules go with the entry instead, so where the cluster applies its access entries (see
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)) the collector reads what
+  they allow, and nothing else. A collector that comes back (see below) gives the entry again
+  first, rules included, and starts only once the entry is made; the next minute's pass tries again
+  when it could not be. A caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
   deletes the entry, as the role's managed policy lets AMP do. A `CONFIG_MAP` cluster gets none:
   the guide has the `aws-auth` ConfigMap edited by hand there.
   `tools/aws/regen_aps_eks_access_entry.py` fetches the modes and the access entry policy into
@@ -454,9 +458,9 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
 - **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
-  policy is not applied in the cluster, as EKS applies no `STANDARD` entry's permissions yet (a
-  session of the cluster's account has `system:masters`, so the collector reads more than the
-  policy gives), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
+  policy applies in the cluster only under IAM enforcement (without it, a session of the cluster's
+  account has `system:masters`, so the collector reads more than the policy gives; see
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
 
 ### VPC source and the managed Kafka exporter

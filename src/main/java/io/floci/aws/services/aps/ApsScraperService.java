@@ -574,6 +574,23 @@ public class ApsScraperService {
     }
 
     private void restart(String accountId, String region, Scraper scraper) {
+        synchronized (store.lock()) {
+            Scraper current = store.scraperIn(accountId, region, scraper.getScraperId()).orElse(null);
+            if (current == null || !ACTIVE.equals(current.getStatus())) {
+                return;
+            }
+            // As settle gives it, under the lock a delete takes, so the delete's revoke comes after the entry is made:
+            // an entry stored before its rules were kept with it gets them as the collector comes back. Given before
+            // the collector starts, so a grant that fails leaves none running, and the next tick, which restarts an
+            // ACTIVE scraper that runs none, tries again.
+            try {
+                accessEntries.grant(accountId, region, scraper);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not give AMP scraper {0} its access entry on its EKS cluster again; the next tick "
+                        + "tries again", scraper.getScraperId());
+                return;
+            }
+        }
         Optional<String> failure;
         try {
             failure = collectors.start(accountId, region, scraper);

@@ -61,7 +61,7 @@ public final class ProvisionContexts {
         return dispatcher.provision(previous.getLogicalId(), previous.getResourceType(), props, ctx.engine(),
                 ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
                 ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),
-                ctx.priorEngine());
+                ctx.priorEngine(), ctx.callerPrincipalArn());
     }
 
     /**
