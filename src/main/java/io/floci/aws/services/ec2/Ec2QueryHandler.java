@@ -7617,7 +7617,6 @@ public class Ec2QueryHandler {
         Ec2Service.requireCreatableVolume(volumeType, size, iops, throughput);
     }
 
-
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");

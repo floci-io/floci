@@ -20733,11 +20733,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static Volume withGp3Baseline(Volume volume) {
         String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
         if (type != null && THROUGHPUT_VOLUME_TYPES.contains(type)) {
-            volume.setIops(Math.max(volume.getIops(), GP3_BASELINE_IOPS));
-            int throughput = volume.getThroughput() != null ? volume.getThroughput() : 0;
-            volume.setThroughput(Math.max(throughput, GP3_BASELINE_THROUGHPUT));
+            volume.setIops(atLeastGp3BaselineIops(volume.getIops()));
+            volume.setThroughput(atLeastGp3BaselineThroughput(volume.getThroughput()));
         }
         return volume;
+    }
+
+    /** {@code iops} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
+    private static int atLeastGp3BaselineIops(Integer iops) {
+        return Math.max(iops != null ? iops : 0, GP3_BASELINE_IOPS);
+    }
+
+    /** {@code throughput} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
+    private static int atLeastGp3BaselineThroughput(Integer throughput) {
+        return Math.max(throughput != null ? throughput : 0, GP3_BASELINE_THROUGHPUT);
     }
 
     private static final Set<String> DESCRIBE_VOLUMES_FILTER_NAMES = Set.of(
@@ -20989,8 +20998,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (THROUGHPUT_VOLUME_TYPES.contains(targetType)) {
                 // As CreateVolume and a launch raise them (measured), and as the evaluation suite's recorded
                 // ModifyVolume run gives a gp3 volume asked for 100 IOPS at least 3000.
-                targetIops = Math.max(targetIops != null ? targetIops : 0, GP3_BASELINE_IOPS);
-                targetThroughput = Math.max(targetThroughput != null ? targetThroughput : 0, GP3_BASELINE_THROUGHPUT);
+                targetIops = atLeastGp3BaselineIops(targetIops);
+                targetThroughput = atLeastGp3BaselineThroughput(targetThroughput);
             } else if (VOLUME_IOPS_RANGES.containsKey(targetType)) {
                 // An io1, io2 or io2a target always has IOPS here: asked, or kept, or refused above.
                 targetThroughput = null;
