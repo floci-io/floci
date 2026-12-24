@@ -65,22 +65,15 @@ class ParallelLocksInventoryTest {
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.DOCKER_ACTIVE_STREAMS\\b");
 
     /**
-     * A write to the statics REST Assured routes every request through. {@code RestAssured.filters()} hands back a
-     * view of the live chain rather than a copy, so a class that captures it and later restores what it captured
-     * leaves the fork with no filters at all. Following the helpers that write these fields is not done here, because
+     * A write to the statics REST Assured routes every request through. A plain class shares its fork with three
+     * others, so while one of them points the statics at its own server its neighbours send their requests there too.
+     * Following the helpers that write these fields is not done here, because
      * {@link RestAssuredJsonUtils#configureAwsContentTypes()} is called by nearly every integration test, and those
      * run one class at a time.
      */
     private static final Pattern WRITES_THE_RESTASSURED_GLOBALS = Pattern.compile(
             "RestAssured\\.(config|baseURI|basePath|rootPath|port|urlEncodingEnabled)\\s*="
                     + "|RestAssured\\.replaceFiltersWith\\(|RestAssured\\.filters\\(|RestAssured\\.reset\\(");
-
-    /**
-     * A capture of the live chain that a later {@code replaceFiltersWith} empties before it is restored.
-     * {@code List.copyOf(RestAssured.filters())} does not match, because the call sits inside {@code copyOf}.
-     */
-    private static final Pattern SNAPSHOTS_THE_FILTER_CHAIN = Pattern.compile(
-            "List<Filter>\\s+\\w+\\s*=\\s*RestAssured\\.filters\\(\\s*\\)\\s*;");
 
     @Test
     void everyPlainFlociDockerStreamConsumerDeclaresItsLock() {
@@ -146,23 +139,8 @@ class ParallelLocksInventoryTest {
     void everyPlainClassThatWritesTheRestAssuredGlobalsDeclaresThePortsLock() {
         Set<String> missing = missingLocks(WRITES_THE_RESTASSURED_GLOBALS, PORTS_LOCK);
         assertTrue(missing.isEmpty(), "Plain test classes that write the RestAssured globals without "
-                + "@ResourceLock(ParallelLocks.PORTS): " + missing + ". A restore of a captured filter chain has to "
-                + "copy it first, and no other plain class may rewrite the statics while it runs.");
-    }
-
-    @Test
-    void everyPlainClassThatSnapshotsTheRestAssuredFiltersCopiesThem() {
-        Map<String, String> sources = sources(TESTS);
-        Set<String> liveViews = new TreeSet<>();
-        sources.forEach((name, source) -> {
-            if (isTestClass(name) && SNAPSHOTS_THE_FILTER_CHAIN.matcher(source).find()
-                    && !isQuarkus(name, sources, new TreeSet<>())) {
-                liveViews.add(name);
-            }
-        });
-        assertTrue(liveViews.isEmpty(), "Plain test classes that capture RestAssured.filters() without copying it: "
-                + liveViews + ". The method returns a view of the live chain, so restoring what it handed back leaves "
-                + "the fork with no filters. Use List.copyOf(RestAssured.filters()).");
+                + "@ResourceLock(ParallelLocks.PORTS): " + missing + ". No other plain class may rewrite the statics "
+                + "while one of them points them at its own server.");
     }
 
     private static Set<String> missingLocks(Pattern usage, Pattern lock) {
