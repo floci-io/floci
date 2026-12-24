@@ -158,11 +158,22 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
+    /** The call is one a service makes for the principal, whose {@code aws:ViaAWSService} is true. */
+    @Test
+    void callerPassthroughOnASignedMethodIsACallThroughAnAwsService() throws Exception {
+        String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
+        String direct = "{\"Effect\":\"Deny\",\"Action\":\"sns:Publish\",\"Resource\":\"*\",\"Condition\":"
+                + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "false") + "}";
+
+        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn), direct))
+                .statusCode(200).body(containsString("MessageId"));
+    }
+
     @Test
     void callerPassthroughOnASignedMethodPublishesToAnotherAccountsTopicWhenBothSidesAllowIt() throws Exception {
         String otherTopic = otherAccountTopic();
-        // As for a direct request, the topic is checked as the ARN names it and as the caller's own account's topic
-        // of that name, so the caller's policy covers the name in any account.
+        // The topic is checked as the ARN names it and as the API's account's topic of that name, so the caller's
+        // policy covers the name in any account.
         String topicInAnyAccount = "arn:aws:sns:" + REGION + ":*:" + otherTopic.substring(otherTopic.lastIndexOf(':') + 1);
         SignedSession caller = caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicInAnyAccount));
         allowPublishTo(otherTopic);

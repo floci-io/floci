@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
@@ -16,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -125,7 +127,8 @@ public class ApiGatewayIntegrationAuthorizer {
      * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
      * authenticated that value means the caller's own identity, and each check is asked of that caller
      * ({@link IamEnforcementFilter#authorizeForwardedResource}): its policies and the target's own decide together,
-     * and none of the client's connection keys apply to API Gateway's own call.
+     * and none of the client's connection keys apply to API Gateway's own call, which has the values of one a service
+     * makes for the principal ({@link IamConditionContextResolver#putForwardedCallValues}).
      * An operation the IAM tables do not read is refused, since nothing says what it acts on, and so is a request
      * whose checks cannot be put.
      *
@@ -177,8 +180,10 @@ public class ApiGatewayIntegrationAuthorizer {
     private Optional<String> callerRefusal(String authorization, String operation, SentRequest request,
                                            String partition, String region, String accountId) {
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) -> {
+            Map<String, List<String>> forwarded = new HashMap<>(context);
+            IamConditionContextResolver.putForwardedCallValues(forwarded);
             try {
-                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), context);
+                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), forwarded);
                 return Optional.empty();
             } catch (AwsException denied) {
                 return Optional.of(denied.getMessage());

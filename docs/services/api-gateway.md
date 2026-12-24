@@ -848,10 +848,10 @@ and a role an `Attributes.entry.N` names needs `iam:PassRole`. An operation AWS 
 DynamoDB transaction, is checked as each part's action. With
 `credentials` the role's policies decide together with the target's resource policy, and so do the caller's with the
 caller-passthrough value on a method whose signature was verified. The caller is asked for API Gateway's own call,
-so none of the client's connection keys (its source IP, an endpoint it came through) apply, and a request naming
-another account's topic needs the caller's policies to allow the topic as named and the topic of that name in the
-API's account, in which the integration's call runs. Without them, or with that value on a method
-nobody signed, the target's resource policy decides alone, for the request's
+so none of the client's connection keys (its source IP, an endpoint it came through) apply and `aws:ViaAWSService` is
+true, and a request naming another account's topic needs the caller's policies to allow the topic as named and the
+topic of that name in the API's account, in which the integration's call runs. Without them, or with that value on a
+method nobody signed, the target's resource policy decides alone, for the request's
 execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`, in the API's Region). A
 role API Gateway cannot assume answers `500` "Internal server error", as for Lambda. A call the role or the resource
 policy does not allow is answered by the service as it answers a request it does not authorize, such as SQS's
