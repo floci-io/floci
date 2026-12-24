@@ -48,6 +48,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -131,6 +132,12 @@ public class EcrService implements ResourceProvider, Resettable {
     // What each repository's manifests say about manifest lists and subjects, by digest: a manifest's content never
     // changes, so the sweep reads only the manifests it has not read before.
     private final Map<String, Map<String, ManifestReferences>> manifestReferences = new ConcurrentHashMap<>();
+    // Each repository's last lifecycle policy preview. Kept in memory, as ECR keeps a preview only for a while.
+    private final Map<String, LifecyclePolicyPreview> lifecyclePreviews = new ConcurrentHashMap<>();
+    // Numbers each preview, so a page token from one preview is refused once another has replaced it.
+    private final AtomicLong previewGenerations = new AtomicLong();
+    // How many times a preview reads the images before it reads them holding the write lock; see lifecycleImagesAt.
+    private static final int PREVIEW_OPTIMISTIC_READS = 3;
 
     private record LifecycleEvaluation(String policyText, Instant evaluatedAt) {}
 
@@ -765,6 +772,7 @@ public class EcrService implements ResourceProvider, Resettable {
 
         AccountAwareStorageBackend.deleteInAccount(repoStore, account, key);
         lifecycleEvaluations.remove(key);
+        lifecyclePreviews.remove(key);
         // Drop cached image metadata for this repo.
         String metaPrefix = key + "::";
         synchronized (imageMetaStore) {
@@ -2133,11 +2141,134 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository getLifecyclePolicy(String repoName, String registryId, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         if (repo.getLifecyclePolicyText() == null) {
-            throw new AwsException("LifecyclePolicyNotFoundException",
-                    "Lifecycle policy does not exist for the repository with name '" + repoName
-                            + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
+            throw lifecyclePolicyNotFound(repo);
         }
         return repo;
+    }
+
+    private static AwsException lifecyclePolicyNotFound(Repository repo) {
+        return new AwsException("LifecyclePolicyNotFoundException",
+                "Lifecycle policy does not exist for the repository with name '" + repo.getRepositoryName()
+                        + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
+    }
+
+    /**
+     * A lifecycle policy preview: the policy it evaluated and the images that policy acts on. The generation numbers
+     * it among the previews, so its page tokens name it.
+     */
+    public record LifecyclePolicyPreview(String registryId, String repositoryName, String lifecyclePolicyText,
+                                         List<LifecyclePolicyPreviewResult> results, long generation) {}
+
+    /** An image a previewed policy expires, with the priority of the rule that marks it. */
+    public record LifecyclePolicyPreviewResult(String imageDigest, List<String> imageTags, Instant imagePushedAt,
+                                               int appliedRulePriority) {}
+
+    /** A page of a preview's results, with how many images the whole preview expires. */
+    public record LifecyclePolicyPreviewPage(LifecyclePolicyPreview preview,
+                                             List<LifecyclePolicyPreviewResult> results, String nextToken) {}
+
+    public LifecyclePolicyPreview startLifecyclePolicyPreview(String repoName, String registryId, String policyText,
+                                                              String region) {
+        return startLifecyclePolicyPreview(repoName, registryId, policyText, region, Instant.now());
+    }
+
+    /**
+     * Evaluates the given policy, or the repository's own when none is given, against the repository's images as the
+     * lifecycle sweep would, and keeps the result as the repository's preview, in place of any earlier one. Nothing
+     * the repository holds changes. The evaluation finishes before this returns, so no preview is ever in progress.
+     * Only the images a rule marks are listed: an artifact the sweep removes because the image it names is gone is
+     * not, as no rule applies to it.
+     */
+    LifecyclePolicyPreview startLifecyclePolicyPreview(String repoName, String registryId, String policyText,
+                                                       String region, Instant now) {
+        String lifecycleKey = key(region, effectiveAccount(registryId), repoName);
+        lockLifecycle(lifecycleKey);
+        try {
+            Repository repo = requireRepo(repoName, registryId, region);
+            String text = policyText != null ? policyText : repo.getLifecyclePolicyText();
+            if (text == null) {
+                throw lifecyclePolicyNotFound(repo);
+            }
+            validateLifecyclePolicyDocument(text);
+            EcrLifecyclePolicy policy = EcrLifecyclePolicy.parse(text);
+            requireRegistry();
+            String account = repo.getRegistryId();
+            String internal = resolveRegistryRepoName(account, region, repoName);
+            LifecycleImages read = callRegistry(() -> stableLifecycleImages(account, region, repoName, internal, now),
+                    EcrService::registryUnavailable);
+            Map<String, EcrLifecycleEvaluator.Image> byDigest = new HashMap<>();
+            read.images().forEach(image -> byDigest.put(image.digest(), image));
+            List<LifecyclePolicyPreviewResult> results = new ArrayList<>();
+            for (EcrLifecycleEvaluator.Expiry expiry : EcrLifecycleEvaluator.expiries(policy, read.images(), now)) {
+                EcrLifecycleEvaluator.Image image = byDigest.get(expiry.digest());
+                results.add(new LifecyclePolicyPreviewResult(image.digest(), List.copyOf(image.tags()),
+                        image.pushedAt(), expiry.rulePriority()));
+            }
+            LifecyclePolicyPreview preview = new LifecyclePolicyPreview(account, repoName, text, List.copyOf(results),
+                    previewGenerations.incrementAndGet());
+            lifecyclePreviews.put(lifecycleKey, preview);
+            return preview;
+        } finally {
+            unlockLifecycle(lifecycleKey);
+        }
+    }
+
+    /**
+     * A page of the repository's last preview: the images named, or else those the tag status selects, a page at a
+     * time, ordered by digest. Pagination cannot be combined with image IDs, as the API reference says. A page token
+     * names the preview it came from and is refused, before the preview is looked up, when it names another listing,
+     * and after, when a newer preview has replaced its own.
+     */
+    public LifecyclePolicyPreviewPage getLifecyclePolicyPreview(String repoName, String registryId, String region,
+                                                                List<ImageIdentifier> imageIds, String tagStatus,
+                                                                Integer maxResults, String nextToken) {
+        boolean named = imageIds != null && !imageIds.isEmpty();
+        if (named && maxResults != null) {
+            throw new AwsException("InvalidParameterException", "Invalid parameter at 'MaxResults' failed to satisfy "
+                    + "constraint: 'Cannot provide MaxResults if providing ImageIds'", 400);
+        }
+        Repository repo = requireRepo(repoName, registryId, region);
+        String status = normalizeTagStatus(tagStatus);
+        String scope = "GetLifecyclePolicyPreview:" + region + ":" + repo.getRegistryId() + ":" + repoName + ":"
+                + status + ":";
+        if (nextToken != null && (named || nextToken.isEmpty() || !Pagination.tokenStartsWith(nextToken, scope))) {
+            throw invalidPreviewNextToken();
+        }
+        LifecyclePolicyPreview preview = lifecyclePreviews.get(key(region, repo.getRegistryId(), repoName));
+        if (preview == null) {
+            throw new AwsException("LifecyclePolicyPreviewNotFoundException",
+                    "Lifecycle policy preview does not exist for the repository with name '" + repoName
+                            + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
+        }
+        List<LifecyclePolicyPreviewResult> selected = preview.results().stream()
+                .filter(result -> switch (status) {
+                    case "TAGGED" -> !result.imageTags().isEmpty();
+                    case "UNTAGGED" -> result.imageTags().isEmpty();
+                    default -> true;
+                })
+                .filter(result -> !named || imageIds.stream().anyMatch(id -> names(id, result)))
+                .toList();
+        if (named) {
+            List<LifecyclePolicyPreviewResult> sorted = selected.stream()
+                    .sorted(Comparator.comparing(LifecyclePolicyPreviewResult::imageDigest)).toList();
+            return new LifecyclePolicyPreviewPage(preview, sorted, null);
+        }
+        PaginatedResult<LifecyclePolicyPreviewResult> page = Pagination.paginate(selected,
+                LifecyclePolicyPreviewResult::imageDigest, maxResults != null ? maxResults : 100, nextToken,
+                scope + preview.generation(), token -> invalidPreviewNextToken());
+        return new LifecyclePolicyPreviewPage(preview, page.items(), page.nextToken());
+    }
+
+    private static AwsException invalidPreviewNextToken() {
+        return new AwsException("InvalidParameterException",
+                "Invalid parameter at 'NextToken' failed to satisfy constraint: 'Invalid next token provided'", 400);
+    }
+
+    /** Whether an image ID names the result: by digest, by tag, or by both when it gives both. */
+    private static boolean names(ImageIdentifier id, LifecyclePolicyPreviewResult result) {
+        return (id.getImageDigest() == null || id.getImageDigest().equals(result.imageDigest()))
+                && (id.getImageTag() == null || result.imageTags().contains(id.getImageTag()))
+                && (id.getImageDigest() != null || id.getImageTag() != null);
     }
 
     /** The policy a repository held when it was deleted, with the time Floci last applied it, null if never. */
@@ -2310,6 +2441,65 @@ public class EcrService implements ResourceProvider, Resettable {
     private Map<String, String> imagesToExpire(String account, String region, String name, String internal,
                                                EcrLifecyclePolicy policy, Instant now)
             throws IOException, InterruptedException {
+        LifecycleImages read = lifecycleImages(account, region, name, internal, now);
+        Map<String, String> expired = new LinkedHashMap<>();
+        for (EcrLifecycleEvaluator.Expiry expiry : EcrLifecycleEvaluator.expiries(policy, read.images(), now)) {
+            expired.put(expiry.digest(), "rule " + expiry.rulePriority());
+        }
+        boolean added = true;
+        while (added) {
+            added = false;
+            for (Map.Entry<String, String> referrer : read.subjects().entrySet()) {
+                String subject = referrer.getValue();
+                if (!expired.containsKey(referrer.getKey())
+                        && (!read.held().contains(subject) || expired.containsKey(subject))) {
+                    expired.put(referrer.getKey(), "an artifact of image " + subject + ", which is gone");
+                    added = true;
+                }
+            }
+        }
+        return expired;
+    }
+
+    /**
+     * The repository's images as one state of it held them, for a preview, which unlike the sweep keeps what it reads.
+     * The images are read without the write lock, as the sweep reads them, and read again when a write ended or was
+     * under way meanwhile: a push between the tag listing and the manifest listing would otherwise show its tagged
+     * image as untagged. After {@link #PREVIEW_OPTIMISTIC_READS} reads that each overlapped a write, the images are
+     * read holding the write lock, so writes that never pause still let a preview finish. Taking the lock only to look
+     * at the write count is not a write, so it does not count as one and the sweep's own check is undisturbed.
+     */
+    private LifecycleImages stableLifecycleImages(String account, String region, String name, String internal,
+                                                  Instant now) throws IOException, InterruptedException {
+        for (int read = 0; read < PREVIEW_OPTIMISTIC_READS; read++) {
+            long writes = repositoryWriteCount(internal);
+            LifecycleImages images = lifecycleImages(account, region, name, internal, now);
+            lockRepositoryWrites(internal);
+            try {
+                if (repositoryWriteCount(internal) == writes) {
+                    return images;
+                }
+            } finally {
+                repositoryWriteLocks.release(internal);
+            }
+        }
+        lockRepositoryWrites(internal);
+        try {
+            return lifecycleImages(account, region, name, internal, now);
+        } finally {
+            repositoryWriteLocks.release(internal);
+        }
+    }
+
+    /**
+     * The repository's images as the lifecycle rules see them: every manifest the registry holds, with the digests
+     * that name another as their {@code subject}, which no rule selects while that image is held.
+     */
+    private record LifecycleImages(Set<String> held, Map<String, String> subjects,
+                                   List<EcrLifecycleEvaluator.Image> images) {}
+
+    private LifecycleImages lifecycleImages(String account, String region, String name, String internal, Instant now)
+            throws IOException, InterruptedException {
         RegistryHttpClient http = registryManager.httpClient();
         Map<String, List<String>> tagsByDigest = new LinkedHashMap<>();
         for (String tag : http.listTagsStrict(internal)) {
@@ -2349,23 +2539,7 @@ public class EcrService implements ResourceProvider, Resettable {
                         pushedAt != null ? pushedAt : now, listed.contains(digest)));
             }
         }
-        Map<String, String> expired = new LinkedHashMap<>();
-        for (EcrLifecycleEvaluator.Expiry expiry : EcrLifecycleEvaluator.expiries(policy, images, now)) {
-            expired.put(expiry.digest(), "rule " + expiry.rulePriority());
-        }
-        boolean added = true;
-        while (added) {
-            added = false;
-            for (Map.Entry<String, String> referrer : subjects.entrySet()) {
-                String subject = referrer.getValue();
-                if (!expired.containsKey(referrer.getKey())
-                        && (!tagsByDigest.containsKey(subject) || expired.containsKey(subject))) {
-                    expired.put(referrer.getKey(), "an artifact of image " + subject + ", which is gone");
-                    added = true;
-                }
-            }
-        }
-        return expired;
+        return new LifecycleImages(tagsByDigest.keySet(), subjects, images);
     }
 
     private static ManifestReferences readReferences(RegistryHttpClient http, String internal, String digest)
@@ -2506,6 +2680,7 @@ public class EcrService implements ResourceProvider, Resettable {
             pendingImagePushes.clear();
         }
         lifecycleEvaluations.clear();
+        lifecyclePreviews.clear();
         manifestReferences.clear();
     }
 
