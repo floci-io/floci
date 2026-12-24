@@ -109,7 +109,9 @@ class StepFunctionsKmsApiGatewayIamIntegrationTest {
         String api = restApi("AWS_IAM", PASSTHROUGH);
         String path = restPath(api);
 
-        Response response = callRest(api, signed(path, user(allow("*", "execute-api:Invoke"))));
+        Response response = callRest(api, signed(path, user(policy(List.of(
+                Map.of("Effect", "Allow", "Action", "execute-api:Invoke", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", "states:StartSyncExecution", "Resource", machine))))));
 
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.asString().contains("is not authorized to perform: kms:Decrypt on resource: " + key),
@@ -117,6 +119,7 @@ class StepFunctionsKmsApiGatewayIamIntegrationTest {
 
         Response answered = callRest(api, signed(path, user(policy(List.of(
                 Map.of("Effect", "Allow", "Action", "execute-api:Invoke", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", "states:StartSyncExecution", "Resource", machine),
                 Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key))))));
         assertEquals(200, answered.statusCode(), answered.asString());
     }

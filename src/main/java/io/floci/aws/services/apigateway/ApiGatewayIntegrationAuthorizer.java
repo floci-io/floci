@@ -2,6 +2,9 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SentRequest;
@@ -14,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +25,9 @@ import java.util.Optional;
 /**
  * Decides the call an API Gateway integration makes to its backend. An integration without credentials calls as
  * the API Gateway service, so the target's resource policy decides alone. One with a role calls as that role: it
- * has to be in the API's account and trust API Gateway, and its policies and the target's decide together.
+ * has to be in the API's account and trust API Gateway, and its policies and the target's decide together. One that
+ * passes the caller through, on a method whose signature was verified, calls as that caller, and the caller's policies
+ * and the target's decide together.
  *
  * <p>Only active with IAM enforcement on.
  */
@@ -37,18 +43,20 @@ public class ApiGatewayIntegrationAuthorizer {
     private final RoleResourceAccessAuthorizer roleAccess;
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
+    private final IamEnforcementFilter iamEnforcement;
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
                                            RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
-                                           RegionResolver regionResolver) {
+                                           RegionResolver regionResolver, IamEnforcementFilter iamEnforcement) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
         this.catalog = catalog;
         this.regionResolver = regionResolver;
+        this.iamEnforcement = iamEnforcement;
     }
 
     /**
@@ -105,7 +113,7 @@ public class ApiGatewayIntegrationAuthorizer {
     public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
                                                   SentRequest request, String region, String sourceArn,
                                                   String accountId) {
-        return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, false)
+        return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, null)
                 .map(ServiceCallRefusal::reason);
     }
 
@@ -117,27 +125,32 @@ public class ApiGatewayIntegrationAuthorizer {
      * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
      * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
      * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
-     * authenticated that value means the caller's own identity, and the call is not checked, as {@link #mayCall}
-     * leaves it. An operation the IAM tables do not read is refused, since nothing says what it acts on.
+     * authenticated that value means the caller's own identity, and each check is asked of that caller
+     * ({@link IamEnforcementFilter#authorizeForwardedResource}): its policies and the target's own decide together,
+     * and none of the client's connection keys apply to API Gateway's own call, which has the values of one a service
+     * makes for the principal ({@link IamConditionContextResolver#putForwardedCallValues}).
+     * An operation the IAM tables do not read is refused, since nothing says what it acts on, and so is a request
+     * whose checks cannot be put.
      *
-     * @param callerIdentified whether the request carries a caller identity: an {@code AWS_IAM} method's verified
-     *                         signature
+     * @param callerAuthorization the credential an {@code AWS_IAM} method verified the signature of, in the form
+     *                            {@link IntegrationCaller#authorization} gives it, or null when the request carries
+     *                            no caller identity
      */
     public Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
                                                            SentRequest request, String region, String sourceArn,
-                                                           String accountId, boolean callerIdentified) {
+                                                           String accountId, String callerAuthorization) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
         boolean passthrough = passesCallerThrough(credentials);
-        if (passthrough && callerIdentified) {
-            return Optional.empty();
-        }
         String operation = catalog.canonicalCredentialScope(service) + ":" + action;
         String partition = regionResolver.partitionForRegion(region);
         Optional<ServiceCallRefusal> refusal;
         try {
-            if (credentials == null || credentials.isBlank() || passthrough) {
+            if (passthrough && callerAuthorization != null) {
+                refusal = callerRefusal(callerAuthorization, operation, request, partition, region, accountId)
+                        .map(reason -> new ServiceCallRefusal(false, reason));
+            } else if (credentials == null || credentials.isBlank() || passthrough) {
                 refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId)
                         .map(reason -> new ServiceCallRefusal(false, reason));
             } else {
@@ -163,6 +176,20 @@ public class ApiGatewayIntegrationAuthorizer {
      * @param reason           what refused it
      */
     public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
+
+    private Optional<String> callerRefusal(String authorization, String operation, SentRequest request,
+                                           String partition, String region, String accountId) {
+        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) -> {
+            Map<String, List<String>> forwarded = new HashMap<>(context);
+            IamConditionContextResolver.putForwardedCallValues(forwarded);
+            try {
+                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), forwarded);
+                return Optional.empty();
+            } catch (AwsException denied) {
+                return Optional.of(denied.getMessage());
+            }
+        });
+    }
 
     private Optional<String> resourcePolicyRefusal(String operation, SentRequest request, String partition,
                                                    String region, String sourceArn, String accountId) {

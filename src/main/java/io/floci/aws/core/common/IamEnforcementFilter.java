@@ -2290,7 +2290,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (objectTags != null) {
             objectTags.forEach(conditions::putIfAbsent);
         }
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, conditions, false, null);
+        authorizeForwardedResource(authorizationHeader, action, resource, conditions);
+    }
+
+    /**
+     * {@link #authorizeAdditionalResource(String, String, String, Map)} for a request another service sends on with the
+     * caller's own credential, as {@link #authorizeForwardedEntryResource} has it: it carries none of this
+     * connection's keys, and no endpoint policy of this connection applies to it.
+     */
+    public void authorizeForwardedResource(String authorizationHeader, String action, String resource,
+                                           Map<String, List<String>> requestConditions) {
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, requestConditions, false,
+                null);
     }
 
     /**
