@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Info;
@@ -443,6 +444,38 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     @Test
+    void reusesTheNewVolumeHelperWhenDockerReportsAnImageId(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
+        manager.prepareHelper();
+
+        inspectRunningHelper(CREATED_HELPER_ID, "sha256:" + "a".repeat(64));
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
+        verify(containerBuilder).newContainer(HELPER_IMAGE);
+    }
+
+    @Test
+    void replacesASameNameHelperRunningTheWrongImage(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
+        manager.prepareHelper();
+
+        inspectRunningHelper(HELPER_ID, "floci/ec2-volume-helper:old");
+        manager.prepareHelper();
+
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+        verify(containerBuilder, times(2)).newContainer(HELPER_IMAGE);
+    }
+
+    private void inspectRunningHelper(String id, String image) {
+        when(helper.getId()).thenReturn(id);
+        when(helper.getConfig().getImage()).thenReturn(image);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
+    }
+
+    @Test
     void aHelperImageThatCannotBeBuiltLeavesTheHelperOnItsAlpineBase(@TempDir Path directory) {
         // Offline: the build fails, and the base alone still gives volumes their loop devices.
         helperToBeCreatedOn(directory, Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
@@ -456,6 +489,10 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "/dev/xvdf"));
 
+        inspectRunningHelper(CREATED_HELPER_ID, Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
         verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
     }
 
