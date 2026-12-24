@@ -6435,3 +6435,77 @@ def _granting(**members):
 def test_mwaa_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         mwaa_forwarded(**changed)
+
+
+S3EXPRESS_PAGES = {
+    "table": [{"operation": "PutObject", "endpoint": "Zonal", "action": "s3express:CreateSession",
+               "crossAccount": True}],
+    "permissions": [
+        {"operation": "PutObject", "client": "s3", "action": "s3express:CreateSession", "says": "..."},
+        {"operation": "CreateBucket", "client": "s3", "action": "s3express:CreateBucket", "says": "..."},
+        {"operation": "CreateBucket", "client": "s3", "action": "s3express:TagResource", "element": "Tags",
+         "says": "..."},
+        {"operation": "DeleteBucketEncryption", "client": "s3", "action": "s3express:PutEncryptionConfiguration",
+         "says": "..."}],
+    "sameName": "When you use an action in a policy, you usually allow or deny access to the API operation with the "
+                "same name.",
+    "namesakes": {"s3express:CreateAccessPoint": ["s3control"]},
+}
+S3EXPRESS = service("s3express", {}, ["CreateSession", "CreateBucket", "TagResource", "PutEncryptionConfiguration",
+                                      "CreateAccessPoint"])
+
+
+def _vendored(document, pages, tmp_path):
+    written = tmp_path / "s3express-permissions.json"
+    written.write_text(json.dumps(pages), encoding="utf-8")
+    return r.with_vendored_operations([document], {"s3express": written})
+
+
+def test_a_namespace_listing_no_operation_takes_those_its_vendored_pages_pair_its_actions_with(tmp_path):
+    [document] = _vendored(S3EXPRESS, S3EXPRESS_PAGES, tmp_path)
+
+    listed = {operation["Name"]: ([each["Name"] for each in operation["AuthorizedActions"]],
+                                  [sdk["Name"] for sdk in operation["SDK"]]) for operation in document["Operations"]}
+    assert listed == {
+        "CreateAccessPoint": (["CreateAccessPoint"], ["s3control"]),
+        "CreateBucket": (["CreateBucket", "TagResource"], ["s3"]),
+        "DeleteBucketEncryption": (["PutEncryptionConfiguration"], ["s3"]),
+        "PutObject": (["CreateSession"], ["s3"]),
+    }
+    # Read as any namespace's: an operation authorized by one action of another name is that action.
+    assert r.authorized_actions_from([document])["s3express"] == {
+        "DeleteBucketEncryption": "s3express:PutEncryptionConfiguration", "PutObject": "s3express:CreateSession"}
+
+
+@pytest.mark.parametrize("document, pages, message", [
+    ({**S3EXPRESS, "Operations": [{"Name": "PutObject", "AuthorizedActions": []}]}, S3EXPRESS_PAGES,
+     "now lists operations for s3express"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "namesakes": {"s3express:CreateAccessPoint": ["s3", "s3control"]}},
+     "the operations pages of \\['s3', 's3control'\\]"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "sameName": None}, "no longer say an action is the operation of its name"),
+    (S3EXPRESS, {**S3EXPRESS_PAGES, "table": [{**S3EXPRESS_PAGES["table"][0], "operation": "HeadBucket"}]},
+     "the table gives HeadBucket s3express:CreateSession, which the pages pair with no client"),
+    (service("s3express", {}, ["CreateSession"]), S3EXPRESS_PAGES, "which the namespace does not publish"),
+])
+def test_vendored_operations_the_generator_cannot_pair_fail_rather_than_dropping_a_check(document, pages, message,
+                                                                                       tmp_path):
+    with pytest.raises(ValueError, match=message):
+        _vendored(document, pages, tmp_path)
+
+
+def test_a_copy_whose_vendored_page_names_an_action_on_its_source_reads_it_whatever_version_it_copies(tmp_path):
+    pages = {**S3EXPRESS_PAGES, "permissions": [
+        *S3EXPRESS_PAGES["permissions"],
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "says": "..."},
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "copy": "source",
+         "says": "..."},
+        {"operation": "CopyObject", "client": "s3", "action": "s3express:CreateSession", "copy": "target",
+         "says": "..."}]}
+    documents = _vendored(S3EXPRESS, pages, tmp_path)
+
+    assert r.copy_source(documents, None, {"s3express": pages}) == {
+        "s3express": {"CopyObject": {"without": "s3express:CreateSession", "with": "s3express:CreateSession"}}}
+    unlisted = {**pages, "permissions": [entry for entry in pages["permissions"] if "copy" in entry]}
+    with pytest.raises(ValueError, match="not one action of an operation its document lists"):
+        r.copy_source(documents, None, {"s3express": {**unlisted, "permissions": [
+            {**unlisted["permissions"][0], "operation": "UploadPartCopy"}]}})

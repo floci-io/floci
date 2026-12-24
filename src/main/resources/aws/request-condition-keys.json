@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (installed package)",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -2481,6 +2481,34 @@
       "s3:x-amz-copy-source",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
+    "s3express:AbortMultipartUpload": [],
+    "s3express:CompleteMultipartUpload": [],
+    "s3express:CopyObject": [],
+    "s3express:CreateMultipartUpload": [],
+    "s3express:CreateSession": [
+      "s3express:SessionMode",
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id"
+    ],
+    "s3express:DeleteBucketInventoryConfiguration": [],
+    "s3express:DeleteObject": [],
+    "s3express:DeleteObjects": [],
+    "s3express:GetObject": [],
+    "s3express:GetObjectAttributes": [],
+    "s3express:HeadBucket": [],
+    "s3express:HeadObject": [],
+    "s3express:ListMultipartUploads": [],
+    "s3express:ListObjectsV2": [],
+    "s3express:ListParts": [],
+    "s3express:PutBucketInventoryConfiguration": [
+      "s3express:InventoryAccessibleOptionalFields"
+    ],
+    "s3express:PutInventoryConfiguration": [
+      "s3express:InventoryAccessibleOptionalFields"
+    ],
+    "s3express:PutObject": [],
+    "s3express:RenameObject": [],
+    "s3express:UploadPart": [],
+    "s3express:UploadPartCopy": [],
     "s3tables:CompleteTableMigration": [
       "s3tables:tableName"
     ],
@@ -5194,6 +5222,15 @@
     ],
     "s3:x-amz-website-redirect-location": [
       "String"
+    ],
+    "s3express:InventoryAccessibleOptionalFields": [
+      "ArrayOfString"
+    ],
+    "s3express:SessionMode": [
+      "String"
+    ],
+    "s3express:x-amz-server-side-encryption-aws-kms-key-id": [
+      "ARN"
     ],
     "s3tables:KMSKeyArn": [
       "ARN"
@@ -11215,6 +11252,19 @@
         "^x-amz-server-side-encryption-customer-algorithm"
       ]
     },
+    "s3express:CreateSession": {
+      "s3express:SessionMode": [
+        "^x-amz-create-session-mode"
+      ],
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ]
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "s3express:InventoryAccessibleOptionalFields": [
+        "OptionalFields.Field"
+      ]
+    },
     "s3tables:CreateTable": {
       "s3tables:KMSKeyArn": [
         "encryptionConfiguration.kmsKeyArn"
@@ -14235,6 +14285,13 @@
       "^x-amz-copy-source": "CopySource",
       "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
     },
+    "s3express:CreateSession": {
+      "^x-amz-create-session-mode": "SessionMode",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId"
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryOptionalField"
+    },
     "s3tables:CreateTable": {
       "/namespace": "NamespaceName",
       "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
@@ -16826,6 +16883,13 @@
       "^x-amz-copy-source": "string",
       "^x-amz-server-side-encryption-customer-algorithm": "string"
     },
+    "s3express:CreateSession": {
+      "^x-amz-create-session-mode": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string"
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "string"
+    },
     "s3tables:CreateTable": {
       "/namespace": "string",
       "encryptionConfiguration.kmsKeyArn": "string",
@@ -17821,6 +17885,8 @@
     "s3:PutObjectVersionTagging": "rest-xml",
     "s3:UploadPart": "rest-xml",
     "s3:UploadPartCopy": "rest-xml",
+    "s3express:CreateSession": "rest-xml",
+    "s3express:PutBucketInventoryConfiguration": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
     "s3tables:DeleteNamespace": "rest-json",
@@ -19736,6 +19802,12 @@
     },
     "s3:PutObject": {
       "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3express:CreateSession": {
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id": {
         "namespace": "kms",
         "type": "key"
       }

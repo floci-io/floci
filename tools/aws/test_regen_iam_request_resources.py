@@ -8593,11 +8593,75 @@ def test_a_request_through_an_access_point_is_checked_on_each_resource_and_its_a
         "confined": ["VpcConfiguration.VpcId"]}}
 
 
+DIRECTORY_ACCESS_POINT_FORMATS = {
+    "bucket": "arn:${Partition}:s3express:${Region}:${Account}:bucket/${BucketName}",
+    "accesspoint": "arn:${Partition}:s3express:${Region}:${Account}:accesspoint/${AccessPointName}"}
+
+
+def directory_access_point_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on access points for directory buckets and the IAM user guide's page on ARNs
+    say, as tools/aws/fetch_s3express_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3express_access_points.py"},
+            "permit": [{"through": "access point", "underlying": ["bucket"]}],
+            "formats": [{"thing": "access point", "format": "arn:aws:s3express:{region}:{account-id}:accesspoint/"
+                                                            "{myaccesspoint}--{zoneID}--xa-s3"}],
+            "defined": [{"placeholder": "region"}, {"placeholder": "account-id"}],
+            "keys": [{"key": "s3express:DataAccessPointArn",
+                      "matches": "the Amazon resource name (ARN) of an access point"},
+                     {"key": "s3express:DataAccessPointAccount",
+                      "matches": "the account ID of the owner of an access point"},
+                     {"key": "s3express:AccessPointNetworkOrigin",
+                      "matches": "the network origin, either Internet or VPC"}],
+            "scoped": [{"key": "s3express:Permissions", "permissions": ["PutObject"]}],
+            "operations": [{"operation": "PutObject"}, {"operation": "CreateSession"}, {"operation": "Presign"}],
+            **changed}
+
+
+def test_a_request_through_a_directory_bucket_access_point_reads_the_pages_listing_its_operations(tmp_path,
+                                                                                                  monkeypatch):
+    # The example ARN's name, `{myaccesspoint}--{zoneID}--xa-s3`, stands where the reference has one variable; the
+    # account a key holds is the ARN's `{account-id}`, which the IAM user guide defines as "The ID of the AWS account
+    # that owns the resource"; and the page lists the operations an access point takes, under no column, so they are
+    # those of one attached to the one type the pages say underlies it.
+    assert r.vendored_format_type(directory_access_point_vendored()["formats"][0]["format"],
+                                  DIRECTORY_ACCESS_POINT_FORMATS) == ("accesspoint",
+                                                                      {"region": "Region", "account-id": "Account"})
+    source = tmp_path / "s3express-access-points.json"
+    source.write_text(json.dumps(directory_access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3express": source})
+    model = access_point_model()
+    model["operations"]["PutObject"] = model["operations"].pop("ListObjects")
+    model["operations"]["CreateSession"] = {"input": {"shape": "BucketIn"}}
+    write_models(tmp_path, {"s3": model})
+    operations = {"s3express:PutObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateSession": {"types": ["accesspoint", "bucket"]},
+                  "s3express:GetObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateAccessPoint": {"types": ["accesspoint"]}}
+    found = r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+    assert found == {"s3express": {
+        "type": "accesspoint",
+        "operations": {"s3express:CreateSession": {"bucket": "accesspoint"},
+                       "s3express:GetObject": {"bucket": "accesspoint"},
+                       "s3express:PutObject": {"bucket": "accesspoint"}},
+        "underlying": ["bucket"],
+        "attached": {"bucket": ["s3express:CreateSession", "s3express:PutObject"]},
+        "keys": {"s3express:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                 "s3express:DataAccessPointAccount": {"variable": "Account"},
+                 "s3express:DataAccessPointArn": {"arn": "accesspoint"}},
+        "made": {"s3express:CreateAccessPoint": {"s3express:AccessPointNetworkOrigin": {
+            "specified": "VpcConfiguration", "then": "VPC", "otherwise": "Internet"}}},
+        "confined": ["VpcConfiguration.VpcId"]}}
+    # Without the IAM user guide's definition, nothing says the ARN's account is the owner's: the key is refused.
+    source.write_text(json.dumps(directory_access_point_vendored(defined=[{"placeholder": "region"}])),
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="s3express:DataAccessPointAccount matches on"):
+        r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+
+
 def test_an_access_point_page_read_two_ways_or_none_is_refused(tmp_path):
     write_models(tmp_path, {"s3": access_point_model()})
     models = r.load_models(tmp_path, {"s3"})
-    typed = {"Access point ARNs": "accesspoint", "ARNs for objects accessed through an access point":
-             "accesspointobject"}
+    typed = {"Access point": "accesspoint"}
     variables = {"region": "Region", "account-id": "Account", "resource": "AccessPointName"}
     keys = access_point_vendored()["keys"] + [{"key": "s3:Other", "matches": "the bucket's owner"}]
     with pytest.raises(ValueError, match="s3:Other matches on \"the bucket's owner\""):
@@ -8609,7 +8673,8 @@ def test_an_access_point_page_read_two_ways_or_none_is_refused(tmp_path):
                                   ACCESS_POINT_FORMATS)
     operations = [{"operation": "ListObjects", "column": "Compatible with a bucket", "said": "Supported"}]
     with pytest.raises(ValueError, match="not one of an access point attached to a thing"):
-        r.access_point_attached(access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3")
+        r.access_point_attached(access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3",
+                                ACCESS_POINT_FORMATS)
     permit = [{"through": "access point", "underlying": ["Amazon FSx file system"]}]
     with pytest.raises(ValueError, match=r"of which \[\] are types of the namespace, not one"):
         r.access_point_underlying(access_point_vendored(permit=permit), ACCESS_POINT_FORMATS, "s3")
