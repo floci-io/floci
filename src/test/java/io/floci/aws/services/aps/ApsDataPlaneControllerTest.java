@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 
 import java.io.ByteArrayInputStream;
@@ -19,17 +20,22 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -51,15 +57,14 @@ class ApsDataPlaneControllerTest {
 
     @BeforeEach
     void setUp() {
-        controller = new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex,
-                ApsPrometheusApis.table(), () -> query);
+        controller = controller(true);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn(AUTHORIZATION);
         when(headers.getRequestHeader(anyString())).thenReturn(null);
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(ID);
         workspace.setArn("arn:aws:aps:" + REGION + ":" + ACCOUNT + ":workspace/" + ID);
-        when(service.describeWorkspace(REGION, ID)).thenReturn(workspace);
-        when(service.describeWorkspace(REGION, "ws-missing")).thenThrow(
+        when(service.reachedWorkspace(eq(REGION), eq(ID), any())).thenReturn(workspace);
+        when(service.reachedWorkspace(eq(REGION), eq("ws-missing"), any())).thenThrow(
                 new AwsException("ResourceNotFoundException", "Workspace not found: ws-missing", 404));
     }
 
@@ -93,6 +98,70 @@ class ApsDataPlaneControllerTest {
                 header.apply("Content-Encoding").equals(List.of("snappy")) && header.apply("X-Scope-OrgID").isEmpty();
         verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("POST"), eq("api/v1/remote_write"), isNull(),
                 argThat(offersTheRequestsHeaders), eq(body));
+    }
+
+    // Catches: another account's workspace, which a request its policy allows reaches by its id alone, forwarded as
+    // the caller's tenant, where its metrics are not, or looked up as the control plane does, in the caller's account.
+    @Test
+    void anotherAccountsWorkspaceIsForwardedAsItsOwnersTenant() {
+        String owner = "111122223333";
+        String shared = "ws-0f0e0d0c-0000-4000-8000-000000000000";
+        PrometheusWorkspace workspace = new PrometheusWorkspace();
+        workspace.setWorkspaceId(shared);
+        workspace.setArn("arn:aws:aps:" + REGION + ":" + owner + ":workspace/" + shared);
+        when(service.reachedWorkspace(eq(REGION), eq(shared), any())).thenReturn(workspace);
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(204, Map.of(), InputStream.nullInputStream()));
+        InputStream body = new ByteArrayInputStream(new byte[] {1});
+
+        controller.post(shared, headers, uri(shared, "/api/v1/remote_write", null), body);
+
+        verify(cortex).forward(any(), eq(owner + "_" + shared), eq("POST"), eq("api/v1/remote_write"), isNull(),
+                any(), eq(body));
+        verify(service, never()).describeWorkspace(anyString(), anyString());
+    }
+
+    // Catches: another account's workspace reached for a request whose action its policy cannot give, which IAM
+    // decides on the caller's own workspace of that id, so no policy of the owner's was asked; or one it can give
+    // refused.
+    @Test
+    void anotherAccountsWorkspaceIsReachedOnlyForAnActionItsPolicyCanGive() {
+        PrometheusWorkspace held = new PrometheusWorkspace();
+        held.setWorkspaceId(ID);
+        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
+        ApsPrometheusApis table = ApsPrometheusApis.table();
+
+        assertTrue(ApsDataPlaneController.givenByPolicy(table.route("GET", "/workspaces/" + ID + "/api/v1/query")
+                .orElseThrow(), "GET", held));
+        assertTrue(ApsDataPlaneController.givenByPolicy(table.route("POST", "/workspaces/" + ID
+                + "/api/v1/remote_write").orElseThrow(), "POST", held));
+        assertFalse(ApsDataPlaneController.givenByPolicy(table.route("GET", "/workspaces/" + ID
+                + "/anomalydetectors/preview").orElseThrow(), "GET", held));
+    }
+
+    // Catches: another account's workspace reached without IAM enforcement, where no policy of its owner was decided,
+    // so any account knowing its id would read and write its metrics; or not reached under enforcement.
+    @Test
+    void anotherAccountsWorkspaceIsReachedOnlyUnderIamEnforcement() {
+        PrometheusWorkspace held = new PrometheusWorkspace();
+        held.setWorkspaceId(ID);
+        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
+
+        assertFalse(reachPredicate(controller(false), "GET", "/api/v1/query").test(held));
+        assertTrue(reachPredicate(controller(true), "GET", "/api/v1/query").test(held));
+    }
+
+    // Catches: a method the table does not list for a path of another account's workspace answered as not found, where
+    // the caller's own workspace gets 405 and the path's methods; or a path the workspace's policy gives no action of
+    // reaching it.
+    @Test
+    void aMethodTheApiDoesNotListReachesAnotherAccountsWorkspaceToNameThePathsMethods() {
+        PrometheusWorkspace held = new PrometheusWorkspace();
+        held.setWorkspaceId(ID);
+        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
+
+        assertTrue(reachPredicate(controller(true), "DELETE", "/api/v1/query").test(held));
+        assertFalse(reachPredicate(controller(true), "DELETE", "/anomalydetectors/preview").test(held));
     }
 
     @Test
@@ -134,6 +203,26 @@ class ApsDataPlaneControllerTest {
 
     private UriInfo uri(String route, String rawQuery) {
         return uri(ID, route, rawQuery);
+    }
+
+    private ApsDataPlaneController controller(boolean iamEnforcement) {
+        return new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex,
+                ApsPrometheusApis.table(), () -> query, () -> iamEnforcement);
+    }
+
+    /** What a request of {@code method} on {@code route} of the workspace accepts another account's workspace by. */
+    @SuppressWarnings("unchecked")
+    private Predicate<PrometheusWorkspace> reachPredicate(ApsDataPlaneController tested, String method, String route) {
+        ArgumentCaptor<Predicate<PrometheusWorkspace>> shared = ArgumentCaptor.forClass(Predicate.class);
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
+        switch (method) {
+            case "GET" -> tested.get(ID, headers, uri(route, null));
+            case "DELETE" -> tested.delete(ID, headers, uri(route, null));
+            default -> throw new IllegalArgumentException(method);
+        }
+        verify(service, atLeastOnce()).reachedWorkspace(eq(REGION), eq(ID), shared.capture());
+        return shared.getValue();
     }
 
     /** The request's path as the route filter leaves it; its query is the one the client sent. */

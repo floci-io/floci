@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -330,6 +331,32 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return storage.get(key(region, workspaceId))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Workspace not found: " + workspaceId, 404));
+    }
+
+    /**
+     * The workspace a Prometheus-compatible API's request names by {@code workspaceId} in {@code region}: the caller's
+     * of that id, or else the one another account holds ({@link #heldInAnyAccount}) when {@code shared} accepts it, as
+     * AMP lets the caller use it for what the workspace's policy can give. ResourceNotFoundException otherwise.
+     */
+    public PrometheusWorkspace reachedWorkspace(String region, String workspaceId,
+                                                Predicate<PrometheusWorkspace> shared) {
+        // Read in place, as the other account's is: a read that moves a record from before accounts into the caller's
+        // account would take another account's workspace from it.
+        return AccountAwareStorageBackend.readInAccount(storage, regionResolver.getAccountId(), key(region, workspaceId))
+                .or(() -> heldInAnyAccount(region, workspaceId).filter(shared))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Workspace not found: " + workspaceId, 404));
+    }
+
+    /**
+     * The workspace of {@code workspaceId} in {@code region} whichever account holds it, read in place, as a
+     * Prometheus-compatible API names it by its id alone and AMP lets callers of other accounts use it ("allow-list
+     * non-workspace owner to perform any actions using Prometheus-compatible APIs", AMP's launch of resource-based
+     * policies). AMP mints a workspace's id, so at most one account holds it.
+     */
+    public Optional<PrometheusWorkspace> heldInAnyAccount(String region, String workspaceId) {
+        return AccountAwareStorageBackend.entryInAnyAccount(storage, regionResolver.getDefaultAccountId(),
+                key(region, workspaceId), workspace -> true).map(AccountEntry::value);
     }
 
     /**
@@ -1577,8 +1604,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /**
      * The tags of the workspace, rule groups namespace, scraper or anomaly detector whose ARN is {@code arn}, read in
      * place under its key in the Region the ARN names, in the request's account, where the handlers read: an ARN of
-     * another account names none. A tag change stores a whole new map in a volatile field, so the read, which takes no
-     * lock, is of one whole set.
+     * another account names none, but a workspace's, which callers of other accounts reach through its
+     * Prometheus-compatible APIs ({@link #reachedWorkspace}), so IAM decides them on its own tags. A tag change stores
+     * a whole new map in a volatile field, so the read, which takes no lock, is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -1586,7 +1614,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) && workspaceIdOf(parsed.resource()).isEmpty()) {
             return Map.of();
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
