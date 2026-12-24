@@ -146,6 +146,31 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /**
+     * A tag specification of a CreateDBInstance tags the instance's automated backup, the one type the API reference
+     * takes there, so its tags do not stand in for the instance's own.
+     */
+    @Test
+    void theTagsOfTheAutomatedBackupAreNotTheInstances() {
+        String name = "iam-spec-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-spec-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        for (String key : List.of("rds:req-tag/Owner", "aws:RequestTag/Owner")) {
+            policy(user, """
+                    [{"Effect":"Allow","Action":["rds:CreateDBInstance","rds:AddTagsToResource"],"Resource":"*",
+                      "Condition":{"StringEquals":{"%s":"team-a"}}}]
+                    """.formatted(key));
+            try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                    credentials.secretAccessKey(), Region.US_EAST_1)) {
+                denied(() -> limited.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                        .masterUserPassword("Password12345").tagSpecifications(specification ->
+                                specification.resourceType("auto-backup").tags(tag("Owner", "team-a")))));
+            }
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"cluster,cluster-pg,CreateDBCluster", "db,pg,CreateDBInstance"})
     void aCreateNeedsItsExplicitParameterGroupButTagsOnlyTheNewDatabase(String type, String groupType, String action) {

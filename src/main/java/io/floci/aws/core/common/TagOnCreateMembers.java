@@ -169,7 +169,7 @@ final class TagOnCreateMembers {
 
         /** The keys of its namespace for a request's tags that {@code action} takes, as prefixes. */
         List<String> requestTagKeys(String action) {
-            return requestTagActions.getOrDefault(action, List.of());
+            return keysTakenBy(requestTagActions, action);
         }
     }
 
@@ -253,7 +253,7 @@ final class TagOnCreateMembers {
                         .toList(),
                         JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
-                        requestTagActions.getOrDefault(operation.getKey(), List.of()),
+                        keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
                         JsonNodes.asBoolean(entry.path("anyTagging"), false),
@@ -266,7 +266,7 @@ final class TagOnCreateMembers {
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
-                        requestTagActions.getOrDefault(operation.getKey(), List.of()),
+                        keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
@@ -321,6 +321,11 @@ final class TagOnCreateMembers {
         });
         found.replaceAll((action, prefixes) -> List.copyOf(prefixes));
         return Map.copyOf(found);
+    }
+
+    /** The keys {@code byAction} gives {@code action}, none for an action it does not name. */
+    private static List<String> keysTakenBy(Map<String, List<String>> byAction, String action) {
+        return byAction.getOrDefault(action, List.of());
     }
 
     /**
