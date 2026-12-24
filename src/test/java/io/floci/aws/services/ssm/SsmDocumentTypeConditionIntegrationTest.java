@@ -116,7 +116,7 @@ class SsmDocumentTypeConditionIntegrationTest {
     private static void delete(String document, Region region) {
         try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, region)) {
             root.deleteDocument(r -> r.name(document));
-        } catch (InvalidDocumentException deleted) {
+        } catch (InvalidDocumentException ignored) {
             // The test deleted it.
         }
     }
