@@ -94,7 +94,15 @@ def action_name(operation: str) -> str:
 
 
 def member_name(member: str) -> str:
-    return member[:1].upper() + member[1:]
+    """The name the AWS SDK for Java gives a member, which both services use: capitals that open the name are lowered
+    up to the one that starts the next word, and the first letter is raised. `AWSAccountIds` is `AwsAccountIds`."""
+    if member == "NULL":
+        return "Nul"
+    capitals = len(member) - len(member.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    lowered = capitals - 1 if capitals < len(member) and member[capitals].islower() else capitals
+    if lowered < 1:
+        return member[:1].upper() + member[1:]
+    return member[0] + member[1:lowered].lower() + member[lowered:]
 
 
 def required_members(model: dict, operation: dict) -> list[str]:

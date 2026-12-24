@@ -86,6 +86,15 @@ class UniversalTargetInputTest {
         assertReason(action + " API is not supported.", service + ":" + action, input);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "sqs:addPermission, 'QueueUrl, Label, AwsAccountIds, Actions'",
+            "ec2instanceconnect:sendSSHPublicKey, 'InstanceId, InstanceOSUser, SshPublicKey'",
+            "iam:createServiceLinkedRole, AwsServiceName"})
+    void aMissingMemberIsNamedAsTheSdkForJavaNamesIt(String action, String members) {
+        assertReason("Request payload is missing the following field(s): " + members + ".", action, "{}");
+    }
+
     @Test
     void aReadWithoutItsRequiredMembersIsMissingThem() {
         assertReason("Request payload is missing the following field(s): QueueUrl.", "sqs:receiveMessage", "{}");

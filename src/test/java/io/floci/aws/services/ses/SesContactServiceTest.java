@@ -4,7 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
 import io.floci.aws.services.ses.model.ListManagementOptions;
+import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Topic;
+import io.floci.aws.services.ses.model.TopicPreference;
+import io.floci.aws.testing.StartGate;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,8 +15,11 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,6 +47,70 @@ class SesContactServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.createContactList("other", "d", List.of(), List.of(), REGION));
         assertEquals("BadRequestException", e.getErrorCode());
+    }
+
+    @Test
+    void contactOnListWithoutTopics_hasNoDefaultsAndRefusesTopicPreferences() {
+        service.updateContactList(LIST, "desc", null, REGION);
+        ContactList list = service.getContactList(LIST, REGION);
+        assertNull(list.getTopics());
+
+        Contact contact = service.getOrAutoCreateContact(list, "a@example.com", REGION);
+        assertEquals(List.of(), service.deriveTopicDefaultPreferences(contact, list));
+        assertNull(service.defaultTopicStatus(list, "Sports"));
+        AwsException e = assertThrows(AwsException.class, () -> service.createContact(LIST, "b@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION));
+        assertEquals("List: news doesn't contain Topic: Sports", e.getMessage());
+    }
+
+    @Test
+    void updateContactList_replacesTheStoredListAndKeepsTagsAndCreation() {
+        service.tag(LIST, REGION, List.of(new Tag("team", "news")));
+        ContactList before = service.getContactList(LIST, REGION);
+
+        service.updateContactList(LIST, "after", null, REGION);
+
+        assertEquals("desc", before.getDescription());
+        assertEquals(1, before.getTopics().size());
+        ContactList after = service.getContactList(LIST, REGION);
+        assertEquals("after", after.getDescription());
+        assertNull(after.getTopics());
+        assertEquals(List.of(new Tag("team", "news")), after.getTags());
+        assertEquals(before.getCreatedTimestamp(), after.getCreatedTimestamp());
+    }
+
+    @Test
+    void updateContactList_concurrentUpdatesNeverMixTheirMembers() throws Exception {
+        List<Topic> topics = service.getContactList(LIST, REGION).getTopics();
+        service.updateContactList(LIST, "description only", null, REGION);
+        // The log line of each update makes the threads take turns, which hides the race.
+        Logger logger = Logger.getLogger(SesContactService.class.getName());
+        Level level = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try {
+            StartGate.Results<Boolean> results = StartGate.runConcurrently(4, index -> {
+                for (int i = 0; i < 50_000; i++) {
+                    if (index % 2 == 0) {
+                        service.updateContactList(LIST, "description only", null, REGION);
+                    } else {
+                        service.updateContactList(LIST, null, topics, REGION);
+                    }
+                    if (!hasExactlyOneMember(service.getContactList(LIST, REGION))) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+            assertTrue(results.errors().isEmpty(), results.errors()::toString);
+            assertEquals(List.of(true, true, true, true), results.values());
+            assertTrue(hasExactlyOneMember(service.getContactList(LIST, REGION)));
+        } finally {
+            logger.setLevel(level);
+        }
+    }
+
+    private static boolean hasExactlyOneMember(ContactList list) {
+        return (list.getDescription() == null) != (list.getTopics() == null);
     }
 
     @Test

@@ -7604,9 +7604,9 @@ public class Ec2QueryHandler {
      */
     private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType,
                                           Integer iops, Integer throughput) {
-        requireNotNegative("size", size);
-        requireNotNegative("iops", iops);
-        requireNotNegative("throughput", throughput);
+        Ec2Service.requireNotNegative("size", size);
+        Ec2Service.requireNotNegative("iops", iops);
+        Ec2Service.requireNotNegative("throughput", throughput);
         Ec2Service.requireCreatableVolumeType(volumeType);
         if (snapshotId != null && !snapshotId.isBlank()) {
             return;
@@ -7615,15 +7615,6 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
         }
         Ec2Service.requireCreatableVolume(volumeType, size, iops, throughput);
-    }
-
-    /** CreateVolume's error for a negative {@code parameter} (measured for size, iops and throughput). */
-    private static void requireNotNegative(String parameter, Integer value) {
-        if (value != null && value < 0) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
-                    400);
-        }
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {

@@ -1025,21 +1025,22 @@ public class SesService {
      * {@code rawMessage} names one in its {@code X-SES-CONFIGURATION-SET} header, which the send
      * uses in place of the default, as {@link #sendRawEmail} reads it ("Amazon SES only defaults to
      * the assigned configuration set when no other set is specified at the time of sending"), where
-     * a delegate sender sends it, under another account's identity that {@code identityArn} names
-     * (v2's FromEmailAddressIdentityArn), or else its raw message's {@code X-SES-SOURCE-ARN} or
-     * {@code X-SES-FROM-ARN} header, as the send reads them ({@link SenderArns}), or where its
-     * sending identity has no default. Read in place, as {@link #storedTags} reads, and whether the
-     * set still exists or not, as a send naming a set is checked on that set before SES looks it up.
+     * a delegate sender sends it, under another account's identity that {@code sourceArn} or
+     * {@code fromArn} names (v1's SourceArn and FromArn, v2's FromEmailAddressIdentityArn as
+     * both), or else its raw message's {@code X-SES-SOURCE-ARN} or {@code X-SES-FROM-ARN} header,
+     * as the send reads them ({@link SenderArns}), or where its sending identity has no default.
+     * Read in place, as {@link #storedTags} reads, and whether the set still exists or not, as a
+     * send naming a set is checked on that set before SES looks it up.
      */
-    public Optional<String> defaultConfigurationSetArn(String source, String identityArn, String rawMessage,
-                                                       String region) {
+    public Optional<String> defaultConfigurationSetArn(String source, String sourceArn, String fromArn,
+                                                       String rawMessage, String region) {
         boolean raw = rawMessage != null && !rawMessage.isBlank();
         if (raw && !MimeMessages.firstHeaders(rawMessage, List.of(SesRawMessage.HEADER_CONFIGURATION_SET)).isEmpty()) {
             return Optional.empty();
         }
         String accountId = callerAccountId();
         SesRawMessage.Headers headers = raw ? SesRawMessage.parseRawHeaders(rawMessage) : SesRawMessage.Headers.empty();
-        if (SenderArns.of(identityArn, identityArn, headers).delegated(accountId)) {
+        if (SenderArns.of(sourceArn, fromArn, headers).delegated(accountId)) {
             return Optional.empty();
         }
         return sendingIdentityDefault(source,

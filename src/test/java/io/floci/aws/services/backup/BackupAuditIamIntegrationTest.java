@@ -101,6 +101,55 @@ class BackupAuditIamIntegrationTest {
         }
     }
 
+    /** Get, Update and Delete name a restore testing plan by its name alone, so IAM looks up the ARN it is stored under. */
+    @Test
+    void aRestoreTestingPlanIsJudgedByItsStoredArnAndTags() throws Exception {
+        try (BackupClient admin = client("test", "test")) {
+            String allowed = name("rt_data");
+            String other = name("rt_web");
+            try {
+                restoreTestingPlan(admin, other, "web");
+                String arn = restoreTestingPlan(admin, allowed, "data");
+                try (SignedIamUsers.User user = user("Allow", "backup:*RestoreTestingPlan", arn)) {
+                    reachesOnly(user, allowed, arn, other);
+                }
+                String recreated = restoreTestingPlan(admin, allowed, "data");
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "backup-audit-", "access",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Action\":\"backup:*RestoreTestingPlan\",\"Resource\":\"*\","
+                                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}]}")) {
+                    reachesOnly(user, allowed, recreated, other);
+                }
+            } finally {
+                // Deleting a plan that was never created, or is already gone, is no error.
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other));
+            }
+        }
+    }
+
+    /** Gets, updates and deletes {@code allowed} as {@code user}, and is denied all three on {@code other}. */
+    private void reachesOnly(SignedIamUsers.User user, String allowed, String arn, String other) {
+        try (BackupClient caller = client(user.accessKeyId(), user.secretAccessKey())) {
+            denied(() -> caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(other)));
+            denied(() -> caller.updateRestoreTestingPlan(r -> r.restoreTestingPlanName(other)
+                    .restoreTestingPlan(p -> p.startWindowHours(2))));
+            denied(() -> caller.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other)));
+            assertEquals(arn, caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed))
+                    .restoreTestingPlan().restoreTestingPlanArn());
+            assertEquals(arn, caller.updateRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed)
+                    .restoreTestingPlan(p -> p.startWindowHours(2))).restoreTestingPlanArn());
+            caller.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+        }
+    }
+
+    private static String restoreTestingPlan(BackupClient admin, String name, String team) {
+        return admin.createRestoreTestingPlan(r -> r.tags(Map.of("team", team)).restoreTestingPlan(
+                p -> p.restoreTestingPlanName(name).scheduleExpression("cron(0 5 ? * * *)")
+                        .recoveryPointSelection(s -> s.algorithm("LATEST_WITHIN_WINDOW").includeVaults("*")
+                                .recoveryPointTypesWithStrings("SNAPSHOT")))).restoreTestingPlanArn();
+    }
+
     private static String name(String label) {
         return label + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }

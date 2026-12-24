@@ -102,13 +102,35 @@ that allows another account any action lets that account call it. See
 | `DeleteReportPlan` | `DELETE` | `/audit/report-plans/{reportPlanName}` | Delete a report plan |
 | `ListReportPlans` | `GET` | `/audit/report-plans` | List report plans; pages with `MaxResults` and `NextToken` |
 
+### Restore Testing
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| `CreateRestoreTestingPlan` | `PUT` | `/restore-testing/plans` | Create a restore testing plan; stored, never run |
+| `GetRestoreTestingPlan` | `GET` | `/restore-testing/plans/{planName}` | Get a plan with AWS's defaults |
+| `UpdateRestoreTestingPlan` | `PUT` | `/restore-testing/plans/{planName}` | Replace the members sent |
+| `DeleteRestoreTestingPlan` | `DELETE` | `/restore-testing/plans/{planName}` | Delete a plan |
+| `ListRestoreTestingPlans` | `GET` | `/restore-testing/plans` | List plans; pages with `MaxResults` and `NextToken` |
+| `CreateRestoreTestingSelection` | `PUT` | `/restore-testing/plans/{planName}/selections` | Choose the resources of one type a plan restores |
+| `GetRestoreTestingSelection` | `GET` | `/restore-testing/plans/{planName}/selections/{selectionName}` | Get a selection |
+| `UpdateRestoreTestingSelection` | `PUT` | `/restore-testing/plans/{planName}/selections/{selectionName}` | Replace the members sent |
+| `DeleteRestoreTestingSelection` | `DELETE` | `/restore-testing/plans/{planName}/selections/{selectionName}` | Delete a selection |
+| `ListRestoreTestingSelections` | `GET` | `/restore-testing/plans/{planName}/selections` | List a plan's selections; pages with `MaxResults` and `NextToken` |
+
+### Region Settings
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| `DescribeRegionSettings` | `GET` | `/account-settings` | Which resource types Backup protects and manages in the Region |
+| `UpdateRegionSettings` | `PUT` | `/account-settings` | Turn resource types on or off |
+
 ### Tagging
 
 | Action | Method | Path | Description |
 |---|---|---|---|
-| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a vault, backup plan, framework or report plan |
-| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework or report plan |
-| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework or report plan |
+| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a vault, backup plan, framework, report plan or restore testing plan |
+| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework, report plan or restore testing plan |
+| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework, report plan or restore testing plan |
 
 A successful `TagResource` or `UntagResource` answers `200` with an empty body on every Backup
 resource, as AWS was probed to. AWS also sends `Content-Type: application/json` with that empty
@@ -197,9 +219,11 @@ publish failures do not undo the job or recovery point.
 
 ## Supported Resource Types
 
-`GetSupportedResourceTypes` returns the following resource type codes:
+`GetSupportedResourceTypes` returns the 19 resource types of AWS's recorded answer, the ones
+`DescribeRegionSettings` starts with opted in:
 
-`S3`, `RDS`, `DynamoDB`, `EFS`, `EC2`, `EBS`, `Aurora`, `DocumentDB`, `Neptune`, `FSx`, `VirtualMachine`
+`Aurora`, `CloudFormation`, `DSQL`, `DocumentDB`, `DynamoDB`, `EBS`, `EC2`, `EFS`, `EKS`, `FSx`, `Neptune`, `RDS`,
+`Redshift`, `Redshift Serverless`, `S3`, `SAP HANA on Amazon EC2`, `Storage Gateway`, `Timestream`, `VirtualMachine`
 
 Actual backup is simulated — no data is read from or written to the referenced resources.
 
@@ -292,6 +316,42 @@ Actual backup is simulated — no data is read from or written to the referenced
   anything else. `byParentJobId` and `byMessageCategory` are not applied, because Floci records no
   parent job and no message category for a job, and `byAccountId` narrows nothing, because a listing
   already reaches only the caller's jobs.
+
+## Restore Testing and Region Settings
+
+Restore testing plans and selections are stored, never run: no schedule fires, no recovery point is picked and nothing
+is restored, so `LastExecutionTime`, `ScheduleStatus` and `LastScheduleStatusUpdateTime` are always null. The answers
+follow AWS's recorded ones (`wire/backup` in `aws/aws-emulator-evaluation-suite`).
+
+- A plan's ARN is `arn:aws:backup:{region}:{account}:restore-testing-plan:{name}-{uuid}`. AWS's defaults are filled in:
+  `StartWindowHours` 24, `ScheduleExpressionTimezone` `Etc/UTC`, `SelectionWindowDays` 30 and `ExcludeVaults` `[]`.
+- A selection's defaults are `ProtectedResourceArns` `["*"]`, empty `StringEquals` and `StringNotEquals`, empty
+  `RestoreMetadataOverrides` and `ValidationWindowHours` 0.
+- Refusals carry `{"Code":...,"Message":...}` with AWS's `ERROR_RT_...` code and wording, for names, the schedule and
+  its timezone, windows, vault and resource ARNs, tag values, resource types and conditions. A member AWS's model
+  requires or enumerates is refused with a `ValidationException`. These were probed in `us-east-1` on 2026-12-23.
+- `ScheduleExpression` takes any `cron(...)`, as AWS does: `cron(99 99 ? * * *)` is accepted and `at(...)` refused.
+- An update keeps every member left out, those of `RecoveryPointSelection` included. `ProtectedResourceConditions` is
+  replaced whole: a list left out of it is emptied.
+- An integer member drops a fraction (`7.5` is stored as `7`), and one too large for an integer is refused with the
+  member's range.
+- `TagResource` on a plan refuses a value over 256 characters with `ERROR_3030`, where a create answers `ERROR_RT_0040`.
+- Creating a plan again under the same name and `CreatorRequestId` answers the first one. Any other create under a
+  name in use is refused.
+- A plan that still holds selections is not deleted: `InvalidRequestException`, `ERROR_RT_7000`. Deleting a plan that
+  does not exist, or a selection its plan does not hold, answers `204`.
+- `RestoreMetadataOverrides` keys are checked for `EC2` only. The keys AWS allows for other types are not known here, so
+  theirs are stored as sent.
+- Floci's reading, not checked on AWS: a repeated create answers the first plan even when the rest of the request
+  differs, a selection's `CreatorRequestId` works as a plan's does, and which refusal comes first when a request breaks
+  several rules.
+- IAM checks a request that names a plan against the ARN the plan is stored under, and an `aws:ResourceTag` condition
+  reads the plan's tags.
+- `DescribeRegionSettings` starts with the 19 resource types of AWS's recorded answer opted in, `DynamoDB` and `EFS`
+  managed in full, and `ResourceTypeOptInIncremental` null. Some accounts also answer five `BackupExternal-*` types;
+  `UpdateRegionSettings` takes those, and they are answered once set. It keeps the types left out and refuses unknown
+  ones. The settings are kept per account and Region, and no backup job consults them.
+- `GetRestoreTestingInferredMetadata` is not served.
 
 ## Frameworks and Report Plans
 

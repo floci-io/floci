@@ -51,6 +51,21 @@ and AWS's data perimeter examples name the member of v2's SendEmail `ses:Recipie
 
     https://github.com/aws-samples/data-perimeter-policy-examples/blob/d37e551079736995e05252988f2e143504afc793/service_specific_guidance/sesv2-specific-guidance.md
 
+The guide's page on configuration sets says what the sending identity uses by default applies to every message sent
+from it, and the role of Mail Manager's Send to internet action, which sends through SES, has to be granted it beside
+the identity on each action it sends by:
+
+    A default configuration set automatically applies its rules to all messages that you send from the email
+    identity associated with that configuration set.
+
+    https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html
+
+    The execution role must trust the SES service principal and allow ses:SendEmail and ses:SendRawEmail for the
+    sending identity. Include the configuration-set resource when the sending identity uses a default configuration
+    set.
+
+    https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html
+
 A measurement on AWS, published as the file its probe wrote (tools/aws/fetch_ses_api_versions.py reads it too), has a
 v2 SendEmail naming no identity ARN refused on the identity of its FromEmailAddress:
 
@@ -66,8 +81,11 @@ is the one bounces and complaints are sent to, where no member quotes its name, 
 bounce and complaint notifications are sent to. Each key is read as the emulator reads it (its form). The member the
 transactional page's send gives the address its sentence names in, and the member the data perimeter examples name,
 have to be ones read for that key; the identity a v2 send naming no identity ARN is checked on (`identity`) is the one
-the measurement refuses it on, named by the member its `ses:FromAddress` is read from. A row, member or page worded
-otherwise, or a row naming an address no request carries, is refused. Nothing in the output is written by hand.
+the measurement refuses it on, named by the member its `ses:FromAddress` is read from. The default the transactional
+page's send uses (`defaults`) is the one the configuration sets page says applies to every message sent from the
+identity, and Mail Manager's sentence the actions whose policy has to include it (`applied`): each has to give the
+words of a default the transactional page names. A row, member or page worded otherwise, or a row naming an address no
+request carries, is refused. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_ses_address_conditions.py           # rewrite the vendored file from the pages
@@ -93,6 +111,8 @@ from request_shapes import load_model
 GUIDE = "https://docs.aws.amazon.com/ses/latest/dg/"
 ACCESS = GUIDE + "control-user-access.html"
 TRANSACTIONAL = GUIDE + "getting-started-transactional.html"
+MANAGING = GUIDE + "managing-configuration-sets.html"
+MAIL_MANAGER = GUIDE + "eb-rules-actions.html"
 SAMPLES_COMMIT = "d37e551079736995e05252988f2e143504afc793"
 SAMPLES = (f"https://raw.githubusercontent.com/aws-samples/data-perimeter-policy-examples/{SAMPLES_COMMIT}/"
            f"service_specific_guidance/sesv2-specific-guidance.md")
@@ -105,13 +125,13 @@ REFERENCES = {"ses": ("https://docs.aws.amazon.com/ses/latest/APIReference/", No
 MODELS = {"ses": Path("ses/2010-12-01"), "sesv2": Path("sesv2/2019-09-27")}
 # The model the request resources table reads the identity a send is checked on in (`identity`).
 MODEL = MODELS["sesv2"]
-PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, MEASURED)
+PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, MEASURED, MANAGING, MAIL_MANAGER)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ses-address-condition-keys.json"
 # The keys AWS's emulator of SES reads from a v1 send, with the operations it reads each on and how.
 EMULATOR_SOURCE = REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults")
+FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults", "applied")
 
 QUOTED_RE = re.compile(r'"(?P<name>[A-Za-z-]+)" address\b')
 RECIPIENTS_RE = re.compile(r"^Restricts the recipient addresses, which include the (?P<names>.+) addresses\.$")
@@ -137,6 +157,16 @@ DEFAULTED_RE = re.compile(r"The function calls the (?P<operation>[A-Za-z]+) oper
                           r"(?P<words>[a-z]+(?: [a-z]+)*)\.")
 CHECKED_RE = re.compile(r"The policy lists the (?P<words>[a-z]+(?: [a-z]+)*) because SES checks permission for it on "
                         r"every send\b[^.]*\.")
+# The configuration sets page's sentence on what a default applies to: "A default configuration set automatically
+# applies its rules to all messages that you send from the email identity associated with that configuration set.", and
+# that of Mail Manager's Send to internet action on its role's policy: "The execution role must trust the SES service
+# principal and allow ses:SendEmail and ses:SendRawEmail for the sending identity. Include the configuration-set
+# resource when the sending identity uses a default configuration set."
+APPLIED_RE = re.compile(r"A default (?P<words>[a-z]+(?: [a-z]+)*) automatically applies its rules to all messages that "
+                        r"you send from the email identity associated with that (?P=words)\.")
+INCLUDED_RE = re.compile(r"\ballow (?P<actions>ses:[A-Za-z]+(?:(?:,| and|, and) ses:[A-Za-z]+)*) for the sending "
+                         r"identity\. Include the (?P<type>[a-z]+(?:-[a-z]+)*) resource when the sending identity uses "
+                         r"a default (?P<words>[a-z]+(?: [a-z]+)*)\.")
 SAMPLE_RE = re.compile(r"\[(?P<operation>[A-Za-z]+)\]\((?P<url>https://docs\.aws\.amazon\.com/ses/latest/"
                        r"APIReference-V2/API_(?P=operation)\.html)\) allows you to specify an email address as the "
                        r"value for the `(?P<member>[A-Za-z]+)` request parameter\.")
@@ -313,6 +343,33 @@ def defaulted(page: str) -> list[dict]:
     return found
 
 
+def applied(managing: str, mail_manager: str, defaults: list[dict]) -> list[dict]:
+    """Each sentence of the guide saying what the sending identity uses by default applies to every message sent from
+    it, for the words of a default the transactional page names (`defaulted`): the configuration sets page's, and Mail
+    Manager's, naming the actions whose policy has to include a resource of that default's type, with the actions."""
+    kinds = {default["type"] for default in defaults}
+    found = []
+    for page, url, pattern in ((managing, MANAGING, APPLIED_RE), (mail_manager, MAIL_MANAGER, INCLUDED_RE)):
+        main = body(page, url)
+        said = [text(fragment) for fragment in re.findall(r"<(?:p|li)\b[^>]*>(.*?)</(?:p|li)>", main, re.S)]
+        matches = [(sentence, match) for sentence in said for match in pattern.finditer(sentence)]
+        for sentence, match in matches:
+            kind = "-".join(match.group("words").split())
+            if kind not in kinds or "type" in pattern.groupindex and match.group("type") != kind:
+                raise ValueError(f"{url} says a default {match.group('words')} applies to what is sent from the "
+                                 f"identity, which {TRANSACTIONAL} says no send uses: its wording changed")
+            # The sentences as they stand, from the start of the one the match begins in.
+            begun = sentence.rfind(". ", 0, match.start())
+            entry = {"page": url, "type": kind, "sentence": sentence[begun + 2 if begun >= 0 else 0:match.end()]}
+            if "actions" in pattern.groupindex:
+                entry["actions"] = re.findall(r"ses:[A-Za-z]+", match.group("actions"))
+            found.append(entry)
+        if not matches:
+            raise ValueError(f"{url} says not what the sending identity uses by default applies to what is sent from "
+                             f"it: its wording changed")
+    return found
+
+
 def _client(tree: ast.AST) -> str | None:
     """The one SDK client the code makes, by `boto3.client("<name>", ...)`; None where it makes none or several."""
     made = {node.args[0].value for node in ast.walk(tree) if isinstance(node, ast.Call)
@@ -448,9 +505,10 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
         if default["member"] not in request or not recorded:
             raise ValueError(f"botocore's {default['client']} model gives {default['operation']} no "
                              f"{default['member']}, or answers it on no operation: the page or the model changed")
+    applies = applied(fetch(MANAGING), fetch(MAIL_MANAGER), defaults)
     return {
         "_source": {
-            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE,
+            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE, MANAGING, MAIL_MANAGER,
                       "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
                       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
@@ -465,7 +523,9 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
                     "each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail "
                     "naming no identity ARN on; and each member the transactional page's send leaves out, so SES "
                     "uses the sending identity's default, which it checks permission for, with the type its policy "
-                    "lists that by.",
+                    "lists that by; and the configuration sets page's and Mail Manager's sentences saying that default "
+                    "applies to every message sent from the identity, the latter with the actions whose policy has to "
+                    "include it.",
         },
         "rows": table,
         "keys": sorted(keys.values(), key=lambda entry: (entry["key"], entry["client"])),
@@ -473,14 +533,17 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
         "identity": {"type": measured["type"], "key": "ses:FromAddress"},
         "measured": measured,
         "defaults": defaults,
+        "applied": applies,
     }
 
 
-def stale(vendored: dict, access: str, transactional: str, samples: str, measured: str, fetch=fetch_url) -> bool:
+def stale(vendored: dict, access: str, transactional: str, samples: str, measured: str, managing: str,
+          mail_manager: str, fetch=fetch_url) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside: what
     regen_request_condition_keys.py --verify asks of every condition source, which reads `PAGES`; the API reference's
     pages are read here."""
-    given = {ACCESS: access, TRANSACTIONAL: transactional, SAMPLES: samples, MEASURED: measured}
+    given = {ACCESS: access, TRANSACTIONAL: transactional, SAMPLES: samples, MEASURED: measured, MANAGING: managing,
+             MAIL_MANAGER: mail_manager}
     read = read_all(lambda url: given.get(url) or fetch(url))
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)
 

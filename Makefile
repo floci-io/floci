@@ -1787,10 +1787,10 @@ cfn-schema-surface-test: ## Run the CloudFormation schema surface generator's un
 cfn-property-gaps-sync: ## Regenerate the rows of writable-property-gaps.tsv from the schema surface and the provisioners (commit the result)
 	./mvnw test -Dtest=CfnSchemaCoverageTest#syncPropertyGaps -Dcfn.property-gaps.sync=true -Dsurefire.failIfNoSpecifiedTests=false
 
-cfn-create-only-sync: ## Regenerate src/main/resources/cloudformation/create-only-properties.json from AWS's resource schemas (commit the result)
+cfn-create-only-sync: ## Regenerate CloudFormation create-only properties and primary identifiers from AWS's resource schemas
 	$(PYTHON) tools/aws/regen_cfn_create_only.py
 
-cfn-create-only-verify: ## CI gate (online): the committed CloudFormation create-only properties must still match AWS's schemas
+cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties and primary identifiers must match AWS's schemas
 	@$(PYTHON) tools/aws/regen_cfn_create_only.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
@@ -1798,12 +1798,12 @@ cfn-create-only-verify: ## CI gate (online): the committed CloudFormation create
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
-		echo "error: AWS has changed a resource schema the CloudFormation create-only properties come from."; \
+		echo "error: Vendored CloudFormation create-only properties or primary identifiers differ from AWS's schemas."; \
 		echo "       Run 'make cfn-create-only-sync' and commit the result."; \
 		exit 1; \
 	fi
 
-cfn-create-only-test: ## Run the CloudFormation create-only generator's unit tests
+cfn-create-only-test: ## Run the CloudFormation create-only and primary identifier generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_create_only.py -q
 
 cfn-handler-permissions-sync: ## Regenerate src/main/resources/aws/cfn-handler-permissions.json from AWS's resource schemas (commit the result)

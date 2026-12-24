@@ -1,6 +1,9 @@
 package io.floci.aws.services.apigateway;
 
+import com.jayway.jsonpath.Configuration;
+import com.jayway.jsonpath.JsonPath;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.vtl.VtlUtilFunctions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -28,8 +31,10 @@ import org.apache.velocity.runtime.resource.util.StringResourceRepositoryImpl;
 import org.apache.velocity.util.introspection.SecureUberspector;
 import org.apache.velocity.util.introspection.TypeConversionHandlerImpl;
 import org.apache.velocity.util.introspection.UberspectImpl;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.StringWriter;
 import java.time.Duration;
@@ -74,13 +79,17 @@ import java.util.Set;
 })
 public class VtlTemplateEngine {
 
+    private static final Logger LOG = Logger.getLogger(VtlTemplateEngine.class);
+
     private final VelocityEngine engine;
     private final ObjectMapper objectMapper;
+    private final Configuration jsonPathConfiguration;
     private final EmulatorConfig config;
 
     @Inject
     public VtlTemplateEngine(ObjectMapper objectMapper, EmulatorConfig config) {
         this.objectMapper = objectMapper;
+        this.jsonPathConfiguration = JsonPaths.configuration(objectMapper);
         this.config = config;
         this.engine = new VelocityEngine();
         engine.setProperty(RuntimeConstants.INPUT_ENCODING, "UTF-8");
@@ -119,7 +128,7 @@ public class VtlTemplateEngine {
         }
 
         VelocityContext vc = new VelocityContext();
-        vc.put("input", new InputVariable(ctx, objectMapper));
+        vc.put("input", new InputVariable(ctx, objectMapper, jsonPathConfiguration));
         vc.put("util", new UtilVariable(objectMapper));
         vc.put("context", buildContextMap(ctx, override));
         vc.put("stageVariables", ctx.stageVariables() != null ? ctx.stageVariables() : Map.of());
@@ -239,10 +248,12 @@ public class VtlTemplateEngine {
 
         private final VtlContext ctx;
         private final ObjectMapper objectMapper;
+        private final Configuration jsonPathConfiguration;
 
-        public InputVariable(VtlContext ctx, ObjectMapper objectMapper) {
+        public InputVariable(VtlContext ctx, ObjectMapper objectMapper, Configuration jsonPathConfiguration) {
             this.ctx = ctx;
             this.objectMapper = objectMapper;
+            this.jsonPathConfiguration = jsonPathConfiguration;
         }
 
         /** Returns the raw request body. */
@@ -251,8 +262,8 @@ public class VtlTemplateEngine {
         }
 
         /**
-         * Evaluates a simple JSON path against the request body and returns the result as a JSON string.
-         * Supports {@code '$'} (whole body) and dot-notation paths like {@code '$.foo.bar'}.
+         * Evaluates a JSONPath expression against the request body and returns the result as a JSON string.
+         * A body that is not JSON is returned as it is.
          */
         public String json(String path) {
             if (ctx.body() == null || ctx.body().isEmpty()) {
@@ -260,7 +271,7 @@ public class VtlTemplateEngine {
             }
             try {
                 JsonNode root = objectMapper.readTree(ctx.body());
-                JsonNode target = resolvePath(root, path);
+                JsonNode target = resolvePath(root, path, jsonPathConfiguration);
                 return objectMapper.writeValueAsString(target);
             } catch (Exception e) {
                 return ctx.body();
@@ -268,7 +279,7 @@ public class VtlTemplateEngine {
         }
 
         /**
-         * Evaluates a simple JSON path and returns the result as an object navigable in VTL.
+         * Evaluates a JSONPath expression and returns the result as an object navigable in VTL.
          */
         public Object path(String path) {
             if (ctx.body() == null || ctx.body().isEmpty()) {
@@ -276,7 +287,7 @@ public class VtlTemplateEngine {
             }
             try {
                 JsonNode root = objectMapper.readTree(ctx.body());
-                JsonNode target = resolvePath(root, path);
+                JsonNode target = resolvePath(root, path, jsonPathConfiguration);
                 return objectMapper.convertValue(target, Object.class);
             } catch (Exception e) {
                 return Map.of();
@@ -306,34 +317,19 @@ public class VtlTemplateEngine {
             return params;
         }
 
-        static JsonNode resolvePath(JsonNode root, String path) {
+        /** What the JSONPath selects, or a missing node when it selects nothing or is not a valid JSONPath. */
+        static JsonNode resolvePath(JsonNode root, String path, Configuration jsonPathConfiguration) {
             if (path == null || "$".equals(path)) {
                 return root;
             }
-            String normalized = path.startsWith("$.") ? path.substring(2) : path;
-            JsonNode current = root;
-            for (String segment : normalized.split("\\.")) {
-                if (current == null || current.isMissingNode()) break;
-                // Handle array indexing: "items[0]" or "[0]"
-                int bracketIdx = segment.indexOf('[');
-                if (bracketIdx >= 0) {
-                    if (bracketIdx > 0) {
-                        current = current.path(segment.substring(0, bracketIdx));
-                    }
-                    // Extract all indices: [0][1] etc.
-                    String rest = segment.substring(bracketIdx);
-                    while (rest.startsWith("[")) {
-                        int close = rest.indexOf(']');
-                        if (close < 0) break;
-                        int index = Integer.parseInt(rest.substring(1, close));
-                        current = current.path(index);
-                        rest = rest.substring(close + 1);
-                    }
-                } else {
-                    current = current.path(segment);
-                }
+            try {
+                return JsonPath.using(jsonPathConfiguration).parse(root).read(path, JsonNode.class);
+            } catch (RuntimeException e) {
+                // json-path throws more than its own exceptions: IllegalArgumentException for an empty path,
+                // IndexOutOfBoundsException for first() of an empty array, NullPointerException for length(1).
+                LOG.debugv("JSONPath {0} could not be resolved: {1}", path, e.getMessage());
+                return MissingNode.getInstance();
             }
-            return current;
         }
     }
 

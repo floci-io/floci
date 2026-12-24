@@ -50,6 +50,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -66,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -77,6 +79,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
+    private static final int MAX_BATCH_ENTRY_ID_LENGTH = 80;
+    private static final Pattern BATCH_ENTRY_ID = Pattern.compile("[A-Za-z0-9_-]+");
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -1510,6 +1514,30 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             throw new AwsException("AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
                     "Maximum number of entries per request are " + MAX_BATCH_ENTRIES
                             + ". You have sent " + entryCount + ".", 400);
+        }
+    }
+
+    /**
+     * Reject a batch call whose entry {@code Id}s are not distinct, or hold anything but up to
+     * {@value #MAX_BATCH_ENTRY_ID_LENGTH} alphanumeric characters, hyphens and underscores. AWS fails the whole
+     * request and processes no entry. An entry without an {@code Id} fails it as well, since {@code Id} is required.
+     */
+    public void validateBatchEntryIds(List<String> ids) {
+        Set<String> seen = new HashSet<>();
+        for (String id : ids) {
+            if (id == null) {
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter Entries." + (seen.size() + 1) + ".Id.", 400);
+            }
+            if (id.isEmpty() || id.length() > MAX_BATCH_ENTRY_ID_LENGTH || !BATCH_ENTRY_ID.matcher(id).matches()) {
+                throw new AwsException("AWS.SimpleQueueService.InvalidBatchEntryId",
+                        "A batch entry id can only contain alphanumeric characters, hyphens and underscores. "
+                                + "It can be at most " + MAX_BATCH_ENTRY_ID_LENGTH + " letters long.", 400);
+            }
+            if (!seen.add(id)) {
+                throw new AwsException("AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+                        "Id " + id + " repeated.", 400);
+            }
         }
     }
 

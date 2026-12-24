@@ -68,6 +68,13 @@ DEFAULTED = ('<p>The function calls the <code class="code">SendEmail</code> oper
              'request omits <code class="code">ConfigurationSetName</code>, so SES uses the\n sending identity\'s '
              "default configuration set.</p><p>The policy lists the configuration set because SES checks permission "
              "for it on every send from your domain, even though your code doesn't name it.</p>")
+APPLIED = ("<p>A default configuration set automatically applies its rules to all messages that you send from the\n "
+           "email identity associated with that configuration set. You can apply default configuration sets to both "
+           "email address and domain identities.</p>")
+INCLUDED = ('<p>The execution role must trust the SES service principal and allow '
+            '<code class="code">ses:SendEmail</code> and <code class="code">ses:SendRawEmail</code> for the\n '
+            "sending identity. Include the configuration-set resource when the sending identity uses a default "
+            "configuration set.</p>")
 SAMPLE = ("# Amazon SES v2\n\n## Data perimeter controls\n\nIntro.\n\n## Email sending\n\n"
           "[SendEmail](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html) allows you to "
           "specify an email address as the value for the `Destination` request parameter. Consider implementing "
@@ -168,6 +175,7 @@ def measured(resource: str = f"identity/{FROM}", extra: dict | None = None) -> s
 
 def pages(**replaced) -> dict[str, str]:
     found = {f.ACCESS: access(), f.TRANSACTIONAL: transactional(), f.SAMPLES: SAMPLE, f.MEASURED: measured(),
+             f.MANAGING: page(APPLIED), f.MAIL_MANAGER: page(INCLUDED),
              V2.format("SendEmail"): send_email(), V2.format("Destination"): destination(),
              V1.format("SendBounce"): send_bounce()}
     found.update(replaced)
@@ -212,6 +220,32 @@ def test_a_send_leaving_a_member_out_records_the_default_its_identity_uses_by_th
                       "ConfigurationSetName, so SES uses the sending identity's default configuration set.",
                       "The policy lists the configuration set because SES checks permission for it on every send "
                       "from your domain, even though your code doesn't name it."]}]
+
+
+def test_the_sentences_saying_a_default_applies_to_all_sent_from_the_identity_are_kept_with_the_actions_named():
+    assert build(pages())["applied"] == [
+        {"page": f.MANAGING, "type": "configuration-set",
+         "sentence": "A default configuration set automatically applies its rules to all messages that you send from "
+                     "the email identity associated with that configuration set."},
+        {"page": f.MAIL_MANAGER, "type": "configuration-set",
+         "sentence": "The execution role must trust the SES service principal and allow ses:SendEmail and "
+                     "ses:SendRawEmail for the sending identity. Include the configuration-set resource when the "
+                     "sending identity uses a default configuration set.",
+         "actions": ["ses:SendEmail", "ses:SendRawEmail"]}]
+
+
+@pytest.mark.parametrize("url", [f.MANAGING, f.MAIL_MANAGER])
+def test_a_page_saying_not_that_a_default_applies_to_all_sent_from_the_identity_is_refused(url):
+    with pytest.raises(ValueError, match="says not what the sending identity uses by default applies"):
+        build(pages(**{url: page("<p>Configuration sets are groups of rules.</p>")}))
+
+
+@pytest.mark.parametrize("url,said", [
+    (f.MANAGING, APPLIED.replace("configuration set", "dedicated pool")),
+    (f.MAIL_MANAGER, INCLUDED.replace("configuration-set resource", "template resource"))])
+def test_a_default_applied_to_all_sent_that_no_send_uses_is_refused(url, said):
+    with pytest.raises(ValueError, match="which .* says no send uses"):
+        build(pages(**{url: page(said)}))
 
 
 def test_a_default_the_send_names_its_member_for_is_refused():
@@ -367,15 +401,19 @@ def test_read_all_reads_the_reference_page_of_each_api_read_and_of_each_type_its
 def test_stale_compares_what_the_pages_give_now(monkeypatch):
     read = pages()
     vendored = build(read)
-    given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED])
+    given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING],
+             read[f.MAIL_MANAGER])
     assert not f.stale(vendored, *given, fetch=read.__getitem__)
     reworded = {**read, V2.format("Destination"): destination({**DESTINATION, "CcAddresses": DESTINATION[
         "CcAddresses"].replace("carbon copy", "courtesy copy")})}
     assert f.stale(vendored, *given, fetch=reworded.__getitem__)
     undefaulted = (read[f.ACCESS], transactional(defaulted=DEFAULTED.replace("ConfigurationSetName", "TenantName")),
-                   read[f.SAMPLES], read[f.MEASURED])
+                   read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING], read[f.MAIL_MANAGER])
     models = {**MODELS, "sesv2": {**MODELS["sesv2"], "shapes": {
         **MODELS["sesv2"]["shapes"], "SendEmailRequest": structure(*V2_MEMBERS, "ConfigurationSetName", "TenantName"),
         "GetEmailIdentityResponse": structure("ConfigurationSetName", "TenantName")}}}
     monkeypatch.setattr(f, "botocore_models", lambda: (models, "botocore test"))
     assert f.stale(vendored, *undefaulted, fetch=read.__getitem__)
+    monkeypatch.setattr(f, "botocore_models", lambda: (MODELS, "botocore test"))
+    unnamed = (*given[:5], page(INCLUDED.replace(' and <code class="code">ses:SendRawEmail</code>', "")))
+    assert f.stale(vendored, *unnamed, fetch=read.__getitem__)

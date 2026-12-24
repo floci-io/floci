@@ -135,11 +135,11 @@ AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
 AWS::ElastiCache::User	engine
 AWS::ElastiCache::UserGroup	engine
-AWS::ElasticLoadBalancingV2::Listener	provisioner
-AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
-AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
-AWS::ElasticLoadBalancingV2::LoadBalancer	provisioner
-AWS::ElasticLoadBalancingV2::TargetGroup	provisioner
+AWS::ElasticLoadBalancingV2::Listener	engine
+AWS::ElasticLoadBalancingV2::ListenerCertificate	engine
+AWS::ElasticLoadBalancingV2::ListenerRule	engine
+AWS::ElasticLoadBalancingV2::LoadBalancer	engine
+AWS::ElasticLoadBalancingV2::TargetGroup	engine
 AWS::Events::ApiDestination	unchecked:not read yet
 AWS::Events::Archive	provisioner
 AWS::Events::Connection	unchecked:not read yet

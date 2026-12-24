@@ -623,7 +623,8 @@ class BackupAuditServiceTest {
         String planArn = service.createReportPlan("plan", null, channel(null, null),
                 setting("BACKUP_JOB_REPORT", null), Map.of("team", "a"), null, REGION).getReportPlanArn();
         BackupService backup = mock(BackupService.class);
-        BackupStoredResourceArns arns = new BackupStoredResourceArns(backup, service);
+        BackupStoredResourceArns arns = new BackupStoredResourceArns(backup, service,
+                mock(BackupRestoreTestingService.class));
 
         assertEquals(Map.of("env", "test"), arns.storedTags(frameworkArn));
         assertEquals(Map.of("team", "a"), arns.storedTags(planArn));
@@ -646,7 +647,8 @@ class BackupAuditServiceTest {
                 Map.of(), null, REGION).getFrameworkArn();
         String planArn = service.createReportPlan("plan", null, channel(null, null),
                 setting("BACKUP_JOB_REPORT", null), Map.of(), null, REGION).getReportPlanArn();
-        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service);
+        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service,
+                mock(BackupRestoreTestingService.class));
 
         assertEquals(Optional.of(frameworkArn), arns.find("framework", List.of("fw"), REGION));
         assertEquals(Optional.of(planArn), arns.find("reportPlan", List.of("plan"), REGION));
@@ -762,7 +764,8 @@ class BackupAuditServiceTest {
     void tagReadsDoNotRaceTagWrites() throws Exception {
         String arn = service.createFramework("fw", null, List.of(control("BACKUP_RECOVERY_POINT_ENCRYPTED")),
                 Map.of(), null, REGION).getFrameworkArn();
-        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service);
+        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service,
+                mock(BackupRestoreTestingService.class));
         List<Throwable> failures = new CopyOnWriteArrayList<>();
         AtomicBoolean done = new AtomicBoolean();
         Thread writer = new Thread(() -> {

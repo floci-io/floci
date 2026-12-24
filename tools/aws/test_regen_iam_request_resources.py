@@ -1125,49 +1125,94 @@ def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_a
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
 
 
-def defaulting(tmp_path, defaults: list[dict]) -> SimpleNamespace:
-    """A source saying SendThing uses what the thing its FromAddress names records by default, with the model of a
-    send naming a set by its SetName and a GetThing answering the thing's SetName."""
-    api = model({"SendThing": {"FromAddress": "String", "SetName": "String"}, "GetThing": {"ThingName": "String"}})
+def defaulting(tmp_path, defaults: list[dict], applied: list[dict] | None = None) -> SimpleNamespace:
+    """A source naming the thing a send is checked on by the address its key reads (SendThing's FromAddress, SendOther's
+    and SendBare's Source), saying SendThing uses what that thing records by default (`defaults`), and, given
+    `applied`, that the default applies to all that is sent from it; with the model of sends of which SendThing and
+    SendOther name a set by their SetName, and a GetThing answering the thing's SetName."""
+    api = model({"SendThing": {"FromAddress": "String", "SetName": "String"},
+                 "SendOther": {"Source": "String", "SetName": "String"}, "SendBare": {"Source": "String"},
+                 "GetThing": {"ThingName": "String"}})
     api["shapes"]["GetThingOut"] = {"type": "structure", "members": {"SetName": {"shape": "String"}}}
     api["operations"]["GetThing"]["output"] = {"shape": "GetThingOut"}
     write_models(tmp_path, {"svc": api})
     vendored = tmp_path / "keys.json"
     vendored.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
-        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}],
-        "defaults": defaults}))
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {
+            "SendThing": {"paths": ["FromAddress"]}, "SendOther": {"paths": ["Source"]},
+            "SendBare": {"paths": ["Source"]}}}],
+        "defaults": defaults, **({"applied": applied} if applied is not None else {})}))
     return SimpleNamespace(__name__="fetch_svc", OUTPUT=vendored, MODEL=Path("svc/2020-01-01"))
 
 
 DEFAULT = {"operation": "SendThing", "member": "SetName", "type": "set", "action": "svc:SendThing", "client": "svc"}
 SET_FORMATS = {"thing": FORMATS["thing"], "set": "arn:${Partition}:svc:${Region}:${Account}:set/${SetName}"}
+SENDS = {"SendThing": ["thing", "set"], "SendOther": ["thing", "set"], "SendBare": ["thing", "set"],
+         "GetThing": ["thing"]}
+APPLIED = {"page": "https://example/sets.html", "type": "set", "sentence": "A default set applies to all sent."}
+SET_DEFAULT = {"type": "set", "described": "SetName", "when": {"SetName": [None]}}
+
+
+def defaulted_build(isolated, tmp_path, defaults: list[dict], applied: list[dict] | None = None,
+                    sends: dict[str, list[str]] | None = None) -> dict:
+    root = tmp_path / f"build-{len(list(tmp_path.iterdir()))}"
+    source = defaulting(root, defaults, applied)
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
+    isolated.setattr(r, "DEFAULT_SOURCES", (source,))
+    return r.build([reference("svc", sends or SENDS, SET_FORMATS)], "test", root, "botocore test")
 
 
 def test_a_send_leaving_a_member_out_reads_what_its_identity_records_by_default(isolated, tmp_path):
     # SES's transactional email page: a v2 SendEmail omitting ConfigurationSetName uses the sending identity's default
     # configuration set, which SES checks permission for; the identity is the one its FromEmailAddress names, whose
-    # default GetEmailIdentity answers as its ConfigurationSetName.
-    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [DEFAULT]),))
-    document = r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)],
-                       "test", tmp_path, "botocore test")
-    resources = document["operations"]["svc:SendThing"]["resources"]
-    assert resources[-1] == {"types": ["set"], "through": "FromAddress", "described": "SetName",
-                             "when": {"SetName": [None]}, "apis": ["json/2020-01-01"]}
-    assert {"type": "set", "fill": {"SetName": "SetName"}, "apis": ["json/2020-01-01"]} in resources
+    # default GetEmailIdentity answers as its ConfigurationSetName. Only that send reads it where the source says not
+    # that the default applies to all that is sent from the identity.
+    document = defaulted_build(isolated, tmp_path, [DEFAULT])
+    assert document["keyResources"]["svc:SendThing"][0]["defaults"] == [SET_DEFAULT]
+    assert "defaults" not in document["keyResources"]["svc:SendOther"][0]
+    assert all("described" not in resource for resource in document["operations"]["svc:SendThing"]["resources"])
     assert r.validate(document) == []
-    assert r.derive(document, tmp_path) == []
-    document["operations"]["svc:SendThing"]["resources"].pop()
-    assert any(problem.startswith("svc:SendThing: the file has") for problem in r.derive(document, tmp_path))
+    assert r.derive(document, tmp_path / "build-0") == []
+    del document["keyResources"]["svc:SendThing"][0]["defaults"]
+    assert any("keyResources differ" in problem for problem in r.derive(document, tmp_path / "build-0"))
+
+
+def test_a_default_applied_to_all_sent_from_the_identity_is_read_on_every_send_checked_on_it(isolated, tmp_path):
+    # The configuration sets page: "A default configuration set automatically applies its rules to all messages that
+    # you send from the email identity associated with that configuration set", so SES's v1 sends, checked on the
+    # identity of their From address, read it too; a send whose request names no set (SendBare) reads none.
+    document = defaulted_build(isolated, tmp_path, [DEFAULT], [APPLIED])
+    assert [operation for operation, specs in document["keyResources"].items()
+            if any("defaults" in spec for spec in specs)] == ["svc:SendOther", "svc:SendThing"]
+    assert document["keyResources"]["svc:SendOther"][0]["defaults"] == [SET_DEFAULT]
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path / "build-0") == []
+    # One whose operation acts on no set reads none either.
+    acting = {**SENDS, "SendOther": ["thing"]}
+    document = defaulted_build(isolated, tmp_path, [DEFAULT], [APPLIED], acting)
+    assert "defaults" not in document["keyResources"]["svc:SendOther"][0]
+
+
+def test_each_action_the_source_says_has_to_be_granted_the_default_reads_it(isolated, tmp_path):
+    # Mail Manager's role: "allow ses:SendEmail and ses:SendRawEmail for the sending identity. Include the
+    # configuration-set resource when the sending identity uses a default configuration set".
+    named = {**APPLIED, "actions": ["svc:SendThing", "svc:SendOther"]}
+    document = defaulted_build(isolated, tmp_path, [DEFAULT], [APPLIED, named])
+    assert document["keyResources"]["svc:SendOther"][0]["defaults"] == [SET_DEFAULT]
+    with pytest.raises(ValueError, match="svc:SendBare has to be granted the identity's default set"):
+        defaulted_build(isolated, tmp_path, [DEFAULT], [APPLIED, {**named, "actions": ["svc:SendBare"]}])
+    # A source naming the actions alone says not that the default applies to all that is sent from the identity.
+    with pytest.raises(ValueError, match="svc:SendOther has to be granted"):
+        defaulted_build(isolated, tmp_path, [DEFAULT], [named])
 
 
 @pytest.mark.parametrize("default", [{**DEFAULT, "member": "TagName"}, {**DEFAULT, "type": "pool"},
-                                     {**DEFAULT, "client": "other"}, {**DEFAULT, "operation": "SendOther"}])
+                                     {**DEFAULT, "client": "other"}, {**DEFAULT, "operation": "SendBare"},
+                                     {**DEFAULT, "operation": "SendNone"}])
 def test_a_default_read_through_no_member_naming_the_identity_or_of_no_type_acted_on_is_refused(isolated, tmp_path,
                                                                                                  default):
-    isolated.setattr(r, "DEFAULT_SOURCES", (defaulting(tmp_path, [default]),))
     with pytest.raises(ValueError, match="uses its identity's default"):
-        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
-                tmp_path, "botocore test")
+        defaulted_build(isolated, tmp_path, [default])
 
 
 def test_a_default_no_operation_answers_is_refused(isolated, tmp_path):
@@ -1175,10 +1220,21 @@ def test_a_default_no_operation_answers_is_refused(isolated, tmp_path):
     unanswered = json.loads((tmp_path / "svc/2020-01-01/service-2.json").read_text(encoding="utf-8"))
     del unanswered["operations"]["GetThing"]["output"]
     (tmp_path / "svc/2020-01-01/service-2.json").write_text(json.dumps(unanswered), encoding="utf-8")
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (source,))
     isolated.setattr(r, "DEFAULT_SOURCES", (source,))
     with pytest.raises(ValueError, match="a member botocore answers with"):
-        r.build([reference("svc", {"SendThing": ["thing", "set"], "GetThing": ["thing"]}, SET_FORMATS)], "test",
-                tmp_path, "botocore test")
+        r.build([reference("svc", SENDS, SET_FORMATS)], "test", tmp_path, "botocore test")
+
+
+@pytest.mark.parametrize("default", [{**SET_DEFAULT, "type": "pool"}, {**SET_DEFAULT, "described": "a b"},
+                                     {**SET_DEFAULT, "when": {"SetName": ["x"]}}, {**SET_DEFAULT, "when": {}},
+                                     {"type": "set", "described": "SetName"}, "set"])
+def test_a_key_resource_default_of_no_type_acted_on_or_read_no_way_is_refused(isolated, tmp_path, default):
+    document = defaulted_build(isolated, tmp_path, [DEFAULT])
+    document["keyResources"]["svc:SendThing"][0]["defaults"] = [default]
+    assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), default
+    document["keyResources"]["svc:SendThing"][0]["defaults"] = []
+    assert any(problem.startswith("keyResources is not") for problem in r.validate(document))
 
 
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
