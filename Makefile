@@ -1179,6 +1179,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
 	tools/aws/test_fetch_kms_attestation.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/bedrock-agentcore-condition-keys.json tools/aws/fetch_bedrock_agentcore_conditions.py \
 	tools/aws/test_fetch_bedrock_agentcore_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \

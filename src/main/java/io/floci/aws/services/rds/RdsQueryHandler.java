@@ -3751,7 +3751,7 @@ public class RdsQueryHandler {
     }
 
     /** Iops as Describe reports it: on io1, io2 and gp3, the stored value, else the gp3 baseline. */
-    private static String iops(DbInstance i) {
+    static String iops(DbInstance i) {
         String type = i.getStorageType();
         boolean gp3 = "gp3".equals(type);
         if (!gp3 && !"io1".equals(type) && !"io2".equals(type)) {
@@ -4282,7 +4282,7 @@ public class RdsQueryHandler {
      * The engine name AWS reports for the instance: the one the request gave (an Aurora member
      * says aurora-postgresql, not postgres), or the enum for a record persisted before it was kept.
      */
-    private static String instanceEngine(DbInstance i) {
+    static String instanceEngine(DbInstance i) {
         if (i.getEngineIdentifier() != null && !i.getEngineIdentifier().isBlank()) {
             return i.getEngineIdentifier().toLowerCase();
         }

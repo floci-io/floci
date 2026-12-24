@@ -1557,6 +1557,23 @@ public class DocDbService {
                 .map(target -> new LinkedHashMap<>(target.tags()));
     }
 
+    /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbInstance> storedInstance(String instanceArn) {
+        return AwsArnUtils.isArnFor(instanceArn, "rds", "db")
+                ? readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceId(),
+                        DocDbInstance::getDbInstanceArn)
+                : Optional.empty();
+    }
+
+    /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
+    public boolean storageEncrypted(DocDbInstance instance) {
+        String arn = instance.getDbInstanceArn();
+        String clusterId = instance.getDbClusterIdentifier();
+        String clusterArn = arn.substring(0, arn.lastIndexOf(":db:")) + ":cluster:" + clusterId;
+        return readTagResource(clusters, clusterArn, clusterId, DocDbCluster::getDbClusterArn)
+                .map(DocDbCluster::isStorageEncrypted).orElse(false);
+    }
+
     private <T> Optional<T> readTagResource(StorageBackend<String, T> store, String resourceArn,
                                            String id, Function<T, String> identity) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);

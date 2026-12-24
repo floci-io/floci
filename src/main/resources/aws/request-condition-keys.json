@@ -2005,13 +2005,37 @@
     "quicksight:CreateAccountSubscription": [
       "quicksight:Edition"
     ],
+    "rds:AddRoleToDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:AddTagsToResource": [
+      "rds:Vpc"
+    ],
+    "rds:ApplyPendingMaintenanceAction": [
+      "rds:Vpc"
+    ],
     "rds:CopyDBSnapshot": [
       "rds:CopyOptionGroup"
     ],
+    "rds:CreateBlueGreenDeployment": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
+    ],
     "rds:CreateDBCluster": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
       "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:StorageEncrypted"
+      "rds:Piops",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBClusterEndpoint": [
       "rds:EndpointType"
@@ -2022,20 +2046,94 @@
     ],
     "rds:CreateDBInstance": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBInstanceReadReplica": [
-      "rds:PubliclyAccessible"
+      "rds:DatabaseClass",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBShardGroup": [
       "rds:PubliclyAccessible"
     ],
+    "rds:CreateDBSnapshot": [
+      "rds:Vpc"
+    ],
+    "rds:CreateIntegration": [
+      "rds:Vpc"
+    ],
     "rds:CreateTenantDatabase": [
-      "rds:ManageMasterUserPassword"
+      "rds:ManageMasterUserPassword",
+      "rds:Vpc"
+    ],
+    "rds:CrossRegionCommunication": [
+      "rds:Vpc"
+    ],
+    "rds:DeleteDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:DeleteTenantDatabase": [
+      "rds:Vpc"
+    ],
+    "rds:DeregisterDBProxyTargets": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBInstanceAutomatedBackups": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBInstances": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBLogFiles": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBSnapshotTenantDatabases": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBSnapshots": [
+      "rds:Vpc"
+    ],
+    "rds:DescribePendingMaintenanceActions": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeTenantDatabases": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeValidDBInstanceModifications": [
+      "rds:Vpc"
+    ],
+    "rds:DownloadCompleteDBLogFile": [
+      "rds:Vpc"
+    ],
+    "rds:DownloadDBLogFilePortion": [
+      "rds:Vpc"
+    ],
+    "rds:FailoverDBCluster": [
+      "rds:Vpc"
+    ],
+    "rds:ListTagsForResource": [
+      "rds:Vpc"
+    ],
+    "rds:ModifyActivityStream": [
+      "rds:Vpc"
     ],
     "rds:ModifyDBCluster": [
-      "rds:ManageMasterUserPassword"
+      "rds:DatabaseClass",
+      "rds:ManageMasterUserPassword",
+      "rds:Piops",
+      "rds:StorageSize"
     ],
     "rds:ModifyDBClusterGroup": [
       "rds:BackupRetentionPeriod",
@@ -2043,15 +2141,43 @@
       "rds:EngineVersion"
     ],
     "rds:ModifyDBInstance": [
-      "rds:ManageMasterUserPassword"
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:ManageMasterUserPassword",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:ModifyTenantDatabase": [
-      "rds:ManageMasterUserPassword"
+      "rds:ManageMasterUserPassword",
+      "rds:Vpc"
+    ],
+    "rds:PromoteReadReplica": [
+      "rds:Vpc"
+    ],
+    "rds:RebootDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:RegisterDBProxyTargets": [
+      "rds:Vpc"
+    ],
+    "rds:RemoveRoleFromDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:RemoveTagsFromResource": [
+      "rds:Vpc"
     ],
     "rds:RestoreDBClusterFromS3": [
+      "rds:DatabaseEngine",
       "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
       "rds:StorageEncrypted"
+    ],
+    "rds:RestoreDBClusterFromSnapshot": [
+      "rds:DatabaseClass",
+      "rds:Piops",
+      "rds:StorageSize"
     ],
     "rds:RestoreDBClusterGroupFromSnapshot": [
       "rds:DeletionProtection"
@@ -2059,19 +2185,67 @@
     "rds:RestoreDBClusterGroupToPointInTime": [
       "rds:DeletionProtection"
     ],
+    "rds:RestoreDBClusterToPointInTime": [
+      "rds:DatabaseClass",
+      "rds:Piops",
+      "rds:StorageSize"
+    ],
     "rds:RestoreDBInstanceFromDBSnapshot": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:RestoreDBInstanceFromS3": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:RestoreDBInstanceToPointInTime": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
+    ],
+    "rds:StartActivityStream": [
+      "rds:Vpc"
+    ],
+    "rds:StartDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:StartDBInstanceAutomatedBackupsReplication": [
+      "rds:Vpc"
+    ],
+    "rds:StopActivityStream": [
+      "rds:Vpc"
+    ],
+    "rds:StopDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:StopDBInstanceAutomatedBackupsReplication": [
+      "rds:Vpc"
+    ],
+    "rds:SwitchoverReadReplica": [
+      "rds:Vpc"
     ],
     "redshift-serverless:CreateRoleAssociation": [
       "redshift-serverless:roleType"
@@ -4866,6 +5040,12 @@
     "rds:CopyOptionGroup": [
       "Bool"
     ],
+    "rds:DatabaseClass": [
+      "String"
+    ],
+    "rds:DatabaseEngine": [
+      "String"
+    ],
     "rds:DatabaseName": [
       "String"
     ],
@@ -4881,10 +5061,22 @@
     "rds:ManageMasterUserPassword": [
       "Bool"
     ],
+    "rds:MultiAz": [
+      "Bool"
+    ],
+    "rds:Piops": [
+      "Numeric"
+    ],
     "rds:PubliclyAccessible": [
       "Bool"
     ],
     "rds:StorageEncrypted": [
+      "Bool"
+    ],
+    "rds:StorageSize": [
+      "Numeric"
+    ],
+    "rds:Vpc": [
       "Bool"
     ],
     "redshift-serverless:roleType": [
@@ -5561,6 +5753,121 @@
       "ec2:Attribute/ResetPolicy": [
         "vpc-endpoint"
       ]
+    },
+    "rds:AddTagsToResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ApplyPendingMaintenanceAction": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBSnapshot": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateIntegration": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CrossRegionCommunication": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DeleteTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DeregisterDBProxyTargets": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBInstanceAutomatedBackups": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBSnapshotTenantDatabases": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBSnapshots": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribePendingMaintenanceActions": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeTenantDatabases": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:FailoverDBCluster": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ListTagsForResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RegisterDBProxyTargets": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RemoveTagsFromResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartActivityStream": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartDBInstance": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StopActivityStream": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StopDBInstance": {
+      "rds:Vpc": [
+        "db"
+      ]
     }
   },
   "actionResourceTypes": {
@@ -5719,6 +6026,186 @@
       "security-group",
       "subnet",
       "vpc-endpoint"
+    ],
+    "rds:AddTagsToResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "deployment",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:ApplyPendingMaintenanceAction": [
+      "cluster",
+      "db"
+    ],
+    "rds:CreateDBSnapshot": [
+      "db",
+      "snapshot"
+    ],
+    "rds:CreateIntegration": [
+      "cluster",
+      "db",
+      "integration"
+    ],
+    "rds:CreateTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:CrossRegionCommunication": [
+      "cluster-snapshot",
+      "db",
+      "snapshot"
+    ],
+    "rds:DeleteTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:DeregisterDBProxyTargets": [
+      "cluster",
+      "db",
+      "proxy",
+      "target-group"
+    ],
+    "rds:DescribeDBInstanceAutomatedBackups": [
+      "auto-backup",
+      "db"
+    ],
+    "rds:DescribeDBSnapshotTenantDatabases": [
+      "db",
+      "snapshot",
+      "snapshot-tenant-database"
+    ],
+    "rds:DescribeDBSnapshots": [
+      "db",
+      "snapshot"
+    ],
+    "rds:DescribePendingMaintenanceActions": [
+      "cluster",
+      "db"
+    ],
+    "rds:DescribeTenantDatabases": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:FailoverDBCluster": [
+      "cluster",
+      "db"
+    ],
+    "rds:ListTagsForResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:ModifyTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:RegisterDBProxyTargets": [
+      "db",
+      "target-group"
+    ],
+    "rds:RemoveTagsFromResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "deployment",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:StartActivityStream": [
+      "cluster",
+      "db"
+    ],
+    "rds:StartDBInstance": [
+      "db",
+      "db-capacity-reservation"
+    ],
+    "rds:StartDBInstanceAutomatedBackupsReplication": [
+      "auto-backup",
+      "db"
+    ],
+    "rds:StopActivityStream": [
+      "cluster",
+      "db"
+    ],
+    "rds:StopDBInstance": [
+      "db",
+      "snapshot"
     ]
   },
   "members": {
@@ -9804,15 +10291,38 @@
         "CopyOptionGroup"
       ]
     },
+    "rds:CreateBlueGreenDeployment": {
+      "rds:DatabaseClass": [
+        "TargetDBInstanceClass"
+      ],
+      "rds:Piops": [
+        "TargetIops"
+      ],
+      "rds:StorageSize": [
+        "TargetAllocatedStorage"
+      ]
+    },
     "rds:CreateDBCluster": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
       "rds:DatabaseName": [
         "DatabaseName"
       ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:StorageEncrypted": [
         "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBClusterEndpoint": {
@@ -9832,16 +10342,49 @@
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBShardGroup": {
@@ -9855,8 +10398,17 @@
       ]
     },
     "rds:ModifyDBCluster": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:ModifyDBClusterGroup": {
@@ -9871,8 +10423,23 @@
       ]
     },
     "rds:ModifyDBInstance": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
+      ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:ModifyTenantDatabase": {
@@ -9881,6 +10448,9 @@
       ]
     },
     "rds:RestoreDBClusterFromS3": {
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
       "rds:DatabaseName": [
         "DatabaseName"
       ],
@@ -9889,6 +10459,14 @@
       ],
       "rds:StorageEncrypted": [
         "StorageEncrypted"
+      ]
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:Piops": [
+        "Iops"
       ]
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
@@ -9901,34 +10479,99 @@
         "DeletionProtection"
       ]
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ]
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:RestoreDBInstanceFromS3": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:RestoreDBInstanceToPointInTime": {
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -13097,8 +13740,17 @@
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "BooleanOptional"
     },
+    "rds:CreateBlueGreenDeployment": {
+      "TargetAllocatedStorage": "IntegerOptional",
+      "TargetDBInstanceClass": "TargetDBInstanceClass",
+      "TargetIops": "IntegerOptional"
+    },
     "rds:CreateDBCluster": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBClusterInstanceClass": "String",
       "DatabaseName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
       "StorageEncrypted": "BooleanOptional"
     },
@@ -13110,11 +13762,22 @@
       "DeletionProtection": "BooleanOptional"
     },
     "rds:CreateDBInstance": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "PubliclyAccessible": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
     },
     "rds:CreateDBInstanceReadReplica": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "Iops": "IntegerOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "rds:CreateDBShardGroup": {
@@ -13124,6 +13787,9 @@
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:ModifyDBCluster": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:ModifyDBClusterGroup": {
@@ -13132,15 +13798,25 @@
       "EngineVersion": "String"
     },
     "rds:ModifyDBInstance": {
-      "ManageMasterUserPassword": "BooleanOptional"
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:RestoreDBClusterFromS3": {
       "DatabaseName": "String",
+      "Engine": "String",
       "ManageMasterUserPassword": "BooleanOptional",
       "StorageEncrypted": "BooleanOptional"
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional"
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
       "DeletionProtection": "BooleanOptional"
@@ -13148,18 +13824,41 @@
     "rds:RestoreDBClusterGroupToPointInTime": {
       "DeletionProtection": "BooleanOptional"
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional"
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "rds:RestoreDBInstanceFromS3": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "PubliclyAccessible": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
     },
     "rds:RestoreDBInstanceToPointInTime": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -15633,8 +16332,17 @@
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "boolean"
     },
+    "rds:CreateBlueGreenDeployment": {
+      "TargetAllocatedStorage": "integer",
+      "TargetDBInstanceClass": "string",
+      "TargetIops": "integer"
+    },
     "rds:CreateDBCluster": {
+      "AllocatedStorage": "integer",
+      "DBClusterInstanceClass": "string",
       "DatabaseName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
       "StorageEncrypted": "boolean"
     },
@@ -15646,11 +16354,22 @@
       "DeletionProtection": "boolean"
     },
     "rds:CreateDBInstance": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "PubliclyAccessible": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean",
+      "StorageEncrypted": "boolean"
     },
     "rds:CreateDBInstanceReadReplica": {
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "Iops": "integer",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "rds:CreateDBShardGroup": {
@@ -15660,6 +16379,9 @@
       "ManageMasterUserPassword": "boolean"
     },
     "rds:ModifyDBCluster": {
+      "AllocatedStorage": "integer",
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean"
     },
     "rds:ModifyDBClusterGroup": {
@@ -15668,15 +16390,25 @@
       "EngineVersion": "string"
     },
     "rds:ModifyDBInstance": {
-      "ManageMasterUserPassword": "boolean"
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "Engine": "string",
+      "Iops": "integer",
+      "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "boolean"
     },
     "rds:RestoreDBClusterFromS3": {
       "DatabaseName": "string",
+      "Engine": "string",
       "ManageMasterUserPassword": "boolean",
       "StorageEncrypted": "boolean"
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer"
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
       "DeletionProtection": "boolean"
@@ -15684,18 +16416,41 @@
     "rds:RestoreDBClusterGroupToPointInTime": {
       "DeletionProtection": "boolean"
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer"
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "rds:RestoreDBInstanceFromS3": {
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "PubliclyAccessible": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean",
+      "StorageEncrypted": "boolean"
     },
     "rds:RestoreDBInstanceToPointInTime": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -16824,6 +17579,7 @@
     "payment-cryptography:ImportKey": "json",
     "quicksight:CreateAccountSubscription": "rest-json",
     "rds:CopyDBSnapshot": "query",
+    "rds:CreateBlueGreenDeployment": "query",
     "rds:CreateDBCluster": "query",
     "rds:CreateDBClusterEndpoint": "query",
     "rds:CreateDBClusterGroup": "query",
@@ -16836,8 +17592,10 @@
     "rds:ModifyDBInstance": "query",
     "rds:ModifyTenantDatabase": "query",
     "rds:RestoreDBClusterFromS3": "query",
+    "rds:RestoreDBClusterFromSnapshot": "query",
     "rds:RestoreDBClusterGroupFromSnapshot": "query",
     "rds:RestoreDBClusterGroupToPointInTime": "query",
+    "rds:RestoreDBClusterToPointInTime": "query",
     "rds:RestoreDBInstanceFromDBSnapshot": "query",
     "rds:RestoreDBInstanceFromS3": "query",
     "rds:RestoreDBInstanceToPointInTime": "query",
@@ -17040,6 +17798,141 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "rds:AddRoleToDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:AddTagsToResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:ApplyPendingMaintenanceAction": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateBlueGreenDeployment": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBCluster": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBInstance": {
+      "rds:MultiAz": "false",
+      "rds:Piops": "0",
+      "rds:StorageEncrypted": "false",
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBSnapshot": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateIntegration": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:CrossRegionCommunication": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeleteDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeleteTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeregisterDBProxyTargets": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBInstanceAutomatedBackups": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBInstances": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBLogFiles": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBSnapshotTenantDatabases": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBSnapshots": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribePendingMaintenanceActions": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeTenantDatabases": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeValidDBInstanceModifications": {
+      "rds:Vpc": "true"
+    },
+    "rds:DownloadCompleteDBLogFile": {
+      "rds:Vpc": "true"
+    },
+    "rds:DownloadDBLogFilePortion": {
+      "rds:Vpc": "true"
+    },
+    "rds:FailoverDBCluster": {
+      "rds:Vpc": "true"
+    },
+    "rds:ListTagsForResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:PromoteReadReplica": {
+      "rds:Vpc": "true"
+    },
+    "rds:RebootDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:RegisterDBProxyTargets": {
+      "rds:Vpc": "true"
+    },
+    "rds:RemoveRoleFromDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:RemoveTagsFromResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": "true"
+    },
+    "rds:SwitchoverReadReplica": {
+      "rds:Vpc": "true"
     },
     "s3:CompleteMultipartUpload": {
       "s3:ObjectCreationOperation": "true"

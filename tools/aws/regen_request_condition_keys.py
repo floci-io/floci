@@ -242,6 +242,7 @@ import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_mwaa_airflow_access
+import fetch_rds_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3tables_conditions
@@ -406,6 +407,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_ecs_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
+    "rds": [{"model": "rds", "source": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
+             "fetcher": fetch_rds_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],
@@ -651,7 +654,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "default" in entry or "always" in entry:
             readings["defaults"][entry["key"]] = {"value": entry.get("default"), "operations": entry["operations"],
                                                   "always": entry.get("always", []),
-                                                  "alwaysValue": entry.get("alwaysValue")}
+                                                  "alwaysValue": entry.get("alwaysValue"),
+                                                  "defaultOperations": entry.get("defaultOperations")}
         if "given" in entry:
             readings["values"][entry["key"]] = {"given": entry["given"], "value": entry["value"]}
         if "type" in entry:
@@ -837,7 +841,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key, given in service["since"].items() if key in own and action["Name"] in given["operations"]}
-        keys |= {key for key, valued in service["operationValues"].items() if key in own and action["Name"] in valued}
+        # A page may give a value on each operation on a resource whose row lists the key (`rds:Vpc`, a DB instance's).
+        keys |= {key for key, valued in service["operationValues"].items()
+                 if key in _condition_keys(namespace, action, resource_keys) and action["Name"] in valued}
         keys |= {key for key, valued in service["apiValues"].items()
                  if key in own and any(action["Name"] in client_actions(namespace, reference, client)
                                        for client in valued)}
@@ -1995,6 +2001,16 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
             key_kinds, action_resource_types(key_kinds, references))
 
 
+@functools.cache
+def every_resource_keys(namespace: str) -> frozenset[str]:
+    """The keys a vendored page's policy conditions resources of several types on in one statement (`everyResource`):
+    RDS's guide allows CreateDBInstance on a DB instance, an option group, a parameter group and a subnet group, the DB
+    engine and class it asks for conditioning each. Empty for a namespace no page shows such a policy of."""
+    return frozenset(key for granted in CONDITION_SOURCES.get(namespace, ())
+                     for key in json.loads(granted["source"].read_text(encoding="utf-8"))
+                     .get("everyResource", {}).get("keys", ()))
+
+
 def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
     """For each action, the keys the table reads that the reference lists on some of the resource types the action acts
     on, not on all of them and not on the action itself, each with those types: a key is in a resource's context only
@@ -2004,10 +2020,14 @@ def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict
     context of a security group it names. A row's keys are those it lists, or the resource type's own where it lists
     none (`_condition_keys`); a key with a property's name is listed as the key with its variable
     (`ec2:Attribute/${AttributeName}`), letter case aside. An operation AWS authorizes under another action's name
-    takes the keys of that action's rows."""
+    takes the keys of that action's rows. An action whose request gives a key a vendored page's policy conditions
+    every resource on (`every_resource_keys`) keeps its keys on each: CreateDBInstance's subnet group is checked with
+    the engine asked for."""
     named = _authorized_names()
     found: dict[str, dict[str, list[str]]] = {}
     for entry, keys in actions.items():
+        if every_resource_keys(entry.split(":", 1)[0]) & set(keys):
+            continue
         action = entry
         listed = _reference_action(references, entry)
         if listed is None and named.get(entry, "").count(":") == 1:
@@ -2793,9 +2813,11 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 continue
             if operation in given["always"]:
                 defaults.setdefault(action, {})[key] = given["alwaysValue"]
-            elif given["value"] is not None and key in members.get(action, {}):
+            elif given["value"] is not None and key in members.get(action, {}) \
+                    and operation in (given["defaultOperations"] or (operation,)):
                 # The value the request gives no value for: one whose request carries no member of the key, which the
-                # page names, takes none.
+                # page names, takes none, nor one the page gives the value on other operations than
+                # (`defaultOperations`: a CreateDBInstance's `rds:Piops`, and no restore's).
                 defaults.setdefault(action, {})[key] = given["value"]
     forwarded = forwarded_values(actions)
     for namespace, service in sorted(SERVICES.items()):

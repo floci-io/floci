@@ -4960,11 +4960,11 @@ floci populates:
   once per resource and denied when any of them fails the condition, as on AWS.
   Any other ARN a request is checked on
   takes the resource-tag keys the generated `resourceTagKeys` table in `iam-request-resources.json` gives
-  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, a key named after the type itself, RDS's
-  `rds:pg-tag/`, S3's `s3:BucketTag/` on a bucket, which the S3 User Guide's page on tagging buckets gives the
-  bucket's tags, and a key in the format the DMS User Guide gives,
-  `dms:{resource type}-tag/{tag key}`, which "matches a resource with the given tag": `dms:rep-tag/` on a
-  replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
+  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, RDS's `rds:pg-tag/`, whose row of
+  the Service Authorization Reference reads "the tag attached to a DB parameter group", S3's
+  `s3:BucketTag/` on a bucket, which the S3 User Guide's page on tagging buckets gives the bucket's tags,
+  and a key in the format the DMS User Guide gives, `dms:{resource type}-tag/{tag key}`, which "matches a
+  resource with the given tag": `dms:rep-tag/` on a replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
   reads from the Service Reference for every namespace it reads, valued from the tags the type's service
   holds on that resource (`StoredResourceArns.storedTags`); a service that holds none leaves them absent.
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for
@@ -5890,6 +5890,25 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `rds:DatabaseClass`, `rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`
+  and `rds:StorageSize`: the class, engine, database name, Multi-AZ setting, provisioned IOPS, encryption and storage of
+  a DB instance. A request that gives one is checked with the value it asks for (`CreateDBInstance`, a
+  `ModifyDBInstance` naming a new class, a cluster's `DBClusterInstanceClass`, a blue/green deployment's
+  `TargetDBInstanceClass`). An operation on an instance that gives none is checked with what RDS or DocumentDB holds for
+  it, so a policy allowing `rds:AddTagsToResource` where `rds:DatabaseEngine` is `neptune`, as AWS's
+  `AWSApplicationAutoscalingNeptuneClusterPolicy` does, refuses a PostgreSQL instance. A `CreateDBInstance` leaving them
+  out has `rds:MultiAz` and `rds:StorageEncrypted` `false` and `rds:Piops` `0`. That the request goes before the
+  stored instance is read from the reference, which lists on `ModifyDBCluster` only the keys its request can change; AWS
+  states it nowhere. `rds:Vpc` is always `true`: the
+  [RDS user guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html)
+  says "Your DB instance is in a virtual private cloud (VPC)". The keys a request gives are on every resource it is
+  checked on, as the guide's
+  [policy](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/security_iam_id-based-policy-examples-create-and-modify-examples.html)
+  allowing `CreateDBInstance` on an instance, an option group, a parameter group and a subnet group in one statement
+  needs. A restore or a read replica leaving a member out carries no key for it, though AWS takes it from the source.
+  `tools/aws/fetch_rds_conditions.py` vendors the rows of the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html)
+  with the members of botocore's `DBInstance` they name into `tools/aws/sources/rds-condition-keys.json`.
 - `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document
   Systems Manager holds, or of the AWS-owned one the request names, so the user guide's policies for approval policies
   and Session Manager preferences cover `GetDocument`, `DescribeDocument`, `UpdateDocument` and `DeleteDocument` as

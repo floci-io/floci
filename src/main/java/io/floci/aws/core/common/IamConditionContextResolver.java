@@ -66,6 +66,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -318,7 +319,7 @@ public class IamConditionContextResolver {
         }
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
-        Map<String, String> recordKeys = recordKeys(namespace, resource);
+        Map<String, RequestResourceMembers.ResourceKey> recordKeys = recordKeys(namespace, resource);
         List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
                 .filter(key -> key.key().startsWith(namespace + ":")).toList();
         StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
@@ -333,11 +334,15 @@ public class IamConditionContextResolver {
             }
         });
         Map<String, List<String>> recorded = recordKeys.isEmpty() ? Map.of()
-                : stored.recordedValues(resource, new LinkedHashSet<>(recordKeys.values()));
-        recordKeys.forEach((key, member) -> {
-            List<String> values = recorded.getOrDefault(member, List.of());
+                : stored.recordedValues(resource, recordKeys.values().stream()
+                        .map(RequestResourceMembers.ResourceKey::member)
+                        .collect(Collectors.toCollection(LinkedHashSet::new)));
+        recordKeys.forEach((key, spec) -> {
+            List<String> values = recorded.getOrDefault(spec.member(), List.of());
             if (!values.isEmpty()) {
                 conditions.put(key, values);
+            } else if (spec.unset() != null && !recorded.isEmpty()) {
+                conditions.put(key, List.of(spec.unset()));
             }
         });
         for (ElapsedConditionKeys.Elapsed key : elapsed) {
@@ -419,16 +424,16 @@ public class IamConditionContextResolver {
 
     /**
      * The keys the request-resource table reads from the record of a resource of the type whose format the ARN
-     * {@code resource} fits, by the member each takes its value from as it stands (an EKS access entry's
+     * {@code resource} fits, each with the member it takes its value from as it stands (an EKS access entry's
      * {@code eks:username}, its {@code username}); not one the ARN of another type gives, which EC2's own reading
      * builds.
      */
-    private static Map<String, String> recordKeys(String namespace, String resource) {
+    private static Map<String, RequestResourceMembers.ResourceKey> recordKeys(String namespace, String resource) {
         String partition = AwsArnUtils.parse(resource).partition();
-        Map<String, String> keys = new LinkedHashMap<>();
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         typeKeys(namespace, resource).forEach((key, spec) -> {
             if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
-                keys.put(key, spec.member());
+                keys.put(key, spec);
             }
         });
         return keys;
@@ -472,13 +477,30 @@ public class IamConditionContextResolver {
     /**
      * {@code context} with the condition keys the resource {@code resource} names gives a request for
      * {@code action}, as each resource a request names is checked: its stored tags
-     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), and without the keys AWS does
-     * not offer in its partition.
+     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), a key the table reads from
+     * the request first ({@link RequestResourceMembers.ResourceKey#requestFirst}) keeping the value the request gives,
+     * and without the keys AWS does not offer in its partition.
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
-        return withResourceTags(withResourceTags(withoutKeysOfOtherPartitions(context, resource),
-                resourceTags(action, resource)), resourceKeys(action, resource));
+        Map<String, List<String>> tagged = withResourceTags(withoutKeysOfOtherPartitions(context, resource),
+                resourceTags(action, resource));
+        return withResourceTags(tagged, withoutKeysTheRequestGives(resourceKeys(action, resource), tagged, resource));
+    }
+
+    /** A resource record's keys, without those the table reads from the request first that {@code given} holds. */
+    private static Map<String, List<String>> withoutKeysTheRequestGives(Map<String, List<String>> recorded,
+                                                                        Map<String, List<String>> given,
+                                                                        String resource) {
+        if (recorded == null || given == null) {
+            return recorded;
+        }
+        Map<String, RequestResourceMembers.ResourceKey> specs =
+                typeKeys(AwsArnUtils.parse(resource).service(), resource);
+        Map<String, List<String>> kept = new LinkedHashMap<>(recorded);
+        kept.keySet().removeIf(key -> specs.containsKey(key) && specs.get(key).requestFirst()
+                && given.keySet().stream().anyMatch(key::equalsIgnoreCase));
+        return kept;
     }
 
     /**
@@ -979,7 +1001,10 @@ public class IamConditionContextResolver {
         String entry = RequestConditionKeys.entry(action, operation);
         List<String> keys = RequestConditionKeys.requestKeys(entry);
         if (keys.isEmpty()) {
-            return null;
+            // A key can hold one value on an operation whose request carries none of its keys: rds:Vpc, on a delete.
+            Map<String, List<String>> fixed = new HashMap<>();
+            RequestConditionKeys.defaults(entry).forEach((key, value) -> fixed.put(key, List.of(value)));
+            return fixed.isEmpty() ? null : fixed;
         }
         String namespace = action.substring(0, action.indexOf(':'));
         RequestConditionSpelling spelling = requestConditionSpelling(namespace);
