@@ -1276,7 +1276,7 @@
     "s3:CreateAccessGrant": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
     "s3:CreateAccessGrantsInstance": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
     "s3:CreateAccessGrantsLocation": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
-    "s3:CreateAccessPoint": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
+    "s3:CreateAccessPoint": {"tagging": ["s3:TagResource"], "requestTags": true, "sharedKeys": {"s3:TagResource": ["s3:ResourceAccount", "s3:TlsVersion", "s3:authType", "s3:signatureAge", "s3:signatureversion", "s3:x-amz-content-sha256"]}, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
     "s3:CreateBucket": {"tagging": ["s3:TagResource"], "requestTags": true, "sharedKeys": {"s3:TagResource": ["s3:ResourceAccount", "s3:TlsVersion", "s3:authType", "s3:signatureAge", "s3:signatureversion", "s3:x-amz-content-sha256"]}, "tags": [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]},
     "s3:CreateJob": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "s3:CreateMultipartUpload": {"tagging": ["s3:PutObjectTagging"], "requestTags": true, "requestTagNames": {"tag": "s3:RequestObjectTag/", "keys": "s3:RequestObjectTagKeys"}, "sharedKeys": {"s3:PutObjectTagging": ["s3:ResourceAccount", "s3:TlsVersion", "s3:authType", "s3:signatureAge", "s3:signatureversion", "s3:x-amz-content-sha256"]}, "tags": [{"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}]},

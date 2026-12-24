@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -16,6 +17,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 final class S3PublicAccessEvaluator {
@@ -28,6 +30,12 @@ final class S3PublicAccessEvaluator {
      * A key holding an IP address pins only a narrow range.
      */
     private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS = PublicAccessTrustedKeys.ofAnyCase("s3");
+    /** The same keys as an access point policy reads them, a key naming a set of access points no longer pinning. */
+    private static final Map<String, TrustedKey> ACCESS_POINT_CONDITION_KEYS =
+            PublicAccessTrustedKeys.ofAccessPointPolicyAnyCase("s3");
+    /** The network origins whose access point is never public, whatever its policy says. */
+    private static final Set<String> NON_PUBLIC_NETWORK_ORIGINS =
+            PublicAccessTrustedKeys.accessPointPoliciesOf("s3").nonPublicNetworkOrigins();
 
     enum PublicAccessDecision {
         ALLOW,
@@ -88,12 +96,26 @@ final class S3PublicAccessEvaluator {
      * ARN whose 12-digit account is fixed.
      */
     static boolean policyIsPublic(ObjectMapper objectMapper, String policy) {
+        return isPublic(objectMapper, policy, NON_PUBLIC_CONDITION_KEYS);
+    }
+
+    /**
+     * Whether Block Public Access considers {@code accessPoint}'s policy public. The S3 user guide reads it as a bucket
+     * policy except where its block public access page lists otherwise: an access point of a network origin it names
+     * is never public, and a key whose value names a set of access points no longer keeps the policy private.
+     */
+    static boolean accessPointPolicyIsPublic(ObjectMapper objectMapper, S3AccessPoint accessPoint, String policy) {
+        return !NON_PUBLIC_NETWORK_ORIGINS.contains(accessPoint.getNetworkOrigin())
+                && isPublic(objectMapper, policy, ACCESS_POINT_CONDITION_KEYS);
+    }
+
+    private static boolean isPublic(ObjectMapper objectMapper, String policy, Map<String, TrustedKey> trusted) {
         if (policy == null || policy.isBlank()) {
             return false;
         }
         try {
             for (JsonNode statement : PolicyDocument.statementsOf(objectMapper.readTree(policy))) {
-                if (statementIsPublic(statement)) {
+                if (statementIsPublic(statement, trusted)) {
                     return true;
                 }
             }
@@ -104,7 +126,7 @@ final class S3PublicAccessEvaluator {
         }
     }
 
-    private static boolean statementIsPublic(JsonNode statement) {
+    private static boolean statementIsPublic(JsonNode statement, Map<String, TrustedKey> trusted) {
         if (statement == null || !statement.isObject()) {
             return false;
         }
@@ -114,10 +136,10 @@ final class S3PublicAccessEvaluator {
         if (!PolicyDocument.grantsToEveryone(statement)) {
             return false;
         }
-        return !conditionPinsToFixedValues(statement.path("Condition"));
+        return !conditionPinsToFixedValues(statement.path("Condition"), trusted);
     }
 
-    private static boolean conditionPinsToFixedValues(JsonNode conditions) {
+    private static boolean conditionPinsToFixedValues(JsonNode conditions, Map<String, TrustedKey> trusted) {
         if (conditions == null || !conditions.isObject()) {
             return false;
         }
@@ -134,7 +156,7 @@ final class S3PublicAccessEvaluator {
             Iterator<Map.Entry<String, JsonNode>> entries = operator.getValue().properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
-                TrustedKey key = NON_PUBLIC_CONDITION_KEYS.get(entry.getKey().toLowerCase(Locale.ROOT));
+                TrustedKey key = trusted.get(entry.getKey().toLowerCase(Locale.ROOT));
                 if (key == null || key.holdsIpAddress() != operatorName.equalsIgnoreCase("IpAddress")) {
                     continue;
                 }

@@ -2,14 +2,17 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html",
       "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/rbp-block-public-access.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html"
     ],
+    "emulator": "https://github.com/aws/aws-emulator",
+    "license": "CC0-1.0 (the emulator)",
     "fetcher": "tools/aws/fetch_public_access_trusted_keys.py",
-    "retrieved": "2026-12-06",
-    "note": "Each service's list of the condition keys its block public access page trusts, each item as it stands with the keys it names, each sentence elsewhere naming more of a service's keys, and the data type AWS gives each key: the IAM user guide's for an aws: key, the Service Reference's for a service key. `undocumented` lists the aws: keys the IAM user guide gives no section, which have no data type here."
+    "retrieved": "2026-12-24",
+    "note": "Each service's list of the condition keys its block public access page trusts, each item as it stands with the keys it names, each sentence elsewhere naming more of a service's keys, and the data type AWS gives each key: the IAM user guide's for an aws: key, the Service Reference's for a service key. `accessPointExceptions` lists where a service reads an access point policy otherwise, each item with the network origin it says is never public or the keys it says grant a set of access points publicly. `undocumented` lists the aws: keys the IAM user guide gives no section, which have no data type here. `settings` gives each service's table of its block public access settings, each sentence of each setting with the calls it says fail, at the level and in the scope it names, that an access point's setting acts as its bucket's (`passthrough`), the calls it still allows, and the calls said to return the effective permissions. `publicAcls` gives each service's sentence saying which predefined groups make an ACL public, with the groups it names and the URI of each predefined group the list it links to gives. `emulator` gives, for each setting that table says refuses a call, the handlers of AWS's emulator that refuse a request on it, by the botocore service of their crate."
   },
   "lists": {
     "dsql": {
@@ -314,6 +317,236 @@
         ]
       }
     ]
+  },
+  "accessPointExceptions": {
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "sentence": "Amazon S3 evaluates block public access settings slightly differently for access points compared to buckets. The rules that Amazon S3 applies to determine when an access point policy is public are generally the same for access points as for buckets, except in the following situations:",
+      "items": [
+        {
+          "text": "An access point that has a VPC network origin is always considered non-public, regardless of the contents of its access point policy.",
+          "keys": [],
+          "nonPublicOrigin": "VPC"
+        },
+        {
+          "text": "An access point policy that grants access to a set of access points using s3:DataAccessPointArn is considered public. Note that this behavior is different than for bucket policies. For example, a bucket policy that grants access to values of s3:DataAccessPointArn that match arn:aws:s3:us-west-2:123456789012:accesspoint/* is not considered public. However, the same statement in an access point policy would render the access point public.",
+          "keys": [
+            "s3:DataAccessPointArn"
+          ],
+          "publicSet": [
+            "s3:DataAccessPointArn"
+          ]
+        }
+      ]
+    }
+  },
+  "settings": {
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "rows": [
+        {
+          "setting": "BlockPublicAcls",
+          "sentences": [
+            {
+              "text": "Setting this option to TRUE causes the following behavior:"
+            },
+            {
+              "text": "PutBucketAcl and PutObjectAcl calls fail if the specified access control list (ACL) is public.",
+              "operations": [
+                "PutBucketAcl",
+                "PutObjectAcl"
+              ]
+            },
+            {
+              "text": "PutObject calls fail if the request includes a public ACL.",
+              "operations": [
+                "PutObject"
+              ]
+            },
+            {
+              "text": "If this setting is applied to an account, then PUT Bucket calls fail if the request includes a public ACL.",
+              "operations": [
+                "PUT Bucket"
+              ],
+              "level": "account"
+            },
+            {
+              "text": "When this setting is set to TRUE, the specified operations fail (whether made through the REST API, AWS CLI, or AWS SDKs)."
+            },
+            {
+              "text": "However, existing policies and ACLs for buckets and objects aren't modified."
+            },
+            {
+              "text": "This setting enables you to protect against public access while allowing you to audit, refine, or otherwise alter the existing policies and ACLs for your buckets and objects."
+            },
+            {
+              "text": "Access points don't have ACLs associated with them."
+            },
+            {
+              "text": "If you apply this setting to an access point, it acts as a passthrough to the underlying bucket."
+            },
+            {
+              "text": "If an access point has this setting enabled, requests made through the access point behave as though the underlying bucket has this setting enabled, regardless of whether the bucket actually has this setting enabled.",
+              "passthrough": true
+            }
+          ]
+        },
+        {
+          "setting": "IgnorePublicAcls",
+          "sentences": [
+            {
+              "text": "Setting this option to TRUE causes Amazon S3 to ignore all public ACLs on a bucket and any objects that it contains."
+            },
+            {
+              "text": "This setting enables you to safely block public access granted by ACLs while still allowing PutObject calls that include a public ACL (as opposed to BlockPublicAcls, which rejects PutObject calls that include a public ACL).",
+              "allows": [
+                "PutObject"
+              ],
+              "opposedTo": {
+                "setting": "BlockPublicAcls",
+                "rejects": [
+                  "PutObject"
+                ]
+              }
+            },
+            {
+              "text": "Enabling this setting doesn't affect the persistence of any existing ACLs and doesn't prevent new public ACLs from being set."
+            },
+            {
+              "text": "Access points don't have ACLs associated with them."
+            },
+            {
+              "text": "If you apply this setting to an access point, it acts as a passthrough to the underlying bucket."
+            },
+            {
+              "text": "If an access point has this setting enabled, requests made through the access point behave as though the underlying bucket has this setting enabled, regardless of whether the bucket actually has this setting enabled.",
+              "passthrough": true
+            }
+          ]
+        },
+        {
+          "setting": "BlockPublicPolicy",
+          "sentences": [
+            {
+              "text": "Setting this option to TRUE for a bucket causes Amazon S3 to reject calls to PutBucketPolicy if the specified bucket policy allows public access.",
+              "operations": [
+                "PutBucketPolicy"
+              ],
+              "level": "bucket"
+            },
+            {
+              "text": "Setting this option to TRUE for a bucket also causes Amazon S3 to reject calls to PutAccessPointPolicy for all of the bucket's same-account access points if the specified policy allows public access.",
+              "operations": [
+                "PutAccessPointPolicy"
+              ],
+              "level": "bucket",
+              "scope": "for all of the bucket's same-account access points"
+            },
+            {
+              "text": "Setting this option to TRUE for an access point causes Amazon S3 to reject calls to PutAccessPointPolicy and PutBucketPolicy that are made through the access point if the specified policy (for either the access point or the underlying bucket) allows public access.",
+              "operations": [
+                "PutAccessPointPolicy",
+                "PutBucketPolicy"
+              ],
+              "level": "access point",
+              "scope": "that are made through the access point"
+            },
+            {
+              "text": "You can use this setting to allow users to manage access point and bucket policies without allowing them to publicly share the bucket or the objects it contains."
+            },
+            {
+              "text": "Enabling this setting doesn't affect existing access point or bucket policies."
+            },
+            {
+              "text": "To use this setting effectively, we recommend that you apply it at the account level."
+            },
+            {
+              "text": "A bucket policy can allow users to alter a bucket's block public access settings."
+            },
+            {
+              "text": "Therefore, users who have permission to change a bucket policy could insert a policy that allows them to disable the block public access settings for the bucket."
+            },
+            {
+              "text": "If this setting is enabled for the entire account, rather than for a specific bucket, Amazon S3 blocks public policies even if a user alters the bucket policy to disable this setting."
+            }
+          ]
+        },
+        {
+          "setting": "RestrictPublicBuckets",
+          "sentences": [
+            {
+              "text": "Setting this option to TRUE restricts access to an access point or bucket with a public policy to only AWS service principals and authorized users within the bucket owner's account and access point owner's account."
+            },
+            {
+              "text": "This setting blocks all cross-account access to the access point or bucket (except by AWS service principals), while still allowing users within the account to manage the access point or bucket."
+            },
+            {
+              "text": "Enabling this setting doesn't affect existing access point or bucket policies, except that Amazon S3 blocks public and cross-account access derived from any public access point or bucket policy, including non-public delegation to specific accounts."
+            }
+          ]
+        }
+      ],
+      "effective": [
+        {
+          "text": "Calls to GetBucketAcl and GetObjectAcl always return the effective permissions in place for the specified bucket or object. For example, suppose that a bucket has an ACL that grants public access, but the bucket also has the IgnorePublicAcls setting enabled. In this case, GetBucketAcl returns an ACL that reflects the access permissions that Amazon S3 is enforcing, rather than the actual ACL that is associated with the bucket.",
+          "operations": [
+            "GetBucketAcl",
+            "GetObjectAcl"
+          ],
+          "settings": [
+            "IgnorePublicAcls"
+          ]
+        }
+      ]
+    }
+  },
+  "publicAcls": {
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "text": "Amazon S3 considers a bucket or object ACL public if it grants any permissions to members of the predefined AllUsers or AuthenticatedUsers groups.",
+      "groups": [
+        "AllUsers",
+        "AuthenticatedUsers"
+      ],
+      "predefinedGroups": {
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html#specifying-grantee-predefined-groups",
+        "uris": [
+          "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+          "http://acs.amazonaws.com/groups/global/AllUsers",
+          "http://acs.amazonaws.com/groups/s3/LogDelivery"
+        ]
+      }
+    }
+  },
+  "emulator": {
+    "s3": {
+      "repository": "https://github.com/aws/aws-emulator",
+      "crates": {
+        "s3": "services/service-com-amazonaws-s3-amazons3",
+        "s3control": "services/service-com-amazonaws-s3control-awss3controlservicev20180820"
+      },
+      "refuses": {
+        "BlockPublicAcls": {
+          "s3": [
+            "copy_object.rs",
+            "create_bucket.rs",
+            "create_multipart_upload.rs",
+            "put_bucket_acl.rs",
+            "put_object.rs",
+            "put_object_acl.rs"
+          ],
+          "s3control": []
+        },
+        "BlockPublicPolicy": {
+          "s3": [
+            "put_bucket_policy.rs"
+          ],
+          "s3control": [
+            "put_access_point_policy.rs"
+          ]
+        }
+      }
+    }
   },
   "dataTypes": {
     "aws:Ec2InstanceSourceVpc": {

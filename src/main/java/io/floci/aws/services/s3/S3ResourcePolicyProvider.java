@@ -1,9 +1,12 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AccessPointRequests;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
@@ -13,23 +16,33 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Supplies S3 bucket policies to the IAM policy evaluation pipeline, and the accounts the ACLs of buckets and objects
- * grant.
+ * Supplies S3 bucket and access point policies to the IAM policy evaluation pipeline, and the accounts the ACLs of
+ * buckets and objects grant. A bucket's is read from the ARN of a bucket or an object, in its global form or the
+ * regional form a control tagging route names; an access point's from the ARN of an access point or of an object
+ * through one ({@link AccessPointRequests#accessPointOf}); any other S3 ARN names no bucket.
  */
 @ApplicationScoped
 public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
 
     private final S3Service s3Service;
+    private final Instance<S3AccessPointService> accessPoints;
 
     @Inject
-    public S3ResourcePolicyProvider(S3Service s3Service) {
+    public S3ResourcePolicyProvider(S3Service s3Service, Instance<S3AccessPointService> accessPoints) {
         this.s3Service = s3Service;
+        this.accessPoints = accessPoints;
     }
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
         if (!"s3".equalsIgnoreCase(credentialScope) || resourceArn == null) {
             return List.of();
+        }
+        String accessPoint = AccessPointRequests.accessPointOf(resourceArn);
+        if (accessPoint != null) {
+            return accessPoint(accessPoint)
+                    .map(found -> List.of(new ResourcePolicy(found.getPolicy(), found.getAccountId())))
+                    .orElseGet(List::of);
         }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
         String bucketName = arn == null ? null : extractBucketName(arn);
@@ -58,7 +71,8 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
             return resourceArn;
         }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
-        if (arn == null || S3ControlArnUtils.regionalBucketForm(arn)) {
+        // Only the global form a bucket or an object is named in is minted again, in the bucket's partition.
+        if (arn == null || !arn.region().isEmpty() || !arn.accountId().isEmpty()) {
             return resourceArn;
         }
         String bucketName = extractBucketName(arn);
@@ -105,7 +119,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
             return;
         }
         int slash = arn.resource().indexOf('/');
-        if (slash > 0) {
+        if (slash > 0 && !extractBucketName(arn).isEmpty()) {
             s3Service.ownershipGrantDecided(extractBucketName(arn), arn.resource().substring(slash + 1), action,
                     account);
         }
@@ -118,10 +132,18 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
      * policy delegates to a named account, and "any denial resulting from the RestrictPublicBuckets setting is
      * explicit". A regional tagging ARN's bucket is the one in the account it names, whose policy
      * {@link #getResourcePolicies(String, String)} reads. A bucket creation naming an existing bucket is answered as a
-     * name already taken, which reads no policy of the bucket either.
+     * name already taken, which reads no policy of the bucket either. A request through an access point is refused on
+     * the access point's own setting and policy ({@link S3AccessPointService#restrictsAccount}).
      */
     @Override
     public boolean refuses(String resourceArn, String action, String account) {
+        String accessPoint = AccessPointRequests.accessPointOf(resourceArn);
+        if (accessPoint != null) {
+            S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
+            return service != null && service.findByArn(accessPoint)
+                    .map(found -> service.restrictsAccount(found, account))
+                    .orElse(false);
+        }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
         String bucketName = arn == null ? null : extractBucketName(arn);
         if (bucketName == null || bucketName.isEmpty() || "*".equals(bucketName) || createsBucket(action)) {
@@ -150,6 +172,12 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         return s3Service.findBucketRegion(bucketName).orElse(null);
     }
 
+    /** The access point the ARN {@code accessPoint} names, where one is stored. */
+    private Optional<S3AccessPoint> accessPoint(String accessPoint) {
+        S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
+        return service == null ? Optional.empty() : service.findByArn(accessPoint);
+    }
+
     /**
      * The request's resource, parsed without decoding: every ARN reaching here is already in its
      * decoded form, the data plane's from the request path and a control tagging one re-minted
@@ -174,11 +202,15 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
      * The bucket of a parsed S3 ARN: the one after {@code bucket/} in the regional form a
      * control tagging route names, so a policy is looked up from the bucket the handler acts on
      * and not from a bucket named {@code bucket} with the real name as its key, and the bucket
-     * before the first slash in every data-plane form.
+     * before the first slash in the global form of a bucket or an object. Empty for any other regional ARN (an access
+     * point's), which names no bucket: read as a data-plane one it would name a bucket {@code accesspoint}.
      */
     static String extractBucketName(AwsArnUtils.Arn arn) {
         if (S3ControlArnUtils.regionalBucketForm(arn)) {
             return S3ControlArnUtils.bucketName(arn);
+        }
+        if (!arn.region().isEmpty() || !arn.accountId().isEmpty()) {
+            return "";
         }
         int slash = arn.resource().indexOf('/');
         return slash < 0 ? arn.resource() : arn.resource().substring(0, slash);

@@ -44,11 +44,18 @@ public class RequestEndpoints {
      */
     public RequestConnection route(RequestConnection connection, String action, String region) {
         int colon = action == null ? -1 : action.indexOf(':');
-        if (connection == null || connection.endpoint() != null || colon <= 0) {
+        return colon <= 0 ? connection : routeTo(connection, action.substring(0, colon), region);
+    }
+
+    /**
+     * {@link #route} for a request to the service of {@code namespace} that is for no action, such as a CORS
+     * preflight, which the route of its client sends through a gateway endpoint as it sends any other.
+     */
+    public RequestConnection routeTo(RequestConnection connection, String namespace, String region) {
+        if (connection == null || connection.endpoint() != null || namespace == null || namespace.isEmpty()) {
             return connection;
         }
-        Optional<String> serviceName = IamGlobalConditionKeys.gatewayEndpointServiceName(
-                action.substring(0, colon), region);
+        Optional<String> serviceName = IamGlobalConditionKeys.gatewayEndpointServiceName(namespace, region);
         if (serviceName.isEmpty()) {
             return connection;
         }

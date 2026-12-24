@@ -31,8 +31,10 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * S3 Control API endpoints used by Terraform AWS provider v6.x and other tools.
@@ -81,9 +83,14 @@ public class S3ControlController {
             @HeaderParam("x-amz-account-id") String accountId) {
 
         try {
-            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
-            Map<String, String> tags = s3Service.getBucketTaggingForAccount(arn.accountId(),
-                    S3ControlArnUtils.bucketName(arn));
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
+            Map<String, String> tags;
+            if (accessPoint.isPresent()) {
+                tags = accessPoint.get().getTags();
+            } else {
+                AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
+                tags = s3Service.getBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn));
+            }
 
             XmlBuilder xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
@@ -165,8 +172,10 @@ public class S3ControlController {
             String publicAccessBlockXml = hasPublicAccessBlockElement(body)
                     ? canonicalPublicAccessBlockXml(body) : null;
 
+            // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
+            Map<String, String> tags = XmlTags.parse(body, "Tag", "Key", "Value");
             S3AccessPoint accessPoint = accessPointService.create(
-                    name, bucket, accountId, bucketAccountId, vpcId, publicAccessBlockXml);
+                    name, bucket, accountId, bucketAccountId, vpcId, publicAccessBlockXml, tags);
             String xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                     .start("CreateAccessPointResult", AwsNamespaces.S3_CONTROL)
@@ -527,13 +536,17 @@ public class S3ControlController {
      */
     private static String canonicalPublicAccessBlockXml(String requestXml) {
         String xml = requestXml == null ? "" : requestXml;
+        if (!S3BlockPublicAccessSettings.flagsAreBooleans(xml)) {
+            throw malformedXml();
+        }
+        S3BlockPublicAccessSettings settings = S3BlockPublicAccessSettings.parse(xml);
         return new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("PublicAccessBlockConfiguration", AwsNamespaces.S3_CONTROL)
-                .elem("BlockPublicAcls", XmlParser.extractFirst(xml, "BlockPublicAcls", "false"))
-                .elem("IgnorePublicAcls", XmlParser.extractFirst(xml, "IgnorePublicAcls", "false"))
-                .elem("BlockPublicPolicy", XmlParser.extractFirst(xml, "BlockPublicPolicy", "false"))
-                .elem("RestrictPublicBuckets", XmlParser.extractFirst(xml, "RestrictPublicBuckets", "false"))
+                .elem("BlockPublicAcls", Boolean.toString(settings.blockPublicAcls()))
+                .elem("IgnorePublicAcls", Boolean.toString(settings.ignorePublicAcls()))
+                .elem("BlockPublicPolicy", Boolean.toString(settings.blockPublicPolicy()))
+                .elem("RestrictPublicBuckets", Boolean.toString(settings.restrictPublicBuckets()))
                 .end("PublicAccessBlockConfiguration")
                 .build();
     }
@@ -554,10 +567,19 @@ public class S3ControlController {
             byte[] body) {
 
         try {
-            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
             Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
+            if (accessPoint.isPresent()) {
+                accessPointService.updateTags(accessPoint.get().arn(), existing -> {
+                    Map<String, String> updated = new LinkedHashMap<>(existing);
+                    updated.putAll(tags);
+                    return updated;
+                });
+                return Response.noContent().build();
+            }
+            AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             s3Service.mergeBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tags);
             return Response.noContent().build();
         } catch (AwsException e) {
@@ -579,12 +601,38 @@ public class S3ControlController {
             @QueryParam("tagKeys") List<String> tagKeys) {
 
         try {
+            Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
+            if (accessPoint.isPresent()) {
+                accessPointService.updateTags(accessPoint.get().arn(), existing -> {
+                    Map<String, String> updated = new LinkedHashMap<>(existing);
+                    tagKeys.forEach(updated::remove);
+                    return updated;
+                });
+                return Response.noContent().build();
+            }
             AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             s3Service.removeBucketTagsForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tagKeys);
             return Response.noContent().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    /**
+     * The access point a tagging route names, its ARN decoded as a bucket's is ({@link S3ControlArnUtils#parse}):
+     * TagResource "is only supported for" resources that include "Access Points for general purpose buckets". Empty
+     * for an ARN of no access point; AccessDenied for one of an account the caller may not act on
+     * ({@link #requireCallerMayActOnAccount}), NoSuchAccessPoint for one naming none.
+     */
+    private Optional<S3AccessPoint> taggedAccessPoint(String resourceArn) {
+        Optional<AwsArnUtils.Arn> arn = S3ControlArnUtils.parse(resourceArn)
+                .filter(parsed -> AwsArnUtils.isArnFor(parsed.toString(), "s3", "accesspoint"));
+        if (arn.isEmpty()) {
+            return Optional.empty();
+        }
+        // The access point's account is the one the request acts on, as the header's is for the routes naming it.
+        requireCallerMayActOnAccount(arn.get().accountId());
+        return Optional.of(accessPointService.getByArn(arn.get().toString()));
     }
 
     /**

@@ -2527,6 +2527,22 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * An object through an access point has the access point's tags, as a service reading the tags it holds gives
+     * them: under {@code aws:ResourceTag}, the table giving it the access point as its tag parent, and under
+     * {@code s3:AccessPointTag}, a key the table names after the access point, and under no key of a bucket's.
+     */
+    @Test
+    void anObjectThroughAnAccessPointHasTheAccessPointsTags() {
+        String point = "arn:aws:s3:us-east-1:111122223333:accesspoint/blue";
+        Map<String, List<String>> keys = IamConditionContextResolver.resourceTags(point + "/object/key.txt",
+                arn -> point.equals(arn) ? Map.of("team", "blue") : Map.of());
+
+        assertEquals(List.of("blue"), keys.get("aws:ResourceTag/team"));
+        assertEquals(List.of("blue"), keys.get("s3:AccessPointTag/team"));
+        assertNull(keys.get("s3:BucketTag/team"));
+    }
+
+    /**
      * A key named after the type a resource lies in reads that resource's tags while {@code aws:ResourceTag} reads its
      * own: an S3 Tables table's {@code s3tables:TableBucketTag} "acts on the tags applied to the table bucket that
      * contains that table".

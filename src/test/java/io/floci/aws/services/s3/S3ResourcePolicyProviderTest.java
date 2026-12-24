@@ -1,8 +1,11 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -51,7 +54,7 @@ class S3ResourcePolicyProviderTest {
     void resolveResourceArnNamesAnExistingBucketInItsOwnPartition() {
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.bucketPartition("commercial-bucket")).thenReturn("aws");
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
 
         assertEquals("arn:aws:s3:::commercial-bucket/documents/hello.txt",
                 provider.resolveResourceArn("s3", "arn:aws-cn:s3:::commercial-bucket/documents/hello.txt"));
@@ -63,7 +66,7 @@ class S3ResourcePolicyProviderTest {
     void aBucketIsInTheRegionS3KeepsForIt() {
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.findBucketRegion("bucket")).thenReturn(Optional.of("eu-west-1"));
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
 
         assertEquals("eu-west-1", provider.resourceRegion("s3", "arn:aws:s3:::bucket/a/key.txt"));
         assertEquals("eu-west-1", provider.resourceRegion("s3", "arn:aws:s3:::bucket"));
@@ -74,7 +77,7 @@ class S3ResourcePolicyProviderTest {
 
     @Test
     void resolveResourceArnLeavesWildcardsAndOtherServicesAlone() {
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(mock(S3Service.class));
+        S3ResourcePolicyProvider provider = withoutAccessPoints(mock(S3Service.class));
 
         assertEquals("arn:aws-cn:s3:::*", provider.resolveResourceArn("s3", "arn:aws-cn:s3:::*"));
         assertEquals("arn:aws-cn:sqs:cn-north-1:000000000000:q",
@@ -95,7 +98,7 @@ class S3ResourcePolicyProviderTest {
         assertEquals("audit-source", S3ResourcePolicyProvider.extractBucketName(
                 "arn:aws-cn:s3:cn-north-1:000000000000:bucket/audit-source"));
 
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(mock(S3Service.class));
+        S3ResourcePolicyProvider provider = withoutAccessPoints(mock(S3Service.class));
         assertEquals("arn:aws:s3:us-east-1:000000000000:bucket/audit-source",
                 provider.resolveResourceArn("s3", "arn:aws:s3:us-east-1:000000000000:bucket/audit-source"));
         assertEquals("arn:aws-cn:s3:cn-north-1:000000000000:bucket/audit-source",
@@ -112,7 +115,7 @@ class S3ResourcePolicyProviderTest {
                 "arn:aws:s3:::example/a+b.txt"));
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.bucketPartition("example")).thenReturn("aws");
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
         assertEquals("arn:aws:s3:::example/a+b.txt",
                 provider.resolveResourceArn("s3", "arn:aws:s3:::example/a+b.txt"));
         assertEquals("arn:aws:s3:::example/report%20file.txt",
@@ -130,7 +133,7 @@ class S3ResourcePolicyProviderTest {
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.findBucketPolicyInfoForAccount("222222222222", "audit-source"))
                 .thenReturn(Optional.of(new S3Service.BucketPolicyInfo("{}", "222222222222")));
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
 
         List<ResourcePolicy> policies = provider.getResourcePolicies("s3",
                 "arn:aws:s3:us-east-1:222222222222:bucket/audit-source");
@@ -154,7 +157,7 @@ class S3ResourcePolicyProviderTest {
         when(s3Service.aclGrantsAccount("bucket", "a/key.txt", "v1", "s3:GetObjectVersion", "222222222222"))
                 .thenReturn(true);
         when(s3Service.aclGrantsAccount("bucket", null, null, "s3:ListBucket", "222222222222")).thenReturn(true);
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
         String account = IamGlobalConditionKeys.key(IamGlobalConditionKeys.ValueSource.PRINCIPAL_ACCOUNT);
         Map<String, List<String>> caller = Map.of(account, List.of("222222222222"));
         Map<String, List<String>> versioned = new HashMap<>(S3ObjectActions.versionConditions("s3:GetObjectVersion",
@@ -170,7 +173,7 @@ class S3ResourcePolicyProviderTest {
 
         S3Service grantingAll = mock(S3Service.class);
         when(grantingAll.aclGrantsAccount(anyString(), any(), any(), anyString(), anyString())).thenReturn(true);
-        S3ResourcePolicyProvider granting = new S3ResourcePolicyProvider(grantingAll);
+        S3ResourcePolicyProvider granting = withoutAccessPoints(grantingAll);
         assertEquals(List.of(), granting.grantees("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", Map.of(), null));
         assertEquals(List.of("222222222222"),
                 granting.grantees("arn:aws:s3:::bucket/a*b.txt", "s3:GetObject", caller, null));
@@ -186,7 +189,7 @@ class S3ResourcePolicyProviderTest {
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.restrictsAccount("bucket", "222222222222")).thenReturn(true);
         when(s3Service.restrictsAccount("111111111111", "tagged", "222222222222")).thenReturn(true);
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
 
         assertTrue(provider.refuses("arn:aws:s3:::bucket", "s3:ListBucket", "222222222222"));
         assertTrue(provider.refuses("arn:aws:s3:::bucket/a/key.txt", "s3:GetObject", "222222222222"));
@@ -207,10 +210,69 @@ class S3ResourcePolicyProviderTest {
     void aBucketCreationIsNotRefusedByTheBucketItCollidesWith() {
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.restrictsAccount("bucket", "222222222222")).thenReturn(true);
-        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+        S3ResourcePolicyProvider provider = withoutAccessPoints(s3Service);
 
         assertFalse(provider.refuses("arn:aws:s3:::bucket", S3ObjectActions.forOperation("CreateBucket"),
                 "222222222222"));
         assertTrue(provider.refuses("arn:aws:s3:::bucket", "s3:ListBucket", "222222222222"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anAccessPointAndAnObjectThroughItHaveTheAccessPointsPolicyAndOwner() {
+        String point = "arn:aws:s3:us-east-1:111111111111:accesspoint/reports";
+        S3AccessPoint accessPoint = new S3AccessPoint("reports", "111111111111", "us-east-1", "bucket",
+                "222222222222", "reports-abc-s3alias", "Internet", null, null);
+        accessPoint.setPolicy("{\"Statement\":[]}");
+        S3AccessPointService service = mock(S3AccessPointService.class);
+        when(service.findByArn(point)).thenReturn(Optional.of(accessPoint));
+        Instance<S3AccessPointService> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(service);
+        S3Service s3Service = mock(S3Service.class);
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service, instance);
+
+        List<ResourcePolicy> expected = List.of(new ResourcePolicy("{\"Statement\":[]}", "111111111111"));
+        assertEquals(expected, provider.getResourcePolicies("s3", point));
+        assertEquals(expected, provider.getResourcePolicies("s3", point + "/object/q1/sales.csv"));
+        assertEquals(List.of(), provider.getResourcePolicies("s3",
+                "arn:aws:s3:us-east-1:111111111111:accesspoint/missing"));
+        // Read as a bucket's, the ARN would name a bucket called "accesspoint", minted again in its partition.
+        assertEquals("", S3ResourcePolicyProvider.extractBucketName(AwsArnUtils.parse(point)));
+        assertEquals(point, provider.resolveResourceArn("s3", point));
+        verify(s3Service, never()).findBucketPolicyInfo(anyString());
+    }
+
+    /**
+     * RestrictPublicBuckets "blocks all cross-account access to the access point or bucket" whose policy is public: a
+     * request through an access point is refused on the access point's own setting and policy, not its bucket's.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void anAccessPointRestrictingItsPublicPolicyRefusesTheAccountsItRestricts() {
+        String point = "arn:aws:s3:us-east-1:111111111111:accesspoint/reports";
+        S3AccessPoint accessPoint = new S3AccessPoint("reports", "111111111111", "us-east-1", "bucket",
+                "111111111111", "reports-abc-s3alias", "Internet", null, null);
+        S3AccessPointService service = mock(S3AccessPointService.class);
+        when(service.findByArn(point)).thenReturn(Optional.of(accessPoint));
+        when(service.restrictsAccount(accessPoint, "222222222222")).thenReturn(true);
+        Instance<S3AccessPointService> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(service);
+        S3Service s3Service = mock(S3Service.class);
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service, instance);
+
+        assertTrue(provider.refuses(point, "s3:ListBucket", "222222222222"));
+        assertTrue(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "222222222222"));
+        assertFalse(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "111111111111"));
+        assertFalse(provider.refuses("arn:aws:s3:us-east-1:111111111111:accesspoint/missing", "s3:ListBucket",
+                "222222222222"));
+        verify(s3Service, never()).restrictsAccount(anyString(), anyString());
+    }
+
+    /** A provider over {@code s3Service} whose access point service does not resolve, as with none running. */
+    @SuppressWarnings("unchecked")
+    private static S3ResourcePolicyProvider withoutAccessPoints(S3Service s3Service) {
+        return new S3ResourcePolicyProvider(s3Service, mock(Instance.class));
     }
 }
