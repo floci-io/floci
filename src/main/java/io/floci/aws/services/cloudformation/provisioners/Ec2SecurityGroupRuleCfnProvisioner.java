@@ -107,20 +107,20 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 throw e;
             }
             describe(ctx.region(), groupId, defaultRule, perm);
-            if (hadPrevious) {
-                // The update can still fail, so the previous rule stands until it commits.
-                Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
-                r.setPhysicalId(defaultRule.getSecurityGroupRuleId());
-                r.getAttributes().put("Id", defaultRule.getSecurityGroupRuleId());
-                ReplacementCleanup.record(r, ctx, priorAttributes);
-                return;
-            }
             rules = List.of(defaultRule);
         }
 
-        if (hadPrevious) {
+        if (!ingress) {
+            revokeDefaultEgress(groupId, rules, ctx);
+        }
+        // An update that replaces a rule with one equal to the default can still fail, so the previous
+        // rule stands until it commits.
+        boolean recordsReplacement = hadPrevious && rules.stream().anyMatch(
+                Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress);
+        if (hadPrevious && !recordsReplacement) {
             ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
         }
+        Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
         // id is only a fallback for the (unreachable in practice) case of no rule being recorded —
         // a null physical id would make the stack skip this resource on delete.
@@ -129,6 +129,9 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 : r.getLogicalId();
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
+        if (recordsReplacement) {
+            ReplacementCleanup.record(r, ctx, priorAttributes);
+        }
     }
 
     /** A description-only update records no replacement, so the default would leave the snapshot behind. */
@@ -204,22 +207,47 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     /**
      * The rule EC2 gave the stack's group when it was created, if that is what {@code perm} declares.
      * The declared rule takes its place rather than failing as a duplicate: CDK writes one for every
-     * group with {@code disableInlineRules} and {@code allowAllOutbound}. A rule that a resource of the
-     * stack already declares, on its own or inline, is not the default any more.
+     * group with {@code disableInlineRules} and {@code allowAllOutbound}.
      */
     private Optional<SecurityGroupRule> findDefaultEgressRule(String groupId, IpPermission perm, ProvisionContext ctx) {
+        return defaultEgressRules(groupId, ctx).stream()
+                .filter(rule -> "-1".equals(perm.getIpProtocol()) && sameCidr(rule, perm))
+                .findFirst();
+    }
+
+    /**
+     * Revokes the default egress rules of the stack's group, IPv4 and IPv6, once a separate egress rule
+     * is {@code created} for it, as CloudFormation does. Nothing puts them back later.
+     */
+    private void revokeDefaultEgress(String groupId, List<SecurityGroupRule> created, ProvisionContext ctx) {
+        List<String> createdIds = created.stream().map(SecurityGroupRule::getSecurityGroupRuleId).toList();
+        for (SecurityGroupRule rule : defaultEgressRules(groupId, ctx)) {
+            if (!createdIds.contains(rule.getSecurityGroupRuleId())) {
+                ec2Service.deleteSecurityGroupRule(ctx.region(), rule.getSecurityGroupRuleId());
+            }
+        }
+    }
+
+    /**
+     * The rules EC2 gave the stack's group by itself. A rule that a resource of the stack already
+     * declares, on its own or inline, is not a default any more. A group outside the stack has none
+     * here: another stack may declare the rule, which this one cannot see.
+     */
+    private List<SecurityGroupRule> defaultEgressRules(String groupId, ProvisionContext ctx) {
         Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
         if (group.isEmpty()) {
-            return Optional.empty();
+            return List.of();
         }
         return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
-                .filter(rule -> rule.isEgress() && rule.getDescription() == null
-                        && "-1".equals(rule.getIpProtocol()) && "-1".equals(perm.getIpProtocol())
-                        && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
-                        && sameCidr(rule, perm))
+                .filter(rule -> isAllTrafficEgress(rule) && rule.getDescription() == null)
                 .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
                         && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
-                .findFirst();
+                .toList();
+    }
+
+    private static boolean isAllTrafficEgress(SecurityGroupRule rule) {
+        return rule.isEgress() && "-1".equals(rule.getIpProtocol())
+                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()));
     }
 
     /**

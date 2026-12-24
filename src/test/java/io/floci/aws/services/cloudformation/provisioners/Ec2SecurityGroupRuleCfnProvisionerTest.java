@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -250,6 +251,71 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 Map.of(Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR, "-1|0.0.0.0/0|||")));
 
         assertDuplicate(ctx);
+    }
+
+    @Test
+    void anotherEgressRuleRevokesTheDefaultOnceItStands() {
+        ProvisionContext ctx = ctxWithEgressBeside(null);
+
+        provisioner.provision(resource(EGRESS, "Https"), https(), ctx);
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList());
+        order.verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-default");
+    }
+
+    @Test
+    void anotherEgressRuleKeepsAnAllTrafficRuleWithADescription() {
+        ProvisionContext ctx = ctxWithEgressBeside("added by hand");
+
+        provisioner.provision(resource(EGRESS, "Https"), https(), ctx);
+
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
+    void aRefusedEgressRuleKeepsTheDefault() {
+        ProvisionContext ctx = ctxWithEgressBeside(null);
+        when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Malformed", "bad rule", 400));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource(EGRESS, "Https"), https(), ctx));
+
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    /** A replacement that takes over a default added again by hand still leaves the old rule until the commit. */
+    @Test
+    void anUpdateThatTakesTheDefaultOverKeepsThePreviousRule() {
+        ProvisionContext ctx = ctxWithDefaultEgress(null);
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        StackResource r = resource(EGRESS, "Rule");
+        r.setPhysicalId("sgr-old");
+        r.getAttributes().put("Id", "sgr-old");
+        ProvisionContext update = new ProvisionContext(ctx.engine(), "us-east-1", "000000000000", "my-stack", "sgr-old");
+
+        provisioner.provision(r, allTraffic(), update);
+
+        assertEquals("sgr-default", r.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("sgr-old", r.getPhysicalId());
+        assertEquals("sgr-old", r.getAttributes().get("Id"));
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-default");
+    }
+
+    /** A context for a stack's group with an all-traffic egress rule, and an authorize that accepts one beside it. */
+    private ProvisionContext ctxWithEgressBeside(String description) {
+        ProvisionContext ctx = ctxWithDefaultEgress(description);
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        doReturn(List.of(rule("sgr-https"))).when(ec2)
+                .authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList());
+        return ctx;
+    }
+
+    private ObjectNode https() {
+        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "tcp")
+                .put("FromPort", 443).put("ToPort", 443).put("CidrIp", "10.0.0.0/16");
     }
 
     /** A context for a group whose one rule allows all outbound traffic, and an authorize that repeats it. */
