@@ -2477,6 +2477,134 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithZeppelinRunsItsServerAsItBecomesReadyWithItsClassifications() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withZeppelin = fixture.withZeppelin(false, false);
+        EmrCluster requested = cluster("zeppelin", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "zeppelin-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"ZEPPELIN_PORT": "9002", "ZEPPELIN_MEM": "-Xmx2g"}}]},
+                 {"Classification": "zeppelin-site", "Properties": {"zeppelin.server.port": "9001"}},
+                 {"Classification": "spark-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"PYSPARK_PYTHON": "/usr/bin/python3.11"}}]}]""");
+        String id = withZeppelin.runJobFlow(requested, REGION).getId();
+        List<Optional<EmrClusterHostRoutes.HostedCluster>> hostedWhileRunning = new ArrayList<>();
+        runner.whileRunning = () -> hostedWhileRunning.add(withZeppelin.zeppelinCluster(id));
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of(EmrZeppelin.COMMAND_FOLDER + "/" + EmrZeppelin.COMMAND_NAME), job.command());
+        assertTrue(job.runId().startsWith("zeppelin-" + id + "-"), job.runId());
+        assertEquals(List.of(true), fixture.releaseImages.zeppelin);
+        // It listens for Floci at the port its zeppelin-env names, ahead of its zeppelin-site's, with no time limit.
+        assertEquals(9002, job.listenPort());
+        assertEquals(Duration.ZERO, job.timeout());
+        assertEquals(EmrZeppelin.site(Map.of("zeppelin.server.port", "9001")),
+                job.environment().get(EmrZeppelin.SITE_VARIABLE));
+        assertEquals("9002", job.environment().get(EmrZeppelin.PORT_VARIABLE));
+        // Its Spark interpreter's spark-submit gets the cluster's spark-env, as a step does.
+        assertEquals("/usr/bin/python3.11", job.environment().get("PYSPARK_PYTHON"));
+        assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 9002,
+                null))), hostedWhileRunning);
+        // Its server is the cluster's Zeppelin's alone.
+        assertEquals(Optional.empty(), withZeppelin.livyCluster(id));
+    }
+
+    @Test
+    void aClusterWithLivyAndZeppelinRunsBothServersEachEndingOnItsOwn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService both = fixture.withZeppelin(true, false);
+        EmrCluster requested = cluster("both", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}, {\"Name\": \"Zeppelin\"}]");
+        String id = both.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+
+        // Each on a thread of its own, which runs its server as a command on the cluster, on another.
+        assertEquals(2, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
+                List.of(EmrZeppelin.COMMAND_FOLDER + "/" + EmrZeppelin.COMMAND_NAME)),
+                runner.jobs.stream().map(SparkJobRunner.Job::command).toList());
+        assertEquals(String.format(EmrClusterHostRoutes.NOT_RUN, id, "Livy", "its server exited with code 1"),
+                both.livyCluster(id).orElseThrow().refusal());
+        assertEquals(String.format(EmrClusterHostRoutes.NOT_RUN, id, "Zeppelin", "its server exited with code 1"),
+                both.zeppelinCluster(id).orElseThrow().refusal());
+    }
+
+    @Test
+    void aClusterWithZeppelinRunsNoServerWithIamEnforcementOnWhereItsHostRefusesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        // It takes no credentials.
+        EmrService enforced = fixture.withZeppelin(false, true);
+        EmrCluster on = cluster("zeppelin-enforced", true);
+        on.setApplications("[{\"Name\": \"Zeppelin\"}]");
+        String onId = enforced.runJobFlow(on, REGION).getId();
+        enforced.startZeppelinServer(onId);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, onId, "WAITING",
+                EmrZeppelin.PORT, String.format(EmrZeppelin.SERVER_REFUSED, onId))), enforced.zeppelinCluster(onId));
+        // None where Floci's Zeppelin is off.
+        assertEquals(Optional.empty(), service.zeppelinCluster(onId));
+    }
+
+    @Test
+    void aClusterWithZeppelinRunsNoServerOnAReleaseWhoseSparkItsInterpreterRefuses() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withZeppelin = fixture.withZeppelin(false, false);
+        EmrCluster requested = cluster("zeppelin-5", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        requested.setReleaseLabel("emr-5.36.2");
+        String id = withZeppelin.runJobFlow(requested, REGION).getId();
+
+        withZeppelin.startZeppelinServer(id);
+
+        assertTrue(runner.jobs.stream().noneMatch(job -> job.runId().startsWith("zeppelin-")), runner.jobs.toString());
+        assertEquals(Optional.empty(), withZeppelin.zeppelinCluster(id));
+    }
+
+    @Test
+    void aClusterBootstrappedWhileFlocisZeppelinWasOffRunsNoZeppelinServer() {
+        // Its bootstrap actions left an image made without Zeppelin, which its commands keep running in.
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrCluster requested = bootstrapped(cluster("zeppelin-off", true));
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
+        bootstrapping.runStepThread();
+        EmrService withZeppelin = bootstrapping.withZeppelin(false, false);
+
+        withZeppelin.startZeppelinServer(cluster.getId());
+
+        assertFalse(withZeppelin.describeCluster(cluster.getId()).isBootstrapImageHasZeppelin());
+        assertEquals(0, bootstrapping.stepThreadsWaiting());
+        assertEquals(Optional.empty(), withZeppelin.zeppelinCluster(cluster.getId()));
+    }
+
+    @Test
+    void aClusterBootstrappedWithFlocisZeppelinKeepsItsZeppelin() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrService withZeppelin = bootstrapping.withZeppelin(false, false);
+        EmrCluster requested = bootstrapped(cluster("zeppelin-on", true));
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+        EmrCluster cluster = withZeppelin.runJobFlow(requested, REGION);
+
+        bootstrapping.runStepThread();
+
+        assertTrue(withZeppelin.describeCluster(cluster.getId()).isBootstrapImageHasZeppelin());
+        assertEquals(List.of(true), bootstrapping.releaseImages.zeppelin);
+        assertTrue(withZeppelin.zeppelinCluster(cluster.getId()).isPresent());
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);

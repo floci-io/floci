@@ -27,7 +27,7 @@ public class HbaseDistribution {
     // What HBase runs from: its launcher, its configuration, its jars, its web interfaces' files and its licence; its
     // docs stay out.
     static final ApacheDistribution.Layout HBASE = new ApacheDistribution.Layout("/usr/lib", "hbase",
-            Set.of("bin", "conf", "lib", "hbase-webapps"), Set.of("LICENSE.txt", "NOTICE.txt"), false, List.of(),
+            Set.of("bin", "conf", "lib", "hbase-webapps"), Set.of("LICENSE.txt", "NOTICE.txt"), Set.of(), List.of(),
             Map.of());
     // The jars of Apache Hadoop's own modules HBase's build bundles, which HBase on the release's Hadoop goes without;
     // Hadoop's shaded third-party libraries stay, as with them HBase 2.6.4 ran on emr-7.5.0's Hadoop (measured).
@@ -36,21 +36,18 @@ public class HbaseDistribution {
             "lib/hadoop-minicluster-", "lib/hadoop-minikdc-", "lib/hadoop-registry-", "lib/hadoop-yarn-");
     // What HBase on the release's Hadoop runs from: HBase's, but those jars.
     static final ApacheDistribution.Layout HBASE_ON_RELEASE_HADOOP = new ApacheDistribution.Layout(HBASE.folder(),
-            HBASE.name(), HBASE.folders(), HBASE.files(), HBASE.topJars(), HADOOP_JARS, HBASE.written());
+            HBASE.name(), HBASE.folders(), HBASE.files(), HBASE.topSuffixes(), HADOOP_JARS, HBASE.written());
     // What ZooKeeper runs from: its launcher, its configuration, its jars and its licence; its docs stay out.
     static final ApacheDistribution.Layout ZOOKEEPER = new ApacheDistribution.Layout("/usr/lib", "zookeeper",
-            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), false, List.of(), Map.of());
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
-    // A download that sends nothing for this long has stalled, and the next URL is tried.
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
+            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), Set.of(), List.of(), Map.of());
 
     private final ApacheDistribution hbase;
     private final ApacheDistribution zookeeper;
 
     @Inject
     public HbaseDistribution(EmulatorConfig config) {
-        this(config.services().emr().hbase(), CONNECT_TIMEOUT, READ_TIMEOUT,
-                Path.of(System.getProperty("java.io.tmpdir")));
+        this(config.services().emr().hbase(), ApacheDistribution.CONNECT_TIMEOUT,
+                ApacheDistribution.READ_TIMEOUT, ApacheDistribution.downloads());
     }
 
     HbaseDistribution(EmulatorConfig.EmrHbaseConfig config, Duration connectTimeout, Duration readTimeout,

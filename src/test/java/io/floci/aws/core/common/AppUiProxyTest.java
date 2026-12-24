@@ -11,6 +11,13 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.http.UpgradeRejectedException;
+import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketConnectOptions;
+import io.vertx.core.net.NetClient;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
@@ -21,12 +28,16 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,12 +64,19 @@ class AppUiProxyTest {
     private final AtomicReference<MultiMap> interfaceSaw = new AtomicReference<>();
     private final AtomicReference<String> interfaceSawUri = new AtomicReference<>();
     private final AtomicReference<Buffer> interfaceSawBody = new AtomicReference<>();
+    // A handshake under /silent the interface has had, which it never answers, and each of its connections that closed.
+    private final CompletableFuture<Void> silentHandshake = new CompletableFuture<>();
+    private final CompletableFuture<Void> interfaceConnectionClosed = new CompletableFuture<>();
     // What the interface answers each request with.
     private volatile Answer answer = (response, body) -> response.end();
     private Vertx vertx;
     private HttpServer floci;
     private HttpServer node;
     private HttpClient client;
+    // The browser's clients, held for the test's length: Vert.x closes a client, and its connections, once nothing
+    // holds it.
+    private WebSocketClient webSockets;
+    private NetClient browsers;
 
     /** How the stand-in interface answers. */
     private interface Answer {
@@ -73,7 +91,21 @@ class AppUiProxyTest {
             interfaceSawUri.set(request.uri());
             interfaceSawBody.set(body);
             answer.answer(request.response(), body);
-        })).listen(0, "127.0.0.1"));
+        })).connectionHandler(connection -> connection.closeHandler(closed -> interfaceConnectionClosed.complete(null))
+        ).webSocketHandshakeHandler(handshake -> {
+            // A socket under /refused is turned down, one under /silent never answered; any other echoes what it gets,
+            // with its path and Host.
+            if (handshake.path().startsWith("/refused")) {
+                handshake.reject(403);
+            } else if (handshake.path().startsWith("/silent")) {
+                silentHandshake.complete(null);
+            } else {
+                handshake.accept();
+            }
+        }).webSocketHandler(socket -> {
+            String host = socket.headers().get("host");
+            socket.textMessageHandler(text -> socket.writeTextMessage(text + " on " + socket.uri() + " at " + host));
+        }).listen(0, "127.0.0.1"));
         when(appUis.hostLabel()).thenReturn("emrappui");
         when(appUis.service()).thenReturn("emr");
         when(otherService.hostLabel()).thenReturn("other-ui");
@@ -86,6 +118,8 @@ class AppUiProxyTest {
         router.route().handler(context -> context.response().setStatusCode(404).end("not a link"));
         floci = await(vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1"));
         client = vertx.createHttpClient();
+        webSockets = vertx.createWebSocketClient();
+        browsers = vertx.createNetClient();
     }
 
     @AfterEach
@@ -178,6 +212,73 @@ class AppUiProxyTest {
         Answered response = send(HttpMethod.GET, "/logs/yarn.log", null);
 
         assertEquals(large, response.body().toString());
+    }
+
+    @Test
+    void aWebSocketAPageOpensIsTunnelledToTheInterface() throws Exception {
+        routeTo(node.actualPort());
+
+        WebSocket socket = await(webSockets.connect(webSocket("/ws?user=anonymous")));
+        CompletableFuture<String> echoed = new CompletableFuture<>();
+        socket.textMessageHandler(echoed::complete);
+        socket.writeTextMessage("{\"op\":\"LIST_NOTES\"}");
+
+        assertEquals("{\"op\":\"LIST_NOTES\"} on /ws?user=anonymous at " + HOST + ":4566",
+                echoed.get(10, TimeUnit.SECONDS));
+        await(socket.close());
+    }
+
+    @Test
+    void aWebSocketTheInterfaceTurnsDownIsAnsweredAsItWas() {
+        routeTo(node.actualPort());
+
+        ExecutionException failed = assertThrows(ExecutionException.class,
+                () -> await(webSockets.connect(webSocket("/refused"))));
+
+        assertEquals(403, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
+    }
+
+    @Test
+    void aWebSocketTheInterfaceTurnsDownWithAnAnswerItCutsShortIsABadGateway() throws Exception {
+        // An interface that turns the handshake down with a body it says is longer than what it sends, then goes.
+        NetServer cutting = await(vertx.createNetServer().connectHandler(socket -> socket.handler(request -> {
+            socket.write("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nshort");
+            socket.close();
+        })).listen(0, "127.0.0.1"));
+        routeTo(cutting.actualPort());
+
+        ExecutionException failed = assertThrows(ExecutionException.class,
+                () -> await(webSockets.connect(webSocket("/refused"))));
+
+        assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
+    }
+
+    @Test
+    void aWebSocketTheInterfaceNeverAnswersIsABadGatewayOnceItsDeadlinePasses() {
+        routeTo(node.actualPort());
+
+        ExecutionException failed = assertThrows(ExecutionException.class,
+                () -> await(webSockets.connect(webSocket("/silent"))));
+
+        assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
+    }
+
+    @Test
+    void aWebSocketTheBrowserGivesUpOnIsGivenUpOnTheInterfaceToo() throws Exception {
+        routeTo(node.actualPort());
+        // A proxy that would wait a minute for the interface to answer.
+        Router patient = Router.router(vertx);
+        new AppUiProxy(List.of(appUis, otherService), services, vertx, Duration.ofMinutes(1)).register(patient);
+        HttpServer patientFloci = await(vertx.createHttpServer().requestHandler(patient).listen(0, "127.0.0.1"));
+        NetSocket browser = await(browsers.connect(patientFloci.actualPort(), "127.0.0.1"));
+        browser.write("GET /silent HTTP/1.1\r\nHost: " + HOST + ":4566\r\nUpgrade: websocket\r\n"
+                + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                + "Sec-WebSocket-Version: 13\r\n\r\n");
+        silentHandshake.get(10, TimeUnit.SECONDS);
+
+        await(browser.close());
+
+        interfaceConnectionClosed.get(10, TimeUnit.SECONDS);
     }
 
     @Test
@@ -302,6 +403,12 @@ class AppUiProxyTest {
         return await(client.request(options).compose(request -> body == null ? request.send()
                 : request.send(Buffer.buffer(body)))
                 .compose(response -> response.body().map(read -> new Answered(response, read))));
+    }
+
+    // A WebSocket's handshake to the interface's host, through Floci.
+    private WebSocketConnectOptions webSocket(String uri) {
+        return new WebSocketConnectOptions().setHost("127.0.0.1").setPort(floci.actualPort()).setURI(uri)
+                .addHeader("Host", HOST + ":4566");
     }
 
     private static <T> T await(Future<T> future) throws Exception {

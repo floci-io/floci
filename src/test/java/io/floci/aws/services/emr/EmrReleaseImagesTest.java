@@ -98,8 +98,9 @@ class EmrReleaseImagesTest {
     private final HbaseDistribution hbase = mock(HbaseDistribution.class);
     private final PhoenixDistribution phoenix = mock(PhoenixDistribution.class);
     private final LivyDistribution livy = mock(LivyDistribution.class);
+    private final ZeppelinDistribution zeppelin = mock(ZeppelinDistribution.class);
     private final EmrReleaseImages images = new EmrReleaseImages(lifecycle, containerBuilder, imageCache, config,
-            pig, sqoop, hbase, phoenix, livy);
+            pig, sqoop, hbase, phoenix, livy, zeppelin);
 
     @Test
     void aCopyPutsItsSourceUnderItsNameInItsFolderAndTezsGoodiesLinksLeadToTheHiveImagesCopy() throws IOException {
@@ -321,6 +322,40 @@ class EmrReleaseImagesTest {
         makesMissing("emr-spark-8.2.0", false, false, null, false, false, true);
 
         verifyNoInteractions(livy);
+    }
+
+    @Test
+    void anImageForAClusterWithZeppelinDownloadsZeppelinsServerWithFlocisCommand() throws IOException {
+        Path zeppelinDownload = emptyDownload("floci-zeppelin-");
+        when(zeppelin.identity()).thenReturn("zeppelin z");
+        when(zeppelin.download()).thenReturn(zeppelinDownload);
+        copiedInto = new ArrayList<>();
+
+        makesMissing("emr-7.5.0", ReleaseImages.Contents.HADOOP.withZeppelin(true));
+
+        verify(zeppelin).download();
+        // The download goes once the image is made of it.
+        assertFalse(Files.exists(zeppelinDownload));
+        // Floci's command for the server goes beside Zeppelin's launchers, and runs.
+        byte[] command = copiedInto.stream().filter(archive -> archive.getKey().equals(EmrZeppelin.COMMAND_FOLDER))
+                .findFirst().orElseThrow().getValue();
+        assertEquals(List.of(EmrZeppelin.COMMAND_NAME + " = " + EmrZeppelin.SERVER_COMMAND), entries(command));
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(command))) {
+            assertEquals(0755, in.getNextEntry().getMode() & 0777);
+        }
+        // An image with Zeppelin is another than one without.
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-7.5.0", SPARK, HIVE, ReleaseImages.Contents.HADOOP);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        verify(zeppelin).identity();
+    }
+
+    @Test
+    void zeppelinIsNotDownloadedForAReleaseOfTheRuntimeForApacheSpark() {
+        makesMissing("emr-spark-8.2.0", ReleaseImages.Contents.HADOOP.withZeppelin(true));
+
+        verifyNoInteractions(zeppelin);
     }
 
     @Test
@@ -688,7 +723,8 @@ class EmrReleaseImagesTest {
         when(lifecycle.getDockerClient()).thenReturn(daemon);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         EmrReleaseImages cached = new EmrReleaseImages(lifecycle, containerBuilder,
-                new ImageCacheService(daemon, cacheConfig), config, pig, sqoop, hbase, phoenix, livy);
+                new ImageCacheService(daemon, cacheConfig), config, pig, sqoop, hbase, phoenix, livy,
+                zeppelin);
 
         cached.image("emr-7.5.0", SPARK, HIVE, true, false);
         tags.put(HIVE, "sha256:newer-hive");

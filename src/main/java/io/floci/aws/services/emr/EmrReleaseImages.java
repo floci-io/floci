@@ -50,9 +50,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * folder apart, which only its primary node's daemons run from. For a cluster with Pig, which no AWS image carries,
  * the image gets Tez, as Pig's scripts run on it, and Apache Pig, downloaded as it is made ({@link PigDistribution}),
  * whose checksum its name holds, and for one with Livy, Apache Livy's server ({@link LivyDistribution}) with Floci's
- * command for it, by its checksum too. For a cluster with Floci's query engine, it gets the engine's CLI from the image
- * the cluster's coordinator runs, never started either, and EMR's command for it ({@link EmrQueryEngine#command}),
- * and its name holds that image's id.
+ * command for it, by its checksum too, as for one with Zeppelin, Apache Zeppelin's ({@link ZeppelinDistribution}).
+ * For a cluster with Floci's query engine, it gets the engine's CLI from the image the cluster's coordinator runs,
+ * never started either, and EMR's command for it ({@link EmrQueryEngine#command}), and its name holds that image's
+ * id.
  */
 @ApplicationScoped
 public class EmrReleaseImages implements ReleaseImages {
@@ -122,13 +123,14 @@ public class EmrReleaseImages implements ReleaseImages {
     private final HbaseDistribution hbaseDistribution;
     private final PhoenixDistribution phoenixDistribution;
     private final LivyDistribution livyDistribution;
+    private final ZeppelinDistribution zeppelinDistribution;
 
     @Inject
     public EmrReleaseImages(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                             ImageCacheService imageCacheService, EmulatorConfig config,
                             PigDistribution pigDistribution, SqoopDistribution sqoopDistribution,
                             HbaseDistribution hbaseDistribution, PhoenixDistribution phoenixDistribution,
-                            LivyDistribution livyDistribution) {
+                            LivyDistribution livyDistribution, ZeppelinDistribution zeppelinDistribution) {
         this.lifecycleManager = lifecycleManager;
         this.containerBuilder = containerBuilder;
         this.imageCacheService = imageCacheService;
@@ -138,6 +140,7 @@ public class EmrReleaseImages implements ReleaseImages {
         this.hbaseDistribution = hbaseDistribution;
         this.phoenixDistribution = phoenixDistribution;
         this.livyDistribution = livyDistribution;
+        this.zeppelinDistribution = zeppelinDistribution;
     }
 
     /** The folder of a release's image holding the Hadoop its primary node's daemons run from, or null for its own. */
@@ -159,6 +162,8 @@ public class EmrReleaseImages implements ReleaseImages {
         HbaseDistribution hbase = contents.hbase() && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
         PhoenixDistribution phoenix = hbase != null && contents.phoenix() ? phoenixDistribution : null;
         LivyDistribution livy = contents.livy() && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
+        ZeppelinDistribution zeppelin = contents.zeppelin() && hadoopFolder(releaseLabel) == null
+                ? zeppelinDistribution : null;
         boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
         String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop, phoenix != null);
         EmrQueryEngine queryEngine = contents.engine();
@@ -168,14 +173,15 @@ public class EmrReleaseImages implements ReleaseImages {
         // What is copied, the Pig and the Sqoop written after it, each by its checksum and the files Floci writes in
         // it, with Floci's command for it, HBase and ZooKeeper, by theirs, with the Hadoop jars HBase goes without and
         // Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for the Query Server, Livy's
-        // server, by its checksum, with Floci's command for it, the engine's CLI with its command, and EMR's Flink with
-        // Floci's defaults for its commands.
+        // server, by its checksum, with Floci's command for it, Zeppelin's, the same, the engine's CLI with its
+        // command, and EMR's Flink with Floci's defaults for its commands.
         String content = copies + (pig != null ? "\n" + pig.identity() + "\n" + PigDistribution.COMMAND : "")
                 + (sqoop != null ? "\n" + sqoop.identity() + "\n" + SqoopDistribution.COMMAND : "")
                 + (hbase != null ? "\n" + hbase.identity() + "\n"
                         + (hbaseOnReleaseHadoop ? HbaseDistribution.HADOOP_JARS + "\n" : "") + hbaseCommand : "")
                 + (phoenix != null ? "\n" + phoenix.identity() + "\n" + EmrPhoenix.QUERY_SERVER_COMMAND : "")
                 + (livy != null ? "\n" + livy.identity() + "\n" + EmrLivy.SERVER_COMMAND : "")
+                + (zeppelin != null ? "\n" + zeppelin.identity() + "\n" + EmrZeppelin.SERVER_COMMAND : "")
                 + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "")
                 + (flink != null ? "\n" + EmrFlink.COPIES + "\n" + EmrFlink.DEFAULTS : "");
         String spark = containerBuilder.resolveImage(sparkImage);
@@ -206,6 +212,7 @@ public class EmrReleaseImages implements ReleaseImages {
                                 + (hbase != null ? ", with HBase and ZooKeeper" : "")
                                 + (phoenix != null ? ", with Phoenix and its Query Server" : "")
                                 + (livy != null ? ", with Livy's server" : "")
+                                + (zeppelin != null ? ", with Zeppelin's server" : "")
                                 + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
                                         : "")
                                 + (flink != null ? ", with EMR's Flink from " + flink : ""),
@@ -227,6 +234,7 @@ public class EmrReleaseImages implements ReleaseImages {
             Path phoenixArchive;
             Path queryServerArchive;
             Path livyArchive;
+            Path zeppelinArchive;
             try {
                 pigArchive = pig != null ? kept(downloaded, pig.download()) : null;
                 sqoopArchive = sqoop != null ? kept(downloaded, sqoop.download()) : null;
@@ -235,6 +243,7 @@ public class EmrReleaseImages implements ReleaseImages {
                 phoenixArchive = phoenix != null ? kept(downloaded, phoenix.downloadPhoenix()) : null;
                 queryServerArchive = phoenix != null ? kept(downloaded, phoenix.downloadQueryServer()) : null;
                 livyArchive = livy != null ? kept(downloaded, livy.download()) : null;
+                zeppelinArchive = zeppelin != null ? kept(downloaded, zeppelin.download()) : null;
             } catch (IOException e) {
                 deleteDownloads(downloaded, repository + ":" + tag);
                 throw new UncheckedIOException(e.getMessage(), e);
@@ -289,6 +298,13 @@ public class EmrReleaseImages implements ReleaseImages {
                             LivyDistribution.LIVY.home(), out -> LivyDistribution.write(livyArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrLivy.COMMAND_FOLDER, EmrLivy.COMMAND_NAME,
                             EmrLivy.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (zeppelinArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, ZeppelinDistribution.ZEPPELIN.folder(),
+                            ZeppelinDistribution.ZEPPELIN.home(),
+                            out -> ZeppelinDistribution.write(zeppelinArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrZeppelin.COMMAND_FOLDER, EmrZeppelin.COMMAND_NAME,
+                            EmrZeppelin.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();
