@@ -118,6 +118,34 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** The user guide's policy to "Limit the set of tag keys and values that can be used to tag a resource". */
+    @Test
+    void theRequestTagKeyLimitsTheTagsAResourceCanBeGiven() {
+        String name = "iam-req-tag-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-req-tag-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:CreateDBParameterGroup","rds:AddTagsToResource"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:req-tag/Owner":["team-a","team-c"]}}}]
+                """);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            denied(() -> create(limited, "pg", name, "us-east-1", "team-b"));
+            String arn = create(limited, "pg", name, "us-east-1", "team-a");
+            try {
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-c")));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-b"))));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Review", "ok"))));
+                assertEquals(List.of(tag("Owner", "team-c")),
+                        root.listTagsForResource(r -> r.resourceName(arn)).tagList());
+            } finally {
+                delete(root, "pg", name);
+            }
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"cluster,cluster-pg,CreateDBCluster", "db,pg,CreateDBInstance"})
     void aCreateNeedsItsExplicitParameterGroupButTagsOnlyTheNewDatabase(String type, String groupType, String action) {

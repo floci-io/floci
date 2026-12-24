@@ -377,8 +377,9 @@ use the request's account, region, and partition with the `cluster-pg:<group-nam
 
 With IAM enforcement on, a policy can condition on the DB instance a request asks for or names: `rds:DatabaseClass`,
 `rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`, `rds:StorageSize` and
-`rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). `rds:req-tag/<key>` is not
-read; use `aws:RequestTag/<key>`. See [IAM](iam.md) for where each value comes from.
+`rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). The tags a
+request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. See
+[IAM](iam.md) for where each value comes from.
 
 ## Boolean parameters
 

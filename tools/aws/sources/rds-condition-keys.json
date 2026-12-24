@@ -9,7 +9,7 @@
     ],
     "fetcher": "tools/aws/fetch_rds_conditions.py",
     "retrieved": "2026-12-24",
-    "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore names for it on each operation listing it, and the member of the DB instance holding it; the keys whose rows give them a resource's tags; and the user guide's policy conditioning every resource of a create."
+    "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore names for it on each operation listing it, and the member of the DB instance holding it; the keys whose rows give them a resource's tags; the key whose row gives it a request's; and the user guide's policy conditioning every resource of a create."
   },
   "keys": [
     {
@@ -311,6 +311,10 @@
       "row": "Filters access by the tag attached to a DB subnet group"
     }
   ],
+  "requestTagKey": {
+    "prefix": "rds:req-tag/",
+    "row": "Filters access by the set of tag keys and values that can be used to tag a resource"
+  },
   "everyResource": {
     "operation": "CreateDBInstance",
     "keys": [
