@@ -4092,7 +4092,7 @@ public class DynamoDbService {
      */
     static String recoveryPeriodViolation(long recoveryPeriodInDays) {
         return SmithyValidationErrors.outOfRange("pointInTimeRecoverySpecification.recoveryPeriodInDays",
-                recoveryPeriodInDays, 1, DEFAULT_RECOVERY_PERIOD_DAYS);
+                recoveryPeriodInDays, 1, MAX_RECOVERY_PERIOD_DAYS);
     }
 
     /** Enabling a disabled table starts the restore window over, as on AWS. */
@@ -6225,6 +6225,8 @@ public class DynamoDbService {
     // The live table object is shared and later mutated in place, so a backup keeps its own copy.
     private static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
 
+    /** The longest recovery period the PointInTimeRecoverySpecification.RecoveryPeriodInDays reference allows. */
+    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
     private static final int DEFAULT_RECOVERY_PERIOD_DAYS = 35;
     private static final int SYSTEM_BACKUP_RETENTION_DAYS = 35;
 
