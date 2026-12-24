@@ -16,6 +16,8 @@ import java.util.List;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -200,6 +202,38 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
                     equalTo("ENABLED"));
     }
 
+    @Test
+    void removingTheGlobalTableReplicaBlockDisablesRecovery() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-pitr-gt-rm-" + suffix;
+        String table = "pitr-gt-rm-table-" + suffix;
+
+        cloudFormation(stack, "CreateStack", GLOBAL_TABLE_TEMPLATE.formatted(table, ENABLED, ""));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+
+        cloudFormation(stack, "UpdateStack", GLOBAL_TABLE_TEMPLATE.formatted(table, "", ""));
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        describeContinuousBackups(table)
+            .body("ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus",
+                    equalTo("DISABLED"));
+    }
+
+    @Test
+    void aGlobalTableUpdateThatFailsOnALaterResourceRestoresItsReplicaRegions() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-replica-rb-" + suffix;
+        String table = "replica-rb-table-" + suffix;
+
+        cloudFormation(stack, "CreateStack", GLOBAL_TABLE_TEMPLATE.formatted(table, "", ""));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+
+        cloudFormation(stack, "UpdateStack", GLOBAL_TABLE_TEMPLATE.formatted(table, "}, {\"Region\": \"eu-west-1\"",
+                FAILING_RESOURCE.formatted(suffix)));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        describeTable(table)
+            .body("Table.Replicas.RegionName", not(hasItem("eu-west-1")));
+    }
+
     @AfterEach
     void deleteStacks() {
         stacks.forEach(this::deleteStack);
@@ -227,6 +261,15 @@ class CloudFormationDynamoDbPointInTimeRecoveryIntegrationTest {
             .formParam("StackName", stack)
         .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack, CFN_AUTH);
+    }
+
+    private ValidatableResponse describeTable(String table) {
+        return given()
+            .contentType("application/x-amz-json-1.0")
+            .header("Authorization", DDB_AUTH)
+            .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
+            .body("{\"TableName\": \"" + table + "\"}")
+        .when().post("/").then().statusCode(200);
     }
 
     private ValidatableResponse describeContinuousBackups(String table) {

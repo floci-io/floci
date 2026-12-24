@@ -356,7 +356,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl,
                         pointInTimeRecoveryManaged(r, props, ctx)
                                 ? dynamoDb.tables().pointInTimeRecovery(scope, tableName) : null, kinesisManaged,
-                        policyApplies, priorPolicy);
+                        policyApplies, priorPolicy, plainTable ? null : table.getReplicaRegions());
             }
 
             reconcileTags(scope, table.getTableArn(), currentTags,
@@ -720,13 +720,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * Applies the declared point-in-time recovery: a table's {@code PointInTimeRecoverySpecification}, or for a
      * global table the one on the replica in the deployment region. A table's block the previous template declared
      * and this one removed turns recovery off, as with TimeToLiveSpecification; a global table's replica block
-     * removed is left as it is.
+     * removed turns it off too, as AWS defaults an unspecified replica to recovery disabled.
      */
     private void reconcilePointInTimeRecovery(Scope scope, String tableName, StackResource r, JsonNode props,
                                               ProvisionContext ctx) {
-        JsonNode spec = pointInTimeRecoverySpec(r, props, ctx);
+        JsonNode spec = pointInTimeRecoverySpec(r, props, ctx.engine(), ctx);
         if (spec == null) {
-            if (TABLE.equals(r.getResourceType()) && ctx.previouslyDeclared(POINT_IN_TIME_RECOVERY)
+            if (previousPointInTimeRecoveryDeclared(r, ctx)
                     && dynamoDb.tables().pointInTimeRecovery(scope, tableName).enabled()) {
                 dynamoDb.tables().updatePointInTimeRecovery(scope, tableName, false, null);
             }
@@ -743,27 +743,33 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /** Whether the template declares, or the previous one declared, recovery for this resource. */
     private boolean pointInTimeRecoveryManaged(StackResource r, JsonNode props, ProvisionContext ctx) {
-        return pointInTimeRecoverySpec(r, props, ctx) != null
-                || TABLE.equals(r.getResourceType()) && ctx.previouslyDeclared(POINT_IN_TIME_RECOVERY);
+        return pointInTimeRecoverySpec(r, props, ctx.engine(), ctx) != null
+                || previousPointInTimeRecoveryDeclared(r, ctx);
     }
 
-    private JsonNode pointInTimeRecoverySpec(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private boolean previousPointInTimeRecoveryDeclared(StackResource r, ProvisionContext ctx) {
+        return ctx.isUpdate()
+                && pointInTimeRecoverySpec(r, ctx.priorProperties(), ctx.priorEngine(), ctx) != null;
+    }
+
+    private JsonNode pointInTimeRecoverySpec(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
+                                             ProvisionContext ctx) {
         if (props == null) {
             return null;
         }
         JsonNode owner = props;
         if (GLOBAL_TABLE.equals(r.getResourceType())) {
             owner = null;
-            JsonNode replicas = ctx.engine().resolveNode(props.get("Replicas"));
+            JsonNode replicas = engine.resolveNode(props.get("Replicas"));
             if (replicas != null && replicas.isArray()) {
                 for (JsonNode replica : replicas) {
-                    if (ctx.region().equals(ctx.engine().resolve(replica.path("Region")))) {
+                    if (ctx.region().equals(engine.resolve(replica.path("Region")))) {
                         owner = replica;
                     }
                 }
             }
         }
-        JsonNode spec = owner != null ? ctx.engine().resolveNode(owner.get(POINT_IN_TIME_RECOVERY)) : null;
+        JsonNode spec = owner != null ? engine.resolveNode(owner.get(POINT_IN_TIME_RECOVERY)) : null;
         return spec == null || spec.isNull() ? null : spec;
     }
 
@@ -902,7 +908,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
                                              Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
                                              boolean kinesisManaged, boolean policyApplies,
-                                             String resourcePolicy) {
+                                             String resourcePolicy, List<String> replicaRegions) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
@@ -917,6 +923,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (pitr != null) {
             snapshot.put("pitrEnabled", pitr.enabled());
             snapshot.put("pitrRecoveryPeriodInDays", pitr.recoveryPeriodInDays());
+        }
+        if (replicaRegions != null) {
+            ArrayNode regions = snapshot.putArray("replicaRegions");
+            replicaRegions.forEach(regions::add);
         }
         if (policyApplies) {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
@@ -987,11 +997,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the tags, capacity, stream setting, TTL setting, resource policy and Kinesis streaming destinations an
-     * in-place table update changed. All of them go back or none is claimed: restoring one alone would report a
+     * Puts back the tags, capacity, stream setting, TTL setting, point-in-time recovery, a global table's replica
+     * regions, resource policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is claimed: restoring one alone would report a
      * rollback while the others stayed changed. A snapshot without destinations leaves them as they
-     * are. Only an in-place {@code AWS::DynamoDB::Table} update takes the snapshot; a replacing update is
-     * undone by its recorded replacement and a global table reports that rollback is not implemented. The
+     * are. Only an in-place table or global table update takes the snapshot; a replacing update is
+     * undone by its recorded replacement. The
      * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
      * next attempt.
      */
@@ -1052,6 +1062,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (!priorPitr.equals(dynamoDb.tables().pointInTimeRecovery(scope, tableName))) {
                 dynamoDb.tables().updatePointInTimeRecovery(scope, tableName, priorPitr.enabled(),
                         priorPitr.recoveryPeriodInDays());
+            }
+        }
+
+        if (snapshot.has("replicaRegions")) {
+            List<String> priorRegions = new ArrayList<>();
+            snapshot.path("replicaRegions").forEach(region -> priorRegions.add(JsonNodes.asText(region)));
+            List<String> currentRegions = table.getReplicaRegions();
+            List<String> toAdd = priorRegions.stream().filter(region -> !currentRegions.contains(region)).toList();
+            List<String> toRemove = currentRegions.stream().filter(region -> !priorRegions.contains(region)).toList();
+            if (!toAdd.isEmpty() || !toRemove.isEmpty()) {
+                dynamoDb.tables().applyReplicaUpdates(scope, tableName, toAdd, toRemove);
             }
         }
 
