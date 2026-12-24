@@ -204,6 +204,9 @@ public class EksClusterManager
     private static final String WEBHOOK_CONFIG_DIR = "/etc";
     private static final String WEBHOOK_CONFIG_FILE = "token-webhook.yaml";
     private static final String WEBHOOK_CONFIG_PATH = WEBHOOK_CONFIG_DIR + "/" + WEBHOOK_CONFIG_FILE;
+    private static final String AUTHORIZATION_WEBHOOK_CONFIG_FILE = "authorization-webhook.yaml";
+    private static final String AUTHORIZATION_WEBHOOK_CONFIG_PATH =
+            WEBHOOK_CONFIG_DIR + "/" + AUTHORIZATION_WEBHOOK_CONFIG_FILE;
     // Tar entry extracted at /etc; the archive path creates /etc/rancher/k3s, which does not
     // exist yet in a created-but-not-started k3s container.
     private static final String REGISTRIES_TAR_ENTRY = "rancher/k3s/registries.yaml";
@@ -1279,6 +1282,7 @@ public class EksClusterManager
         boolean serviceLb = serviceLb(cluster);
         ContainerBuilder.Builder specBuilder;
         String webhookLocalFile = null;
+        String authorizationWebhookLocalFile = null;
         SigningKeyFiles signingKeyFiles = null;
         String auditPolicyLocalFile = null;
         String podResolvConf = null;
@@ -1403,15 +1407,27 @@ public class EksClusterManager
             // _floci/eks/clusters/<cluster-name>/token-webhook endpoint. The kubeconfig is copied into
             // the container via the Docker API after create and before start (below), not bind-mounted,
             // so it works the same natively and in Docker-in-Docker, with no host-path /
-            // host-persistent-path requirement.
+            // host-persistent-path requirement. Beside RBAC, an authorization webhook decides requests on the
+            // access policies of the caller's access entry, as EKS does; the token webhook's route says the API
+            // server asks it, so callers are the identities their access entries name. Its cache times are
+            // Kubernetes' own.
             if (config.services().eks().iamAuthWebhook()) {
                 webhookLocalFile = writeWebhookKubeconfig(cluster);
-                if (webhookLocalFile != null) {
+                authorizationWebhookLocalFile = webhookLocalFile == null ? null
+                        : writeAuthorizationWebhookKubeconfig(cluster);
+                if (webhookLocalFile != null && authorizationWebhookLocalFile != null) {
                     specBuilder.withHostDockerInternalOnLinux();
                     serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-config-file="
                             + WEBHOOK_CONFIG_PATH);
                     serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-version=v1");
                     serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-cache-ttl=30s");
+                    serverArgs.add("--kube-apiserver-arg=authorization-mode=Node,RBAC,Webhook");
+                    serverArgs.add("--kube-apiserver-arg=authorization-webhook-config-file="
+                            + AUTHORIZATION_WEBHOOK_CONFIG_PATH);
+                    serverArgs.add("--kube-apiserver-arg=authorization-webhook-version=v1");
+                } else {
+                    webhookLocalFile = null;
+                    authorizationWebhookLocalFile = null;
                 }
             }
 
@@ -1514,9 +1530,6 @@ public class EksClusterManager
                 cluster.setContainerId(containerId);
             }
         }
-        if (webhookLocalFile != null) {
-            copyWebhookIntoContainer(containerId, webhookLocalFile, cluster.getName());
-        }
         if (auditPolicyLocalFile != null) {
             copyAuditPolicyIntoContainer(containerId, auditPolicyLocalFile, cluster.getName());
         }
@@ -1534,6 +1547,12 @@ public class EksClusterManager
         deferGuestSetup(containerId, false);
         ContainerInfo info;
         try {
+            if (webhookLocalFile != null) {
+                // Part of the start too: the API server reads both webhooks' kubeconfigs as it starts, and does not
+                // start without either once its flags name them.
+                copyWebhookIntoContainer(containerId, webhookLocalFile);
+                copyWebhookIntoContainer(containerId, authorizationWebhookLocalFile);
+            }
             if (podResolvConf != null) {
                 // Part of the start: k3s would hand its pods a resolver file that is not there, and no pod could start.
                 RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, "/etc",
@@ -3081,10 +3100,28 @@ public class EksClusterManager
         try {
             Files.createDirectories(localFile.getParent());
             Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
-                    + config.port() + webhookPath(cluster, clusterRegion(cluster))));
+                    + config.port() + accessEntriesWebhookPath(cluster, clusterRegion(cluster))));
         } catch (IOException e) {
             LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write kubeconfig: {1}",
                     clusterName, e.getMessage());
+            return null;
+        }
+        return localFile.toString();
+    }
+
+    /**
+     * As {@link #writeWebhookKubeconfig}, for the authorization webhook (basename
+     * {@value #AUTHORIZATION_WEBHOOK_CONFIG_FILE}); {@code null} turns both webhooks off for the cluster.
+     */
+    private String writeAuthorizationWebhookKubeconfig(Cluster cluster) {
+        Path localFile = localClusterFile(cluster, "webhook", AUTHORIZATION_WEBHOOK_CONFIG_FILE);
+        try {
+            Files.createDirectories(localFile.getParent());
+            Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
+                    + config.port() + authorizationWebhookPath(cluster, clusterRegion(cluster))));
+        } catch (IOException e) {
+            LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write the authorization webhook "
+                    + "kubeconfig: {1}", cluster.getName(), e.getMessage());
             return null;
         }
         return localFile.toString();
@@ -3096,15 +3133,10 @@ public class EksClusterManager
      * client-side avoids any host bind-mount, so this works in native and Docker-in-Docker modes
      * alike. A failure here disables the webhook for the cluster but does not abort its startup.
      */
-    private void copyWebhookIntoContainer(String containerId, String localFile, String clusterName) {
-        try {
-            RetryingTarCopier.copyHostResource(lifecycleManager.getDockerClient(), containerId,
-                    WEBHOOK_CONFIG_DIR, localFile,
-                    RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
-        } catch (Exception e) {
-            LOG.warnv("EKS token-webhook may not authenticate for cluster {0}: could not copy kubeconfig "
-                    + "into the k3s container: {1}", clusterName, e.getMessage());
-        }
+    /** Copies a webhook's kubeconfig into the k3s container, where the API server reads it as it starts. */
+    private void copyWebhookIntoContainer(String containerId, String localFile) {
+        RetryingTarCopier.copyHostResource(lifecycleManager.getDockerClient(), containerId, WEBHOOK_CONFIG_DIR,
+                localFile, RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
     }
 
     /**
@@ -4599,13 +4631,30 @@ public class EksClusterManager
     /** The cluster's ARN names its region; {@code defaultRegion} answers for a cluster without one. */
     static String webhookPath(Cluster cluster, String defaultRegion) {
         // client-go replaces a server URL query when constructing its TokenReview request.
+        return webhookPath(cluster.getName()) + webhookScope(cluster, defaultRegion);
+    }
+
+    /**
+     * As {@link #webhookPath(Cluster, String)}, for an API server that asks the authorization webhook as well, whose
+     * callers are the identities their access entries name.
+     */
+    static String accessEntriesWebhookPath(Cluster cluster, String defaultRegion) {
+        return webhookPath(cluster, defaultRegion) + "/access-entries";
+    }
+
+    /** The authorization webhook's path, scoped as the token webhook's. */
+    static String authorizationWebhookPath(Cluster cluster, String defaultRegion) {
+        return "/_floci/eks/clusters/" + cluster.getName() + "/authorization-webhook"
+                + webhookScope(cluster, defaultRegion);
+    }
+
+    private static String webhookScope(Cluster cluster, String defaultRegion) {
         String accountId = cluster.getAccountId() != null && !cluster.getAccountId().isBlank()
                 ? cluster.getAccountId()
                 : AwsArnUtils.accountOrDefault(cluster.getArn(), "000000000000");
         String region = AwsArnUtils.regionOrDefault(cluster.getArn(), defaultRegion);
         Instant createdAt = cluster.getCreatedAt() != null ? cluster.getCreatedAt() : Instant.EPOCH;
-        return webhookPath(cluster.getName()) + "/scope/" + accountId
-                + "/" + region + "/" + createdAt;
+        return "/scope/" + accountId + "/" + region + "/" + createdAt;
     }
 
     static String webhookPath(String clusterName) {

@@ -2138,9 +2138,9 @@ public class CloudFormationService implements ResourceProvider {
      * that failure surfaces on those paths, and floci must still expose it there.
      */
     public Future<?> executeChangeSetForRequest(String stackName, String changeSetName, String region,
-                                                String clientRequestToken) {
+                                                String clientRequestToken, String callerPrincipalArn) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), true,
-                clientRequestToken);
+                clientRequestToken, callerPrincipalArn);
     }
 
     /**
@@ -2166,9 +2166,9 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
-                                               String clientRequestToken) {
+                                               String clientRequestToken, String callerPrincipalArn) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false,
-                clientRequestToken);
+                clientRequestToken, callerPrincipalArn);
     }
 
     /**
@@ -2186,7 +2186,7 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, null);
+        return claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, null, null);
     }
 
     private record ClaimedExecution(ChangeSet changeSet, boolean isCreate, CompletableFuture<Void> done) {}
@@ -2199,10 +2199,11 @@ public class CloudFormationService implements ResourceProvider {
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
                                          String stackPolicyBody, String originalTemplateBody) {}
 
-    // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win.
+    // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win, and only the
+    // winner names the caller its operation acts for.
     private Future<?> claimAndSubmitExecution(String stackNameOrArn, String changeSetName, String region,
                                               String accountId, boolean requireAvailable,
-                                              String clientRequestToken) {
+                                              String clientRequestToken, String callerPrincipalArn) {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
 
@@ -2251,6 +2252,7 @@ public class CloudFormationService implements ResourceProvider {
                 existing.setOriginalTemplateBody(cs.getTemplateBody());
             }
             existing.setClientRequestToken(clientRequestToken);
+            existing.setCallerPrincipalArn(callerPrincipalArn);
             existing.setStatus(isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS");
             existing.setLastUpdatedTime(now());
             recordEvent(existing, existing.getStackName(), existing.getStackId(),
@@ -3402,7 +3404,8 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, region, accountId, stack.getStackName(),
                                 priorId, previousResource == null ? Map.of() : previousResource.getAttributes(),
                                 this::report,
-                                priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine);
+                                priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine,
+                                stack.getCallerPrincipalArn());
                     }
 
                     StackResource create() {
@@ -4426,7 +4429,8 @@ public class CloudFormationService implements ResourceProvider {
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
-                attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine());
+                attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine(),
+                stack.getCallerPrincipalArn());
         if ("CREATE_FAILED".equals(result.getStatus())) {
             throw new IllegalStateException(result.getStatusReason());
         }
@@ -6134,6 +6138,8 @@ public class CloudFormationService implements ResourceProvider {
                 return unappliedNestedUpdate(previousResource, e);
             }
         }
+        // A nested stack's operation is its parent's, acting for the same caller.
+        childStack.setCallerPrincipalArn(parentStack.getCallerPrincipalArn());
         addEvent(childStack, childStack.getStackName(), childStack.getStackId(),
                 STACK_TYPE, childCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
 
