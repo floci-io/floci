@@ -284,6 +284,38 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
     }
 
+    @Test
+    void anEgressRuleIsRemovedAgainWhenTheDefaultCannotBeRevoked() {
+        ProvisionContext ctx = ctxWithEgressBeside(null);
+        when(ec2.deleteSecurityGroupRule("us-east-1", "sgr-default")).thenThrow(new IllegalStateException("firewall"));
+
+        assertThrows(IllegalStateException.class,
+                () -> provisioner.provision(resource(EGRESS, "Https"), https(), ctx));
+
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-https");
+    }
+
+    @Test
+    void aFailedTakeoverLeavesTheDefaultToTheGroup() {
+        ProvisionContext ctx = ctxWithDefaultEgress(null);
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        SecurityGroupRule ipv4 = ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of()).getFirst();
+        SecurityGroupRule ipv6 = rule("sgr-default-ipv6");
+        ipv6.setEgress(true);
+        ipv6.setIpProtocol("-1");
+        ipv6.setCidrIpv6("::/0");
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(ipv4, ipv6));
+        when(ec2.deleteSecurityGroupRule("us-east-1", "sgr-default-ipv6"))
+                .thenThrow(new IllegalStateException("firewall"));
+        StackResource r = resource(EGRESS, "AllTraffic");
+
+        assertThrows(IllegalStateException.class, () -> provisioner.provision(r, allTraffic(), ctx));
+
+        assertNull(r.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-default");
+        verify(ec2, never()).modifySecurityGroupRules(anyString(), anyString(), anyList());
+    }
+
     /** A replacement that takes over a default added again by hand still leaves the old rule until the commit. */
     @Test
     void anUpdateThatTakesTheDefaultOverKeepsThePreviousRule() {

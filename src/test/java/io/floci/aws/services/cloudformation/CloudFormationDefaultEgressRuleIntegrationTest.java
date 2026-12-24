@@ -208,6 +208,20 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
         assertEquals(ruleId, CfnStackWaits.output(rolledBack, "Rule"));
     }
 
+    /** The replaced rule looks like the default and has no resource any more, but a rollback needs it back. */
+    @Test
+    void anotherRuleInTheUpdateKeepsAReplacedRuleForTheRollback() {
+        Stack created = stack.create(template("", egress("Rule", UNDESCRIBED_ALL_IPV4), ref("Rule")));
+        SecurityGroupRule before = onlyEgressRule(created);
+
+        String httpsAfterRule = egress("Https", HTTPS).replace("\"Properties\"", "\"DependsOn\": \"Rule\", \"Properties\"");
+        Stack rolledBack = stack.update(template("", egress("Rule", ALL_IPV6) + httpsAfterRule
+                + CfnStackWaits.failingResourceAfter("Https"), ref("Rule")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, onlyEgressRule(rolledBack));
+        assertEquals(before.securityGroupRuleId(), CfnStackWaits.output(rolledBack, "Rule"));
+    }
+
     /** Without a description the taken-over rule looks like the default, but the old resource still holds it. */
     @Test
     void renamingTheResourceThatHoldsTheDefaultRuleIsStillADuplicate() {

@@ -82,6 +82,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
         boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
         List<SecurityGroupRule> rules;
+        SecurityGroupRule takenOver = null;
         try {
             rules = authorize(ingress, ctx.region(), groupId, perm);
         } catch (AwsException e) {
@@ -102,24 +103,13 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 r.getAttributes().put("Id", previousRuleId);
                 return;
             }
-            SecurityGroupRule defaultRule = ingress ? null : findDefaultEgressRule(groupId, perm, ctx).orElse(null);
-            if (defaultRule == null) {
+            takenOver = ingress ? null : findDefaultEgressRule(groupId, perm, ctx).orElse(null);
+            if (takenOver == null) {
                 throw e;
             }
-            describe(ctx.region(), groupId, defaultRule, perm);
-            rules = List.of(defaultRule);
+            rules = List.of(takenOver);
         }
 
-        if (!ingress) {
-            revokeDefaultEgress(groupId, rules, ctx);
-        }
-        // An update that replaces a rule with one equal to the default can still fail, so the previous
-        // rule stands until it commits.
-        boolean recordsReplacement = hadPrevious && rules.stream().anyMatch(
-                Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress);
-        if (hadPrevious && !recordsReplacement) {
-            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
-        }
         Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
         // id is only a fallback for the (unreachable in practice) case of no rule being recorded —
@@ -127,10 +117,23 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         String ruleId = !rules.isEmpty() && rules.get(0).getSecurityGroupRuleId() != null
                 ? rules.get(0).getSecurityGroupRuleId()
                 : r.getLogicalId();
+        if (takenOver != null) {
+            // Before the resource names the rule, so a failure here leaves the default to the group.
+            revokeDefaultEgress(groupId, ruleId, ctx);
+            describe(ctx.region(), groupId, takenOver, perm);
+        }
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
-        if (recordsReplacement) {
+        if (!ingress && takenOver == null) {
+            CfnRollback.guarded(r, ctx, true, () -> ec2Service.deleteSecurityGroupRule(ctx.region(), ruleId),
+                    () -> { }, () -> revokeDefaultEgress(groupId, ruleId, ctx));
+        }
+        if (hadPrevious && rules.stream().anyMatch(Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress)) {
+            // An update that replaces a rule with one equal to the default can still fail, so the
+            // previous rule stands until it commits.
             ReplacementCleanup.record(r, ctx, priorAttributes);
+        } else if (hadPrevious) {
+            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
         }
     }
 
@@ -217,12 +220,11 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     /**
      * Revokes the default egress rules of the stack's group, IPv4 and IPv6, once a separate egress rule
-     * is {@code created} for it, as CloudFormation does. Nothing puts them back later.
+     * stands on it, as CloudFormation does. Nothing puts them back later.
      */
-    private void revokeDefaultEgress(String groupId, List<SecurityGroupRule> created, ProvisionContext ctx) {
-        List<String> createdIds = created.stream().map(SecurityGroupRule::getSecurityGroupRuleId).toList();
+    private void revokeDefaultEgress(String groupId, String separateRuleId, ProvisionContext ctx) {
         for (SecurityGroupRule rule : defaultEgressRules(groupId, ctx)) {
-            if (!createdIds.contains(rule.getSecurityGroupRuleId())) {
+            if (!separateRuleId.equals(rule.getSecurityGroupRuleId())) {
                 ec2Service.deleteSecurityGroupRule(ctx.region(), rule.getSecurityGroupRuleId());
             }
         }
@@ -230,8 +232,9 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     /**
      * The rules EC2 gave the stack's group by itself. A rule that a resource of the stack already
-     * declares, on its own or inline, is not a default any more. A group outside the stack has none
-     * here: another stack may declare the rule, which this one cannot see.
+     * declares, on its own or inline, is not a default any more, nor is one that this update replaced
+     * and a rollback puts back. A group outside the stack has none here: another stack may declare the
+     * rule, which this one cannot see.
      */
     private List<SecurityGroupRule> defaultEgressRules(String groupId, ProvisionContext ctx) {
         Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
@@ -241,6 +244,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
                 .filter(rule -> isAllTrafficEgress(rule) && rule.getDescription() == null)
                 .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
+                        && ctx.engine().resourceAttributes().stream().noneMatch(attributes ->
+                                ReplacementCleanup.owesDelete(attributes, rule.getSecurityGroupRuleId()))
                         && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
                 .toList();
     }
