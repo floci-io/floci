@@ -294,6 +294,19 @@ def generator_name(script: str) -> str:
     return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else path.name
 
 
+def body_members(operations: tuple[str, ...]) -> Callable[[dict], dict]:
+    """A `prepare` for `main` that keeps only the JSON body members of `operations`' inputs: URI, query
+    and header members are transport inputs, outside the body a handler checks."""
+    def prepare(model: dict) -> dict:
+        for operation in operations:
+            shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+            shape["members"] = {name: member for name, member in shape["members"].items()
+                                if "location" not in member}
+            shape["required"] = [name for name in shape.get("required", []) if name in shape["members"]]
+        return model
+    return prepare
+
+
 def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          description: str | None = None,
          outputs: bool = False, required: bool = False, operations: tuple[str, ...] | None = None,
