@@ -8180,7 +8180,8 @@
         "SecurityGroups.member.*"
       ],
       "elasticloadbalancing:Subnet": [
-        "Subnets.member.*"
+        "Subnets.member.*",
+        "SubnetMappings.member.*.SubnetId"
       ]
     },
     "elasticloadbalancing:SetSecurityGroups": {
@@ -8190,7 +8191,8 @@
     },
     "elasticloadbalancing:SetSubnets": {
       "elasticloadbalancing:Subnet": [
-        "Subnets.member.*"
+        "Subnets.member.*",
+        "SubnetMappings.member.*.SubnetId"
       ]
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -12359,12 +12361,14 @@
     "elasticloadbalancing:CreateLoadBalancer": {
       "Scheme": "LoadBalancerScheme",
       "SecurityGroups.member.*": "SecurityGroupId",
+      "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroupId"
     },
     "elasticloadbalancing:SetSubnets": {
+      "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -14867,12 +14871,14 @@
     "elasticloadbalancing:CreateLoadBalancer": {
       "Scheme": "string",
       "SecurityGroups.member.*": "string",
+      "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "string"
     },
     "elasticloadbalancing:SetSubnets": {
+      "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -16254,6 +16260,23 @@
     "apigateway:UpdateDomainName": {
       "domainNameConfigurations.*.endpointType": [
         "rest-json/2018-11-29"
+      ]
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "Scheme": [
+        "query/2012-06-01",
+        "query/2015-12-01"
+      ],
+      "SecurityGroups.member.*": [
+        "query/2012-06-01",
+        "query/2015-12-01"
+      ],
+      "SubnetMappings.member.*.SubnetId": [
+        "query/2015-12-01"
+      ],
+      "Subnets.member.*": [
+        "query/2012-06-01",
+        "query/2015-12-01"
       ]
     },
     "ses:SendEmail": {

@@ -805,8 +805,70 @@ def test_the_vendored_table_reads_a_list_key_from_its_plural_member():
     assert document["members"]["lambda:CreateFunction"]["lambda:Layer"] == ["Layers.*"]
     assert document["members"]["ecs:CreateService"]["ecs:subnet"] == [
         "networkConfiguration.awsvpcConfiguration.subnets.*"]
-    assert document["members"]["elasticloadbalancing:CreateLoadBalancer"]["elasticloadbalancing:Subnet"] == [
-        "Subnets.member.*"]
+    assert document["members"]["elasticloadbalancing:CreateLoadBalancer"]["elasticloadbalancing:SecurityGroup"] == [
+        "SecurityGroups.member.*"]
+
+
+EITHER = "<p>The IDs of the subnets. You must specify either subnets or subnet mappings, but not both.</p>"
+
+
+def balancers(either: str | None = EITHER, other: str | None = EITHER, fields: dict | None = None) -> dict:
+    """The model of one API whose CreateLoadBalancer takes `Subnets` or `SubnetMappings`, each so documented."""
+    def member(shape: str, documentation: str | None) -> dict:
+        return {"shape": shape, **({"documentation": documentation} if documentation else {})}
+    return {"metadata": {"protocol": "query", "apiVersion": "2015-12-01"}, "operations": {
+        "CreateLoadBalancer": {"input": {"shape": "Input"}}, "DeleteLoadBalancer": {}}, "shapes": {
+        "Input": {"type": "structure", "members": {
+            "Subnets": member("Subnets", either), "SubnetMappings": member("SubnetMappings", other),
+            "Tags": member("SubnetMappings", None), "Name": member("String", either)}},
+        "Subnets": {"type": "list", "member": {"shape": "SubnetId"}},
+        "SubnetMappings": {"type": "list", "member": {"shape": "SubnetMapping"}},
+        "SubnetMapping": {"type": "structure", "members": fields or {
+            "SubnetId": {"shape": "SubnetId"}, "AllocationId": {"shape": "String"}}},
+        "SubnetId": {"type": "string"}, "String": {"type": "string"}}}
+
+
+def test_a_list_given_in_place_of_a_keys_own_names_the_key_by_its_field_of_the_same_shape():
+    def alternates(model: dict, path: str = "Subnets", operation: str = "CreateLoadBalancer") -> dict:
+        return r.alternate_members(operation, path, {"elbv2": model})
+    assert alternates(balancers()) == {"SubnetMappings.*.SubnetId": "elbv2"}
+    assert alternates(balancers(EITHER.replace(", but not both", ""))) == {"SubnetMappings.*.SubnetId": "elbv2"}
+    # Both have to be documented so, naming the two, and one field has to be of the values' shape.
+    assert alternates(balancers(other="<p>The IDs of the subnets.</p>")) == {}
+    assert alternates(balancers(either=None)) == {}
+    assert alternates(balancers(other=EITHER.replace("subnet mappings", "zones"))) == {}
+    assert alternates(balancers(fields={"AllocationId": {"shape": "String"}})) == {}
+    assert alternates(balancers(fields={"From": {"shape": "SubnetId"}, "To": {"shape": "SubnetId"}})) == {}
+    # A key read from one value, a member the request has not, and an operation taking no input have none.
+    assert alternates(balancers(), "Name") == {}
+    assert alternates(balancers(), "Zones") == {}
+    assert alternates(balancers(), operation="DeleteLoadBalancer") == {}
+
+
+def test_a_member_one_of_two_apis_has_is_read_for_it_alone():
+    classic = balancers()
+    classic["metadata"] = {"protocol": "query", "apiVersion": "2012-06-01"}
+    del classic["shapes"]["Input"]["members"]["SubnetMappings"]
+    paths = {"Subnets.member.*": "Subnets", "SubnetMappings.member.*.SubnetId": "SubnetMappings.*.SubnetId"}
+    assert r.apis_carrying("CreateLoadBalancer", paths, {"elb": classic, "elbv2": balancers()}) == {
+        "Subnets.member.*": ["query/2012-06-01", "query/2015-12-01"],
+        "SubnetMappings.member.*.SubnetId": ["query/2015-12-01"]}
+    # Where every API serving the operation has each, a request is read for them all.
+    assert r.apis_carrying("CreateLoadBalancer", paths, {"elbv2": balancers()}) == {}
+
+
+def test_the_vendored_table_reads_a_load_balancers_subnets_from_its_subnet_mappings_too():
+    document = json.loads(OUTPUT.read_text())
+    subnets = ["Subnets.member.*", "SubnetMappings.member.*.SubnetId"]
+    alternated = {(action, key) for action, keys in document["members"].items() for key, paths in keys.items()
+                  if paths == subnets}
+    assert alternated == {("elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:Subnet"),
+                          ("elasticloadbalancing:SetSubnets", "elasticloadbalancing:Subnet")}
+    # The Classic API serves CreateLoadBalancer too, and its request has no mappings.
+    apis = document["memberApis"]["elasticloadbalancing:CreateLoadBalancer"]
+    assert apis["SubnetMappings.member.*.SubnetId"] == ["query/2015-12-01"]
+    assert apis["Subnets.member.*"] == ["query/2012-06-01", "query/2015-12-01"]
+    assert "elasticloadbalancing:SetSubnets" not in document["memberApis"]
 
 
 def test_an_operation_botocore_serves_without_credentials_is_read_for_no_key():

@@ -420,8 +420,8 @@ final class TagOnCreate {
 
     /**
      * The values of {@code prefix.N} followed by {@code suffix}, from 1 to the first number with none: with a suffix
-     * naming a field, that field of each numbered structure, as ElbClassicQueryHandler reads RemoveTags'
-     * {@code Tags.member.N.Key}.
+     * naming a field, that field of each numbered structure, as an SDK sends Classic Elastic Load Balancing's
+     * RemoveTags its {@code Tags.member.N.Key}.
      */
     private static List<String> numberedToFirstGap(MultivaluedMap<String, String> params, String prefix,
                                                    String suffix) {

@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -56,9 +57,10 @@ public final class RequestResources {
 
     /**
      * The namespaces whose Query handler reads every list it serves through {@link AwsQueryLists}, past a gap, where
-     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's.
+     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's, and those of both
+     * Elastic Load Balancing APIs, ElbClassicQueryHandler and ElbV2QueryHandler.
      */
-    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:");
+    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:", "elasticloadbalancing:");
 
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
@@ -1941,7 +1943,7 @@ public final class RequestResources {
             return null;
         }
         String version = switch (claim.protocol()) {
-            case AWS_QUERY -> queryVersion(ctx);
+            case AWS_QUERY -> queryVersion(operation, ctx);
             case REST -> IamActionRegistry.routeMembers(operation, ctx).apiVersion();
             default -> null;
         };
@@ -1959,10 +1961,16 @@ public final class RequestResources {
 
     /**
      * The {@code Version} a Query request's handler dispatches it by, read as {@link AwsQueryController} reads it: a
-     * POST's from its form alone, never its URL, and a GET's from its query string, each its first value.
+     * POST's from its form alone, never its URL, and a GET's from its query string, each its first value. For Elastic
+     * Load Balancing, whose two APIs share one service, that of the API the controller runs the request in, whatever
+     * Version it declares, or none.
      */
-    private static String queryVersion(ContainerRequestContext ctx) {
-        return IamConditionContextResolver.formParameters(ctx).get("Version");
+    private static String queryVersion(String operation, ContainerRequestContext ctx) {
+        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
+        return operation.startsWith("elasticloadbalancing:")
+                ? AwsQueryController.elbApiVersion(operation.substring(operation.indexOf(':') + 1),
+                        new MultivaluedHashMap<>(form))
+                : form.get("Version");
     }
 
     /**
