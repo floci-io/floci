@@ -20678,18 +20678,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vol;
     }
 
-    /** The IOPS and throughput (MiB/s) AWS gives a {@code gp3} volume that names none (measured). */
+    /**
+     * The IOPS and throughput (MiB/s) AWS gives a {@code gp3} or {@code gp3a} volume that names none, or less
+     * (measured).
+     */
     static final int GP3_BASELINE_IOPS = 3000;
     static final int GP3_BASELINE_THROUGHPUT = 125;
 
     /**
-     * Gives {@code volume}, made to be stored, AWS's 3000 IOPS baseline when it is {@code gp3} and names none (measured),
-     * as ModifyVolume gives a volume changed to gp3. The volumes a launch's IAM check plans are left without it, so
-     * their {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
+     * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
+     * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
+     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though the per-GiB limit still refuses more than the size takes. The
+     * volumes a launch's IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's,
+     * as CreateVolume's does.
      */
     private static Volume withGp3Baseline(Volume volume) {
-        if ("gp3".equals(volume.getVolumeType()) && volume.getIops() <= 0) {
-            volume.setIops(GP3_BASELINE_IOPS);
+        String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
+        if (type != null && THROUGHPUT_VOLUME_TYPES.contains(type)) {
+            volume.setIops(Math.max(volume.getIops(), GP3_BASELINE_IOPS));
+            int throughput = volume.getThroughput() != null ? volume.getThroughput() : 0;
+            volume.setThroughput(Math.max(throughput, GP3_BASELINE_THROUGHPUT));
         }
         return volume;
     }

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.Deployment;
@@ -85,7 +86,7 @@ class CloudFormationAppConfigLifecycleTest {
         StorageBackend<String, Deployment> deployments = store("appconfig-deployments.json", new TypeReference<>() {});
         StorageBackend<String, HostedConfigurationVersion> versions = store(
                 "appconfig-versions.json", new TypeReference<>() {});
-        String oldPrefix = REGION + "/" + oldApp + "::";
+        String oldPrefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + oldApp + "::";
         assertEquals(1, deployments.scan(key -> key.startsWith(oldPrefix)).size());
         assertEquals(1, versions.scan(key -> key.startsWith(oldPrefix)).size());
 

@@ -4,23 +4,28 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * UpdateStack keeps an AWS::ApiGateway::RestApi and the AWS::ApiGateway::Resource under it, in the
  * redeploy shape the Serverless Framework produces: only the Deployment's logical id changes. The
  * API's description and endpoint type change in place, a resource the template drops goes from the
- * kept API, and an update that fails puts the API back as it was. An update that declares more
- * than one endpoint type is rejected, as CreateRestApi rejects it.
+ * kept API, and an update that fails puts the API back as it was. Its resource policy is the one the
+ * template declares. An update that declares more than one endpoint type is rejected, as CreateRestApi
+ * rejects it.
  */
 @QuarkusTest
 class ApiGatewayRestApiCfnUpdateIntegrationTest {
@@ -57,14 +62,13 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             }
             """;
     /**
-     * The API's description and endpoint type, then any extra resources. No Method or Deployment:
-     * their in-place updates have no rollback yet, so a failed update could not roll back cleanly.
+     * Further properties of the API, then any extra resources. No Method or Deployment: their
+     * in-place updates have no rollback yet, so a failed update could not roll back cleanly.
      */
-    private static final String ROLLBACK_TEMPLATE = """
+    private static final String API_AND_ITEMS_TEMPLATE = """
             {
               "Resources": {
-                "Api": {"Type":"AWS::ApiGateway::RestApi", "Properties":{"Name":"cfn-restapi-rollback",
-                  "Description":"%s", "EndpointConfiguration":{"Types":["%s"]}}},
+                "Api": {"Type":"AWS::ApiGateway::RestApi", "Properties":{"Name":"cfn-restapi-items"%s}},
                 "Items": {"Type":"AWS::ApiGateway::Resource", "Properties":{
                   "RestApiId":{"Ref":"Api"},
                   "ParentId":{"Fn::GetAtt":["Api","RootResourceId"]},
@@ -88,6 +92,10 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             ,
                 "Broken": {"Type":"AWS::ApiGateway::Resource", "DependsOn":"Items", "Properties":{
                   "RestApiId":{"Ref":"Api"}, "ParentId":"missing0", "PathPart":"broken"}}""";
+    /** An API document whose own policy names 444455556666. */
+    private static final String DOCUMENT_WITH_POLICY = """
+            ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
+              "x-amazon-apigateway-policy":%s}""".formatted(policy("444455556666"));
 
     @BeforeAll
     static void configureRestAssured() {
@@ -123,13 +131,101 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     }
 
     @Test
+    void theDeclaredPolicyIsTheApisUntilTheTemplateDropsIt() {
+        String stack = "apigw-cfn-restapi-policy-it";
+        try {
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(declaredPolicy("111122223333"), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertPolicyNames(apiId, "111122223333");
+
+            for (String failing : List.of("", declaredPolicy("444455556666"))) {
+                stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(failing, FAILING_RESOURCE));
+                outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertPolicyNames(apiId, "111122223333");
+            }
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted("", ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            given().when().get("/restapis/" + apiId).then().statusCode(200).body("policy", nullValue());
+
+            given().contentType(ContentType.JSON)
+                    .body(Map.of("patchOperations", List.of(Map.of("op", "replace", "path", "/policy",
+                            "value", policy("444455556666")))))
+                    .when().patch("/restapis/" + apiId).then().statusCode(200);
+            stackAction(stack, "UpdateStack",
+                    API_AND_ITEMS_TEMPLATE.formatted(",\"Description\":\"second\"", ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            assertPolicyNames(apiId, "444455556666");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void theDeclaredPolicyTakesThePlaceOfTheDocuments() {
+        String stack = "apigw-cfn-restapi-body-policy-it";
+        try {
+            String apiId = createWithDocumentAndPolicy(stack);
+            assertPolicyNames(apiId, "111122223333");
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            assertPolicyNames(apiId, "444455556666");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsThePolicyBackThoughItsDocumentStays() {
+        String stack = "apigw-cfn-restapi-body-policy-rollback-it";
+        try {
+            String apiId = createWithDocumentAndPolicy(stack);
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, FAILING_RESOURCE));
+            outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
+            assertPolicyNames(apiId, "111122223333");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static String describedAs(String description, String endpointType) {
+        return ",\"Description\":\"" + description
+                + "\",\"EndpointConfiguration\":{\"Types\":[\"" + endpointType + "\"]}";
+    }
+
+    /** Creates the stack with {@link #DOCUMENT_WITH_POLICY} and a declared policy that names 111122223333; returns the API's ID. */
+    private static String createWithDocumentAndPolicy(String stack) {
+        stackAction(stack, "CreateStack",
+                API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY + declaredPolicy("111122223333"), ""));
+        return outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+    }
+
+    private static String declaredPolicy(String deniedAccount) {
+        return ",\"Policy\":" + policy(deniedAccount);
+    }
+
+    private static String policy(String deniedAccount) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"execute-api:Invoke",\
+                "Principal":{"AWS":"%s"},"Resource":"execute-api:/*"}]}""".formatted(deniedAccount);
+    }
+
+    private static void assertPolicyNames(String apiId, String account) {
+        given().when().get("/restapis/" + apiId).then().statusCode(200).body("policy", containsString(account));
+    }
+
+    @Test
     void failedUpdatePutsTheRestApiBack() {
         String stack = "apigw-cfn-restapi-rollback-it";
         try {
-            stackAction(stack, "CreateStack", ROLLBACK_TEMPLATE.formatted("first", "REGIONAL", ""));
+            stackAction(stack, "CreateStack",
+                    API_AND_ITEMS_TEMPLATE.formatted(describedAs("first", "REGIONAL"), ""));
             String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
 
-            stackAction(stack, "UpdateStack", ROLLBACK_TEMPLATE.formatted("second", "EDGE", FAILING_RESOURCE));
+            stackAction(stack, "UpdateStack",
+                    API_AND_ITEMS_TEMPLATE.formatted(describedAs("second", "EDGE"), FAILING_RESOURCE));
             assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE").get("ApiId"));
 
             given().when().get("/restapis/" + apiId).then().statusCode(200)

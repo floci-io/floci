@@ -29,6 +29,7 @@ public final class InMemoryStorageFactory extends StorageFactory {
     private final String accountId;
     private final Instance<RequestContext> requestContexts;
     private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
+    private final Map<String, AccountAwareStorageBackend<?>> regionalStores = new HashMap<>();
 
     public InMemoryStorageFactory(String accountId) {
         this(accountId, null);
@@ -71,4 +72,13 @@ public final class InMemoryStorageFactory extends StorageFactory {
         return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
                 ignored -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContexts, accountId));
     }
+    @Override
+    @SuppressWarnings("unchecked")
+    public <V> AccountAwareStorageBackend<V> createRegional(String service, String file,
+            TypeReference<Map<String, V>> type, WriteProfile profile, String defaultRegion) {
+        return (AccountAwareStorageBackend<V>) regionalStores.computeIfAbsent(file, ignored ->
+                regionalInMemory(create(service, file, type, profile), requestContexts, accountId,
+                        defaultRegion == null ? "us-east-1" : defaultRegion));
+    }
+
 }

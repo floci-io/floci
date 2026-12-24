@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.testing.CfnRequests;
@@ -8,6 +10,7 @@ import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
+import io.floci.aws.testing.StorageFactories;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
@@ -17,8 +20,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +67,9 @@ class StackSetRegionScopingIntegrationTest {
 
     @Inject
     StorageFactory storageFactory;
+
+    @TempDir
+    Path migrationDirectory;
 
     private final OrganizationsFixture organizations = new OrganizationsFixture();
     private String account;
@@ -205,12 +213,9 @@ class StackSetRegionScopingIntegrationTest {
         stored.setTemplateBody(queueTemplate("stored-before-q"));
         stored.setPermissionModel("SERVICE_MANAGED");
         stored.setAutoDeploymentEnabled(true);
-        storageFactory.create("cloudformation", "cloudformation-stacksets.json",
-                new TypeReference<Map<String, StackSet>>() {}).putForAccount(account, stackSet, stored);
-        storageFactory.create("cloudformation", "cloudformation-stackset-auto-targets.json",
-                new TypeReference<Map<String, StackSetAutoDeploymentTarget>>() {})
-                .putForAccount(account, stackSet + "::" + target,
-                        new StackSetAutoDeploymentTarget(stackSet, target, List.of(OTHER)));
+        importLegacyRecord("cloudformation-stacksets.json", stackSet, stored, new TypeReference<>() {});
+        importLegacyRecord("cloudformation-stackset-auto-targets.json", stackSet + "::" + target,
+                new StackSetAutoDeploymentTarget(stackSet, target, List.of(OTHER)), new TypeReference<>() {});
         cleanup.register(() -> deleteWithInstances(DEFAULT_REGION, stackSet, OU_TARGET, target));
 
         String member = organizations.createAccount(account, "stored-before-" + account + "@example.com",
@@ -255,6 +260,23 @@ class StackSetRegionScopingIntegrationTest {
         awaitInstance(UNKNOWN, stackSet, member);
         queueUrl(member, OTHER, "unknown-region-auto-q").statusCode(200);
         assertEquals(List.of("CREATE", "CREATE"), operationActions(UNKNOWN, stackSet));
+    }
+
+    /** Imports before exposing the record, rather than writing an obsolete backup after the live store opened. */
+    private <V> void importLegacyRecord(String file, String key, V value, TypeReference<Map<String, V>> type) {
+        StorageFactory source = StorageFactories.open(migrationDirectory, "memory", account);
+        try {
+            source.create("cloudformation", file, type).putForAccount(account, key, value);
+            AccountAwareStorageBackend<V> migrated = source.createRegional("cloudformation", file, type,
+                    WriteProfile.DEFAULT, DEFAULT_REGION);
+            AccountAwareStorageBackend<V> live = storageFactory.createRegional("cloudformation", file, type,
+                    WriteProfile.DEFAULT, DEFAULT_REGION);
+            for (String scoped : migrated.keysIn(account)) {
+                live.putForAccount(account, scoped, migrated.getForAccount(account, scoped).orElseThrow());
+            }
+        } finally {
+            source.shutdownAll();
+        }
     }
 
     private ValidatableResponse createStackSet(String region, String stackSet, String queue) {

@@ -297,6 +297,7 @@ public class ElbV2DataPlane implements Resettable {
 
     private HttpClient proxyClient;
     private NetClient tcpClient;
+    private NetClient tlsTargetClient;
 
     @Inject
     public ElbV2DataPlane(ProxyPeerAddresses peerAddresses) {
@@ -344,8 +345,17 @@ public class ElbV2DataPlane implements Resettable {
                 .setKeepAlive(true)
                 .setKeepAliveTimeout(keepAliveTimeoutSeconds)
                 .setMaxHeaderSize(MAX_RESPONSE_HEADER_SIZE), new PoolOptions().setHttp1MaxSize(100));
-        tcpClient = vertx.createNetClient(new NetClientOptions().setConnectTimeout(5000)
-                .setTcpKeepAlive(true));
+        NetClientOptions tcpOptions = new NetClientOptions().setConnectTimeout(5000)
+                .setTcpKeepAlive(true);
+        tcpClient = vertx.createNetClient(tcpOptions);
+        // A Network Load Balancer does not validate the certificates of a TLS target group's targets.
+        NetClientOptions tlsTargetOptions = new NetClientOptions(tcpOptions);
+        tlsTargetOptions.setSsl(true)
+                .setTrustAll(true)
+                .setHostnameVerificationAlgorithm("")
+                .setSslHandshakeTimeout(10)
+                .setSslHandshakeTimeoutUnit(TimeUnit.SECONDS);
+        tlsTargetClient = vertx.createNetClient(tlsTargetOptions);
     }
 
     @PreDestroy
@@ -370,6 +380,9 @@ public class ElbV2DataPlane implements Resettable {
         List.copyOf(dedicatedSockets.keySet()).forEach(this::closeDedicatedSocket);
         if (tcpClient != null) {
             tcpClient.close();
+        }
+        if (tlsTargetClient != null) {
+            tlsTargetClient.close();
         }
         listenersByHostAndPort.clear();
         listenerBindings.clear();
@@ -1036,7 +1049,7 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private static boolean supportsTlsTermination(TargetGroup group) {
-        return "TCP".equalsIgnoreCase(group.getProtocol())
+        return ("TCP".equalsIgnoreCase(group.getProtocol()) || "TLS".equalsIgnoreCase(group.getProtocol()))
                 && ("instance".equals(group.getTargetType()) || "ip".equals(group.getTargetType()));
     }
 
@@ -1057,6 +1070,8 @@ public class ElbV2DataPlane implements Resettable {
             socket.close();
             return;
         }
+        NetClient targetClient = socket.isSsl() && "TLS".equalsIgnoreCase(tg.getProtocol())
+                ? tlsTargetClient : tcpClient;
         List<TargetDescription> candidates = targetCandidates(tgArn, tg);
         if (candidates == null) {
             socket.close();
@@ -1071,7 +1086,7 @@ public class ElbV2DataPlane implements Resettable {
         socket.closeHandler(ignored -> disconnected.set(true));
         vertx.executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
-                        : tcpClient.connect(port, address))
+                        : targetClient.connect(port, address))
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {
                         upstream.close();

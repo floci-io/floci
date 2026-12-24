@@ -228,6 +228,7 @@ floci:
   # Shared mock-response config for Textract/Comprehend/Rekognition/Translate. See AiMockConfigLoader.
   ai-mock-config-file: ${AI_MOCK_CONFIG:}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     # Supported modes: memory, persistent, hybrid, wal
     mode: memory
     persistent-path: ./data

@@ -89,6 +89,9 @@ The pattern rule is the AWS SDKs' own, so a region AWS launches after the vendor
 refreshed (`eu-south-9`, say) is still served; it is looser than S3's `LocationConstraint` enum,
 which stays published-only. Set `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS=true`
 (`floci.partitions.allow-unknown-regions`) to serve custom labels with their own namespaces.
+The shared regional storage view uses explicit versioned scopes for these labels; see
+[regional data upgrades and ownership mappings](storage.md#versioned-regional-datasets) for
+records written with older ambiguous prefixes.
 Such a label belongs to the deployment's partition. ARNs minted through Floci's shared region
 resolver use that partition too; services that build their ARNs directly still fall back to
 `aws` for a label no partition publishes.

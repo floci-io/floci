@@ -306,7 +306,7 @@ class StorageFormatFixtureTest {
         reread.load();
         Map<String, String> migrated = new TreeMap<>(StorageFormatScenarios.scopedRecordsContents());
         migrated.put(ACCOUNT + "/legacy-record", migrated.remove("legacy-record"));
-        migrated.put(ACCOUNT + "/legacy-regional", migrated.remove("legacy-regional"));
+        // Regional migration reads the old key in place and retains it as upgrade input.
         assertEquals(migrated, contents(reread));
     }
 
