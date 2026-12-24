@@ -3262,6 +3262,108 @@
           "member": "ResourcePolicy",
           "callerPolicyWhenChained": false
         }
+      ],
+      "UpdateTable": [
+        {
+          "action": "dynamodb:CreateTableReplica",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:CreateTable",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:Query",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:Scan",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:UpdateItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:PutItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:GetItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:BatchWriteItem",
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:UpdateTable",
+          "member": "ReplicaUpdates.*.Update.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "elasticache": {

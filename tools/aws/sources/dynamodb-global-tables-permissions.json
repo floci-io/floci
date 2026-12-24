@@ -1,0 +1,226 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_global_tables_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each sentence of the pages' section on IAM that names an action as code or ends a paragraph a list of actions follows, with the heading it is under, the names it sets as code and the actions of that list, copied as they stand."
+  },
+  "pages": [
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html",
+      "requirements": [
+        {
+          "section": "Permissions for creating global tables",
+          "text": "The following permission allows DynamoDB to create this role automatically when you create a global table for the first time:",
+          "code": [],
+          "actions": [
+            "iam:CreateServiceLinkedRole"
+          ]
+        },
+        {
+          "section": "Permissions for creating global tables",
+          "text": "To create a global table or add a replica using the UpdateTable API, you must have the following permission on the source table resource:",
+          "code": [
+            "UpdateTable"
+          ],
+          "actions": [
+            "dynamodb:UpdateTable"
+          ]
+        },
+        {
+          "section": "Permissions for creating global tables",
+          "text": "You must have the following permissions on the table resource in the Regions for the replicas to be added:",
+          "code": [],
+          "actions": [
+            "dynamodb:CreateTable",
+            "dynamodb:CreateTableReplica",
+            "dynamodb:Query",
+            "dynamodb:Scan",
+            "dynamodb:UpdateItem",
+            "dynamodb:PutItem",
+            "dynamodb:GetItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:BatchWriteItem"
+          ]
+        },
+        {
+          "section": "Additional permissions for MRSC global tables using a witness",
+          "text": "When creating a Multi-Region Strong Consistency (MRSC) global table with a witness Region, you must have the following permission on the table resource in all participating Regions (including both replica Regions and the witness Region):",
+          "code": [],
+          "actions": [
+            "dynamodb:CreateGlobalTableWitness"
+          ]
+        },
+        {
+          "section": "Updating global tables",
+          "text": "To modify replica settings for an existing global table using the UpdateTable API, you need the following permission on the table resource in the Region where you're making the API call:",
+          "code": [
+            "UpdateTable"
+          ],
+          "actions": [
+            "dynamodb:UpdateTable"
+          ]
+        },
+        {
+          "section": "Updating global tables",
+          "text": "To update a replica auto scaling policy with the UpdateTableReplicaAutoScaling API, you must have the following permissions on the table resource in all Regions containing replicas:",
+          "code": [
+            "UpdateTableReplicaAutoScaling"
+          ],
+          "actions": [
+            "application-autoscaling:DeleteScalingPolicy",
+            "application-autoscaling:DeleteScheduledAction",
+            "application-autoscaling:DeregisterScalableTarget",
+            "application-autoscaling:DescribeScalableTargets",
+            "application-autoscaling:DescribeScalingActivities",
+            "application-autoscaling:DescribeScalingPolicies",
+            "application-autoscaling:DescribeScheduledActions",
+            "application-autoscaling:PutScalingPolicy",
+            "application-autoscaling:PutScheduledAction",
+            "application-autoscaling:RegisterScalableTarget"
+          ]
+        },
+        {
+          "section": "Updating global tables",
+          "text": "To update Time to Live settings with the UpdateTimeToLive API, you must have the following permission on the table resource in all Regions containing replicas:",
+          "code": [
+            "UpdateTimeToLive"
+          ],
+          "actions": [
+            "dynamodb:UpdateTimeToLive"
+          ]
+        },
+        {
+          "section": "Disassociating a replica",
+          "text": "To disassociate an MREC replica and keep its regional table, you need both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's table ARN.",
+          "code": [
+            "dynamodb:UpdateTable",
+            "dynamodb:DisassociateTableReplica"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Disassociating a replica",
+          "text": "Changing disassociation protection requires dynamodb:UpdateTable.",
+          "code": [
+            "dynamodb:UpdateTable"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Permissions for deleting global tables and removing replicas",
+          "text": "To remove replicas from a global table using the UpdateTable API, you need the following permission on the table resource in the Region from which you're making the API call:",
+          "code": [
+            "UpdateTable"
+          ],
+          "actions": [
+            "dynamodb:UpdateTable"
+          ]
+        },
+        {
+          "section": "Permissions for deleting global tables and removing replicas",
+          "text": "You need the following permissions on the table resource in each Region where you're removing a replica:",
+          "code": [],
+          "actions": [
+            "dynamodb:DeleteTable",
+            "dynamodb:DeleteTableReplica"
+          ]
+        },
+        {
+          "section": "Additional permissions for MRSC global tables using a witness",
+          "text": "To delete a multi-Region strong consistency (MRSC) global table with a witness, you must have the following permission on the table resource in all participating Regions (including both replica Regions and the witness Region):",
+          "code": [],
+          "actions": [
+            "dynamodb:DeleteGlobalTableWitness"
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html",
+      "requirements": [
+        {
+          "section": "Permissions for creating global tables",
+          "text": "All existing members needs to give the following permission in their table policy for the replica addition to succeed:",
+          "code": [],
+          "actions": [
+            "dynamodb:AssociateTableReplica"
+          ]
+        },
+        {
+          "section": "Updating a multi-account global table",
+          "text": "To modify replica settings for an existing global table using the UpdateTable API, you need the following permission on the table resource in the Region where you're making the API call: dynamodb:UpdateTable",
+          "code": [
+            "dynamodb:UpdateTable"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Updating a multi-account global table",
+          "text": "To update Time to Live settings with the UpdateTimeToLive API, you must have the following permission on the table resource in all Regions containing replicas: dynamodb:UpdateTimeToLive",
+          "code": [
+            "UpdateTimeToLive",
+            "dynamodb:UpdateTimeToLive"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Updating a multi-account global table",
+          "text": "To update a replica auto scaling policy with the UpdateTableReplicaAutoScaling API, you must have the following permissions on the table resource in all Regions containing replicas:",
+          "code": [
+            "UpdateTableReplicaAutoScaling"
+          ],
+          "actions": [
+            "application-autoscaling:DeleteScalingPolicy",
+            "application-autoscaling:DeleteScheduledAction",
+            "application-autoscaling:DeregisterScalableTarget",
+            "application-autoscaling:DescribeScalableTargets",
+            "application-autoscaling:DescribeScalingActivities",
+            "application-autoscaling:DescribeScalingPolicies",
+            "application-autoscaling:DescribeScheduledActions",
+            "application-autoscaling:PutScalingPolicy",
+            "application-autoscaling:PutScheduledAction",
+            "application-autoscaling:RegisterScalableTarget"
+          ]
+        },
+        {
+          "section": "Updating a multi-account global table",
+          "text": "You need to provide dynamodb:ReplicateSettings permissions across all replica regions and accounts for the update table to succeed.",
+          "code": [
+            "dynamodb:ReplicateSettings"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Disassociating a replica",
+          "text": "To disassociate your replica, you must have both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM permissions on the replica's table ARN.",
+          "code": [
+            "dynamodb:UpdateTable",
+            "dynamodb:DisassociateTableReplica"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Disassociating a replica",
+          "text": "To change disassociation protection, you must have the dynamodb:UpdateTable IAM permission.",
+          "code": [
+            "dynamodb:UpdateTable"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Permissions for deleting global tables and removing replicas",
+          "text": "You need the following permissions on the table resource in each Region where you're removing a replica:",
+          "code": [],
+          "actions": [
+            "dynamodb:DeleteTable",
+            "dynamodb:DeleteTableReplica"
+          ]
+        }
+      ]
+    }
+  ]
+}

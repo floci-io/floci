@@ -380,6 +380,9 @@ API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/AP
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
 DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required-permissions.json"
+# The sentences of the DynamoDB developer guide's global tables security pages naming the actions each operation on a
+# global table needs and where, as tools/aws/fetch_dynamodb_global_tables_permissions.py copies them.
+DYNAMODB_GLOBAL_TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-global-tables-permissions.json"
 STEPFUNCTIONS_VERSION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json"
 # The ACL permission the Amazon S3 POST Object page says a browser upload needs, and the access policy permissions
 # each ACL permission maps to, as tools/aws/fetch_s3_post_object_permissions.py copies them.
@@ -1825,6 +1828,13 @@ def load_ses_deed_permissions(source: Path = SES_DEED_PERMISSIONS) -> dict:
     """The vendored Amazon SES developer guide's sentences on what creating a replica identity with DEED needs beside
     its own action. The file is required: without it a replica identity would take a parent identity's signing key
     whatever its caller's policies say of the replication."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dynamodb_global_tables_permissions(source: Path = DYNAMODB_GLOBAL_TABLES_PERMISSIONS) -> dict:
+    """The vendored DynamoDB developer guide's sentences on what each operation on a global table needs, and where. The
+    file is required: without it a replica added in another Region would need nothing there but the one action
+    botocore says its request invokes."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -5563,7 +5573,8 @@ def companions(documents: list[dict], page: dict | None,
                renamed: dict[str, dict[str, str]] | None = None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
-               vended: dict | None = None, secret_keys: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               vended: dict | None = None, secret_keys: dict | None = None,
+               global_tables: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -5595,6 +5606,9 @@ def companions(documents: list[dict], page: dict | None,
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
     `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
     AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
+    And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
+    invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
+    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -5620,7 +5634,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *vended_log_companions(documents, vended, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
-                                  *ses_deed_companions(documents, deed, None, models).items()]:
+                                  *ses_deed_companions(documents, deed, None, models).items(),
+                                  *destination_region_companions(documents, global_tables, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
@@ -5832,6 +5847,88 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
+# another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
+# existing regional table or global table. This request invokes the CreateTableReplica action in the destination
+# Region."), and the name of a member naming the Region what it holds is in (`RegionName`).
+DESTINATION_REGION_RE = re.compile(r"\b(?:This|The) request invokes the (?P<action>[A-Z][A-Za-z0-9]+) action in the "
+                                   r"destination Region\b")
+REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
+
+
+def _request_structures(shapes: dict, spec: dict):
+    """Each structure of the operation's request below its top level, as (its path, a companion's member reads it, a
+    list's entries `*`, and its shape), each sent in the body; a structure holding itself is read once on a path."""
+    def below(shape_name: str, path: str, seen: tuple[str, ...]):
+        shape = shapes[shape_name]
+        if shape["type"] == "list":
+            yield from below(shape["member"]["shape"], f"{path}.*", seen)
+        elif shape["type"] == "structure" and shape_name not in seen:
+            yield path, shape
+            for field, held in (shape.get("members") or {}).items():
+                if held.get("location") is None:
+                    yield from below(held["shape"], f"{path}.{field}", (*seen, shape_name))
+
+    for field, held in (shapes[spec["input"]["shape"]].get("members") or {}).items():
+        if held.get("location") is None:
+            yield from below(held["shape"], field, ())
+
+
+def destination_region_companions(documents: list[dict], source: dict | None,
+                                  models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions an operation needs in a Region a member of its request names, beside the one it is called in: for
+    each structure of the request whose botocore documentation says the request of one of its members invokes an action
+    in the destination Region (DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an existing regional
+    table or global table. This request invokes the CreateTableReplica action in the destination Region."), the member
+    whose name begins the action's (`Create`) and its one member naming a Region (`RegionName`, "The Region where the
+    new replica will be created"). The action is checked on the operation's own resources of its types in each Region
+    the request gives that member, the value being the Region itself (`namesRegion`), whichever Region it is, where the
+    reference lists the action for the operation, its own action included (a replica's update "invokes the UpdateTable
+    action in the destination Region"). Each other action of the namespace a vendored page lists beside an action so
+    invoked other than the operation's own is needed there too, where the reference lists it for the operation
+    (`source`, `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`: "You must have the following permissions on the table resource in
+    the Regions for the replicas to be added: dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."):
+    the operation's own action is needed where it is called as well, and the pages list it alone for that. An action
+    the reference does not list for the operation is not checked: it lists DeleteTableReplica, which a replica's
+    deletion invokes, for none. A sentence naming no member of its structure, or more than one, or a member with no
+    one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        allowed = {*listed, name}
+        needed: list[dict] = []
+        for shapes, spec in requests:
+            for path, structure in _request_structures(shapes, spec):
+                members = structure.get("members") or {}
+                for sentence in DESTINATION_REGION_RE.finditer(_plain(structure.get("documentation") or "")):
+                    invoked = sentence["action"]
+                    said = (f"botocore's documentation of {namespace}:{name} says a request at {path} invokes "
+                            f"{invoked} in the destination Region")
+                    asking = [member for member in members if invoked.startswith(member)]
+                    if len(asking) != 1:
+                        raise ValueError(f"{said}, by {len(asking)} members of its structure, not one")
+                    naming = [field for field, member
+                              in (shapes[members[asking[0]]["shape"]].get("members") or {}).items()
+                              if REGION_MEMBER_RE.search(field) and shapes[member["shape"]]["type"] == "string"]
+                    if len(naming) != 1:
+                        raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
+                                         f"Region, not one")
+                    member = f"{path}.{asking[0]}.{naming[0]}"
+                    beside = [] if invoked == name else [
+                        action.split(":", 1)[1] for requirement in requirements
+                        if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
+                        if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
+                    for action in [invoked, *beside]:
+                        types = _own_types(actions, action, name)[1]
+                        if action not in allowed or not types or _tagging(actions, action) \
+                                or any(companion["action"] == f"{namespace}:{action}"
+                                       and companion["member"] == member for companion in needed):
+                            continue
+                        needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
+                                       "types": types, "keys": {}, "callerPolicyWhenChained": False})
+        if needed:
+            found.setdefault(namespace, {})[name] = needed
+    return found
 
 
 def _plain(html: str) -> str:
@@ -6016,7 +6113,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
-        secret_keys=load_secretsmanager_kms_permissions())
+        secret_keys=load_secretsmanager_kms_permissions(),
+        global_tables=load_dynamodb_global_tables_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -7265,6 +7363,15 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
             and _companion_keys_hold(companion["keys"])
+    # Or one whose member's value is the Region itself, whichever it is (`namesRegion`): a DynamoDB UpdateTable adding a
+    # replica needs dynamodb:CreateTableReplica on the table in the Region its replica's RegionName gives.
+    if fields == {"member", "namesRegion", "types", "keys"}:
+        types = companion["types"]
+        return companion["namesRegion"] is True and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
+            and "." in str(companion["member"]) \
+            and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
+            and _companion_keys_hold(companion["keys"])
     # And the action may have its own service make a request of another as the caller (`forwarded`), on what the record
     # of the resource holds: reading the secret of a subscription filter's OTLP endpoint needs kms:Decrypt on its key.
     if fields - {"forwarded"} == {"member", "on", "types"}:
@@ -7542,12 +7649,14 @@ def main(argv: list[str] | None = None) -> int:
             s3_api_permissions = load_s3_api_permissions()
             s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
             dynamodb_required_permissions = load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)
+            dynamodb_global_tables_permissions = load_dynamodb_global_tables_permissions()
             stepfunctions_version_permissions = load_required_permissions(STEPFUNCTIONS_VERSION_PERMISSIONS)
             encryption_context = load_s3_encryption_context()
             post_object_permissions = load_s3_post_object_permissions()
             principal_grants = load_service_principal_grants()
             if args.source_dir is None:
                 import fetch_apigateway_authorization
+                import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
@@ -7576,6 +7685,10 @@ def main(argv: list[str] | None = None) -> int:
                      "Service Authorization Reference and S3 user guide"),
                     (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
                      lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
+                    (DYNAMODB_GLOBAL_TABLES_PERMISSIONS, dynamodb_global_tables_permissions,
+                     fetch_dynamodb_global_tables_permissions,
+                     lambda: (fetch_dynamodb_global_tables_permissions.fetch_all(),),
+                     "Amazon DynamoDB developer guide"),
                     (STEPFUNCTIONS_VERSION_PERMISSIONS, stepfunctions_version_permissions,
                      fetch_stepfunctions_version_permissions, fetch_stepfunctions_version_permissions.fetch_all,
                      "Step Functions developer guide and the AWS evaluation suite"),

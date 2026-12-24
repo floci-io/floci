@@ -6372,6 +6372,108 @@ def test_a_deed_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_g
         r.ses_deed_companions(documents, source, DEED_PARTITIONS, models or deed_models())
 
 
+DYNAMODB_TABLES = {"Name": "dynamodb", "Operations": [
+    {"Name": "UpdateTable", "SDK": [{"Name": "dynamodb"}], "AuthorizedActions": [
+        {"Service": "dynamodb", "Name": name}
+        for name in ("CreateTable", "CreateTableReplica", "DescribeTable", "Query", "UpdateTable")]}],
+    "Actions": [{"Name": name, "Resources": [{"Name": "table"}]}
+                for name in ("CreateTable", "CreateTableReplica", "DeleteTable", "DeleteTableReplica", "DescribeTable",
+                             "Query", "UpdateTable")],
+    "Resources": [{"Name": "table",
+                   "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]}]}
+# botocore's ReplicationGroupUpdate, as it documents what each of its members asks for.
+REPLICA_UPDATE_DOCUMENTATION = (
+    "<p>Represents one of the following:</p> <ul> <li> <p>A new replica to be added to an existing regional table or "
+    "global table. This request invokes the <code>CreateTableReplica</code> action in the destination Region.</p> "
+    "</li> <li> <p>New parameters for an existing replica. This request invokes the <code>UpdateTable</code> action "
+    "in the destination Region.</p> </li> <li> <p>An existing replica to be deleted. The request invokes the "
+    "<code>DeleteTableReplica</code> action in the destination Region, deleting the replica and all if its items in "
+    "the destination Region.</p> </li> </ul>")
+
+
+def replica_models(documentation: str = REPLICA_UPDATE_DOCUMENTATION, region: str = "RegionName") -> dict:
+    """botocore's dynamodb UpdateTable, naming its table and the replicas it adds, updates and deletes."""
+    def member_action(name: str) -> dict:
+        return {"type": "structure", "documentation": f"<p>Represents a replica to be {name}.</p>",
+                "members": {region: {"shape": "RegionName"}}}
+    return {"dynamodb": {"operations": {"UpdateTable": {"input": {"shape": "UpdateTableInput"}}}, "shapes": {
+        "UpdateTableInput": {"type": "structure", "members": {
+            "TableName": {"shape": "TableArn"}, "ReplicaUpdates": {"shape": "ReplicationGroupUpdateList"}}},
+        "TableArn": {"type": "string"}, "RegionName": {"type": "string"},
+        "ReplicationGroupUpdateList": {"type": "list", "member": {"shape": "ReplicationGroupUpdate"}},
+        "ReplicationGroupUpdate": {"type": "structure", "documentation": documentation, "members": {
+            "Create": {"shape": "CreateReplicationGroupMemberAction"},
+            "Update": {"shape": "UpdateReplicationGroupMemberAction"},
+            "Delete": {"shape": "DeleteReplicationGroupMemberAction"}}},
+        "CreateReplicationGroupMemberAction": member_action("created"),
+        "UpdateReplicationGroupMemberAction": member_action("updated"),
+        "DeleteReplicationGroupMemberAction": member_action("deleted")}}}
+
+
+def global_tables_source(*lists: list[str]) -> dict:
+    """The pages' requirements as tools/aws/fetch_dynamodb_global_tables_permissions.py copies them, one per list."""
+    return {"pages": [{"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables.html",
+                       "requirements": [{"section": "Permissions", "text": "You must have the following permissions:",
+                                         "code": [], "actions": [f"dynamodb:{name}" for name in names]}
+                                        for names in lists]}]}
+
+
+def replica_companion(action: str, member: str) -> dict:
+    return {"action": f"dynamodb:{action}", "member": f"ReplicaUpdates.*.{member}.RegionName", "namesRegion": True,
+            "types": ["table"], "keys": {}, "callerPolicyWhenChained": False}
+
+
+def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_the_pages_list_beside_it():
+    source = global_tables_source(["CreateTable", "CreateTableReplica", "Query"], ["UpdateTable", "DescribeTable"],
+                                  ["DeleteTable", "DeleteTableReplica"])
+    assert r.destination_region_companions([DYNAMODB_TABLES], source, replica_models()) == {
+        "dynamodb": {"UpdateTable": [
+            replica_companion("CreateTableReplica", "Create"), replica_companion("CreateTable", "Create"),
+            replica_companion("Query", "Create"),
+            # The operation's own action, which the pages list with what it needs where it is called, joins nothing.
+            replica_companion("UpdateTable", "Update")]}}
+    # Without the pages, each replica needs the action botocore says its request invokes; one the reference lists
+    # for no operation, as DeleteTableReplica, is not checked.
+    assert r.destination_region_companions([DYNAMODB_TABLES], None, replica_models()) == {
+        "dynamodb": {"UpdateTable": [replica_companion("CreateTableReplica", "Create"),
+                                     replica_companion("UpdateTable", "Update")]}}
+    assert r.destination_region_companions([RDS_DATA], source, replica_models()) == {}
+    assert all(r._companion_source_holds("dynamodb", companion) for companion in r.destination_region_companions(
+        [DYNAMODB_TABLES], source, replica_models())["dynamodb"]["UpdateTable"])
+
+
+@pytest.mark.parametrize("change", [
+    {"namesRegion": False}, {"member": "RegionName"}, {"types": []}, {"keys": {"dynamodb:Attributes": {}}},
+    {"regions": {"eu-west-1": "eu-west-1"}},
+])
+def test_a_companion_in_the_region_its_member_names_is_refused_unless_its_member_is_a_path_to_the_region(change):
+    assert r._companion_source_holds("dynamodb", replica_companion("CreateTableReplica", "Create"))
+    assert not r._companion_source_holds("dynamodb", {**replica_companion("CreateTableReplica", "Create"), **change})
+
+
+@pytest.mark.parametrize("models, message", [
+    (replica_models(REPLICA_UPDATE_DOCUMENTATION.replace("CreateTableReplica", "RestoreTableReplica")),
+     "by 0 members of its structure"),
+    (replica_models(region="Location"), "by its Create, which has 0 members naming a Region"),
+])
+def test_a_destination_region_botocore_no_longer_places_fails_the_generation(models, message):
+    with pytest.raises(ValueError, match=message):
+        r.destination_region_companions([DYNAMODB_TABLES], None, models)
+
+
+def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_the_replicas_region():
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["dynamodb"]["UpdateTable"]
+    placed = {(companion["action"], companion["member"]) for companion in companions if companion.get("namesRegion")}
+    created = {"CreateTable", "CreateTableReplica", "Query", "Scan", "UpdateItem", "PutItem", "GetItem", "DeleteItem",
+               "BatchWriteItem"}
+    assert placed == {(f"dynamodb:{action}", "ReplicaUpdates.*.Create.RegionName") for action in created} | {
+        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")}
+    assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
+    lists = [requirement["actions"] for page in r.load_dynamodb_global_tables_permissions()["pages"]
+             for requirement in page["requirements"]]
+    assert {f"dynamodb:{action}" for action in created} in [set(listed) for listed in lists]
+
+
 # The MWAA user guide's and the AWS KMS developer guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS = {
     "caller": {"actions": ["kms:DescribeKey", "kms:ListGrants", "kms:CreateGrant", "kms:ReEncrypt*"]},
