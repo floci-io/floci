@@ -174,6 +174,35 @@ class Ec2CreateVolumeIopsThroughputTest {
     }
 
     /**
+     * A gp3 or gp3a volume asking less than 3000 IOPS or 125 MiB/s, or naming neither, is made with them; more is
+     * kept. Measured with real calls on 1 GiB volumes: Iops 100 gives 3000 and Throughput 124 or 0 gives 125, gp3a
+     * included.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", value = {
+            "gp3  | 1  | -    | -   | 3000 | 125",
+            "gp3  | 1  | 100  | -   | 3000 | 125",
+            "gp3  | 1  | -    | 124 | 3000 | 125",
+            "gp3  | 1  | -    | 0   | 3000 | 125",
+            "gp3  | 10 | 2000 | 126 | 3000 | 126",
+            "gp3  | 10 | 4000 | 250 | 4000 | 250",
+            "gp3a | 1  | 100  | -   | 3000 | 125",
+            "gp3a | 1  | -    | 124 | 3000 | 125",
+            "gp3a | 1  | -    | -   | 3000 | 125",
+            "gp3a | 10 | 4000 | 250 | 4000 | 250"})
+    void aGp3VolumeUnderItsBaselineIsMadeWithTheBaseline(String volumeType, String size, String iops,
+                                                         String throughput, String storedIops,
+                                                         String storedThroughput) {
+        String volume = ok(handler, "CreateVolume", params(volumeType, size, iops, throughput, "false"));
+
+        assertEquals(storedIops, XmlParser.extractFirst(volume, "iops", null), volume);
+        assertEquals(storedThroughput, XmlParser.extractFirst(volume, "throughput", null), volume);
+        String described = ok(handler, "DescribeVolumes", "VolumeId.1", XmlParser.extractFirst(volume, "volumeId", null));
+        assertEquals(storedIops, XmlParser.extractFirst(described, "iops", null), described);
+        assertEquals(storedThroughput, XmlParser.extractFirst(described, "throughput", null), described);
+    }
+
+    /**
      * From a snapshot, the checks apply to the size the volume gets, the snapshot's 8 GiB when the request names none:
      * 401 IOPS on io1 is refused for 50.125 per GiB, 400 accepted (each measured by dry run), a dry run and the real
      * call alike.
