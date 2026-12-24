@@ -73,6 +73,8 @@ import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -93,8 +95,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /** Envelope fields an event pattern can match, each with the entry key that holds its value. */
     private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
     /** The fields {@link #matchesPattern} reads from an entry's own keys; it reads any other from {@link #OTHER_FIELDS}. */
-    private static final Set<String> ENTRY_FIELDS = Set.of("$or", "version", "id", "time", "source", "detail-type",
-            "account", "region", "resources", "detail");
+    private static final Set<String> ENTRY_FIELDS = Stream.concat(ENVELOPE_FIELDS.keySet().stream(),
+            Stream.of("$or", "source", "detail-type", "account", "region", "resources", "detail"))
+            .collect(Collectors.toUnmodifiableSet());
     /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
     static final String OTHER_FIELDS = "OtherFields";
 
@@ -1631,8 +1634,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /** The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}. */
-    private ObjectNode otherFields(JsonNode node) {
-        ObjectNode others = objectMapper.createObjectNode();
+    static ObjectNode otherFields(JsonNode node) {
+        ObjectNode others = JsonNodeFactory.instance.objectNode();
         for (Map.Entry<String, JsonNode> field : node.properties()) {
             if (!ENTRY_FIELDS.contains(field.getKey())) {
                 others.set(field.getKey(), field.getValue());

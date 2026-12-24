@@ -683,6 +683,22 @@ class EventBridgeInvokerTest {
 
     @SuppressWarnings("unchecked")
     @Test
+    void invokeTarget_eventBusTarget_keepsTheReplayName() {
+        Target target = new Target("id1",
+                "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
+                null, null);
+
+        invoker.invokeTarget(target,
+                "{\"source\":\"my.app\",\"detail-type\":\"T\",\"replay-name\":\"r1\",\"detail\":{}}", "eu-west-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("eu-west-1"), isNull());
+        assertEquals("{\"replay-name\":\"r1\"}",
+                captor.getValue().get(0).get(EventBridgeService.OTHER_FIELDS).toString());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
     void invokeTarget_eventBusTargetInAnotherAccount_forwardsUnderArnAccount() {
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000002:event-bus/other-account-bus",
