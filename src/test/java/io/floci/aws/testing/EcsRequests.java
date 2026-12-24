@@ -38,10 +38,15 @@ public final class EcsRequests {
         return name;
     }
 
-    /** Registers a revision of {@code family} with one container. */
-    public static void taskDefinition(String authorization, String family) {
-        ecs(authorization, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
+    /** Registers a revision of {@code family} with one container, which {@code cleanup} deletes; returns its ARN. */
+    public static String taskDefinition(PartitionCleanup cleanup, String authorization, String family) {
+        String arn = ecs(authorization, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
                 List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
+                .statusCode(200).extract().path("taskDefinition.taskDefinitionArn");
+        cleanup.register(() -> {
+            ecs(authorization, "DeregisterTaskDefinition", Map.of("taskDefinition", arn)).statusCode(200);
+            ecs(authorization, "DeleteTaskDefinitions", Map.of("taskDefinitions", List.of(arn))).statusCode(200);
+        });
+        return arn;
     }
 }

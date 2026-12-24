@@ -95,9 +95,7 @@ class EcsTaskLookupIntegrationTest {
 
         missing(owner.call("DescribeTasks", Map.of("tasks", List.of(id(task)))),
                 "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":task/" + id(task));
-        owner.call("StopTask", Map.of("task", id(task))).statusCode(400)
-                .body("__type", containsString("InvalidParameterException"))
-                .body("message", equalTo("The referenced task was not found"));
+        invalid(owner.call("StopTask", Map.of("task", id(task))), "The referenced task was not found");
         untouched(cluster, task);
         owner.call("StopTask", Map.of("task", id(inDefault))).statusCode(200)
                 .body("task.taskArn", equalTo(inDefault));
@@ -116,9 +114,8 @@ class EcsTaskLookupIntegrationTest {
             missed(other, cluster, id(task));
             missing(other.call("DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task))), task);
             refused(other, cluster, task, caller.getValue());
-            other.call("DescribeTasks", Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task))))
-                    .statusCode(400).body("__type", containsString("InvalidParameterException"))
-                    .body("message", equalTo(caller.getValue()));
+            invalid(other.call("DescribeTasks",
+                    Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task)))), caller.getValue());
         }
         untouched(cluster, task);
     }
@@ -144,12 +141,9 @@ class EcsTaskLookupIntegrationTest {
             missing(caller.call(action, Map.of("cluster", cluster, "tasks", List.of(id), "protectionEnabled", true)),
                     arn);
         }
-        caller.call("StopTask", Map.of("cluster", cluster, "task", id)).statusCode(400)
-                .body("__type", containsString("InvalidParameterException"))
-                .body("message", equalTo("The referenced task was not found"));
-        caller.call("ExecuteCommand", Map.of("cluster", cluster, "task", id, "command", "ls", "interactive", true))
-                .statusCode(400).body("__type", containsString("InvalidParameterException"))
-                .body("message", equalTo("The specified task was not found. Specify a valid task ID and try again."));
+        invalid(caller.call("StopTask", Map.of("cluster", cluster, "task", id)), "The referenced task was not found");
+        invalid(execute(caller, cluster, id),
+                "The specified task was not found. Specify a valid task ID and try again.");
     }
 
     private static void missing(ValidatableResponse response, String arn) {
@@ -158,14 +152,20 @@ class EcsTaskLookupIntegrationTest {
     }
 
     private static void refused(Caller caller, String cluster, String arn, String message) {
-        caller.call("StopTask", Map.of("cluster", cluster, "task", arn)).statusCode(400)
-                .body("__type", containsString("InvalidParameterException")).body("message", equalTo(message));
-        caller.call("ExecuteCommand", Map.of("cluster", cluster, "task", arn, "command", "ls", "interactive", true))
-                .statusCode(400)
-                .body("__type", containsString("InvalidParameterException")).body("message", equalTo(message));
-        caller.call("UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(arn), "protectionEnabled",
-                true)).statusCode(400)
-                .body("__type", containsString("InvalidParameterException")).body("message", equalTo(message));
+        invalid(caller.call("StopTask", Map.of("cluster", cluster, "task", arn)), message);
+        invalid(execute(caller, cluster, arn), message);
+        invalid(caller.call("UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(arn),
+                "protectionEnabled", true)), message);
+    }
+
+    private static ValidatableResponse execute(Caller caller, String cluster, String task) {
+        return caller.call("ExecuteCommand", Map.of("cluster", cluster, "task", task, "command", "ls",
+                "interactive", true));
+    }
+
+    private static void invalid(ValidatableResponse response, String message) {
+        response.statusCode(400).body("__type", containsString("InvalidParameterException"))
+                .body("message", equalTo(message));
     }
 
     private void untouched(String cluster, String task) {
@@ -180,7 +180,7 @@ class EcsTaskLookupIntegrationTest {
     }
 
     private String run(Caller caller, String cluster) {
-        EcsRequests.taskDefinition(caller.authorization(), "lookup");
+        EcsRequests.taskDefinition(cleanup, caller.authorization(), "lookup");
         String instance = caller.call("RegisterContainerInstance", Map.of("cluster", cluster)).statusCode(200)
                 .extract().path("containerInstance.containerInstanceArn");
         cleanup.register(() -> caller.call("DeregisterContainerInstance",

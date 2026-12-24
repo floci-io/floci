@@ -263,7 +263,7 @@ class EcsIamIntegrationTest {
     }
 
     private void register(String family) {
-        EcsRequests.taskDefinition(auth(ACCOUNT, "ecs"), family);
+        EcsRequests.taskDefinition(cleanup, auth(ACCOUNT, "ecs"), family);
     }
 
     /** A service of no tasks in the cluster, or in the default one for none; its ARN as ECS mints it. */
