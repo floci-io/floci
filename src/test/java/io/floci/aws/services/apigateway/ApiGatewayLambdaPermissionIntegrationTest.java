@@ -34,6 +34,7 @@ import java.util.UUID;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
@@ -322,14 +323,14 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String apiId = createIamApi(type, functionArn);
         addPermission(functionArn, "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/*/POST/items");
 
-        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*")))
+        executeAs(apiId, "/items", caller(roleCleanup))
                 .statusCode(500)
                 .header("x-amzn-ErrorType", equalTo("InternalServerErrorException"))
                 .body("message", equalTo("Internal server error"));
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
 
         executeAs(apiId, "/items",
-                caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn)))
+                caller(roleCleanup, allow("lambda:InvokeFunction", functionArn)))
                 .statusCode(200).body(containsString("invoked"));
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
     }
@@ -342,7 +343,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String throughAService = "{\"Effect\":\"Deny\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\","
                 + "\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "true") + "}";
 
-        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn),
+        executeAs(apiId, "/items", caller(roleCleanup, allow("lambda:InvokeFunction", functionArn),
                 throughAService)).statusCode(500);
 
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
@@ -354,7 +355,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String apiId = createIamApi("AWS_PROXY", functionArn);
         String tagged = "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\",\"Condition\":"
                 + EnforcementFixtures.condition("StringEquals", "aws:ResourceTag/team", "orders") + "}";
-        SignedSession caller = caller(allow("execute-api:Invoke", "*"), tagged);
+        SignedSession caller = caller(roleCleanup, tagged);
 
         executeAs(apiId, "/items", caller).statusCode(500);
 
@@ -369,7 +370,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String functionArn = createFunction(OTHER_REGION, "caller-" + suffix());
         String apiId = createIamApi("AWS_PROXY", functionArn);
 
-        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), invokeCalledIn("Allow", OTHER_REGION)))
+        executeAs(apiId, "/items", caller(roleCleanup, invokeCalledIn("Allow", OTHER_REGION)))
                 .statusCode(200);
 
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
@@ -380,7 +381,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String functionArn = createFunction(OTHER_REGION, "caller-" + suffix());
         String apiId = createIamApi("AWS_PROXY", functionArn);
 
-        executeAs(apiId, "/items", caller(allow("execute-api:Invoke", "*"), allow("lambda:InvokeFunction", functionArn),
+        executeAs(apiId, "/items", caller(roleCleanup, allow("lambda:InvokeFunction", functionArn),
                 invokeCalledIn("Deny", OTHER_REGION))).statusCode(500);
 
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
@@ -460,14 +461,6 @@ class ApiGatewayLambdaPermissionIntegrationTest {
 
     private static String suffix() {
         return UUID.randomUUID().toString().substring(0, 8);
-    }
-
-    /** A signed session of a role allowed {@code statements}. */
-    private SignedSession caller(String... statements) {
-        String roleArn = EnforcementFixtures.createRole(roleCleanup, RestAssured.port, ACCOUNT, "/",
-                EnforcementFixtures.uniqueName("caller"),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}");
-        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
     }
 
     private static String allow(String action, String resource) {

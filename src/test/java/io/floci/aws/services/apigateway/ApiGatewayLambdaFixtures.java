@@ -2,13 +2,16 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
+import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -66,6 +69,18 @@ final class ApiGatewayLambdaFixtures {
         apiGateway().body("{\"stageName\":\"test\",\"deploymentId\":\"" + deploymentId + "\"}")
                 .post("/restapis/" + apiId + "/stages").then().statusCode(201);
         return apiId;
+    }
+
+    /**
+     * A session of a role of the API's account that may invoke every API and is allowed {@code statements}, the role
+     * deleted by {@code cleanup}.
+     */
+    static SignedSession caller(PartitionCleanup cleanup, String... statements) {
+        List<String> allowed = new ArrayList<>(List.of(statements));
+        allowed.add(EnforcementFixtures.statement("Allow", "execute-api:Invoke", "*"));
+        String roleArn = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+                EnforcementFixtures.uniqueName("caller"), EnforcementFixtures.policyOf(String.join(",", allowed)));
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
     }
 
     /** A POST to {@code path} of the API's stage {@code test}, signed by {@code caller}. */
