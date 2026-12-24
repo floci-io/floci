@@ -1520,13 +1520,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     /**
      * Reject a batch call whose entry {@code Id}s are not distinct, or hold anything but up to
      * {@value #MAX_BATCH_ENTRY_ID_LENGTH} alphanumeric characters, hyphens and underscores. AWS fails the whole
-     * request and processes no entry. An entry without an {@code Id} is left to the per-entry checks.
+     * request and processes no entry. An entry without an {@code Id} fails it as well, since {@code Id} is required.
      */
     public void validateBatchEntryIds(List<String> ids) {
         Set<String> seen = new HashSet<>();
         for (String id : ids) {
             if (id == null) {
-                continue;
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter Entries." + (seen.size() + 1) + ".Id.", 400);
             }
             if (id.isEmpty() || id.length() > MAX_BATCH_ENTRY_ID_LENGTH || !BATCH_ENTRY_ID.matcher(id).matches()) {
                 throw new AwsException("AWS.SimpleQueueService.InvalidBatchEntryId",

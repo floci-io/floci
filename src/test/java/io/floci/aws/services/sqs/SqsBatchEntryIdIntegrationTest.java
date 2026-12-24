@@ -27,29 +27,68 @@ class SqsBatchEntryIdIntegrationTest {
                 .when().post("/").then().statusCode(200).extract().jsonPath().getString("QueueUrl");
     }
 
-    private static void assertVisibleMessages(String queueUrl, String expected) {
+    private static void assertMessageCounts(String queueUrl, String visible, String notVisible) {
         given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.GetQueueAttributes")
-                .body("{\"QueueUrl\":\"" + queueUrl + "\",\"AttributeNames\":[\"ApproximateNumberOfMessages\"]}")
+                .body("{\"QueueUrl\":\"" + queueUrl + "\",\"AttributeNames\":[\"ApproximateNumberOfMessages\","
+                        + "\"ApproximateNumberOfMessagesNotVisible\"]}")
                 .when().post("/").then().statusCode(200)
-                .body("Attributes.ApproximateNumberOfMessages", equalTo(expected));
+                .body("Attributes.ApproximateNumberOfMessages", equalTo(visible))
+                .body("Attributes.ApproximateNumberOfMessagesNotVisible", equalTo(notVisible));
     }
 
-    private static String entries(String queueUrl, String firstId, String secondId) {
+    private static String receiveOne(String queueUrl) {
+        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.SendMessage")
+                .body("{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"seed\"}")
+                .when().post("/").then().statusCode(200);
+        return given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.ReceiveMessage")
+                .body("{\"QueueUrl\":\"" + queueUrl + "\",\"VisibilityTimeout\":300}")
+                .when().post("/").then().statusCode(200).extract().jsonPath().getString("Messages[0].ReceiptHandle");
+    }
+
+    private static String entries(String queueUrl, String firstId, String secondId, String receiptHandle) {
         return "{\"QueueUrl\":\"" + queueUrl + "\",\"Entries\":["
-                + "{\"Id\":\"" + firstId + "\",\"MessageBody\":\"one\",\"ReceiptHandle\":\"rh\",\"VisibilityTimeout\":0},"
-                + "{\"Id\":\"" + secondId + "\",\"MessageBody\":\"two\",\"ReceiptHandle\":\"rh\",\"VisibilityTimeout\":0}]}";
+                + "{\"Id\":\"" + firstId + "\",\"MessageBody\":\"one\",\"ReceiptHandle\":\"" + receiptHandle
+                + "\",\"VisibilityTimeout\":0},"
+                + "{\"Id\":\"" + secondId + "\",\"MessageBody\":\"two\",\"ReceiptHandle\":\"" + receiptHandle
+                + "\",\"VisibilityTimeout\":0}]}";
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"SendMessageBatch", "DeleteMessageBatch", "ChangeMessageVisibilityBatch"})
-    void jsonBatchWithRepeatedEntryIdIsRejectedWhole(String action) {
-        String queueUrl = createQueue("batch-id-dup-" + action.toLowerCase());
-        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS." + action)
-                .body(entries(queueUrl, "same", "same"))
+    @Test
+    void jsonSendMessageBatchWithRepeatedEntryIdIsRejectedWhole() {
+        String queueUrl = createQueue("batch-id-dup-send");
+        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.SendMessageBatch")
+                .body(entries(queueUrl, "same", "same", "unused"))
                 .when().post("/").then()
                 .statusCode(400)
                 .body("__type", equalTo("BatchEntryIdsNotDistinct"));
-        assertVisibleMessages(queueUrl, "0");
+        assertMessageCounts(queueUrl, "0", "0");
+    }
+
+    // A deleted message would leave nothing in flight; a visibility timeout of 0 would make it visible again.
+    @ParameterizedTest
+    @ValueSource(strings = {"DeleteMessageBatch", "ChangeMessageVisibilityBatch"})
+    void jsonBatchOnAReceivedMessageWithRepeatedEntryIdChangesNothing(String action) {
+        String queueUrl = createQueue("batch-id-dup-" + action.toLowerCase());
+        String receiptHandle = receiveOne(queueUrl);
+        assertMessageCounts(queueUrl, "0", "1");
+        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS." + action)
+                .body(entries(queueUrl, "same", "same", receiptHandle))
+                .when().post("/").then()
+                .statusCode(400)
+                .body("__type", equalTo("BatchEntryIdsNotDistinct"));
+        assertMessageCounts(queueUrl, "0", "1");
+    }
+
+    @Test
+    void jsonSendMessageBatchWithAnEntryWithoutIdIsRejectedWhole() {
+        String queueUrl = createQueue("batch-id-missing");
+        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.SendMessageBatch")
+                .body("{\"QueueUrl\":\"" + queueUrl + "\",\"Entries\":["
+                        + "{\"Id\":\"ok\",\"MessageBody\":\"one\"},{\"MessageBody\":\"two\"}]}")
+                .when().post("/").then()
+                .statusCode(400)
+                .body("__type", equalTo("MissingParameter"));
+        assertMessageCounts(queueUrl, "0", "0");
     }
 
     @ParameterizedTest
@@ -58,11 +97,11 @@ class SqsBatchEntryIdIntegrationTest {
     void jsonSendMessageBatchWithMalformedEntryIdIsRejectedWhole(String id) {
         String queueUrl = createQueue("batch-id-bad-" + Math.abs(id.hashCode()));
         given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AmazonSQS.SendMessageBatch")
-                .body(entries(queueUrl, "ok", id))
+                .body(entries(queueUrl, "ok", id, "unused"))
                 .when().post("/").then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidBatchEntryId"));
-        assertVisibleMessages(queueUrl, "0");
+        assertMessageCounts(queueUrl, "0", "0");
     }
 
     @Test
@@ -78,6 +117,6 @@ class SqsBatchEntryIdIntegrationTest {
                 .when().post("/").then()
                 .statusCode(400)
                 .body(containsString("AWS.SimpleQueueService.BatchEntryIdsNotDistinct"));
-        assertVisibleMessages(queueUrl, "0");
+        assertMessageCounts(queueUrl, "0", "0");
     }
 }
