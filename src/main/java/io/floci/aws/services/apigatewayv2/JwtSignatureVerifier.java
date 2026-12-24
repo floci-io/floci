@@ -292,7 +292,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
     }
 
     /** The RSA public key of {@code jwk} where nothing keeps it from verifying an RS256 signature, else null. */
-    private RSAPublicKey rs256Key(String issuer, String kid, JsonNode jwk) {
+    public static RSAPublicKey rs256Key(String issuer, String kid, JsonNode jwk) {
         if (!"RSA".equals(JsonNodes.asText(jwk.path("kty"), "")) || !signsRs256(jwk)) {
             return null;
         }
@@ -439,7 +439,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
         }
     }
 
-    private RSAPublicKey toRsaPublicKey(String n, String e) throws GeneralSecurityException {
+    private static RSAPublicKey toRsaPublicKey(String n, String e) throws GeneralSecurityException {
         return PublicKeys.rsa(new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(n))),
                 new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(e))));
     }

@@ -3894,6 +3894,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /** Local issuer and key pins. Env: FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE */
+        Optional<String> trustedCognitoPoolsFile();
+
         /** Worker threads for async schema creation. Env: FLOCI_SERVICES_APPSYNC_SCHEMA_WORKER_THREADS */
         @WithDefault("4")
         int schemaWorkerThreads();

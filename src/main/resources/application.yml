@@ -1302,6 +1302,7 @@ floci:
       allowed-private-origin-hosts: []
     appsync:
       enabled: true
+      # trusted-cognito-pools-file: /etc/floci/appsync-pools.json
       schema-worker-threads: 4
       schema-worker-shutdown-timeout-seconds: 30
       vtl-max-loops: 10000                 # Maximum #foreach iterations a VTL resolver template may execute (truncates the loop, does not fail the template)
