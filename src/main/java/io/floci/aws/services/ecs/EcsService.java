@@ -3112,7 +3112,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             EcsTask task = resolveTask(cluster, ref);
             if (task == null) {
                 // ECS answers this call's ARN without the cluster, also when the request gives the full one.
-                failures.add(missingTask(ref.substring(ref.lastIndexOf('/') + 1), region));
+                failures.add(missingTask(AwsArnUtils.isArn(ref) ? AwsArnUtils.parse(ref).resourceId() : ref, region));
                 continue;
             }
             synchronized (task) {
