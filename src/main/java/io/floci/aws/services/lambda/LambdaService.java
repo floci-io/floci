@@ -2542,7 +2542,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private Integer parseBatchSize(Map<String, Object> request) {
-        return boundedInteger(request.get("BatchSize"), "BatchSize", 1, 10000);
+        Integer batchSize = boundedInteger(request.get("BatchSize"), "BatchSize", Integer.MIN_VALUE, Integer.MAX_VALUE);
+        if (batchSize == null) {
+            return null;
+        }
+        String violation = SmithyValidationErrors.outOfRange("batchSize", batchSize, 1, 10000);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+        return batchSize;
     }
 
     private Integer parseMaximumRetryAttempts(Map<String, Object> request) {

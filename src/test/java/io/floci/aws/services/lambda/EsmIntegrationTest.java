@@ -203,6 +203,12 @@ class EsmIntegrationTest {
             .statusCode(400);
     }
 
+    private static String batchSizeViolation(int batchSize) {
+        String bound = batchSize < 1 ? "greater than or equal to 1" : "less than or equal to 10000";
+        return "1 validation error detected: Value '" + batchSize
+                + "' at 'batchSize' failed to satisfy constraint: Member must have value " + bound;
+    }
+
     @Test
     void createEventSourceMappingRejectsBatchSizeOutsideRange() {
         for (int batchSize : new int[] {0, -1, 10001}) {
@@ -220,8 +226,8 @@ class EsmIntegrationTest {
                 .post(LAMBDA_BASE + "/event-source-mappings")
             .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValueException"))
-                .body("message", containsString("(got " + batchSize + ")"));
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(batchSizeViolation(batchSize)));
         }
     }
 
@@ -251,7 +257,8 @@ class EsmIntegrationTest {
                 .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
             .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValueException"));
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(batchSizeViolation(batchSize)));
         }
 
         given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
