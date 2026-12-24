@@ -169,7 +169,6 @@ AWS::DynamoDB::GlobalTable	WriteProvisionedThroughputSettings	accepted and ignor
 AWS::DynamoDB::Table	ContributorInsightsSpecification	accepted and ignored
 AWS::DynamoDB::Table	ImportSourceSpecification	accepted and ignored
 AWS::DynamoDB::Table	OnDemandThroughput	accepted and ignored
-AWS::DynamoDB::Table	PointInTimeRecoverySpecification	accepted and ignored
 AWS::DynamoDB::Table	TableClass	accepted and ignored
 AWS::DynamoDB::Table	VectorIndexes	accepted and ignored
 AWS::EC2::EIP	Address	accepted and ignored

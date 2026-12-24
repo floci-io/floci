@@ -19,6 +19,10 @@ public interface DynamoDbTableAccess {
     record TimeToLive(boolean enabled, String attributeName) {
     }
 
+    /** {@code recoveryPeriodInDays} is null while recovery is off. */
+    record PointInTimeRecovery(boolean enabled, Integer recoveryPeriodInDays) {
+    }
+
     /** The provisioned capacity of a table or an index. */
     record CapacityUnits(long readCapacityUnits, long writeCapacityUnits) {
     }
@@ -91,6 +95,12 @@ public interface DynamoDbTableAccess {
     TimeToLive timeToLive(Scope scope, String tableName);
 
     void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+
+    /** The point-in-time recovery DescribeContinuousBackups reports. */
+    PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName);
+
+    /** UpdateContinuousBackups; {@code recoveryPeriodInDays} is null to keep the table's period. */
+    void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays);
 
     /** The resource-based policy attached to the table, empty when it has none. */
     Optional<String> resourcePolicy(Scope scope, String tableName);

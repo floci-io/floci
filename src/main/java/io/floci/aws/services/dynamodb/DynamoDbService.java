@@ -4086,9 +4086,29 @@ public class DynamoDbService {
         return continuousBackups(storageKey, requireBackupSource(storageKey, canonicalTableName));
     }
 
+    /**
+     * The violation for a recovery period outside 1 to 35 days, or null for one inside. The range is the one the
+     * DynamoDB API reference documents for PointInTimeRecoverySpecification.RecoveryPeriodInDays.
+     */
+    static String recoveryPeriodViolation(long recoveryPeriodInDays) {
+        return SmithyValidationErrors.outOfRange("pointInTimeRecoverySpecification.recoveryPeriodInDays",
+                recoveryPeriodInDays, 1, DEFAULT_RECOVERY_PERIOD_DAYS);
+    }
+
     /** Enabling a disabled table starts the restore window over, as on AWS. */
     public ContinuousBackups updateContinuousBackups(String tableName, boolean enabled,
                                                      Integer recoveryPeriodInDays, String region) {
+        if (recoveryPeriodInDays != null) {
+            String violation = recoveryPeriodViolation(recoveryPeriodInDays);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
+            if (!enabled) {
+                throw new AwsException("ValidationException",
+                        "Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.",
+                        400);
+            }
+        }
         synchronized (tableControlLock(tableName, region)) {
             return updateContinuousBackupsLocked(tableName, enabled, recoveryPeriodInDays, region);
         }
