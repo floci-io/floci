@@ -3,7 +3,6 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.AnomalyDetector;
 import jakarta.inject.Inject;
@@ -72,7 +71,7 @@ public class ApsAnomalyDetectorController {
         if (nextToken != null) {
             members.put("nextToken", nextToken);
         }
-        Integer pageSize = Pagination.parseMaxResults(maxResults, "ValidationException");
+        Integer pageSize = ApsRequestShapes.maxResults(maxResults);
         if (pageSize != null) {
             members.put("maxResults", pageSize);
         }

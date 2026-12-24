@@ -134,7 +134,9 @@ class ApsControllerIntegrationTest {
             .get("/workspaces?maxResults=0")
         .then()
             .statusCode(400)
-            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+            .header("X-Amzn-Errortype", equalTo("ValidationException"))
+            .body("reason", equalTo("FIELD_VALIDATION_FAILED"))
+            .body("fieldList[0].name", equalTo("maxResults"));
     }
 
     @Test
@@ -626,6 +628,22 @@ class ApsControllerIntegrationTest {
             .body("workspaceConfiguration.limitsPerLabelSet[0].limits.maxSeries", equalTo(1000))
             .body("workspaceConfiguration.limitsPerLabelSet[0].labelSet.team", equalTo("metrics"))
             .body("workspaceConfiguration.limitsPerLabelSet[1].labelSet", equalTo(Map.of()));
+    }
+
+    // Catches: an entry of limitsPerLabelSet missing a member it requires refused as the list, not as that member.
+    @Test
+    void aLabelSetLimitMissingAMemberIsRefusedAsThatMember() {
+        String workspaceId = createWorkspace("configuration-entry");
+
+        Map.of("{\"limits\": {}}", "limitsPerLabelSet.labelSet", "{\"labelSet\": {}}", "limitsPerLabelSet.limits")
+            .forEach((entry, field) -> given().contentType("application/json")
+                .body("{\"limitsPerLabelSet\": [" + entry + "]}")
+            .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+            .then()
+                .statusCode(400)
+                .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                .body("reason", equalTo("FIELD_VALIDATION_FAILED"))
+                .body("fieldList[0].name", equalTo(field)));
     }
 
     @Test

@@ -90,6 +90,11 @@ container on AWS's open-source library, and writes its scores and bands back to 
 - The shared tags dispatcher rejects an ARN whose service, region or account does not match the
   request with `ValidationException` (400), rather than resolving it against the request's own
   region.
+- Every `ValidationException` carries the `reason` the model requires: `FIELD_VALIDATION_FAILED`
+  for a member that fails a constraint, with that member in `fieldList`, named by its path from the
+  request's root (`scrapeConfiguration.configurationBlob`, `limitsPerLabelSet.labelSet`); `OTHER`
+  for a rule of the whole request, such as an `UpdateWorkspaceConfiguration` that sets nothing. The
+  API reference lists the reasons and the field list, not which reason each refusal gets.
 
 ## Prometheus-compatible APIs
 

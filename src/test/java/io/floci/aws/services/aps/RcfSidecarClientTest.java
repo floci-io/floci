@@ -19,6 +19,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,6 +81,7 @@ class RcfSidecarClientTest {
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("sampleSize must be at least 5.", refused.getMessage());
+        assertEquals(Map.of("reason", "OTHER"), refused.getExtendedData());
     }
 
     @Test
