@@ -210,7 +210,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     @Test
     void anEgressRuleEqualToTheGroupsDefaultTakesItOver() {
         ProvisionContext ctx = ctxWithDefaultEgress(null);
-        when(ctx.engine().attributesOf("sg-123")).thenReturn(Optional.of(Map.of()));
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
         StackResource r = resource(EGRESS, "AllTraffic");
 
         provisioner.provision(r, allTraffic(), ctx);
@@ -229,7 +229,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     @Test
     void anAllTrafficRuleWithADescriptionIsNotTheDefault() {
         ProvisionContext ctx = ctxWithDefaultEgress("added by hand");
-        when(ctx.engine().attributesOf("sg-123")).thenReturn(Optional.of(Map.of()));
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
 
         assertDuplicate(ctx);
     }
@@ -237,8 +237,8 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     @Test
     void aDefaultEgressAnotherResourceOfTheStackHasIsADuplicate() {
         ProvisionContext ctx = ctxWithDefaultEgress(null);
-        when(ctx.engine().attributesOf("sg-123")).thenReturn(Optional.of(Map.of()));
-        when(ctx.engine().attributesOf("sgr-default")).thenReturn(Optional.of(Map.of("Id", "sgr-default")));
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        when(ctx.engine().hasPhysicalId("sgr-default")).thenReturn(true);
 
         assertDuplicate(ctx);
     }
@@ -246,7 +246,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     @Test
     void aDefaultEgressTheGroupDeclaresInlineIsADuplicate() {
         ProvisionContext ctx = ctxWithDefaultEgress(null);
-        when(ctx.engine().attributesOf("sg-123")).thenReturn(Optional.of(
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(
                 Map.of(Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR, "-1|0.0.0.0/0|||")));
 
         assertDuplicate(ctx);

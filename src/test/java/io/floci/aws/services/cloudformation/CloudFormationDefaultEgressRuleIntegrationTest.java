@@ -119,6 +119,42 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
     }
 
     @Test
+    void replacingARuleWithTheDefaultDeletesItOnceTheUpdateCommits() {
+        stack.create(template("", egress("Rule", HTTPS), ""));
+
+        Stack updated = stack.update(template("", egress("Rule", ALL_IPV4), ref("Rule")), "UPDATE_COMPLETE");
+
+        assertEquals(CfnStackWaits.output(updated, "Rule"), onlyEgressRule(updated).securityGroupRuleId());
+    }
+
+    @Test
+    void rollingBackTheReplacementOfARuleWithTheDefaultKeepsTheRule() {
+        Stack created = stack.create(template("", egress("Rule", HTTPS), ref("Rule")));
+        String ruleId = CfnStackWaits.output(created, "Rule");
+        SecurityGroupRule before = byId(rules(created)).get(ruleId);
+
+        Stack rolledBack = stack.update(template("",
+                egress("Rule", ALL_IPV4) + CfnStackWaits.failingResourceAfter("Rule"), ref("Rule")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(Map.of(ruleId, before), byId(rules(rolledBack)));
+        assertEquals(ruleId, CfnStackWaits.output(rolledBack, "Rule"));
+    }
+
+    /** Without a description the taken-over rule looks like the default, but the old resource still holds it. */
+    @Test
+    void renamingTheResourceThatHoldsTheDefaultRuleIsStillADuplicate() {
+        String undescribed = "\"IpProtocol\": \"-1\", \"CidrIp\": \"0.0.0.0/0\"";
+        Stack created = stack.create(template("", egress("AllTraffic", undescribed), ""));
+        SecurityGroupRule taken = onlyEgressRule(created);
+
+        Stack rolledBack = stack.update(template("", egress("Renamed", undescribed), ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString(DUPLICATE));
+        assertEquals(taken, onlyEgressRule(rolledBack));
+    }
+
+    @Test
     void aSecondResourceForTheDefaultRuleIsStillADuplicate() {
         Stack created = stack.create(template("", egress("AllTraffic", ALL_IPV4), ""));
         SecurityGroupRule taken = onlyEgressRule(created);

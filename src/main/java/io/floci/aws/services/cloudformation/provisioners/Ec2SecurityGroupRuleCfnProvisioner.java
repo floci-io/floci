@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -106,6 +107,14 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 throw e;
             }
             describe(ctx.region(), groupId, defaultRule, perm);
+            if (hadPrevious) {
+                // The update can still fail, so the previous rule stands until it commits.
+                Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
+                r.setPhysicalId(defaultRule.getSecurityGroupRuleId());
+                r.getAttributes().put("Id", defaultRule.getSecurityGroupRuleId());
+                ReplacementCleanup.record(r, ctx, priorAttributes);
+                return;
+            }
             rules = List.of(defaultRule);
         }
 
@@ -199,7 +208,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
      * stack already declares, on its own or inline, is not the default any more.
      */
     private Optional<SecurityGroupRule> findDefaultEgressRule(String groupId, IpPermission perm, ProvisionContext ctx) {
-        Optional<Map<String, String>> group = ctx.engine().attributesOf(groupId);
+        Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
         if (group.isEmpty()) {
             return Optional.empty();
         }
@@ -208,7 +217,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                         && "-1".equals(rule.getIpProtocol()) && "-1".equals(perm.getIpProtocol())
                         && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
                         && sameCidr(rule, perm))
-                .filter(rule -> ctx.engine().attributesOf(rule.getSecurityGroupRuleId()).isEmpty()
+                .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
                         && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
                 .findFirst();
     }

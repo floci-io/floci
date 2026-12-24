@@ -4777,7 +4777,8 @@ public class CloudFormationService implements ResourceProvider {
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn),
                 parameterTypes,
                 (id, attribute, value) -> dispatcher.attributeValue(
-                        JsonNodes.asText(resources.path(id).path("Type")), attribute, value));
+                        JsonNodes.asText(resources.path(id).path("Type")), attribute, value),
+                id -> JsonNodes.asText(resources.path(id).path("Type"), null));
     }
 
     /**
