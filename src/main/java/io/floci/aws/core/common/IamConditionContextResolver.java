@@ -424,31 +424,61 @@ public class IamConditionContextResolver {
      * builds.
      */
     private static Map<String, String> recordKeys(String namespace, String resource) {
+        String partition = AwsArnUtils.parse(resource).partition();
+        Map<String, String> keys = new LinkedHashMap<>();
+        typeKeys(namespace, resource).forEach((key, spec) -> {
+            if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
+                keys.put(key, spec.member());
+            }
+        });
+        return keys;
+    }
+
+    /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
+    private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
-        Map<String, String> keys = new LinkedHashMap<>();
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
             RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()) {
-                typeKeys.forEach((key, spec) -> {
-                    if (spec.arn() == null && spec.fill().isEmpty()) {
-                        keys.put(key, spec.member());
-                    }
-                });
+                keys.putAll(typeKeys);
             }
         });
         return keys;
     }
 
     /**
+     * {@code context} without the keys AWS does not offer in the partition of {@code resource}, which a request may
+     * give too: a CreateDocument in another partition carries no {@code ssm:DocumentType}.
+     */
+    private static Map<String, List<String>> withoutKeysOfOtherPartitions(Map<String, List<String>> context,
+                                                                          String resource) {
+        if (context == null || !AwsArnUtils.isArn(resource)) {
+            return context;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        List<String> unread = typeKeys(arn.service(), resource).entrySet().stream()
+                .filter(key -> !key.getValue().readIn(arn.partition()))
+                .map(Map.Entry::getKey).toList();
+        if (unread.isEmpty()) {
+            return context;
+        }
+        Map<String, List<String>> read = new LinkedHashMap<>(context);
+        read.keySet().removeIf(key -> unread.stream().anyMatch(key::equalsIgnoreCase));
+        return read;
+    }
+
+    /**
      * {@code context} with the condition keys the resource {@code resource} names gives a request for
      * {@code action}, as each resource a request names is checked: its stored tags
-     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}).
+     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), and without the keys AWS does
+     * not offer in its partition.
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
-        return withResourceTags(withResourceTags(context, resourceTags(action, resource)),
-                resourceKeys(action, resource));
+        return withResourceTags(withResourceTags(withoutKeysOfOtherPartitions(context, resource),
+                resourceTags(action, resource)), resourceKeys(action, resource));
     }
 
     /**

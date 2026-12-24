@@ -3373,6 +3373,63 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
 
 
+def test_a_record_several_answers_hold_is_the_one_with_every_member_its_source_names(monkeypatch, tmp_path):
+    source = tmp_path / "keys.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:Categories", "member": "CategoryEnum"},
+        {"key": "svc:Type", "member": "Type", "partitions": ["aws", "aws-cn"]}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
+    shapes = {
+        "DescribeResult": {"type": "structure", "members": {"Document": {"shape": "Description"}}},
+        "Description": {"type": "structure", "members": {"Type": {"shape": "String"},
+                                                         "CategoryEnum": {"shape": "Strings"}}},
+        "ListResult": {"type": "structure", "members": {"Entries": {"shape": "Entries"}}},
+        "Entries": {"type": "list", "member": {"shape": "Entry"}},
+        "Entry": {"type": "structure", "members": {"Type": {"shape": "String"}}},
+        "String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}}}
+    operations = {"Describe": {"output": {"shape": "DescribeResult"}}, "List": {"output": {"shape": "ListResult"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{Name}}"],
+         "ConditionKeys": keys} for kind, keys in (("definition", ["svc:Type"]),
+                                                   ("document", ["svc:Categories", "svc:Type"]))]}
+    limited = {"member": "Type", "partitions": ["aws", "aws-cn"]}
+    # An answer holding the record is not it, and a listing's entry holding the type alone is not the record of either.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
+        "definition": {"svc:Type": limited},
+        "document": {"svc:Categories": {"member": "CategoryEnum"}, "svc:Type": limited}}}
+
+
+def test_a_key_naming_a_tag_the_service_supplies_gives_its_type_the_prefix(monkeypatch, tmp_path):
+    source = tmp_path / "tags.json"
+    source.write_text(json.dumps({"session": {"tags": [
+        {"key": "svc:resourceTag/aws:svc:by", "tag": "aws:svc:by"}]}}), encoding="utf-8")
+    monkeypatch.setattr(r, "SUPPLIED_TAG_SOURCES", {"svc": (source, ("session", "tags"))})
+    documents = [{"Name": "svc", "Resources": [
+        {"Name": "session", "ConditionKeys": ["svc:resourceTag/aws:svc:by"]},
+        {"Name": "other", "ConditionKeys": ["svc:resourceTag/aws:svc:unknown"]}]}]
+    formats = {"svc": {kind: f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{Id}}"
+                       for kind in ("session", "other")}}
+    assert r.resource_tag_keys(documents, formats) == {"svc": {"session": ["svc:resourceTag/"]}}
+    monkeypatch.setattr(r, "SUPPLIED_TAG_SOURCES", {})
+    assert r.resource_tag_keys(documents, formats) == {}
+
+
+@pytest.mark.parametrize("partitions, valid", [
+    (["aws", "aws-us-gov"], True), ([], False), ("aws", False), (["aws", "aws"], False), (["AWS"], False)])
+def test_a_keys_partitions_are_partition_names_each_once(partitions, valid):
+    assert r._valid_partitions(partitions) is valid
+
+
+def test_the_vendored_table_reads_a_documents_type_and_a_sessions_tags():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    kind = {"member": "DocumentType", "partitions": ["aws", "aws-cn", "aws-us-gov"]}
+    assert table["resourceKeys"]["ssm"] == {
+        "automation-definition": {"ssm:DocumentType": kind},
+        "document": {"ssm:DocumentCategories": {"member": "CategoryEnum"}, "ssm:DocumentType": kind}}
+    assert table["resourceTagKeys"]["ssm"]["session"] == ["ssm:resourceTag/"]
+
+
 def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation_answers_for_it(monkeypatch,
                                                                                                     tmp_path):
     properties = tmp_path / "properties.json"

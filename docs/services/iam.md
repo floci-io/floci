@@ -5565,7 +5565,8 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. Amazon MWAA's `CheckAuthorization`, which botocore does not model
+  gives of the TCP connection the action establishes. The endpoint's own tags are read too, under
+  `aws:ResourceTag/<key>` and `ec2:ResourceTag/<key>`. Amazon MWAA's `CheckAuthorization`, which botocore does not model
   either, is authorized as `airflow:AccessAirflowResource`, with the members and the key values that
   `tools/aws/sources/mwaa-airflow-access.json`, written by `tools/aws/fetch_mwaa_airflow_access.py`, copies from the
   [MWAA user guide](https://docs.aws.amazon.com/mwaa/latest/userguide/identity-center-integration.html). With the
@@ -5886,6 +5887,24 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document
+  Systems Manager holds, or of the AWS-owned one the request names, so the user guide's policies for approval policies
+  and Session Manager preferences cover `GetDocument`, `DescribeDocument`, `UpdateDocument` and `DeleteDocument` as
+  well as `CreateDocument`, whose request gives the type. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssystemsmanager.html)
+  row reads "a document belonging to a specific document type. Only available in "aws", "aws-cn", and "aws-us-gov"
+  partitions", so a request in another partition carries no such key. `ssm:DocumentCategories`, "a specific category
+  enum", is read from the document's `CategoryEnum`. Floci keeps no categories, so no document carries that key.
+  `tools/aws/fetch_ssm_conditions.py` vendors both rows into `tools/aws/sources/ssm-condition-keys.json`, and
+  `tools/aws/regen_iam_request_resources.py` finds each property in botocore's `DocumentDescription`, the one record
+  holding both, giving `resourceKeys` its member and `partitions`.
+- `ssm:resourceTag/aws:ssmmessages:target-id` and `ssm:resourceTag/aws:ssmmessages:session-id` on a Session Manager
+  session: the ID of its managed node, and the `aws:userid` of the caller that started it. They are the tags the
+  [user guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/getting-started-restrict-access-examples.html)
+  says Session Manager applies to every session, read by `ssm:ResumeSession`, `ssm:TerminateSession` and
+  `ssmmessages:OpenDataChannel` (see [Systems Manager](ssm.md#limit-users-to-their-own-sessions)). The same fetcher
+  vendors the guide's sentences, and `tools/aws/regen_ssm_shapes.py` gives `ssm-request-shapes.json` what each tag
+  holds.
 - `emr-containers:JobTemplateArn`: the ARN of the job template a `StartJobRun` starts its run from, which the request
   gives by its ID in `jobTemplateId`, so the key holds `arn:aws:emr-containers:us-east-1:123456789012:/jobtemplates/`
   followed by that ID; a run started from no template carries none. No member is named as the key, so a vendored

@@ -1,6 +1,8 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsArnUtils.Arn;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.Node;
@@ -18,6 +20,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -64,6 +67,8 @@ class SsmSessionApiIntegrationTest {
     @InjectMock SsmMessageGateway gateway;
 
     @Inject SsmService documents;
+
+    @Inject IamEnforcementFilter enforcement;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -521,6 +526,108 @@ class SsmSessionApiIntegrationTest {
         } finally {
             ssm.terminateSession(r -> r.sessionId(original.sessionId()));
         }
+    }
+
+    @Test
+    void aUserResumesAndEndsOnlyTheSessionsTheyStarted() throws Exception {
+        connectGateway();
+        when(gateway.resumeSession(any(), any())).thenReturn(Optional.of("resume-token"));
+        String policy = ownSessionsPolicy("\"ssm:resourceTag/aws:ssmmessages:session-id\":\"${aws:userid}\"");
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-own-", "session", policy);
+                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "ssm-other-", "session", policy);
+                SsmClient caller = client(user);
+                SsmClient stranger = client(other)) {
+            String sessionId = caller.startSession(r -> r.target(CONNECTED_TARGET)).sessionId();
+            String sessionArn = Arn.of("ssm", "us-east-1", "000000000000", "session/" + sessionId).toString();
+
+            assertDenied(() -> stranger.resumeSession(r -> r.sessionId(sessionId)));
+            assertDenied(() -> stranger.terminateSession(r -> r.sessionId(sessionId)));
+            assertThrows(AwsException.class, () -> openDataChannel(other, sessionArn));
+
+            assertEquals("resume-token", caller.resumeSession(r -> r.sessionId(sessionId)).tokenValue());
+            assertDoesNotThrow(() -> openDataChannel(user, sessionArn));
+            assertEquals(sessionId, caller.terminateSession(r -> r.sessionId(sessionId)).sessionId());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({CONNECTED_TARGET + ", true", MISSING_TARGET + ", false"})
+    void aSessionIsEndedByTheNodeItIsOn(String node, boolean allowed) throws Exception {
+        connectGateway();
+        String policy = ownSessionsPolicy("\"ssm:resourceTag/aws:ssmmessages:target-id\":\"" + node + "\"");
+        String sessionId = ssm.startSession(r -> r.target(CONNECTED_TARGET)).sessionId();
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-node-", "session", policy);
+                SsmClient caller = client(user)) {
+            if (allowed) {
+                assertEquals(sessionId, caller.terminateSession(r -> r.sessionId(sessionId)).sessionId());
+            } else {
+                assertDenied(() -> caller.terminateSession(r -> r.sessionId(sessionId)));
+                ssm.terminateSession(r -> r.sessionId(sessionId));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"own-session, true", "'own,session', false"})
+    void aRoleSessionEndsItsOwnUnlessItsNameHoldsACharacterNoTagCan(String sessionName, boolean allowed) {
+        connectGateway();
+        String role = "ssm-own-" + UUID.randomUUID();
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
+                StsClient sts = AwsTestClients.create(StsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String roleArn = iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                     "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}
+                    """)).role().arn();
+            try {
+                iam.putRolePolicy(r -> r.roleName(role).policyName("session").policyDocument(ownSessionsPolicy(
+                        "\"ssm:resourceTag/aws:ssmmessages:session-id\":\"${aws:userid}\"")));
+                Credentials credentials = sts.assumeRole(r -> r.roleArn(roleArn).roleSessionName(sessionName))
+                        .credentials();
+                try (SsmClient caller = AwsTestClients.create(SsmClient.builder(), AwsSessionCredentials.create(
+                        credentials.accessKeyId(), credentials.secretAccessKey(), credentials.sessionToken()),
+                        Region.US_EAST_1, endpoint)) {
+                    String sessionId = caller.startSession(r -> r.target(CONNECTED_TARGET)).sessionId();
+                    if (allowed) {
+                        assertEquals(sessionId, caller.terminateSession(r -> r.sessionId(sessionId)).sessionId());
+                    } else {
+                        assertDenied(() -> caller.terminateSession(r -> r.sessionId(sessionId)));
+                        ssm.terminateSession(r -> r.sessionId(sessionId));
+                    }
+                }
+            } finally {
+                iam.deleteRolePolicy(r -> r.roleName(role).policyName("session"));
+                iam.deleteRole(r -> r.roleName(role));
+            }
+        }
+    }
+
+    /** Starts any session, and resumes, joins and ends those whose tags hold {@code tag}. */
+    private static String ownSessionsPolicy(String tag) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ssm:StartSession","Resource":"*"},
+                  {"Effect":"Allow","Action":["ssm:TerminateSession","ssm:ResumeSession","ssmmessages:OpenDataChannel"],
+                   "Resource":"*","Condition":{"StringEquals":{%s}}}
+                ]}
+                """.formatted(tag);
+    }
+
+    private SsmClient client(SignedIamUsers.User user) {
+        return AwsTestClients.create(SsmClient.builder(), user.accessKeyId(), user.secretAccessKey(),
+                Region.US_EAST_1, endpoint);
+    }
+
+    /** The check the message gateway makes of a client that signs its data channel's upgrade. */
+    private void openDataChannel(SignedIamUsers.User user, String sessionArn) {
+        String authorization = "AWS4-HMAC-SHA256 Credential=" + user.accessKeyId()
+                + "/20260101/us-east-1/ssmmessages/aws4_request";
+        RequestScopes.runAs("000000000000", "us-east-1", () -> enforcement.authorizeRequestParameters(
+                authorization, "ssmmessages:OpenDataChannel", sessionArn, name -> null));
+    }
+
+    private static void assertDenied(Executable call) {
+        SsmException error = assertThrows(SsmException.class, call);
+        assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
     }
 
     @Test

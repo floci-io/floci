@@ -49,6 +49,24 @@ class RequestResourceMembersTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    @Test
+    void aKeyLimitedToPartitionsIsReadInThoseAloneAndRefusedWithoutOne() throws Exception {
+        String table = """
+                {"namespaces": {"svc": ["svc"]},
+                 "arnFormats": {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}},
+                 "resourceKeys": {"svc": {"thing": {"svc:Type": {"member": "Type", "partitions": %s},
+                   "svc:Name": {"member": "Name"}}}},
+                 "operations": {"svc:Get": {"resources": [{"type": "thing", "fill": {"Name": "Name"}}]}}}""";
+        Map<String, RequestResourceMembers.ResourceKey> keys =
+                parse(table.formatted("[\"aws\", \"aws-cn\"]")).resourceKeys().get("svc").get("thing");
+        assertTrue(keys.get("svc:Type").readIn("aws-cn"));
+        assertFalse(keys.get("svc:Type").readIn("aws-iso"));
+        assertTrue(keys.get("svc:Name").readIn("aws-iso"));
+        for (String malformed : List.of("[]", "\"aws\"", "null", "{}")) {
+            assertThrows(IllegalStateException.class, () -> parse(table.formatted(malformed)), malformed);
+        }
+    }
+
     /**
      * A resource may be named when a field of a structure has a value, and when a field of each of a list's structures
      * has one only beside a find by a field of that list's structures, which is read for each of them apart; that list

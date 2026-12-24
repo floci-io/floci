@@ -33,7 +33,8 @@
 # by tools/aws/regen_codebuild_shapes.py.
 # src/main/resources/aws/ssm-request-shapes.json, secretsmanager-request-shapes.json and
 # memorydb-request-shapes.json are generated from botocore's Systems Manager, Secrets Manager and MemoryDB
-# models by tools/aws/regen_ssm_shapes.py, regen_secretsmanager_shapes.py and regen_memorydb_shapes.py.
+# models by tools/aws/regen_ssm_shapes.py, regen_secretsmanager_shapes.py and regen_memorydb_shapes.py, the first
+# with the tags of a session the user guide gives, which tools/aws/fetch_ssm_conditions.py vendors.
 # src/main/resources/aws/organizations-request-shapes.json is generated from botocore's Organizations
 # model by tools/aws/regen_organizations_shapes.py.
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
@@ -1225,6 +1226,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
+	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
+	tools/aws/test_fetch_ssm_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \

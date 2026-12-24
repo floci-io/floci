@@ -2404,15 +2404,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Authorizes a secondary resource for a request {@link #filter} never sees, such as a WebSocket upgrade,
      * with the condition keys the request carries in the members {@code request-condition-keys.json} names
-     * for {@code action}, read through {@code parameter}.
+     * for {@code action}, read through {@code parameter}, and those {@code resource} gives it, its tags among them
+     * ({@link IamConditionContextResolver#withResourceContext}).
      */
     public void authorizeRequestParameters(
             String authorizationHeader,
             String action,
             String resource,
             Function<String, String> parameter) {
-        authorizeAdditionalResource(authorizationHeader, action, resource,
-                IamConditionContextResolver.requestConditions(action, parameter));
+        Map<String, List<String>> context = conditionContextResolver.withResourceContext(
+                IamConditionContextResolver.requestConditions(action, parameter), action, resource);
+        authorizeAdditionalResource(authorizationHeader, action, resource, context == null ? Map.of() : context);
     }
 
     /**
