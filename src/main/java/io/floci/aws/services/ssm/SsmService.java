@@ -2533,13 +2533,10 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     /** A document another account owns, which {@code CreateAssociation} runs from that account when it is shared. */
     boolean reachedInItsAccount(String arn, String accountId) {
-        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
-            return false;
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
-                && parsed.resource().startsWith(DOCUMENT_PREFIX)
-                && storedDocument(arn).isPresent();
+        return resourceArn(arn)
+                .filter(parsed -> !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
+                        && parsed.resource().startsWith(DOCUMENT_PREFIX))
+                .flatMap(this::storedDocument).isPresent();
     }
 
     /**
@@ -2548,10 +2545,16 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
      * Read in place; empty for an ARN naming none.
      */
     Optional<SsmDocument> storedDocument(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
-            return Optional.empty();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return resourceArn(arn).flatMap(this::storedDocument);
+    }
+
+    /** The Systems Manager ARN {@code arn} is, in its Region's partition; empty for any other text. */
+    Optional<AwsArnUtils.Arn> resourceArn(String arn) {
+        return AwsArnUtils.isArnFor(arn, "ssm")
+                ? Optional.of(AwsArnUtils.parse(arn)).filter(regionResolver::inRegionPartition) : Optional.empty();
+    }
+
+    private Optional<SsmDocument> storedDocument(AwsArnUtils.Arn parsed) {
         String resource = parsed.resource();
         String name;
         if (resource.startsWith(DOCUMENT_PREFIX)) {
@@ -2561,9 +2564,6 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
             int version = definition.indexOf(':');
             name = version < 0 ? definition : definition.substring(0, version);
         } else {
-            return Optional.empty();
-        }
-        if (!regionResolver.inRegionPartition(parsed)) {
             return Optional.empty();
         }
         return parsed.accountId().isEmpty() ? BuiltinAwsDocuments.find(name)

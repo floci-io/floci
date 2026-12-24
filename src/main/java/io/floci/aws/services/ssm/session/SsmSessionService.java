@@ -213,20 +213,15 @@ public class SsmSessionService implements Resettable {
     }
 
     /**
-     * The tags Session Manager applied to the session whose ARN is {@code arn}, in the account and Region it names;
-     * empty for any other ARN.
+     * The tags Session Manager applied to the session whose Systems Manager ARN is {@code arn}, in the account and
+     * Region it names; empty for the ARN of anything else.
      */
-    public Map<String, String> storedTags(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
+    public Map<String, String> storedTags(AwsArnUtils.Arn arn) {
+        if (arn.accountId().isEmpty() || !arn.resource().startsWith(SESSION_PREFIX)) {
             return Map.of();
         }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (parsed.accountId().isEmpty() || !parsed.resource().startsWith(SESSION_PREFIX)
-                || !regionResolver.inRegionPartition(parsed)) {
-            return Map.of();
-        }
-        String key = sessionKey(parsed.region(), parsed.resource().substring(SESSION_PREFIX.length()));
-        return AccountAwareStorageBackend.readInAccount(sessions, parsed.accountId(), key)
+        String key = sessionKey(arn.region(), arn.resource().substring(SESSION_PREFIX.length()));
+        return AccountAwareStorageBackend.readInAccount(sessions, arn.accountId(), key)
                 .map(SsmSession::tags).orElse(Map.of());
     }
 

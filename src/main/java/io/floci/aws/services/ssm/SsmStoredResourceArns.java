@@ -57,7 +57,7 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     /** The tags held on the resource {@code arn} names; a session's are those Session Manager applied to it. */
     @Override
     public Map<String, String> storedTags(String arn) {
-        Map<String, String> session = sessions.storedTags(arn);
+        Map<String, String> session = ssm.resourceArn(arn).map(sessions::storedTags).orElse(Map.of());
         return session.isEmpty() ? ssm.storedTags(arn) : session;
     }
 
