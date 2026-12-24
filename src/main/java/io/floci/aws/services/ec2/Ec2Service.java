@@ -20982,12 +20982,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Boolean targetMultiAttach = multiAttachEnabled != null ? multiAttachEnabled : volume.getMultiAttachEnabled();
 
             if (THROUGHPUT_VOLUME_TYPES.contains(targetType)) {
-                if (targetIops == null) {
-                    targetIops = GP3_BASELINE_IOPS;
-                }
-                if (targetThroughput == null) {
-                    targetThroughput = GP3_BASELINE_THROUGHPUT;
-                }
+                // As CreateVolume and a launch raise them (measured), and as the evaluation suite's recorded
+                // ModifyVolume run gives a gp3 volume asked for 100 IOPS at least 3000.
+                targetIops = Math.max(targetIops != null ? targetIops : 0, GP3_BASELINE_IOPS);
+                targetThroughput = Math.max(targetThroughput != null ? targetThroughput : 0, GP3_BASELINE_THROUGHPUT);
             } else if (VOLUME_IOPS_RANGES.containsKey(targetType)) {
                 // An io1, io2 or io2a target always has IOPS here: asked, or kept, or refused above.
                 targetThroughput = null;

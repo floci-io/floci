@@ -67,7 +67,10 @@ class Ec2ModifyVolumeChecksTest {
         assertEquals("1", XmlParser.extractFirst(described, "size", null), described);
     }
 
-    /** A change that suits the target is accepted: the same size (measured), and changes within each range. */
+    /**
+     * A change that suits the target is accepted: the same size (measured), and changes within each range. A gp3 or
+     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them.
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "1   |          |      |     | gp3      | 3000 | 125",
@@ -75,7 +78,9 @@ class Ec2ModifyVolumeChecksTest {
             "125 | st1      |      |     | st1      |      |",
             "4   | io1      | 200  |     | io1      | 200  |",
             "    | gp2      |      |     | gp2      |      |",
-            "    | gp3a     |      |     | gp3a     | 3000 | 125"})
+            "    | gp3a     |      |     | gp3a     | 3000 | 125",
+            "    |          | 100  |     | gp3      | 3000 | 125",
+            "    |          |      | 0   | gp3      | 3000 | 125"})
     void aChangeThatSuitsTheTargetIsMade(String size, String volumeType, String iops, String throughput,
                                          String storedType, String storedIops, String storedThroughput) {
         String volume = gp3Volume();
