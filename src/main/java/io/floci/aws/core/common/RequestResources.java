@@ -1223,7 +1223,8 @@ public final class RequestResources {
      * its message's From line is checked on the Source's identity still; one covering a member covers the header
      * lines standing in for it too. A member giving no such ARN names no resource, so the key's stands, as the handler
      * sends from the caller's own identity then. The key is read as {@link IamConditionContextResolver#keyValues}
-     * reads it from {@code request}.
+     * reads it from {@code request}. What the resource records by default that the request uses is read first,
+     * whatever names the resource ({@link #defaulted}).
      */
     private static List<String> keyed(RequestResourceMembers.Table table, String operation, Predicate<String> reads,
                                       Map<String, String> form, JsonNode body, SentRequest request, String partition,
@@ -1236,18 +1237,68 @@ public final class RequestResources {
             if (resource.apis().stream().noneMatch(reads)) {
                 continue;
             }
+            List<String> values = IamConditionContextResolver.keyValues(operation, resource.key(), request);
+            defaulted(arns, resource, values, formats(table, operation), form, body,
+                    request.only(namingInstead(table, operation, resource)), region, stored);
             boolean fromHeaders = IamConditionContextResolver.readsFromHeaders(operation, resource.key(), request);
             if (resource.unless().stream().filter(unless -> !unless.header() || fromHeaders)
                     .flatMap(unless -> arnValues(operation, form, body, unless.member()).stream())
                     .anyMatch(value -> format.pattern().matcher(value).matches())) {
                 continue;
             }
-            for (String value : IamConditionContextResolver.keyValues(operation, resource.key(), request)) {
+            for (String value : values) {
                 addNamed(arns, render(format.format(), Map.of(resource.variable(), value), partition, region,
                         accountId), format.awsOwned(), partition, region, accountId, stored);
             }
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * The resources that what each of {@code values} names records by default
+     * ({@link RequestResourceMembers.KeyDefault} of {@code resource}), as {@code stored} reads them, for a request
+     * leaving out each member a default gives ({@link #givesNone}): a send naming no configuration set is checked on
+     * its sending identity's default, which SES's own reading leaves out for a delegate sender's send or one whose raw
+     * message names a set ({@link StoredResourceArns#describedByKey}). {@code stored} is given only the members
+     * {@code naming} holds of the request, those naming the resource instead ({@link #namingInstead}), so a member
+     * the operation does not read (a {@code RawMessage.Data} on a v1 SendEmail) withholds no default its send uses.
+     */
+    private static void defaulted(Set<String> arns, RequestResourceMembers.KeyResource resource, List<String> values,
+                                  Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
+                                  JsonNode body, SentRequest naming, String region, StoredResourceArns stored) {
+        if (stored == null) {
+            return;
+        }
+        for (RequestResourceMembers.KeyDefault given : resource.defaults()) {
+            if (!given.absent().stream().allMatch(member -> givesNone(form, body, member))) {
+                continue;
+            }
+            RequestResourceMembers.ArnFormat format = formats.get(given.type());
+            for (String value : values) {
+                stored.describedByKey(resource.key(), value, given.described(), naming, region)
+                        .filter(arn -> format.pattern().matcher(arn).matches()).ifPresent(arns::add);
+            }
+        }
+    }
+
+    /**
+     * The top-level members of {@code operation}'s request naming a key resource instead of the key's value: the
+     * members it is named {@code unless} by, and those holding the raw message whose headers stand in for them
+     * ({@code headerArns}): a v1 SendEmail's {@code SourceArn}, a SendRawEmail's {@code SourceArn}, {@code FromArn}
+     * and {@code RawMessage}, a v2 SendEmail's {@code FromEmailAddressIdentityArn} and {@code Content}.
+     */
+    private static Set<String> namingInstead(RequestResourceMembers.Table table, String operation,
+                                             RequestResourceMembers.KeyResource resource) {
+        Set<String> members = new LinkedHashSet<>();
+        for (RequestResourceMembers.Unless unless : resource.unless()) {
+            members.add(unless.member().name());
+        }
+        for (RequestResourceMembers.HeaderArn header : table.headerArns().getOrDefault(operation, List.of())) {
+            if (resource.unless().stream().anyMatch(unless -> unless.member().path().equals(header.arn().path()))) {
+                members.add(header.in().name());
+            }
+        }
+        return members;
     }
 
     /** The ARNs of the resources the request names, as {@link #of} reads them, none of them the user signing it. */
@@ -2034,11 +2085,16 @@ public final class RequestResources {
     private static String first(RequestResourceMembers.Resource resource, Map<String, String> form, JsonNode body,
                                 String member, Map<String, RequestResourceMembers.ArnFormat> formats) {
         RequestResourceMembers.Member read = RequestResourceMembers.conditionMember(member);
-        if (nullOnPath(body, read)) {
-            return "";
-        }
-        List<String> given = given(resource, form, body, read, formats);
-        return given.isEmpty() ? "" : given.getFirst();
+        return givesNone(form, body, read) ? "" : given(resource, form, body, read, formats).getFirst();
+    }
+
+    /**
+     * Whether a request gives {@code member} no value: none, an empty first one, or a JSON null on its path. The one
+     * reading of a member left out, for a resource named {@code when} it is {@code [null]} ({@link #applies}) and for
+     * a default ({@link #defaulted}).
+     */
+    private static boolean givesNone(Map<String, String> form, JsonNode body, RequestResourceMembers.Member member) {
+        return nullOnPath(body, member) || values(form, body, member).stream().findFirst().orElse("").isEmpty();
     }
 
     /**
@@ -2551,8 +2607,8 @@ public final class RequestResources {
      * The resources of the types a request names through a member naming another of its service's own, which runs on
      * them, is in them or reaches them ({@code through}), for each value the request gives it: the ARNs
      * {@code stored} gives for the caller's resource of that name, or, where the resource is {@code described}, the
-     * ARN of the one that resource records in that member of its description (an SES v2 send naming no configuration
-     * set: its sending identity's default); none for a value naming no such resource, which its handler refuses.
+     * ARN of the one that resource records in that member of its description (an SQS message move task's source
+     * queue); none for a value naming no such resource, which its handler refuses.
      */
     private static void through(Set<String> arns, RequestResourceMembers.Resource resource,
                                 Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,

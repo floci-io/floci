@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.ses.model.BulkEmailEntry;
 import io.floci.aws.services.ses.model.BulkEmailEntryResult;
 import io.floci.aws.services.ses.model.ConfigurationSet;
@@ -16,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -23,8 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * The configuration set a v2 send naming none uses, as IAM asks SES of it: the default of the identity it sends from,
- * which the developer guide's transactional email page says SES checks permission for on every send. An address's
+ * The configuration set a send naming none uses, as IAM asks SES of it: the default of the identity it sends from,
+ * which the developer guide's transactional email page says SES checks permission for on every send, and its page on
+ * configuration sets applies "to all messages that you send from the email identity", v1's sends as v2's. An address's
  * default overrides its domain's, as the guide's page on configuration sets gives it, and the send itself picks it the
  * same way. A raw message naming a set in its {@code X-SES-CONFIGURATION-SET} header is sent with that set, as SES
  * "only defaults to the assigned configuration set when no other set is specified at the time of sending". A delegate
@@ -189,25 +192,68 @@ class SesStoredResourceArnsTest {
                 results.stream().map(BulkEmailEntryResult::getStatus).toList());
     }
 
+    /**
+     * A v1 send's form is read as its v2 body is: its Source's identity's default, none where its {@code SourceArn} or
+     * {@code FromArn}, or its raw message's {@code X-SES-SOURCE-ARN} or {@code X-SES-FROM-ARN} header, names another
+     * account's identity, or where the message names a set in its {@code X-SES-CONFIGURATION-SET} header; the caller's
+     * own ARN keeps the default.
+     */
     @Test
-    void anotherMemberOrDescriptionIsNotRead() {
+    void aV1SendsFormIsReadForTheDefaultItsIdentityRecords() {
+        service.setEmailIdentityConfigurationSet(ADDRESS, "address-set", REGION);
+        String delegated = "arn:aws:ses:us-east-1:111111111111:identity/" + ADDRESS;
+        String own = "arn:aws:ses:us-east-1:000000000000:identity/" + DOMAIN;
+
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, form(Map.of("Source", ADDRESS))));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, form(Map.of("SourceArn", own))));
+        assertEquals(Optional.empty(), defaulted(ADDRESS, form(Map.of("SourceArn", delegated))));
+        assertEquals(Optional.empty(), defaulted(ADDRESS, form(Map.of("SourceArn", own, "FromArn", delegated))));
+        assertEquals(Optional.empty(), defaulted(ADDRESS, form(Map.of("RawMessage.Data",
+                encoded("X-SES-FROM-ARN: " + delegated + "\r\n")))));
+        assertEquals(Optional.empty(), defaulted(ADDRESS, form(Map.of("RawMessage.Data",
+                encoded("X-SES-CONFIGURATION-SET: domain-set\r\n")))));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, form(Map.of("RawMessage.Data",
+                encoded("X-SES-SOURCE-ARN: " + delegated + "\r\n"), "SourceArn", own))));
+        assertEquals(Optional.of(PREFIX + "address-set"), defaulted(ADDRESS, form(Map.of("RawMessage.Data",
+                encoded("")))));
+    }
+
+    @Test
+    void anotherDescriptionIsNotRead() {
         service.setEmailIdentityConfigurationSet(ADDRESS, "address-set", REGION);
 
-        assertEquals(Optional.empty(), stored.described("Source", ADDRESS, "ConfigurationSetName", null, REGION));
-        assertEquals(Optional.empty(), stored.described("FromEmailAddress", ADDRESS, "TemplateName", null, REGION));
+        assertEquals(Optional.empty(), stored.describedByKey(null, ADDRESS, "TemplateName", SentRequest.json(null),
+                REGION));
+        assertEquals(Optional.empty(), stored.described("FromEmailAddress", ADDRESS, "ConfigurationSetName", null,
+                REGION));
     }
 
     private Optional<String> defaulted(String from) {
-        return defaulted(from, null);
+        return defaulted(from, (JsonNode) null);
     }
 
+    /** What a v2 send of {@code request} from {@code from} uses by default, the key's name SES reads not. */
     private Optional<String> defaulted(String from, JsonNode request) {
-        return stored.described("FromEmailAddress", from, "ConfigurationSetName", request, REGION);
+        return defaulted(from, SentRequest.json(request));
+    }
+
+    private Optional<String> defaulted(String from, SentRequest request) {
+        return stored.describedByKey(null, from, "ConfigurationSetName", request, REGION);
+    }
+
+    /** A v1 send's form of {@code members}. */
+    private static SentRequest form(Map<String, String> members) {
+        return new SentRequest(null, members);
+    }
+
+    /** A message with {@code headers}, base64-encoded as an SDK sends it. */
+    private static String encoded(String headers) {
+        return Base64.getEncoder().encodeToString(message(headers).getBytes(StandardCharsets.UTF_8));
     }
 
     /** A v2 SendEmail body whose Raw content is a message with {@code headers}, base64-encoded as an SDK sends it. */
     private static JsonNode raw(String headers) {
-        return body(Base64.getEncoder().encodeToString(message(headers).getBytes(StandardCharsets.UTF_8)));
+        return body(encoded(headers));
     }
 
     /** As {@link #raw}, the message sent as plain text. */

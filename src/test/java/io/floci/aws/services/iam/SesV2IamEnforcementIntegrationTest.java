@@ -370,6 +370,57 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
+     * A v1 send naming no configuration set uses its sending identity's default as a v2 one does, the developer
+     * guide's page on configuration sets applying it "to all messages that you send from the email identity": each of
+     * v1's sends is checked on it, a raw one from its message's From line, and is sent once the policy grants it.
+     */
+    @Test
+    void aV1SendNamingNoConfigurationSetIsCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String from = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        createTemplateV1("bulk-recipients");
+        String sends = "[\"ses:SendEmail\",\"ses:SendRawEmail\",\"ses:SendTemplatedEmail\","
+                + "\"ses:SendBulkTemplatedEmail\"]";
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%1$s,
+                  "Resource":["arn:aws:ses:us-east-1:%2$s:identity/*",
+                              "arn:aws:ses:us-east-1:%2$s:template/*"]}]}""".formatted(sends, ACCOUNT));
+        String withDefault = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%1$s,
+                  "Resource":["arn:aws:ses:us-east-1:%2$s:identity/*", "arn:aws:ses:us-east-1:%2$s:template/*",
+                              "arn:aws:ses:us-east-1:%2$s:configuration-set/%3$s"]}]}"""
+                .formatted(sends, ACCOUNT, defaulted));
+
+        for (String accessKeyId : List.of(identities, withDefault)) {
+            List<Response> sent = List.of(sendV1(accessKeyId, from, "to@example.com", null),
+                    rawSendV1(accessKeyId, raw(from, "X-Mailer: test"), null), templatedSendV1(accessKeyId, from),
+                    bulkSendV1(accessKeyId, from, "a@example.com", "b@example.com"));
+            for (Response response : sent) {
+                if (accessKeyId.equals(withDefault)) {
+                    response.then().statusCode(200);
+                    continue;
+                }
+                assertDeniedV1(response);
+                response.then().body("ErrorResponse.Error.Message",
+                        containsString(":configuration-set/" + defaulted + "'"));
+            }
+        }
+        // Members a SendEmail does not read, a raw message naming another set and another account's FromArn, leave the
+        // default its send uses checked.
+        Response stray = given()
+            .formParam("Action", "SendEmail").formParam("Version", "2010-12-01").formParam("Source", from)
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .formParam("Message.Subject.Data", "s").formParam("Message.Body.Text.Data", "b")
+            .formParam("FromArn", "arn:aws:ses:us-east-1:111122223333:identity/" + from)
+            .formParam("RawMessage.Data", raw(from, "X-SES-CONFIGURATION-SET: " + createConfigurationSet()))
+            .header("Authorization", auth(identities, "ses"))
+        .when().post("/");
+        assertDeniedV1(stray);
+        stray.then().body("ErrorResponse.Error.Message", containsString(":configuration-set/" + defaulted + "'"));
+    }
+
+    /**
      * A v2 raw send whose message names a configuration set in its {@code X-SES-CONFIGURATION-SET} header is sent
      * with that set, as SES "only defaults to the assigned configuration set when no other set is specified at the time
      * of sending", so it is not checked on its identity's default; one naming none in its header is.
@@ -865,6 +916,15 @@ class SesV2IamEnforcementIntegrationTest {
             .formParam("Template.TemplateName", name).formParam("Template.SubjectPart", "s")
             .formParam("Template.TextPart", "b")
             .header("Authorization", auth(ACCOUNT, "ses"))
+        .when().post("/");
+    }
+
+    private static Response templatedSendV1(String accessKeyId, String from) {
+        return given()
+            .formParam("Action", "SendTemplatedEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", from).formParam("Template", "bulk-recipients").formParam("TemplateData", "{}")
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .header("Authorization", auth(accessKeyId, "ses"))
         .when().post("/");
     }
 

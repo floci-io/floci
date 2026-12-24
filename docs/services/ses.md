@@ -620,11 +620,18 @@ identity names none, so such a send is checked on its From address's identity to
 no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
 measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
 giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
-gives the identity they are checked on. A v2 `SendEmail` naming no `ConfigurationSetName` is also checked on the
-configuration set its sending identity uses by default, the address's own, else its domain's, the one the send then
-uses: the developer guide's [transactional email page](https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html)
-grants such a send on that set "because SES checks permission for it on every send". A send from an identity with no
-default is checked on no set, and a default whose set was deleted is still checked before the send is refused. A
+gives the identity they are checked on. A send naming no `ConfigurationSetName`, a v2 `SendEmail` or any v1 send, is
+also checked on the configuration set the identity it is sent from (the one it is checked on above) uses by default,
+the address's own, else its domain's, the one the send then uses: the developer guide's
+[transactional email page](https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html) grants such a
+send on that set "because SES checks permission for it on every send", its
+[page on configuration sets](https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html) says a default
+"automatically applies its rules to all messages that you send from the email identity", and Mail Manager's
+[Send to internet action](https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html) has its role allowed
+`ses:SendEmail` and `ses:SendRawEmail` for the sending identity and told to "include the configuration-set resource
+when the sending identity uses a default configuration set". A v1 raw send giving no `Source` is checked on the default
+of the identity of its message's `From` line. A send from an identity with no default is checked on no set, and a
+default whose set was deleted is still checked before the send is refused. A
 delegate sender's send, naming another account's identity by its `FromEmailAddressIdentityArn` or its raw message's
 `X-SES-SOURCE-ARN` or `X-SES-FROM-ARN` header (the member winning over the headers), uses no default and is checked
 on none, as "a default configuration set isn't applied to
@@ -632,17 +639,18 @@ email sent by a delegate sender" ([managing configuration sets](https://docs.aws
 one sending "from a verified identity he doesn't own" ([sending authorization](https://docs.aws.amazon.com/ses/latest/dg/sending-authorization.html));
 v1 sends naming such an identity in `SourceArn`, `FromArn` or their headers use none either, whichever address that
 ARN authorizes, and a bulk send uses none for any entry. A send naming one of the
-caller's own identities by such an ARN uses its address's default, else its domain's, as one naming none does: no AWS
-source says whether the default of the identity the ARN names wins instead. An
+caller's own identities by such an ARN uses its address's default, else its domain's, as one naming none does: the
+SES API references give each of those ARNs as "used only for sending authorization", so it does not change the
+identity the send is from. An
 empty `ConfigurationSetName` names no set; one of whitespace alone is a name, which SES's naming rule refuses, so it
 never falls back to the default. A raw
 send whose message names a set in its `X-SES-CONFIGURATION-SET` header, as the guide's
 [page on sending with a configuration set](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-send-email.html)
 lets it, is not checked on the default, which SES
 ["only defaults to ... when no other set is specified at the time of sending"](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html);
-a raw send giving no `FromEmailAddress` is checked on no default either, its identity being the one no AWS source
-gives. No AWS source says the same of a v1 send or a v2 `SendBulkEmail`, so those are checked on the set they name
-alone. A v1 send carries the developer guide's sending condition keys, each read
+a v2 raw send giving no `FromEmailAddress` is checked on no default either, its identity being the one no AWS source
+gives, and so is a v2 `SendBulkEmail`, the identity it is sent from being one the table does not read (it is checked
+on `*`, above), so it is checked on the set it names alone. A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name

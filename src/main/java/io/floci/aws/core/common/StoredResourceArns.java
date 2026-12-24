@@ -133,13 +133,27 @@ public interface StoredResourceArns {
      * The ARN of the resource the caller's thing named by {@code value} in {@code member}, as the table writes the
      * member's path, records in {@code described}, as botocore names that member of the description an operation
      * answers with of it, holding the resource's ARN or naming it (an SQS message move task, by its
-     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of; an SES sending identity, by the
-     * address a send gives: its default {@code ConfigurationSetName}, which a send whose raw message names a set of
-     * its own does not use); empty when there is no such thing, it records nothing there, the request
-     * ({@code request}, its JSON body, null for a form) does not use it, or the member is not one it reads.
+     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of); empty when there is no such
+     * thing, it records nothing there, the request ({@code request}, its JSON body, null for a form) does not use it,
+     * or the member is not one it reads.
      */
     default Optional<String> described(String member, String value, String described, JsonNode request,
                                        String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN of the resource the caller's thing named by {@code value}, the value a request gives the condition key
+     * {@code key}, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, which the request uses by default ({@link RequestResourceMembers.KeyDefault}): an SES
+     * sending identity, by the From address of a send naming no configuration set, records the default
+     * {@code ConfigurationSetName} the send uses, which a delegate sender's send, or one whose raw message names a set
+     * of its own, does not use. {@code request} holds only the request's members naming the thing instead, and the raw
+     * message whose headers stand in for them, as the table gives them for its operation. Empty when there is no such
+     * thing, it records nothing there, the request does not use it, or {@code described} is not a member it reads.
+     */
+    default Optional<String> describedByKey(String key, String value, String described, SentRequest request,
+                                            String region) {
         return Optional.empty();
     }
 
