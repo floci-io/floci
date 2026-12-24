@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -229,6 +230,14 @@ public class CloudFormationTemplateEngine {
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
     public String stackId() {
         return stackId;
+    }
+
+    /** The attributes of the stack's resource with this physical id, empty when the stack has none. */
+    public Optional<Map<String, String>> attributesOf(String physicalId) {
+        return physicalIds.entrySet().stream()
+                .filter(resource -> physicalId.equals(resource.getValue()))
+                .findFirst()
+                .map(resource -> resourceAttributes.getOrDefault(resource.getKey(), Map.of()));
     }
 
     /**

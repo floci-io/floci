@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -238,6 +239,37 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return new RulePlan(authorize, revoke, declaredKeys);
+    }
+
+    /** Whether the group with these attributes declares {@code rule} in its inline rules. */
+    static boolean declaresInline(Map<String, String> groupAttributes, SecurityGroupRule rule) {
+        return parseRuleKeys(groupAttributes.get(rule.isEgress() ? EGRESS_RULES_ATTR : INGRESS_RULES_ATTR))
+                .contains(ruleKey(rule));
+    }
+
+    /** The {@link #permissionKey} of a recorded rule, which names its one source. */
+    static String ruleKey(SecurityGroupRule rule) {
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol(rule.getIpProtocol());
+        permission.setFromPort(rule.getFromPort());
+        permission.setToPort(rule.getToPort());
+        if (rule.getCidrIpv4() != null) {
+            permission.setIpRanges(List.of(new IpRange(rule.getCidrIpv4())));
+        }
+        if (rule.getCidrIpv6() != null) {
+            permission.setIpv6Ranges(List.of(new Ipv6Range(rule.getCidrIpv6())));
+        }
+        if (rule.getReferencedGroupInfo() != null) {
+            UserIdGroupPair peer = new UserIdGroupPair();
+            peer.setGroupId(rule.getReferencedGroupInfo().getGroupId());
+            permission.setUserIdGroupPairs(List.of(peer));
+        }
+        if (rule.getPrefixListId() != null) {
+            PrefixListId prefixList = new PrefixListId();
+            prefixList.setPrefixListId(rule.getPrefixListId());
+            permission.setPrefixListIds(List.of(prefixList));
+        }
+        return permissionKey(permission, UnaryOperator.identity());
     }
 
     private static void putRuleKeys(StackResource r, String attrKey, Set<String> keys) {
