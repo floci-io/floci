@@ -517,7 +517,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         undo.restoreValue("trust", "trust policy", role.getAssumeRolePolicyDocument(),
                 trust -> iamService.restoreAssumeRolePolicy(roleName, trust, roleId));
         undo.removeAdded("managed", liveArns, policyArn -> iamService.detachRolePolicy(roleName, policyArn));
-        undo.restoreBoundary(role.getPermissionsBoundaryArn(),
+        undo.restoreBoundary(role.getPermissionsBoundaryArn(), snapshot.path("policyIds"),
                 boundary -> applyPermissionsBoundary(roleName, boundary, roleId));
         restoreInlinePolicies(undo, snapshot.path("otherConfiguration").path("inline"),
                 snapshot.path("changes").path("inline"), role);

@@ -84,9 +84,10 @@ final class IamUpdateUndo {
         });
     }
 
-    void restoreBoundary(String live, Consumer<String> restore) {
+    /** {@code boundaryIds} holds the ID of the boundary policy from before the update, by ARN. */
+    void restoreBoundary(String live, JsonNode boundaryIds, Consumer<String> restore) {
         restoreValue("boundary", "permissions boundary", live, before -> {
-            requireSamePolicy(before, "restore it on");
+            requireSamePolicy(boundaryIds, before, "restore it on");
             restore.accept(before);
         });
     }
@@ -132,7 +133,11 @@ final class IamUpdateUndo {
      * update's to detach. A policy the snapshot stored no ID of is not checked.
      */
     void requireSamePolicy(String policyArn, String action) {
-        String priorId = policyArn == null ? null : CfnRollback.snapshotText(policyIds, policyArn);
+        requireSamePolicy(policyIds, policyArn, action);
+    }
+
+    private void requireSamePolicy(JsonNode ids, String policyArn, String action) {
+        String priorId = policyArn == null ? null : CfnRollback.snapshotText(ids, policyArn);
         if (priorId == null) {
             return;
         }

@@ -31,6 +31,7 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
@@ -774,6 +775,27 @@ class IamUserCfnProvisionerTest {
                 + "refusing to detach it from user app-user.", refusedRollback(r).getMessage());
 
         assertEquals(List.of(arn), realIam.getUser("app-user").getAttachedPolicyArns());
+    }
+
+    /** The update removes the boundary, and attaches the same policy once another caller recreated it. */
+    @Test
+    void rollbackDoesNotUseABoundaryRecreatedBeforeTheUpdateAttachedIt() {
+        String arn = createPolicy("shared");
+        StackResource r = resource();
+        owner.provision(r, appUser("\"PermissionsBoundary\": \"" + arn + "\""), ctx());
+        doAnswer(call -> {
+            call.callRealMethod();
+            realIam.deletePolicy(arn);
+            return createPolicy("shared");
+        }).when(realIam).deleteUserPermissionsBoundary(eq("app-user"), any());
+        owner.provision(r, appUser(managed(arn)), updateCtx("app-user"));
+
+        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
+                + "refusing to restore it on user app-user.", refusedRollback(r).getMessage());
+
+        IamUser user = realIam.getUser("app-user");
+        assertEquals(List.of(), user.getAttachedPolicyArns());
+        assertNull(user.getPermissionsBoundaryArn());
     }
 
     /** Another caller creates the group and changes the path while the update runs. */

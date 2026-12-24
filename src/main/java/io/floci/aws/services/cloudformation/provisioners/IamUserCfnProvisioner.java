@@ -384,7 +384,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         prior.put("path", user.getPath());
         prior.put("boundary", user.getPermissionsBoundaryArn());
         prior.set("tags", MAPPER.valueToTree(user.getTags()));
-        IamUpdateUndo.putPolicyIds(snapshot.putObject("policyIds"), iamService, List.of(),
+        // Apart from the IDs of the attached policies, as the update can attach the policy that was the boundary.
+        IamUpdateUndo.putPolicyIds(snapshot.putObject("boundaryIds"), iamService, List.of(),
                 user.getPermissionsBoundaryArn());
         snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
         return snapshot;
@@ -523,7 +524,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         undo.removeAdded("groups", liveGroups, groupId ->
                 iamService.removeUserFromGroup(currentGroupName(snapshot, groupIds, groupId), userName));
         undoInlineChanges(undo, changes.path("inline"), userName, change -> change.before() == null);
-        undo.restoreBoundary(user.getPermissionsBoundaryArn(),
+        undo.restoreBoundary(user.getPermissionsBoundaryArn(), snapshot.path("boundaryIds"),
                 boundary -> applyPermissionsBoundary(userName, boundary, userId));
         undoInlineChanges(undo, changes.path("inline"), userName, change -> change.before() != null);
         undo.addRemoved("managed", liveArns, policyArn -> {
