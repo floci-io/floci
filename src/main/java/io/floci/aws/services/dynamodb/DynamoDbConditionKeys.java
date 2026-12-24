@@ -237,7 +237,7 @@ public final class DynamoDbConditionKeys {
         try {
             List<JsonNode> parameters = new ArrayList<>();
             body.path(parametersMember).forEach(parameter ->
-                    parameters.add(DynamoDbAttributeValueValidator.dropNullMembers(parameter.deepCopy())));
+                    parameters.add(DynamoDbAttributeValueValidator.dropUnknownMembers(parameter.deepCopy())));
             // A transaction's EXISTS is read too; DynamoDB refuses one outside a transaction whatever its keys.
             return DynamoDbPartiQLParser.parse(statement, parameters, true);
         } catch (RuntimeException ignored) {

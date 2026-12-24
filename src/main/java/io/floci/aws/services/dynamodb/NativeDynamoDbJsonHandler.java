@@ -62,6 +62,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 
@@ -807,16 +808,13 @@ public class NativeDynamoDbJsonHandler {
         if (!request.hasNonNull(valueMembers.getFirst())) {
             return true;
         }
-        List<JsonNode> values = new ArrayList<>();
+        List<JsonNode> values = attributeValues(request, valueMembers, legacyMembers).toList();
         int deepest = 0;
         for (String member : valueMembers) {
-            request.path(member).forEach(values::add);
             deepest = Math.max(deepest, jsonDepth(request.path(member)));
         }
         for (String member : legacyMembers) {
             for (JsonNode entry : request.path(member)) {
-                values.add(entry.path("Value"));
-                entry.path("AttributeValueList").forEach(values::add);
                 int known = Math.max(jsonDepth(entry.path("Value")), jsonDepth(entry.path("AttributeValueList")));
                 // The member and its entry hold these members.
                 deepest = Math.max(deepest, known + 2);
@@ -825,6 +823,14 @@ public class NativeDynamoDbJsonHandler {
         // The request holds these members.
         return deepest + 1 >= OLDER_VALIDATOR_DEPTH
                 || values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+    }
+
+    private static Stream<JsonNode> attributeValues(JsonNode request, List<String> valueMembers,
+            List<String> legacyMembers) {
+        return Stream.concat(valueMembers.stream().flatMap(member -> request.path(member).valueStream()),
+                legacyMembers.stream().flatMap(member -> request.path(member).valueStream())
+                        .flatMap(entry -> Stream.concat(Stream.of(entry.path("Value")),
+                                entry.path("AttributeValueList").valueStream())));
     }
 
     private static final List<String> OLDER_RETURN_VALUES =
@@ -859,15 +865,12 @@ public class NativeDynamoDbJsonHandler {
 
     // DynamoDB's newer validator gives up on a read whose attribute value has a member it does not know.
     private static boolean readsByOlderValidator(JsonNode request, boolean scan) {
-        List<JsonNode> values = new ArrayList<>();
-        request.path("ExpressionAttributeValues").forEach(values::add);
-        request.path("ExclusiveStartKey").forEach(values::add);
-        for (String member : scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter")) {
-            for (JsonNode condition : request.path(member)) {
-                condition.path("AttributeValueList").forEach(values::add);
-            }
-        }
-        return values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+        return readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+    }
+
+    private static Stream<JsonNode> readValues(JsonNode request, boolean scan) {
+        return attributeValues(request, List.of("ExpressionAttributeValues", "ExclusiveStartKey"),
+                scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter"));
     }
 
     // The older validator lists the faults of these members in this order, then judges a table ARN alone.
@@ -1022,6 +1025,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handlePutItem(JsonNode request, String region) {
         if (readByOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
+            attributeValues(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))
+                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderItemWrite(request, "Item", region);
         }
         String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
@@ -1108,6 +1113,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleGetItem(JsonNode request, String region) {
         if (readByOlderValidator(request, List.of("Key"), List.of())) {
+            attributeValues(request, List.of("Key"), List.of())
+                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderGetItem(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1166,6 +1173,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleDeleteItem(JsonNode request, String region) {
         if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
+            attributeValues(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))
+                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderItemWrite(request, "Key", region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1205,6 +1214,8 @@ public class NativeDynamoDbJsonHandler {
     private Response handleUpdateItem(JsonNode request, String region) {
         if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
                 List.of("Expected", "AttributeUpdates"))) {
+            attributeValues(request, List.of("Key", "ExpressionAttributeValues"),
+                    List.of("Expected", "AttributeUpdates")).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderUpdate(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1657,6 +1668,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleQuery(JsonNode request, String region) {
         if (readsByOlderValidator(request, false)) {
+            readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, false);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1834,6 +1846,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleScan(JsonNode request, String region) {
         if (readsByOlderValidator(request, true)) {
+            readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, true);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1986,6 +1999,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleSearchVectors(JsonNode request, String region) {
         DynamoDbRequestShapes.requireSearchVectorsMembers(request);
+        request.path("ExpressionAttributeValues").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         String tableName = JsonNodes.asText(request.path("TableName"));
         String indexName = JsonNodes.asText(request.get("IndexName"));
         String rccSearchError = returnConsumedCapacityError(request);
@@ -2086,9 +2100,17 @@ public class NativeDynamoDbJsonHandler {
         return index;
     }
 
+    private static Stream<JsonNode> batchWriteValues(JsonNode requestItems) {
+        return requestItems.valueStream().flatMap(JsonNode::valueStream)
+                .flatMap(write -> Stream.of(write.path("PutRequest").path("Item"),
+                        write.path("DeleteRequest").path("Key")))
+                .flatMap(JsonNode::valueStream);
+    }
+
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
+        batchWriteValues(requestItems).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         dynamoDbService.requireOneAccount(requestItems.propertyNames(), region);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
@@ -2202,6 +2224,8 @@ public class NativeDynamoDbJsonHandler {
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), false);
+        requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
+                .flatMap(JsonNode::valueStream).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -3558,7 +3582,8 @@ public class NativeDynamoDbJsonHandler {
         }
         // An attribute value with a member the newer validator does not know also sends the request to the older one.
         boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
-                || hasUnknownTransactValue(transactItems, ops);
+                || transactValues(transactItems, ops).anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+        transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
             for (TransactAction action : actions) {
                 dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
@@ -3738,19 +3763,9 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    private static boolean hasUnknownTransactValue(JsonNode transactItems, List<String> ops) {
-        for (JsonNode txItem : transactItems) {
-            for (String op : ops) {
-                for (String member : TRANSACT_VALUE_MEMBERS.get(op)) {
-                    for (JsonNode value : txItem.path(op).path(member)) {
-                        if (DynamoDbAttributeValueValidator.hasUnknownMember(value)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        return false;
+    private static Stream<JsonNode> transactValues(JsonNode transactItems, List<String> ops) {
+        return transactItems.valueStream().flatMap(txItem -> ops.stream()
+                .flatMap(op -> attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of())));
     }
 
     // DynamoDB leaves unknown members out when it measures how deep a request nests.
@@ -5377,7 +5392,7 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB decodes the binary values of every statement before it checks anything else.
     private static void decodePartiQLParameters(JsonNode parameters) {
         for (JsonNode parameter : parameters) {
-            DynamoDbAttributeValueValidator.dropNullMembers(parameter);
+            DynamoDbAttributeValueValidator.dropUnknownMembers(parameter);
             DynamoDbAttributeValueValidator.requireBase64(parameter);
         }
     }
