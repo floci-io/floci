@@ -50,7 +50,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * folder apart, which only its primary node's daemons run from. For a cluster with Pig, which no AWS image carries,
  * the image gets Tez, as Pig's scripts run on it, and Apache Pig, downloaded as it is made ({@link PigDistribution}),
  * whose checksum its name holds, and for one with Livy, Apache Livy's server ({@link LivyDistribution}) with Floci's
- * command for it, by its checksum too, as for one with Zeppelin, Apache Zeppelin's ({@link ZeppelinDistribution}).
+ * command for it, by its checksum too, as for one with Zeppelin, Apache Zeppelin's ({@link ZeppelinDistribution}), and
+ * for one with Oozie, Apache Bigtop's packages of Apache Oozie ({@link OozieDistribution}), each converted in a
+ * container of the EMR Serverless image, which goes once it has ended, before the image is made.
  * For a cluster with Floci's query engine, it gets the engine's CLI from the image the cluster's coordinator runs,
  * never started either, and EMR's command for it ({@link EmrQueryEngine#command}), and its name holds that image's
  * id.
@@ -124,13 +126,15 @@ public class EmrReleaseImages implements ReleaseImages {
     private final PhoenixDistribution phoenixDistribution;
     private final LivyDistribution livyDistribution;
     private final ZeppelinDistribution zeppelinDistribution;
+    private final OozieDistribution oozieDistribution;
 
     @Inject
     public EmrReleaseImages(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                             ImageCacheService imageCacheService, EmulatorConfig config,
                             PigDistribution pigDistribution, SqoopDistribution sqoopDistribution,
                             HbaseDistribution hbaseDistribution, PhoenixDistribution phoenixDistribution,
-                            LivyDistribution livyDistribution, ZeppelinDistribution zeppelinDistribution) {
+                            LivyDistribution livyDistribution, ZeppelinDistribution zeppelinDistribution,
+                            OozieDistribution oozieDistribution) {
         this.lifecycleManager = lifecycleManager;
         this.containerBuilder = containerBuilder;
         this.imageCacheService = imageCacheService;
@@ -141,6 +145,7 @@ public class EmrReleaseImages implements ReleaseImages {
         this.phoenixDistribution = phoenixDistribution;
         this.livyDistribution = livyDistribution;
         this.zeppelinDistribution = zeppelinDistribution;
+        this.oozieDistribution = oozieDistribution;
     }
 
     /** The folder of a release's image holding the Hadoop its primary node's daemons run from, or null for its own. */
@@ -164,6 +169,7 @@ public class EmrReleaseImages implements ReleaseImages {
         LivyDistribution livy = contents.livy() && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
         ZeppelinDistribution zeppelin = contents.zeppelin() && hadoopFolder(releaseLabel) == null
                 ? zeppelinDistribution : null;
+        OozieDistribution oozie = contents.oozie() && hadoopFolder(releaseLabel) == null ? oozieDistribution : null;
         boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
         String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop, phoenix != null);
         EmrQueryEngine queryEngine = contents.engine();
@@ -173,8 +179,9 @@ public class EmrReleaseImages implements ReleaseImages {
         // What is copied, the Pig and the Sqoop written after it, each by its checksum and the files Floci writes in
         // it, with Floci's command for it, HBase and ZooKeeper, by theirs, with the Hadoop jars HBase goes without and
         // Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for the Query Server, Livy's
-        // server, by its checksum, with Floci's command for it, Zeppelin's, the same, the engine's CLI with its
-        // command, and EMR's Flink with Floci's defaults for its commands.
+        // server, by its checksum, with Floci's command for it, Zeppelin's, the same, Oozie's packages, by theirs,
+        // with how they are converted and Floci's command for its server, the engine's CLI with its command, and EMR's
+        // Flink with Floci's defaults for its commands.
         String content = copies + (pig != null ? "\n" + pig.identity() + "\n" + PigDistribution.COMMAND : "")
                 + (sqoop != null ? "\n" + sqoop.identity() + "\n" + SqoopDistribution.COMMAND : "")
                 + (hbase != null ? "\n" + hbase.identity() + "\n"
@@ -182,6 +189,7 @@ public class EmrReleaseImages implements ReleaseImages {
                 + (phoenix != null ? "\n" + phoenix.identity() + "\n" + EmrPhoenix.QUERY_SERVER_COMMAND : "")
                 + (livy != null ? "\n" + livy.identity() + "\n" + EmrLivy.SERVER_COMMAND : "")
                 + (zeppelin != null ? "\n" + zeppelin.identity() + "\n" + EmrZeppelin.SERVER_COMMAND : "")
+                + (oozie != null ? "\n" + oozie.identity() + "\n" + EmrOozie.SERVER_COMMAND : "")
                 + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "")
                 + (flink != null ? "\n" + EmrFlink.COPIES + "\n" + EmrFlink.DEFAULTS : "");
         String spark = containerBuilder.resolveImage(sparkImage);
@@ -213,6 +221,7 @@ public class EmrReleaseImages implements ReleaseImages {
                                 + (phoenix != null ? ", with Phoenix and its Query Server" : "")
                                 + (livy != null ? ", with Livy's server" : "")
                                 + (zeppelin != null ? ", with Zeppelin's server" : "")
+                                + (oozie != null ? ", with Oozie's server" : "")
                                 + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
                                         : "")
                                 + (flink != null ? ", with EMR's Flink from " + flink : ""),
@@ -224,8 +233,8 @@ public class EmrReleaseImages implements ReleaseImages {
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
             labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
             labels.put(KIND_LABEL, kind);
-            // Downloaded and checked before any container is made, and read again by a copy Docker makes retry; each
-            // goes once the image is made, or a later download has failed.
+            // Downloaded and checked before any container is made, but those converting Oozie's packages, and read
+            // again by a copy Docker makes retry; each goes once the image is made, or a later download has failed.
             List<Path> downloaded = new ArrayList<>();
             Path pigArchive;
             Path sqoopArchive;
@@ -235,6 +244,8 @@ public class EmrReleaseImages implements ReleaseImages {
             Path queryServerArchive;
             Path livyArchive;
             Path zeppelinArchive;
+            Path oozieClientArchive;
+            Path oozieServerArchive;
             try {
                 pigArchive = pig != null ? kept(downloaded, pig.download()) : null;
                 sqoopArchive = sqoop != null ? kept(downloaded, sqoop.download()) : null;
@@ -244,6 +255,10 @@ public class EmrReleaseImages implements ReleaseImages {
                 queryServerArchive = phoenix != null ? kept(downloaded, phoenix.downloadQueryServer()) : null;
                 livyArchive = livy != null ? kept(downloaded, livy.download()) : null;
                 zeppelinArchive = zeppelin != null ? kept(downloaded, zeppelin.download()) : null;
+                oozieClientArchive = oozie != null ? converted(oozie, sparkId, labels, oozie.downloadClient(),
+                        downloaded, repository + ":" + tag) : null;
+                oozieServerArchive = oozie != null ? converted(oozie, sparkId, labels, oozie.downloadServer(),
+                        downloaded, repository + ":" + tag) : null;
             } catch (IOException e) {
                 deleteDownloads(downloaded, repository + ":" + tag);
                 throw new UncheckedIOException(e.getMessage(), e);
@@ -306,6 +321,12 @@ public class EmrReleaseImages implements ReleaseImages {
                     RetryingTarCopier.copyBytes(docker, target, EmrZeppelin.COMMAND_FOLDER, EmrZeppelin.COMMAND_NAME,
                             EmrZeppelin.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
+                if (oozieServerArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, "/", EmrOozie.HOME,
+                            out -> OozieDistribution.write(oozieClientArchive, oozieServerArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrOozie.COMMAND_FOLDER, EmrOozie.COMMAND_NAME,
+                            EmrOozie.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();
                     containers.add(cliSource);
@@ -348,6 +369,17 @@ public class EmrReleaseImages implements ReleaseImages {
     private static Path kept(List<Path> downloaded, Path download) {
         downloaded.add(download);
         return download;
+    }
+
+    // The archive an Oozie package converts to in a container of the image imageId, kept as a download is; the package,
+    // a gigabyte, goes as soon as the archive is made, rather than with the image's other downloads.
+    private Path converted(OozieDistribution oozie, String imageId, Map<String, String> labels, Path rpm,
+                           List<Path> downloaded, String image) throws IOException {
+        kept(downloaded, rpm);
+        Path archive = kept(downloaded, oozie.convert(lifecycleManager, imageId, labels, rpm));
+        downloaded.remove(rpm);
+        deleteDownloads(List.of(rpm), image);
+        return archive;
     }
 
     // Removes the downloads made for the image named so, a removal that fails logged.

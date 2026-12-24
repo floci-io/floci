@@ -112,6 +112,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The subnet of the cluster's own network, set where its node joins the steps' network too, whose containers then
     // do not reach the node's daemons, which listen on its address on the cluster's network alone.
     private static final String SUBNET_VARIABLE = "FLOCI_HDFS_SUBNET";
+    // The properties of Floci's own a node's daemons' core-site.xml gets after fs.defaultFS, one to a line, set where
+    // the cluster's YARN has any (ClusterStorage.Yarn#coreSite).
+    private static final String CORE_SITE_VARIABLE = "FLOCI_HDFS_CORE_SITE";
     // The NameNode's JMX on its web port, which says when the DataNode has joined and safe mode has ended without
     // starting a JVM of hdfs's own each time it is asked; each look is given five seconds, so one the NameNode does not
     // answer while it starts is asked again.
@@ -308,8 +311,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " PATH=$h/hadoop-hdfs/bin:$h/hadoop-yarn/bin:$h/hadoop-mapreduce/bin:$h/hadoop/bin:$PATH",
             "fi");
     // What every node of a cluster writes before its daemons start: the files that say which node it is, the Hadoop
-    // configuration, its name among the nodes in HDFS's when it is given one, and the empty files listing the nodes
-    // being decommissioned.
+    // configuration, with CORE_SITE_VARIABLE's properties, its name among the nodes in HDFS's when it is given one, and
+    // the empty files listing the nodes being decommissioned.
     private static final String NODE_SETUP = String.join("\n",
             "chown hadoop:hadoop /mnt || exit",
             EmrServerlessSparkRunner.NODE_INFO,
@@ -317,7 +320,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "mkdir -p " + HDFS_CONF + " || exit",
             "printf '%s\\n' '<configuration>'"
                     + " \"<property><name>fs.defaultFS</name><value>hdfs://$FLOCI_HDFS_HOST:8020</value></property>\""
-                    + " '</configuration>' > " + HDFS_CONF + "/core-site.xml",
+                    + " \"$" + CORE_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF + "/core-site.xml",
             "datanode_name=; [ -z \"$" + NODE_HOST_VARIABLE + "\" ] || datanode_name=\"<property>"
                     + "<name>dfs.datanode.hostname</name><value>$" + NODE_HOST_VARIABLE + "</value></property>\"",
             ": > " + DFS_EXCLUDE + " || exit",
@@ -1328,6 +1331,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
         }
+        if (!yarn.coreSite().isEmpty()) {
+            spec.withEnv(CORE_SITE_VARIABLE, coreSite(yarn));
+        }
         try {
             lifecycleManager.createAndStart(spec.build());
         } catch (RuntimeException e) {
@@ -1728,6 +1734,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return "<property><name>" + name + "</name><value>" + value + "</value></property>";
     }
 
+    // CORE_SITE_VARIABLE's value for a cluster's YARN: its core-site properties, escaped, one to a line.
+    private static String coreSite(ClusterStorage.Yarn yarn) {
+        return yarn.coreSite().entrySet().stream()
+                .map(property -> EmrServerlessSparkRunner.siteProperty(property.getKey(), property.getValue()))
+                .collect(Collectors.joining("\n"));
+    }
+
     // A node script's wait until condition holds, polled; one of its n daemons exiting meanwhile ends the node.
     private static String untilReady(String condition) {
         return "until " + condition + "; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; ";
@@ -1847,6 +1860,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             spec.withEnv(YARN_MEMORY_VARIABLE, String.valueOf(yarn.memoryMb()))
                     .withEnv(YARN_VCORES_VARIABLE, String.valueOf(yarn.vcores()))
                     .withEnv(REPLICATION_VARIABLE, String.valueOf(yarn.replication()));
+            if (!yarn.coreSite().isEmpty()) {
+                spec.withEnv(CORE_SITE_VARIABLE, coreSite(yarn));
+            }
             if (!yarn.primaryWorks()) {
                 spec.withEnv(NODE_WORKERS_VARIABLE, "1");
             }

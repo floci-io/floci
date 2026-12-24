@@ -24,7 +24,7 @@
 # (test_select_nightly_checks.py).
 set -euo pipefail
 
-RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino|EmrZeppelin)NightlyIntegrationTest$'
+RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino|EmrZeppelin|EmrOozie)NightlyIntegrationTest$'
 DOCKER_E2E='DockerNightlyIntegrationTest$'
 MAIN=src/main/java/io/floci/aws
 TESTS=io/floci/aws
@@ -112,7 +112,7 @@ grep -vE "$RUNNER|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || tr
 # and the prefetch (see nightly-checks.yml). All 142 docker-e2e classes (730 tests), as the scheduled run selects,
 # took about 62 minutes on 2026-12-22, and the job about 77.
 matrix='[]'
-for entry in standard:359 docker-runner:272 docker-e2e:100; do
+for entry in standard:359 docker-runner:332 docker-e2e:100; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     count=$(wc -l < "$work/$group.txt" | tr -d ' ')
