@@ -1,0 +1,26 @@
+{
+ "metadata": {"jsonVersion": "1.0", "targetPrefix": "CloudApiService", "endpointPrefix": "cloudcontrolapi", "signingName": "cloudcontrolapi"},
+ "operations": {
+  "cancelResourceRequest": {"input": "CancelResourceRequestInput"},
+  "createResource": {"input": "CreateResourceInput"},
+  "deleteResource": {"input": "DeleteResourceInput"},
+  "getResource": {"input": "GetResourceInput"},
+  "getResourceRequestStatus": {"input": "GetResourceRequestStatusInput"},
+  "listResourceRequests": {"input": "ListResourceRequestsInput"},
+  "listResources": {"input": "ListResourcesInput"},
+  "updateResource": {"input": "UpdateResourceInput"}
+ },
+ "shapes": {
+  "CancelResourceRequestInput": {"type": "structure", "members": {"RequestToken": {"shape": "string"}}},
+  "CreateResourceInput": {"type": "structure", "members": {"TypeName": {"shape": "string"}, "TypeVersionId": {"shape": "string"}, "RoleArn": {"shape": "string"}, "ClientToken": {"shape": "string"}, "DesiredState": {"shape": "string"}}},
+  "DeleteResourceInput": {"type": "structure", "members": {"TypeName": {"shape": "string"}, "TypeVersionId": {"shape": "string"}, "RoleArn": {"shape": "string"}, "ClientToken": {"shape": "string"}, "Identifier": {"shape": "string"}}},
+  "GetResourceInput": {"type": "structure", "members": {"TypeName": {"shape": "string"}, "TypeVersionId": {"shape": "string"}, "RoleArn": {"shape": "string"}, "Identifier": {"shape": "string"}}},
+  "GetResourceRequestStatusInput": {"type": "structure", "members": {"RequestToken": {"shape": "string"}}},
+  "ListResourceRequestsInput": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "ResourceRequestStatusFilter": {"shape": "ResourceRequestStatusFilter"}}},
+  "ListResourcesInput": {"type": "structure", "members": {"TypeName": {"shape": "string"}, "TypeVersionId": {"shape": "string"}, "RoleArn": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "ResourceModel": {"shape": "string"}}},
+  "OperationStatuses": {"type": "list", "member": "string"},
+  "Operations": {"type": "list", "member": "string"},
+  "ResourceRequestStatusFilter": {"type": "structure", "members": {"Operations": {"shape": "Operations"}, "OperationStatuses": {"shape": "OperationStatuses"}}},
+  "UpdateResourceInput": {"type": "structure", "members": {"TypeName": {"shape": "string"}, "TypeVersionId": {"shape": "string"}, "RoleArn": {"shape": "string"}, "ClientToken": {"shape": "string"}, "Identifier": {"shape": "string"}, "PatchDocument": {"shape": "string"}}}
+ }
+}

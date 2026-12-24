@@ -1,0 +1,143 @@
+"""Tests for regen_sdk_models.
+
+Run with: pytest tools/aws -q  (or: make aws-data-test)
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import regen_sdk_models as r
+
+
+def model(operations: dict, shapes: dict, **metadata) -> dict:
+    return {"metadata": {"protocol": "json", "serviceId": "Svc", **metadata}, "operations": operations,
+            "shapes": shapes}
+
+
+def operation(shape: str | None = None, method: str = "POST", uri: str = "/", **extra) -> dict:
+    entry = {"http": {"method": method, "requestUri": uri}, **extra}
+    if shape:
+        entry["input"] = {"shape": shape}
+    return entry
+
+
+SHAPES = {
+    "PutRequest": {"type": "structure", "required": ["Name"], "members": {
+        "Name": {"shape": "Name", "location": "uri", "locationName": "name"},
+        "When": {"shape": "Stamp"},
+        "Plain": {"shape": "Date"},
+        "Tags": {"shape": "TagMap"},
+        "Items": {"shape": "ItemList"}}},
+    "Name": {"type": "string", "min": 1, "pattern": "x"},
+    "Stamp": {"type": "timestamp", "timestampFormat": "iso8601"},
+    "Date": {"type": "timestamp"},
+    "TagMap": {"type": "map", "key": {"shape": "Name"}, "value": {"shape": "Name"}},
+    "ItemList": {"type": "list", "member": {"shape": "Item", "locationName": "item"}, "flattened": True},
+    "Item": {"type": "structure", "members": {"Self": {"shape": "Item"}, "Size": {"shape": "Size"}}},
+    "Size": {"type": "integer", "box": True},
+    "Unused": {"type": "structure", "members": {}},
+}
+
+
+def test_an_operation_is_keyed_by_its_action_and_keeps_only_its_input():
+    put = operation("PutRequest", "PUT", "/things/{name}", endpoint={"hostPrefix": "{Name}."})
+    reduced = r.reduce(model({"PutThing": put, "ListThings": operation()}, SHAPES))
+
+    assert reduced["operations"] == {"listThings": {}, "putThing": {"input": "PutRequest"}}
+
+
+def test_a_plain_scalar_names_its_type_and_only_what_a_json_request_is_written_from_is_kept():
+    shapes = r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES))["shapes"]
+
+    assert shapes["PutRequest"] == {"type": "structure", "members": {
+        "Name": {"shape": "string"},
+        "When": {"shape": "Stamp"},
+        "Plain": {"shape": "timestamp"},
+        "Tags": {"shape": "TagMap"},
+        "Items": {"shape": "ItemList"}}}
+    assert shapes["Stamp"] == {"type": "timestamp", "timestampFormat": "iso8601"}
+    assert shapes["TagMap"] == {"type": "map", "value": "string"}
+    assert shapes["ItemList"] == {"type": "list", "member": "Item"}
+    assert shapes["Item"] == {"type": "structure", "members": {"Self": {"shape": "Item"},
+                                                               "Size": {"shape": "integer"}}}
+    assert "Unused" not in shapes and "Name" not in shapes
+
+
+def test_metadata_keeps_what_a_request_is_written_and_signed_with():
+    reduced = r.reduce(model({}, {}, jsonVersion="1.0", targetPrefix="Svc_1", signingName="svc",
+                             endpointPrefix="api.svc", uid="svc-2020", apiVersion="2020-01-01",
+                             protocols=["smithy-rpc-v2-cbor", "json"]))
+
+    assert reduced["metadata"] == {"jsonVersion": "1.0", "targetPrefix": "Svc_1", "endpointPrefix": "api.svc",
+                                   "signingName": "svc"}
+
+
+def test_an_operation_that_does_not_start_with_a_capital_is_refused():
+    with pytest.raises(ValueError, match="putThing"):
+        r.reduce(model({"putThing": operation()}, {}))
+
+
+def test_a_shape_named_as_a_scalar_type_is_refused():
+    shapes = {"In": {"type": "structure", "members": {"A": {"shape": "string"}}},
+              "string": {"type": "structure", "members": {}}}
+
+    with pytest.raises(ValueError, match="string"):
+        r.reduce(model({"Put": operation("In")}, shapes))
+
+
+def test_a_file_holds_one_operation_or_shape_a_line_and_reads_back():
+    reduced = r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES))
+    text = r.render(reduced)
+
+    assert json.loads(text) == reduced
+    assert len(text.splitlines()) == 7 + len(reduced["operations"]) + len(reduced["shapes"])
+
+
+def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda given: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_models", lambda data: {
+        "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
+        "other": model({}, {}, endpointPrefix="other"),
+        "rest": model({}, {}, endpointPrefix="svc", protocol="rest-json")})
+    monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
+    output = tmp_path / "out"
+
+    assert r.main(["--output", str(output)]) == 0
+    assert r.main(["--check", "--output", str(output)]) == 0
+    (output / "gone.json").write_text("{}\n", encoding="utf-8")
+    assert r.main(["--check", "--output", str(output)]) == 1
+    assert r.main(["--output", str(output)]) == 0
+    assert sorted(path.name for path in output.iterdir()) == ["svc.json"]
+
+
+def test_a_member_carries_its_sdk_name_where_it_is_not_the_models():
+    shapes = {"In": {"type": "structure", "members": {
+        "QueueUrl": {"shape": "Text"}, "taskDefinition": {"shape": "Text"}, "SSEType": {"shape": "Text"},
+        "NULL": {"shape": "Flag"}}},
+        "Text": {"type": "string"}, "Flag": {"type": "boolean"}}
+
+    assert r.reduce(model({"Put": operation("In")}, shapes))["shapes"]["In"]["members"] == {
+        "QueueUrl": {"shape": "string"},
+        "taskDefinition": {"shape": "string", "sdkName": "TaskDefinition"},
+        "SSEType": {"shape": "string", "sdkName": "SseType"},
+        "NULL": {"shape": "boolean", "sdkName": "Nul", "sdkAliases": ["Null"]}}
+
+
+def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_with():
+    models = {"byPrefix": model({}, {}, endpointPrefix="a"),
+              "bySigningName": model({}, {}, endpointPrefix="api.b", signingName="b"),
+              "prefixOnly": model({}, {}, endpointPrefix="c", signingName="other"),
+              "unserved": model({}, {}, endpointPrefix="d")}
+
+    assert sorted(r.served(models, {"a", "b", "c"})) == ["byPrefix", "bySigningName"]
+
+
+@pytest.mark.parametrize("metadata, speaks", [
+    ({"protocol": "json"}, True), ({"protocol": "query", "protocols": ["query", "json"]}, True),
+    ({"protocol": "rest-json"}, False), ({"protocol": "query", "protocols": ["query"]}, False)])
+def test_a_model_is_written_when_its_service_speaks_an_aws_json_protocol(metadata, speaks):
+    models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
+
+    assert list(r.written(models, {"svc"})) == (["svc"] if speaks else [])

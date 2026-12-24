@@ -1,0 +1,21 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSMPMeteringService", "endpointPrefix": "metering.marketplace", "signingName": "aws-marketplace"},
+ "operations": {
+  "batchMeterUsage": {"input": "BatchMeterUsageRequest"},
+  "meterUsage": {"input": "MeterUsageRequest"},
+  "registerUsage": {"input": "RegisterUsageRequest"},
+  "resolveCustomer": {"input": "ResolveCustomerRequest"}
+ },
+ "shapes": {
+  "BatchMeterUsageRequest": {"type": "structure", "members": {"UsageRecords": {"shape": "UsageRecordList"}, "ProductCode": {"shape": "string"}}},
+  "MeterUsageRequest": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}, "UsageDimension": {"shape": "string"}, "UsageQuantity": {"shape": "integer"}, "UsageQuantityAsDecimal": {"shape": "string"}, "DryRun": {"shape": "boolean"}, "UsageAllocations": {"shape": "UsageAllocations"}, "ClientToken": {"shape": "string"}}},
+  "RegisterUsageRequest": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "PublicKeyVersion": {"shape": "integer"}, "Nonce": {"shape": "string"}}},
+  "ResolveCustomerRequest": {"type": "structure", "members": {"RegistrationToken": {"shape": "string"}}},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "TagList": {"type": "list", "member": "Tag"},
+  "UsageAllocation": {"type": "structure", "members": {"AllocatedUsageQuantity": {"shape": "integer"}, "AllocatedUsageQuantityAsDecimal": {"shape": "string"}, "Tags": {"shape": "TagList"}}},
+  "UsageAllocations": {"type": "list", "member": "UsageAllocation"},
+  "UsageRecord": {"type": "structure", "members": {"Timestamp": {"shape": "timestamp"}, "CustomerIdentifier": {"shape": "string"}, "Dimension": {"shape": "string"}, "Quantity": {"shape": "integer"}, "QuantityAsDecimal": {"shape": "string"}, "UsageAllocations": {"shape": "UsageAllocations"}, "CustomerAWSAccountId": {"shape": "string"}, "LicenseArn": {"shape": "string"}}},
+  "UsageRecordList": {"type": "list", "member": "UsageRecord"}
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "RedshiftData", "endpointPrefix": "redshift-data", "signingName": "redshift-data"},
+ "operations": {
+  "batchExecuteStatement": {"input": "BatchExecuteStatementInput"},
+  "cancelStatement": {"input": "CancelStatementRequest"},
+  "describeStatement": {"input": "DescribeStatementRequest"},
+  "describeTable": {"input": "DescribeTableRequest"},
+  "executeStatement": {"input": "ExecuteStatementInput"},
+  "getStatementResult": {"input": "GetStatementResultRequest"},
+  "getStatementResultV2": {"input": "GetStatementResultV2Request"},
+  "listDatabases": {"input": "ListDatabasesRequest"},
+  "listSchemas": {"input": "ListSchemasRequest"},
+  "listSessions": {"input": "ListSessionsRequest"},
+  "listStatements": {"input": "ListStatementsRequest"},
+  "listTables": {"input": "ListTablesRequest"}
+ },
+ "shapes": {
+  "BatchExecuteStatementInput": {"type": "structure", "members": {"Sqls": {"shape": "SqlList"}, "ClusterIdentifier": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "Database": {"shape": "string"}, "WithEvent": {"shape": "boolean"}, "StatementName": {"shape": "string"}, "Parameters": {"shape": "SqlParametersList"}, "WorkgroupName": {"shape": "string"}, "ClientToken": {"shape": "string"}, "ResultFormat": {"shape": "string"}, "SessionKeepAliveSeconds": {"shape": "integer"}, "SessionId": {"shape": "string"}, "ExecutionMode": {"shape": "string"}, "WaitTimeSeconds": {"shape": "integer"}}},
+  "CancelStatementRequest": {"type": "structure", "members": {"Id": {"shape": "string"}}},
+  "DescribeStatementRequest": {"type": "structure", "members": {"Id": {"shape": "string"}, "WaitTimeSeconds": {"shape": "integer"}}},
+  "DescribeTableRequest": {"type": "structure", "members": {"ClusterIdentifier": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "Database": {"shape": "string"}, "ConnectedDatabase": {"shape": "string"}, "Schema": {"shape": "string"}, "Table": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "WorkgroupName": {"shape": "string"}}},
+  "ExecuteStatementInput": {"type": "structure", "members": {"Sql": {"shape": "string"}, "ClusterIdentifier": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "Database": {"shape": "string"}, "WithEvent": {"shape": "boolean"}, "StatementName": {"shape": "string"}, "Parameters": {"shape": "SqlParametersList"}, "WorkgroupName": {"shape": "string"}, "ClientToken": {"shape": "string"}, "ResultFormat": {"shape": "string"}, "SessionKeepAliveSeconds": {"shape": "integer"}, "SessionId": {"shape": "string"}, "WaitTimeSeconds": {"shape": "integer"}}},
+  "GetStatementResultRequest": {"type": "structure", "members": {"Id": {"shape": "string"}, "NextToken": {"shape": "string"}, "WaitTimeSeconds": {"shape": "integer"}}},
+  "GetStatementResultV2Request": {"type": "structure", "members": {"Id": {"shape": "string"}, "NextToken": {"shape": "string"}, "WaitTimeSeconds": {"shape": "integer"}}},
+  "ListDatabasesRequest": {"type": "structure", "members": {"ClusterIdentifier": {"shape": "string"}, "Database": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "WorkgroupName": {"shape": "string"}}},
+  "ListSchemasRequest": {"type": "structure", "members": {"ClusterIdentifier": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "Database": {"shape": "string"}, "ConnectedDatabase": {"shape": "string"}, "SchemaPattern": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "WorkgroupName": {"shape": "string"}}},
+  "ListSessionsRequest": {"type": "structure", "members": {"NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "SessionId": {"shape": "string"}, "Status": {"shape": "string"}, "RoleLevel": {"shape": "boolean"}, "ClusterIdentifier": {"shape": "string"}, "WorkgroupName": {"shape": "string"}, "Database": {"shape": "string"}}},
+  "ListStatementsRequest": {"type": "structure", "members": {"NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "StatementName": {"shape": "string"}, "Status": {"shape": "string"}, "RoleLevel": {"shape": "boolean"}, "Database": {"shape": "string"}, "ClusterIdentifier": {"shape": "string"}, "WorkgroupName": {"shape": "string"}}},
+  "ListTablesRequest": {"type": "structure", "members": {"ClusterIdentifier": {"shape": "string"}, "SecretArn": {"shape": "string"}, "DbUser": {"shape": "string"}, "Database": {"shape": "string"}, "ConnectedDatabase": {"shape": "string"}, "SchemaPattern": {"shape": "string"}, "TablePattern": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "WorkgroupName": {"shape": "string"}}},
+  "SqlList": {"type": "list", "member": "string"},
+  "SqlParameter": {"type": "structure", "members": {"name": {"shape": "string", "sdkName": "Name"}, "value": {"shape": "string", "sdkName": "Value"}}},
+  "SqlParametersList": {"type": "list", "member": "SqlParameter"}
+ }
+}
