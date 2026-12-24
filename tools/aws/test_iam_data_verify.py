@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(39, len(calls))
+        self.assertEqual(40, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(39, len(calls))
+        self.assertEqual(40, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -76,8 +76,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(["elasticache-otel-metrics-verify"], calls)
 
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
-        # The quota, default scraper configuration and scraper access entry generators read pages with this
-        # generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
+        # The quota, default scraper configuration, scraper access entry and EKS access policy generators read
+        # pages with this generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
         # and every table reading them, the resource policy requirements among them.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
@@ -86,7 +86,8 @@ class IamDataVerifyTest(unittest.TestCase):
                           "iam-request-resources-verify", "s3control-tag-condition-keys-verify",
                           "request-condition-keys-verify", "documented-routes-verify", "aps-prometheus-apis-verify",
                           "aps-quotas-verify", "aps-default-scraper-configuration-verify",
-                          "aps-eks-access-entry-verify", "sts-session-limits-verify",
+                          "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
+                          "sts-session-limits-verify",
                           "resource-policy-requirements-verify"], calls)
 
     def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
@@ -111,13 +112,34 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_aps_eks_access_entry_check_covers_its_generator_and_the_botocore_it_reads(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_eks_access_entry.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-eks-access-entry-verify"], calls)
+        # The access policy permissions generator imports its page and botocore helpers, so it is verified too.
+        self.assertEqual(["aps-eks-access-entry-verify", "eks-access-policy-permissions-verify"], calls)
         # The modes are checked against botocore's EKS model at the pinned version, read through these modules.
         for path in ("tools/aws/requirements.txt", "tools/aws/request_shapes.py", "tools/aws/regen_partitions.py"):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("aps-eks-access-entry-verify", calls, path)
+
+    def test_the_eks_access_policy_permissions_check_covers_its_generator_and_the_rules_it_keys_by(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_eks_access_policy_permissions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["eks-access-policy-permissions-verify"], calls)
+        # Its rules are keyed as the AMP guide prints an access entry policy's, so a change there verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("src/main/resources/aws/aps-eks-access-entry.json\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
+        # Its access scopes are named as botocore's EKS model names them, so a botocore bump verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/requirements.txt\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
+        # Its page and botocore helpers are the access entry generator's, so a change there verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_eks_access_entry.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",
