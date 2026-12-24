@@ -1123,17 +1123,31 @@ class IamAuthorizedActionsTest {
             assertEquals("aps", use.endpoint());
         }
         assertNull(uses.get(0).request());
-        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ViaService}")
-                .put("GranteePrincipal", "${ViaService}");
+        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ServicePrincipal}")
+                .put("GranteePrincipal", "${ServicePrincipal}");
         grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
         assertEquals(grant, uses.get(1).request());
-        // Sent from AMP's endpoint, which fills each place the table writes it, the table's own request unchanged.
+        // Sent by AMP, whose principal fills each place the table writes it, the table's own request unchanged.
         ObjectNode sent = grant.deepCopy().put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
                 .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
-        assertEquals(sent, uses.get(1).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(sent, uses.get(1).requestSentBy("aps.eu-west-1.amazonaws.com", null));
         assertEquals(grant, uses.get(1).request());
-        assertNull(uses.get(0).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertNull(uses.get(0).requestSentBy("aps.eu-west-1.amazonaws.com", null));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
+    }
+
+    /** A grant Amazon MWAA attaches to an environment's key is named after the environment its creation names. */
+    @Test
+    void aForwardedRequestTakesTheMembersOfTheOperationsOwnRequestItNames() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("airflow:CreateEnvironment");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:CreateGrant", "kms:CreateGrant",
+                "kms:CreateGrant"), uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+
+        JsonNode sent = uses.get(1).requestSentBy("airflow.eu-west-1.amazonaws.com",
+                JsonNodeFactory.instance.objectNode().put("Name", "etl$1"));
+
+        assertEquals("mwaa-grant-for-env-mgmt-role-etl$1", sent.path("Name").asString());
+        assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
     }
 
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */

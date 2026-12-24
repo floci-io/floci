@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-24",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -4807,13 +4807,115 @@
           "viaService": "kms:ViaService",
           "endpoint": "aps",
           "request": {
-            "RetiringPrincipal": "${ViaService}",
+            "RetiringPrincipal": "${ServicePrincipal}",
             "Operations": [
               "GenerateDataKey",
               "Decrypt",
               "DescribeKey"
             ],
-            "GranteePrincipal": "${ViaService}"
+            "GranteePrincipal": "${ServicePrincipal}"
+          }
+        }
+      ]
+    },
+    "airflow": {
+      "CreateEnvironment": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-env-mgmt-role-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "CreateGrant",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-lambda-exec-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-cfn-mgmt-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-fargate-access-for-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
           }
         }
       ]

@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -365,15 +366,17 @@ public final class IamAuthorizedActions {
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
      * leaves it out for, and is made only for one {@code when} gives, where the file gives those. Where the file gives
-     * it, {@code request} holds the members the request sends beside the resource it names, the service's endpoint in
-     * the Region written {@code ${ViaService}}: the grant AMP creates on a workspace's customer managed key, its
-     * operations and the principal it is for.
+     * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
+     * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
+     * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
+     * Amazon MWAA attaches to an environment's, named after it.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
 
-        /** Where {@link #request} writes the endpoint of the service sending it. */
-        private static final String VIA_SERVICE = "${ViaService}";
+        /** Where {@link #request} writes the service sending it, as a grant names it. */
+        private static final String SERVICE_PRINCIPAL = "ServicePrincipal";
+        private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
@@ -382,25 +385,29 @@ public final class IamAuthorizedActions {
         }
 
         /**
-         * The members {@link #request} gives, the endpoint {@code via} of the service sending it in each place the file
-         * writes {@code ${ViaService}}; null where the file gives none.
+         * The members {@link #request} gives, the regional principal {@code principal} of the service sending it in
+         * each place the file writes {@code ${ServicePrincipal}}, and the member of the operation's own request
+         * {@code own} in each it writes
+         * {@code ${<member>}}; null where the file gives none.
          */
-        public JsonNode requestSentFrom(String via) {
-            return request == null ? null : filled(request, via);
+        public JsonNode requestSentBy(String principal, JsonNode own) {
+            return request == null ? null : filled(request, variable -> SERVICE_PRINCIPAL.equals(variable) ? principal
+                    : JsonNodes.asText(own == null ? null : own.path(variable), ""));
         }
 
-        private static JsonNode filled(JsonNode node, String via) {
+        private static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
             if (node.isString()) {
-                return VIA_SERVICE.equals(node.asString()) ? JsonNodeFactory.instance.stringNode(via) : node;
+                return JsonNodeFactory.instance.stringNode(VARIABLE.matcher(node.asString())
+                        .replaceAll(variable -> Matcher.quoteReplacement(values.apply(variable.group(1)))));
             }
             if (node.isArray()) {
                 ArrayNode copy = JsonNodeFactory.instance.arrayNode();
-                node.forEach(value -> copy.add(filled(value, via)));
+                node.forEach(value -> copy.add(filled(value, values)));
                 return copy;
             }
             if (node.isObject()) {
                 ObjectNode copy = JsonNodeFactory.instance.objectNode();
-                node.properties().forEach(member -> copy.set(member.getKey(), filled(member.getValue(), via)));
+                node.properties().forEach(member -> copy.set(member.getKey(), filled(member.getValue(), values)));
                 return copy;
             }
             return node;

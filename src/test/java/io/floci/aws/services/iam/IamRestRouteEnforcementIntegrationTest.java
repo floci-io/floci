@@ -3225,6 +3225,36 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * An environment with a customer managed key has Amazon MWAA ask AWS KMS for the key as the caller: refused
+     * {@code kms:DescribeKey} or a grant, they get no environment, and a grant is allowed by the conditions a request
+     * MWAA makes for them carries.
+     */
+    @Test
+    void anMwaaEnvironmentsKeyIsItsCreatorsToUse() {
+        String user = user("route-mwaa-key");
+        String name = "route-mwaa-key-" + suffix();
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ADMIN, "kms"), "alias/" + name);
+        String body = "{\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/mwaa-execution-role\","
+                + "\"SourceBucketArn\":\"arn:aws:s3:::route-mwaa-bucket\",\"DagS3Path\":\"dags\","
+                + "\"NetworkConfiguration\":{\"SubnetIds\":[\"subnet-1\",\"subnet-2\"],"
+                + "\"SecurityGroupIds\":[\"sg-1\"]},\"KmsKey\":\"" + key.substring(key.lastIndexOf('/') + 1) + "\"}";
+        String create = allow("airflow:CreateEnvironment", "*") + "," + allow("iam:PassRole", "*");
+        String describe = create + "," + allow("kms:DescribeKey", key);
+        cleanup.register(() -> adminOf("airflow").delete("/environments/" + name));
+
+        policy(user, create);
+        refused(as(user, "airflow").body(body).put("/environments/" + name).then(), "kms:DescribeKey");
+        policy(user, describe);
+        refused(as(user, "airflow").body(body).put("/environments/" + name).then(), "kms:CreateGrant");
+        adminOf("airflow").get("/environments/" + name).then().statusCode(404);
+
+        policy(user, describe + ",{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"" + key + "\","
+                + "\"Condition\":{\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"},\"StringEquals\":{"
+                + "\"kms:ViaService\":\"airflow.us-east-1.amazonaws.com\"}}}");
+        as(user, "airflow").body(body).put("/environments/" + name).then().statusCode(200);
+    }
+
+    /**
      * Another account's environment is that account's to grant on, and MWAA holds no resource-based policy, so a
      * caller's allow of its own never reaches it, whether or not a tag condition in it matches the environment's tags.
      */
