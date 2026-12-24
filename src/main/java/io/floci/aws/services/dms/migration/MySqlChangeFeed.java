@@ -134,8 +134,7 @@ final class MySqlChangeFeed implements ChangeFeed {
                 if (changeTable == null) {
                     continue;
                 }
-                NetTable table = net.computeIfAbsent(event.table(),
-                        name -> new NetTable(changeTable, layouts.get(name)));
+                NetTable table = net.computeIfAbsent(event.table(), name -> new NetTable(changeTable));
                 boolean count = shouldCount(event.table(), txEnd);
                 applyEvent(table, event, count, alreadyApplied);
             }
@@ -191,7 +190,7 @@ final class MySqlChangeFeed implements ChangeFeed {
                     table.inserts++;
                 }
                 if (!alreadyApplied) {
-                    List<String> row = stagedRow(table, insert.row());
+                    List<String> row = stagedRow(table, insert.row(), layoutOf(insert.table(), insert.layout()));
                     List<String> key = extractKey(table.table, row);
                     table.upsert(key, key, row);
                 }
@@ -201,8 +200,9 @@ final class MySqlChangeFeed implements ChangeFeed {
                     table.updates++;
                 }
                 if (!alreadyApplied) {
-                    List<String> before = stagedRow(table, update.before());
-                    List<String> after = stagedRow(table, update.after());
+                    MySqlTableLayout layout = layoutOf(update.table(), update.layout());
+                    List<String> before = stagedRow(table, update.before(), layout);
+                    List<String> after = stagedRow(table, update.after(), layout);
                     List<String> priorKey = extractKey(table.table, before);
                     List<String> newKey = extractKey(table.table, after);
                     table.upsert(newKey, priorKey, after);
@@ -213,7 +213,7 @@ final class MySqlChangeFeed implements ChangeFeed {
                     table.deleted++;
                 }
                 if (!alreadyApplied) {
-                    List<String> before = stagedRow(table, delete.before());
+                    List<String> before = stagedRow(table, delete.before(), layoutOf(delete.table(), delete.layout()));
                     table.delete(extractKey(table.table, before));
                 }
             }
@@ -228,12 +228,25 @@ final class MySqlChangeFeed implements ChangeFeed {
         }
     }
 
-    private List<String> stagedRow(NetTable table, Map<String, Serializable> raw) {
+    private MySqlTableLayout layoutOf(TableName table, MySqlTableLayout eventLayout) {
+        return eventLayout != null ? eventLayout : layouts.get(table);
+    }
+
+    /**
+     * The row as the full load stages it. A column the task replicates that the source table no longer has fails the
+     * task: its value would otherwise silently become NULL in the target.
+     */
+    private List<String> stagedRow(NetTable table, Map<String, Serializable> raw, MySqlTableLayout layout) {
         List<SourceColumn> columns = table.table.readColumns();
         List<String> row = new ArrayList<>(columns.size());
         for (SourceColumn column : columns) {
+            if (layout != null && !layout.hasColumn(column.name())) {
+                throw new IllegalStateException("Column " + column.name() + " of source table "
+                        + table.table.name().schema() + "." + table.table.name().table()
+                        + ", which the task replicates, is no longer on the source. Start the task with reload-target.");
+            }
             Serializable value = raw.get(column.name());
-            row.add(MySqlChangeValues.staged(column, value, table.layout, lobMaxSizeKb));
+            row.add(MySqlChangeValues.staged(column, value, layout, lobMaxSizeKb));
         }
         return row;
     }
@@ -262,7 +275,6 @@ final class MySqlChangeFeed implements ChangeFeed {
 
     private static final class NetTable {
         final ChangeTable table;
-        final MySqlTableLayout layout;
         boolean truncated;
         final Map<List<String>, List<String>> upserts = new LinkedHashMap<>();
         final Map<List<String>, List<String>> priorKeys = new HashMap<>();
@@ -271,9 +283,8 @@ final class MySqlChangeFeed implements ChangeFeed {
         long updates;
         long deleted;
 
-        NetTable(ChangeTable table, MySqlTableLayout layout) {
+        NetTable(ChangeTable table) {
             this.table = table;
-            this.layout = layout;
         }
 
         boolean isEmpty() {

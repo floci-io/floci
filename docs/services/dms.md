@@ -396,7 +396,12 @@ load for `full-load-and-cdc`:
 - The source needs `log_bin = ON`, `binlog_format = ROW`, `binlog_row_image = FULL` and
   `server_id >= 1`, with `REPLICATION CLIENT` and `REPLICATION SLAVE` privileges on the user.
   A task on a source missing any of these fails with `Stop Reason FATAL_ERROR` and reports the
-  cause in `LastFailureMessage`. Both `binlog_checksum = NONE` and `CRC32` are accepted.
+  cause in `LastFailureMessage`. Both `binlog_checksum = NONE` and `CRC32` are accepted. As in
+  AWS DMS, compressed binary logs (`binlog_transaction_compression = ON` on MySQL,
+  `log_bin_compress = ON` on MariaDB) are not read, and the task fails on a source using them.
+  The binary log of a MySQL source is read over TLS, like its full load.
+- A dropped binary log connection is opened again from the end of the last whole transaction
+  read, up to 5 times with a growing pause, before the task fails.
 - For `full-load-and-cdc`, Floci records the current binary log position before the full load
   begins (using `SHOW BINARY LOG STATUS` on MySQL 8.4+ or `SHOW MASTER STATUS` on MySQL 8.0 and
   MariaDB), so no change committed during the full load is lost.
@@ -415,6 +420,15 @@ load for `full-load-and-cdc`:
 - Invisible columns and columns removed by transformation rules are mapped by physical
   `ORDINAL_POSITION` so row events stay aligned. `ENUM` and `SET` values are decoded from
   `COLUMN_TYPE`.
+- Every table map in the binary log is checked against the column layout read from the source:
+  its column count and types, and its column names when the source sets
+  `binlog_row_metadata = FULL`. After a DDL statement naming a replicated table, or a table map
+  that no longer matches, Floci reads the layout from the source again. A table map that still
+  does not match, as when the task reads past an `ALTER TABLE` the source has since undone or
+  changed again, fails the task with `Stop Reason FATAL_ERROR`, and so does a change to a table
+  that no longer has a column the task replicates; start it again with `reload-target`. A new
+  source column is not added to the target. Set `binlog_row_metadata = FULL` so a column renamed
+  without a type change is detected exactly.
 - `TRUNCATE TABLE` empties the target table. Other DDL statements are not replicated, so `Ddls`
   stays 0. A table without a primary key on the source (or whose key column a transformation rule
   removes) is loaded but its changes are skipped and logged.

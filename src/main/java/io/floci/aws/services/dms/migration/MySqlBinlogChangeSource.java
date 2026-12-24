@@ -1,22 +1,14 @@
 package io.floci.aws.services.dms.migration;
 
-import com.github.shyiko.mysql.binlog.BinaryLogClient;
-import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
-import com.github.shyiko.mysql.binlog.event.Event;
-import com.github.shyiko.mysql.binlog.event.EventData;
-import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
-import com.github.shyiko.mysql.binlog.event.EventType;
-import com.github.shyiko.mysql.binlog.event.QueryEventData;
-import com.github.shyiko.mysql.binlog.event.RotateEventData;
-import com.github.shyiko.mysql.binlog.event.TableMapEventData;
-import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
-import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
-import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
-import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer.CompatibilityMode;
-import com.github.shyiko.mysql.binlog.network.SSLMode;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceEndpoint;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Event;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Query;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Rotate;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Rows;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.TableMap;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Xid;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -31,10 +23,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -45,103 +39,105 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
 /**
- * Reads whole transactions from a MySQL or MariaDB binary log using {@code mysql-binlog-connector-java}.
+ * Reads whole transactions from a MySQL or MariaDB binary log through {@link MySqlReplicationClient}.
  *
- * <p>TLS matches {@link DmsEndpointResolver#open}: required for MySQL (so {@code caching_sha2_password} never falls
- * back to an unauthenticated RSA key exchange) and disabled for MariaDB (which uses {@code mysql_native_password}).
+ * <p>Row events carry column values by position, so each is decoded with the layout of its table at that point of
+ * the log. The layout read at task start is checked against every {@code TABLE_MAP} event: its column count and
+ * types, and its column names when the source logs them ({@code binlog_row_metadata=FULL}). A DDL statement naming a
+ * tracked table, or a table map that no longer matches, makes the reader read the layout from the source again; a
+ * table map that still does not match fails the task rather than writing values into the wrong columns.
+ *
+ * <p>A dropped connection is opened again from the end of the last whole transaction read, a few times with a
+ * growing pause; an error the server reports, or a log the reader cannot decode, fails the task at once.
  */
 final class MySqlBinlogChangeSource implements MySqlChangeSource {
 
     static final int MAX_QUEUED_TRANSACTIONS = 256;
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
+    static final int MAX_RECONNECTS = 5;
+    static final Duration FIRST_RECONNECT_PAUSE = Duration.ofSeconds(1);
+
     private static final Logger LOG = Logger.getLogger(MySqlBinlogChangeSource.class);
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
     private static final Pattern TRUNCATE_PATTERN = Pattern.compile(
             "^TRUNCATE\\s+(?:TABLE\\s+)?(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$-]+))"
                     + "(?:\\s*\\.\\s*(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$-]+)))?\\s*;?$",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern LEADING_COMMENTS = Pattern.compile("^(?:\\s*/\\*.*?\\*/)*\\s*", Pattern.DOTALL);
+    private static final Pattern DDL_PATTERN = Pattern.compile("^(?:ALTER|RENAME|DROP|CREATE)\\s",
+            Pattern.CASE_INSENSITIVE);
 
-    private final SourceEndpoint endpoint;
-    private final BinaryLogClient client;
+    /** One open dump stream. */
+    interface BinlogConnection extends AutoCloseable {
+        /** The next event, without the packet's status byte. */
+        byte[] nextEvent() throws IOException;
+
+        boolean checksumEnabled();
+
+        @Override
+        void close();
+    }
+
+    /** Opens a dump stream starting at a position. */
+    @FunctionalInterface
+    interface BinlogConnector {
+        BinlogConnection open(MySqlBinlogPosition from) throws IOException;
+    }
+
+    /** Reads a table's current layout from the source, or {@code null} when the table is gone. */
+    @FunctionalInterface
+    interface LayoutRefresher {
+        MySqlTableLayout refresh(TableName table) throws Exception;
+    }
+
+    private final BinlogConnector connector;
+    private final AutoCloseable endpoint;
+    private final LayoutRefresher refresher;
+    private final Duration firstReconnectPause;
     private final Map<TableName, MySqlTableLayout> layouts;
+    private final Set<TableName> stale = new HashSet<>();
     private final BlockingQueue<MySqlTransaction> queue = new ArrayBlockingQueue<>(MAX_QUEUED_TRANSACTIONS);
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
-    private final Map<Long, TableMapEventData> tableMaps = new HashMap<>();
+    private final AtomicReference<BinlogConnection> connection = new AtomicReference<>();
+    private final Map<Long, TableMap> tableMaps = new HashMap<>();
     private final List<RowEvent> currentEvents = new ArrayList<>();
-    private volatile String currentFile;
+    private final CountDownLatch connected = new CountDownLatch(1);
+    private final Thread reader;
+    private MySqlBinlogPosition readThrough;
+    private String currentFile;
     private volatile boolean closed;
 
     MySqlBinlogChangeSource(SourceEndpoint endpoint, SourceDatabase database, String taskArn,
-                            MySqlBinlogPosition startPosition, Map<TableName, MySqlTableLayout> layouts)
-            throws Exception {
-        this.endpoint = endpoint;
-        this.layouts = layouts;
-        this.currentFile = startPosition.file();
-        this.client = new BinaryLogClient(
-                endpoint.endpoint().host(),
-                endpoint.endpoint().port(),
-                database.username(),
-                database.password());
-        this.client.setSSLMode(DmsEndpointResolver.requiresTls(database.engine())
-                ? SSLMode.REQUIRED : SSLMode.DISABLED);
-        this.client.setServerId(serverIdFor(taskArn));
-        this.client.setBinlogFilename(startPosition.file());
-        this.client.setBinlogPosition(startPosition.position());
-        this.client.setKeepAlive(true);
-        EventDeserializer deserializer = new EventDeserializer();
-        deserializer.setCompatibilityMode(
-                CompatibilityMode.CHAR_AND_BINARY_AS_BYTE_ARRAY,
-                CompatibilityMode.DATE_AND_TIME_AS_LONG_MICRO,
-                CompatibilityMode.INVALID_DATE_AND_TIME_AS_MIN_VALUE);
-        this.client.setEventDeserializer(deserializer);
-        this.client.registerEventListener(this::onEvent);
-
-        CountDownLatch connected = new CountDownLatch(1);
-        this.client.registerLifecycleListener(new BinaryLogClient.LifecycleListener() {
-            @Override
-            public void onConnect(BinaryLogClient ignored) {
-                if (connected.getCount() == 0) {
-                    // Clear a transient communication failure once keep-alive reconnect succeeds.
-                    failure.set(null);
-                }
-                connected.countDown();
-            }
-
-            @Override
-            public void onCommunicationFailure(BinaryLogClient ignored, Exception ex) {
-                recordFailure(ex);
-                connected.countDown();
-            }
-
-            @Override
-            public void onEventDeserializationFailure(BinaryLogClient ignored, Exception ex) {
-                recordFailure(ex);
-                connected.countDown();
-            }
-
-            @Override
-            public void onDisconnect(BinaryLogClient ignored) {
-                connected.countDown();
-            }
-        });
-
-        Thread.ofVirtual().name("dms-mysql-binlog").start(() -> {
+                            MySqlBinlogPosition startPosition, Map<TableName, MySqlTableLayout> layouts,
+                            LayoutRefresher refresher) throws Exception {
+        this(from -> {
+            MySqlReplicationClient client = MySqlReplicationClient.connect(endpoint.endpoint().host(),
+                    endpoint.endpoint().port(), database.username(), database.password(),
+                    DmsEndpointResolver.requiresTls(database.engine()), CONNECT_TIMEOUT);
             try {
-                client.connect();
-                if (!closed) {
-                    recordFailure(new IOException("MySQL binary log connection closed unexpectedly."));
-                }
-            } catch (Exception e) {
-                recordFailure(e);
-            } finally {
-                connected.countDown();
+                client.dump(from, serverIdFor(taskArn));
+            } catch (IOException | RuntimeException e) {
+                client.close();
+                throw e;
             }
-        });
+            return client;
+        }, endpoint, startPosition, layouts, refresher, FIRST_RECONNECT_PAUSE);
+    }
 
+    MySqlBinlogChangeSource(BinlogConnector connector, AutoCloseable endpoint, MySqlBinlogPosition startPosition,
+                            Map<TableName, MySqlTableLayout> layouts, LayoutRefresher refresher,
+                            Duration firstReconnectPause) throws Exception {
+        this.connector = connector;
+        this.endpoint = endpoint;
+        this.refresher = refresher;
+        this.firstReconnectPause = firstReconnectPause;
+        this.layouts = new HashMap<>(layouts);
+        this.readThrough = startPosition;
+        this.currentFile = startPosition.file();
+        this.reader = Thread.ofVirtual().name("dms-mysql-binlog").start(this::read);
         try {
-            if (!connected.await(CONNECT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!connected.await(CONNECT_TIMEOUT.toMillis() * 2, TimeUnit.MILLISECONDS)) {
                 close();
-                throw new IllegalStateException("Timed out connecting to MySQL binary log at "
-                        + endpoint.endpoint().host() + ":" + endpoint.endpoint().port() + ".");
+                throw new IllegalStateException("Timed out connecting to the MySQL binary log.");
             }
         } catch (InterruptedException e) {
             close();
@@ -159,8 +155,8 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     public List<MySqlTransaction> pollTransactions(int maxChanges, Duration wait) throws Exception {
         throwIfFailed();
         MySqlTransaction first = queue.poll(wait.toMillis(), TimeUnit.MILLISECONDS);
-        throwIfFailed();
         if (first == null) {
+            throwIfFailed();
             return List.of();
         }
         List<MySqlTransaction> batch = new ArrayList<>();
@@ -180,13 +176,16 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     @Override
     public void close() {
         closed = true;
+        reader.interrupt();
+        BinlogConnection open = connection.getAndSet(null);
+        if (open != null) {
+            open.close();
+        }
         queue.clear();
         try {
-            client.disconnect();
-        } catch (IOException e) {
-            LOG.warnv(e, "Could not disconnect MySQL binary log client cleanly");
-        } finally {
             endpoint.close();
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not release the MySQL source endpoint cleanly");
         }
     }
 
@@ -219,6 +218,9 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
                 throw new IllegalStateException("The source cannot capture changes: server_id must be at least 1.");
             }
         }
+        requireVariableOff(connection, "binlog_transaction_compression",
+                "AWS DMS does not read compressed binary log transactions.");
+        requireVariableOff(connection, "log_bin_compress", "change capture does not read compressed binary logs.");
     }
 
     /**
@@ -284,118 +286,186 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
         return new TableName(defaultSchema, first);
     }
 
-    private void onEvent(Event event) {
-        EventHeaderV4 header = event.getHeader();
-        EventType type = header.getEventType();
-        EventData data = event.getData();
-        switch (type) {
-            case ROTATE -> {
-                RotateEventData rotate = (RotateEventData) data;
-                currentFile = rotate.getBinlogFilename();
+    private static void requireVariableOff(Connection connection, String variable, String reason)
+            throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SHOW GLOBAL VARIABLES LIKE '" + variable + "'")) {
+            if (result.next() && "ON".equalsIgnoreCase(result.getString(2))) {
+                throw new IllegalStateException("The source cannot capture changes: " + variable + " is ON, and "
+                        + reason + " Set " + variable + "=OFF on the source.");
             }
-            case TABLE_MAP -> {
-                TableMapEventData tableMap = (TableMapEventData) data;
-                TableName name = new TableName(tableMap.getDatabase(), tableMap.getTable());
-                MySqlTableLayout layout = layouts.get(name);
-                if (layout != null && tableMap.getColumnTypes().length != layout.columnNamesByIndex().size()) {
-                    recordFailure(new IllegalStateException("The structure of source table " + name.schema() + "."
-                            + name.table() + " changed (" + tableMap.getColumnTypes().length
-                            + " columns in binary log, expected " + layout.columnNamesByIndex().size()
-                            + "). Start the task with reload-target."));
+        }
+    }
+
+    private void read() {
+        int reconnects = 0;
+        while (!closed) {
+            try (BinlogConnection open = connector.open(readThrough)) {
+                if (!connection.compareAndSet(null, open) || closed) {
+                    return;
                 }
-                tableMaps.put(tableMap.getTableId(), tableMap);
+                connected.countDown();
+                currentFile = readThrough.file();
+                currentEvents.clear();
+                tableMaps.clear();
+                while (!closed) {
+                    accept(MySqlBinlogEvents.decode(open.nextEvent(), open.checksumEnabled()));
+                    reconnects = 0;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (IOException e) {
+                if (closed) {
+                    return;
+                }
+                if (e instanceof MySqlReplicationClient.ServerError || connected.getCount() > 0
+                        || reconnects >= MAX_RECONNECTS) {
+                    fail(e);
+                    return;
+                }
+                reconnects++;
+                LOG.warnv("Lost the MySQL binary log connection ({0}); reconnecting from {1}, attempt {2} of {3}",
+                        e.getMessage(), readThrough.format(), reconnects, MAX_RECONNECTS);
+                if (!pause(firstReconnectPause.multipliedBy(1L << (reconnects - 1)))) {
+                    return;
+                }
+            } catch (Exception e) {
+                fail(e);
+                return;
+            } finally {
+                connection.set(null);
             }
-            case QUERY -> handleQuery((QueryEventData) data, header);
-            case WRITE_ROWS, EXT_WRITE_ROWS, PRE_GA_WRITE_ROWS -> handleWrite((WriteRowsEventData) data);
-            case UPDATE_ROWS, EXT_UPDATE_ROWS, PRE_GA_UPDATE_ROWS -> handleUpdate((UpdateRowsEventData) data);
-            case DELETE_ROWS, EXT_DELETE_ROWS, PRE_GA_DELETE_ROWS -> handleDelete((DeleteRowsEventData) data);
-            case XID -> commitTransaction(header);
+        }
+    }
+
+    private boolean pause(Duration duration) {
+        try {
+            Thread.sleep(duration);
+            return !closed;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private void accept(Event event) throws Exception {
+        switch (event) {
+            case Rotate rotate -> currentFile = rotate.file();
+            case Query query -> handleQuery(query);
+            case Xid xid -> commit(xid.header());
+            case TableMap map -> {
+                tableMaps.put(map.tableId(), map);
+                TableName name = new TableName(map.database(), map.table());
+                if (layouts.containsKey(name)) {
+                    checkLayout(name, map);
+                }
+            }
+            case Rows rows -> handleRows(rows);
             default -> {
             }
         }
     }
 
-    private void handleQuery(QueryEventData query, EventHeaderV4 header) {
-        String sql = query.getSql() == null ? "" : query.getSql().trim();
+    private void handleQuery(Query query) throws InterruptedException {
+        String sql = LEADING_COMMENTS.matcher(query.sql()).replaceFirst("").trim();
         String upper = sql.toUpperCase(Locale.ROOT);
         if ("BEGIN".equals(upper)) {
             currentEvents.clear();
         } else if ("COMMIT".equals(upper)) {
-            commitTransaction(header);
+            commit(query.header());
         } else if ("ROLLBACK".equals(upper)) {
             currentEvents.clear();
         } else if (upper.startsWith("TRUNCATE")) {
-            TableName table = parseTruncate(sql, query.getDatabase());
+            TableName table = parseTruncate(sql, query.database());
             if (table != null && layouts.containsKey(table)) {
-                MySqlBinlogPosition end = new MySqlBinlogPosition(currentFile, header.getNextPosition());
-                Instant commitTime = Instant.ofEpochMilli(header.getTimestamp());
-                enqueue(new MySqlTransaction(end, commitTime, List.of(new RowEvent.Truncate(table))));
+                enqueue(new MySqlTransaction(endOf(query.header()), Instant.ofEpochSecond(query.header().timestamp()),
+                        List.of(new RowEvent.Truncate(table))));
+            }
+        } else if (DDL_PATTERN.matcher(sql).find()) {
+            String lower = sql.toLowerCase(Locale.ROOT);
+            for (TableName table : layouts.keySet()) {
+                if (lower.contains(table.table().toLowerCase(Locale.ROOT))) {
+                    stale.add(table);
+                }
             }
         }
     }
 
-    private void handleWrite(WriteRowsEventData data) {
-        TableName table = trackedTable(data.getTableId());
-        if (table == null) {
+    /**
+     * Makes sure the layout {@code name}'s rows are decoded with matches {@code map}, reading it from the source again
+     * after a DDL statement named the table or when the table map disagrees with it.
+     */
+    private void checkLayout(TableName name, TableMap map) throws Exception {
+        MySqlTableLayout layout = layouts.get(name);
+        boolean altered = stale.remove(name);
+        if (!altered && layout.matches(map.types(), map.columnNames())) {
             return;
         }
+        MySqlTableLayout current = refresher.refresh(name);
+        if (current == null || !current.matches(map.types(), map.columnNames())) {
+            throw new IllegalStateException("The structure of source table " + name.schema() + "." + name.table()
+                    + " in the binary log at " + currentFile + ":" + map.header().nextPosition() + " ("
+                    + map.types().length + " columns) does not match the table on the source now ("
+                    + (current == null ? "no table" : current.columnNamesByIndex().size() + " columns")
+                    + "), so its changes cannot be matched to columns. Start the task with reload-target.");
+        }
+        if (!current.equals(layout)) {
+            LOG.infov("Source table {0}.{1} changed its columns; change capture now reads {2}",
+                    name.schema(), name.table(), current.columnNamesByIndex().values());
+        }
+        layouts.put(name, current);
+    }
+
+    private void handleRows(Rows rows) {
+        TableMap map = tableMaps.get(rows.tableId());
+        if (map == null) {
+            return;
+        }
+        TableName table = new TableName(map.database(), map.table());
         MySqlTableLayout layout = layouts.get(table);
-        for (Serializable[] row : data.getRows()) {
-            currentEvents.add(new RowEvent.Insert(table, mapRow(layout, data.getIncludedColumns(), row)));
+        if (layout == null) {
+            return;
+        }
+        List<Serializable[]> images = MySqlBinlogEvents.images(rows, map);
+        switch (rows.kind()) {
+            case WRITE -> {
+                for (Serializable[] image : images) {
+                    currentEvents.add(new RowEvent.Insert(table, mapRow(layout, rows.included(), image), layout));
+                }
+            }
+            case DELETE -> {
+                for (Serializable[] image : images) {
+                    currentEvents.add(new RowEvent.Delete(table, mapRow(layout, rows.included(), image), layout));
+                }
+            }
+            case UPDATE -> {
+                for (int i = 0; i + 1 < images.size(); i += 2) {
+                    currentEvents.add(new RowEvent.Update(table,
+                            mapRow(layout, rows.included(), images.get(i)),
+                            mapRow(layout, rows.includedAfter(), images.get(i + 1)), layout));
+                }
+            }
         }
     }
 
-    private void handleUpdate(UpdateRowsEventData data) {
-        TableName table = trackedTable(data.getTableId());
-        if (table == null) {
-            return;
-        }
-        MySqlTableLayout layout = layouts.get(table);
-        for (Map.Entry<Serializable[], Serializable[]> entry : data.getRows()) {
-            Map<String, Serializable> before = mapRow(layout, data.getIncludedColumnsBeforeUpdate(), entry.getKey());
-            Map<String, Serializable> after = mapRow(layout, data.getIncludedColumns(), entry.getValue());
-            currentEvents.add(new RowEvent.Update(table, before, after));
-        }
-    }
-
-    private void handleDelete(DeleteRowsEventData data) {
-        TableName table = trackedTable(data.getTableId());
-        if (table == null) {
-            return;
-        }
-        MySqlTableLayout layout = layouts.get(table);
-        for (Serializable[] row : data.getRows()) {
-            currentEvents.add(new RowEvent.Delete(table, mapRow(layout, data.getIncludedColumns(), row)));
-        }
-    }
-
-    private void commitTransaction(EventHeaderV4 header) {
-        MySqlBinlogPosition end = new MySqlBinlogPosition(currentFile, header.getNextPosition());
-        Instant commitTime = Instant.ofEpochMilli(header.getTimestamp());
-        enqueue(new MySqlTransaction(end, commitTime, List.copyOf(currentEvents)));
+    private void commit(MySqlBinlogEvents.Header header) throws InterruptedException {
+        enqueue(new MySqlTransaction(endOf(header), Instant.ofEpochSecond(header.timestamp()),
+                List.copyOf(currentEvents)));
         currentEvents.clear();
     }
 
-    private void enqueue(MySqlTransaction transaction) {
+    private MySqlBinlogPosition endOf(MySqlBinlogEvents.Header header) {
+        return new MySqlBinlogPosition(currentFile, header.nextPosition());
+    }
+
+    private void enqueue(MySqlTransaction transaction) throws InterruptedException {
         while (!closed) {
-            try {
-                if (queue.offer(transaction, 100, TimeUnit.MILLISECONDS)) {
-                    return;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (queue.offer(transaction, 100, TimeUnit.MILLISECONDS)) {
+                readThrough = transaction.endPosition();
                 return;
             }
         }
-    }
-
-    private TableName trackedTable(long tableId) {
-        TableMapEventData tableMap = tableMaps.get(tableId);
-        if (tableMap == null) {
-            return null;
-        }
-        TableName name = new TableName(tableMap.getDatabase(), tableMap.getTable());
-        return layouts.containsKey(name) ? name : null;
     }
 
     private static Map<String, Serializable> mapRow(MySqlTableLayout layout, BitSet included, Serializable[] values) {
@@ -414,10 +484,11 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
         return row;
     }
 
-    private void recordFailure(Throwable error) {
+    private void fail(Throwable error) {
         if (!closed) {
             failure.compareAndSet(null, error);
         }
+        connected.countDown();
     }
 
     private void throwIfFailed() throws Exception {

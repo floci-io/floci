@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -83,6 +84,27 @@ class MySqlChangeFeedTest {
         assertTrue(change.deletedKeys().contains(List.of("1")));
         assertTrue(change.deletedKeys().contains(List.of("2")));
         assertEquals(List.of("mysql-bin.000001:200"), run.checkpoints);
+    }
+
+    @Test
+    void failsWhenTheSourceNoLongerHasAReplicatedColumn() throws Exception {
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
+        RedshiftChangeApplier applier = mock(RedshiftChangeApplier.class);
+        when(applier.appliedThrough(any(), any(), any())).thenReturn(null);
+        MySqlTableLayout renamed = new MySqlTableLayout(Map.of(0, "id", 1, "memo"), Map.of(), Map.of(), Map.of());
+        MySqlTransaction transaction = new MySqlTransaction(
+                new MySqlBinlogPosition("mysql-bin.000001", 200),
+                Instant.parse("2026-01-01T10:00:00Z"),
+                List.of(new RowEvent.Insert(ORDERS, Map.of("id", 1L, "memo", utf8("first")), renamed)));
+        MySqlChangeSource source = new FakeMySqlChangeSource(List.of(List.of(transaction)));
+        MySqlChangeFeed feed = new MySqlChangeFeed(run, tables(), Map.of(),
+                pos -> source, applier, TARGET, RedshiftEndpointOptions.from(run.targetEndpoint()),
+                null, new MySqlBinlogPosition("mysql-bin.000001", 4), null, 32);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, feed::applyNext);
+        assertTrue(failure.getMessage().contains("Column note of source table shop.orders"),
+                failure.getMessage());
+        verify(applier, never()).apply(any(), any(), any(), anyList(), anyString());
     }
 
     @Test

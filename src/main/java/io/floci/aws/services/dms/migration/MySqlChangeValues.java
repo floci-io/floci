@@ -1,9 +1,7 @@
 package io.floci.aws.services.dms.migration;
 
-import com.github.shyiko.mysql.binlog.event.deserialization.json.JsonBinary;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 
-import java.io.IOException;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -17,8 +15,7 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * Converts values decoded by {@code mysql-binlog-connector-java} (with {@code CHAR_AND_BINARY_AS_BYTE_ARRAY},
- * {@code DATE_AND_TIME_AS_LONG_MICRO}, and {@code INVALID_DATE_AND_TIME_AS_MIN_VALUE}) into the CSV text format
+ * Converts values {@link MySqlBinlogValues} decodes from binary log row images into the CSV text format
  * {@link MySqlSourceCatalog} stages during full load.
  */
 final class MySqlChangeValues {
@@ -153,11 +150,7 @@ final class MySqlChangeValues {
 
     private static String formatJson(Serializable value) {
         if (value instanceof byte[] bytes) {
-            try {
-                return JsonBinary.parseAsString(bytes);
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not decode MySQL JSON binary value from binlog.", e);
-            }
+            return MySqlJsonBinary.toJson(bytes);
         }
         return value.toString();
     }

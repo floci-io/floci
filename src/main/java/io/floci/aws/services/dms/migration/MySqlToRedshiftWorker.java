@@ -100,7 +100,16 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
                 MySqlBinlogChangeSource::currentPosition,
                 MySqlBinlogChangeSource::availableBinlogs,
                 (database, taskArn, startPosition, layouts) -> new MySqlBinlogChangeSource(
-                        endpointResolver.openSourceEndpoint(database), database, taskArn, startPosition, layouts));
+                        endpointResolver.openSourceEndpoint(database), database, taskArn, startPosition, layouts,
+                        table -> readLayout(endpointResolver, database, table)));
+    }
+
+    /** The layout {@code table} has on the source now, or {@code null} when it no longer exists. */
+    private static MySqlTableLayout readLayout(DmsEndpointResolver endpointResolver, SourceDatabase database,
+                                               TableName table) throws SQLException, InterruptedException {
+        try (BackendConnection source = endpointResolver.openSource(database)) {
+            return MySqlTableLayout.readTableLayouts(source.connection(), Set.of(table)).get(table);
+        }
     }
 
     MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,

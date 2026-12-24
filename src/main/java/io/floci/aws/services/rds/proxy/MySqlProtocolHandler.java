@@ -876,7 +876,7 @@ public class MySqlProtocolHandler {
 
     // ── Scramble ──────────────────────────────────────────────────────────────
 
-    private static byte[] scramblePassword(String password, byte[] nonce, String authPlugin)
+    public static byte[] scramblePassword(String password, byte[] nonce, String authPlugin)
             throws GeneralSecurityException {
         return switch (authPlugin) {
             case CACHING_SHA2_PASSWORD -> scrambleCachingSha2Password(password, nonce);

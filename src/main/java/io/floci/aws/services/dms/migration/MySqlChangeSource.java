@@ -21,19 +21,34 @@ interface MySqlChangeSource extends AutoCloseable {
     record MySqlTransaction(MySqlBinlogPosition endPosition, Instant commitTime, List<RowEvent> events) {
     }
 
-    /** One row-level change or truncate inside a transaction, keyed by physical column name. */
+    /**
+     * One row-level change or truncate inside a transaction, keyed by physical column name. A row change carries the
+     * layout of its table at that point of the log, which may differ from the one read at task start after an
+     * {@code ALTER TABLE}; {@code null} decodes text as UTF-8 and reads no {@code UNSIGNED}, {@code ENUM} or
+     * {@code SET} information.
+     */
     sealed interface RowEvent {
 
         TableName table();
 
-        record Insert(TableName table, Map<String, Serializable> row) implements RowEvent {
+        record Insert(TableName table, Map<String, Serializable> row, MySqlTableLayout layout) implements RowEvent {
+            Insert(TableName table, Map<String, Serializable> row) {
+                this(table, row, null);
+            }
         }
 
-        record Update(TableName table, Map<String, Serializable> before,
-                      Map<String, Serializable> after) implements RowEvent {
+        record Update(TableName table, Map<String, Serializable> before, Map<String, Serializable> after,
+                      MySqlTableLayout layout) implements RowEvent {
+            Update(TableName table, Map<String, Serializable> before, Map<String, Serializable> after) {
+                this(table, before, after, null);
+            }
         }
 
-        record Delete(TableName table, Map<String, Serializable> before) implements RowEvent {
+        record Delete(TableName table, Map<String, Serializable> before, MySqlTableLayout layout)
+                implements RowEvent {
+            Delete(TableName table, Map<String, Serializable> before) {
+                this(table, before, null);
+            }
         }
 
         record Truncate(TableName table) implements RowEvent {
