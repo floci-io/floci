@@ -3669,10 +3669,7 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbPlaceholders.requireValidNames(names);
         if (values != null) {
             for (Map.Entry<String, JsonNode> entry : values.properties()) {
-                ObjectNode value = objectMapper.createObjectNode().set(entry.getKey(), entry.getValue());
-                DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(value, false);
-                DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
-                requireReadableValues(value, "");
+                requireReadableExpressionValue(entry);
             }
         }
         DynamoDbPlaceholders.requireValidValueKeys(values);
@@ -3685,21 +3682,25 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbPlaceholders.requireNoNullName(names);
     }
 
+    private void requireReadableExpressionValue(Map.Entry<String, JsonNode> entry) {
+        ObjectNode value = objectMapper.createObjectNode().set(entry.getKey(), entry.getValue());
+        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(value, false);
+        DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
+        requireReadableValues(value, "");
+    }
+
     // The older validator names the ExpressionAttributeValues key it refuses.
     private void requireNamedExpressionValues(JsonNode exprAttrValues) {
         if (exprAttrValues == null) {
             return;
         }
         for (Map.Entry<String, JsonNode> entry : inReadOrder(exprAttrValues).entrySet()) {
-            ObjectNode value = objectMapper.createObjectNode().set(entry.getKey(), entry.getValue());
             try {
                 if (entry.getValue().isNull()) {
                     throw new AwsException("ValidationException",
                             "The supplied Item contains a null AttributeValue", 400);
                 }
-                DynamoDbAttributeValueValidator.requireNestingWithinLimit(value, false);
-                requireReadableValues(value, "");
-                DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
+                requireReadableExpressionValue(entry);
             } catch (AwsException e) {
                 throw new AwsException("ValidationException", "ExpressionAttributeValues contains invalid value: "
                         + e.getMessage() + " for key " + entry.getKey(), 400);

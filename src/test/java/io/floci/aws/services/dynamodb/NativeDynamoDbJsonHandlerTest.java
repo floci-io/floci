@@ -2335,6 +2335,7 @@ class NativeDynamoDbJsonHandlerTest {
             DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues can only be specified when using expressions: ConditionExpression is null
             UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeValues":{":v":null,"w":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "w"
             UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeNames":{"#x":null},"ExpressionAttributeValues":{":v":{"N":"abc"}} | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :v
+            PutItem    | "Item":{"userId":{"S":"a","Foo":"y"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"b":{"N":"abc"},"":{"S":"x"}}}} | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v
             PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = b","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
             Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
             Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
@@ -3810,6 +3811,7 @@ class NativeDynamoDbJsonHandlerTest {
             UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET t = :t","ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":t":{"S":"y"},":deep":"DEEP"}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
             DeleteItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
+            PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep OR #d = :x","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP",":x":{"S":"y","Foo":"z"}}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"Expected":{"d":{"Value":"DEEP"}}}
             """)
     void aConditionValueWithALeafAtLevel33IsEvaluated(String operation, String request) throws Exception {
