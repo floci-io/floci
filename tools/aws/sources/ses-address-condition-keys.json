@@ -5,13 +5,15 @@
       "https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html",
       "https://github.com/aws-samples/data-perimeter-policy-examples/blob/d37e551079736995e05252988f2e143504afc793/service_specific_guidance/sesv2-specific-guidance.md",
       "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+      "https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html",
       "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
     ],
     "fetcher": "tools/aws/fetch_ses_address_conditions.py",
     "botocore": "botocore 1.45.5 (installed package)",
-    "retrieved": "2026-12-23",
-    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by."
+    "retrieved": "2026-12-24",
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by; and the configuration sets page's and Mail Manager's sentences saying that default applies to every message sent from the identity, the latter with the actions whose policy has to include it."
   },
   "rows": [
     {
@@ -211,6 +213,22 @@
       "sentences": [
         "The function calls the SendEmail operation of the SES API v2. This request omits ConfigurationSetName, so SES uses the sending identity's default configuration set.",
         "The policy lists the configuration set because SES checks permission for it on every send from your domain, even though your code doesn't name it."
+      ]
+    }
+  ],
+  "applied": [
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html",
+      "type": "configuration-set",
+      "sentence": "A default configuration set automatically applies its rules to all messages that you send from the email identity associated with that configuration set."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html",
+      "type": "configuration-set",
+      "sentence": "The execution role must trust the SES service principal and allow ses:SendEmail and ses:SendRawEmail for the sending identity. Include the configuration-set resource when the sending identity uses a default configuration set.",
+      "actions": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
       ]
     }
   ]

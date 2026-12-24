@@ -768,9 +768,23 @@ final class RequestResourceMembers {
      * identity whose policy "permits you to send for the email address specified in the Source parameter", and
      * SendRawEmail's {@code FromArn} the one for "a particular "From" address in the header of the raw email", which
      * gives the key only where the request names no Source; a measurement on AWS refuses a v2 SendEmail on the
-     * identity of its {@code FromEmailAddress}, which its {@code FromEmailAddressIdentityArn} covers.
+     * identity of its {@code FromEmailAddress}, which its {@code FromEmailAddressIdentityArn} covers. What the resource
+     * records by default that a request leaving a member out uses ({@code defaults}, {@link KeyDefault}) is read
+     * whatever names the resource.
      */
-    record KeyResource(String type, String variable, String key, List<Unless> unless, List<String> apis) {
+    record KeyResource(String type, String variable, String key, List<Unless> unless, List<String> apis,
+                       List<KeyDefault> defaults) {
+    }
+
+    /**
+     * What the resource a {@link KeyResource} names records by default that a request leaving each member
+     * {@code absent} out uses: the resource of {@code type} it names in {@code described}, as botocore names that
+     * member of the description an operation answers with of it. The SES developer guide says the sending identity's
+     * default configuration set "automatically applies its rules to all messages that you send from the email
+     * identity", which SES "checks permission for ... on every send", so a send naming no {@code ConfigurationSetName}
+     * is checked on the {@code ConfigurationSetName} its identity records.
+     */
+    record KeyDefault(String type, String described, List<Member> absent) {
     }
 
     /**
@@ -1244,18 +1258,20 @@ final class RequestResourceMembers {
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
-                keyResources(document.path("keyResources"), entries, formats));
+                keyResources(document.path("keyResources"), entries, formats, actsOn));
     }
 
     /**
      * By operation, the resources a condition key's value names ({@link KeyResource}). One of a type with no format,
      * filling no variable of it, from a key the request condition keys table reads the operation's request for no
      * value of, or a key holding an ARN, or giving way to a member the operation reads no ARN from, could never be
-     * read, and fails the table.
+     * read, and fails the table, as does a default of a type the operation acts not on or that has no format, read from
+     * no member of a description, or for a request leaving no member out ({@link #keyDefaults}).
      */
     private static Map<String, List<KeyResource>> keyResources(JsonNode operations,
                                                                Map<String, List<Resource>> entries,
-                                                               Map<String, Map<String, ArnFormat>> formats) {
+                                                               Map<String, Map<String, ArnFormat>> formats,
+                                                               Map<String, List<String>> actsOn) {
         Map<String, List<KeyResource>> found = new LinkedHashMap<>();
         operations.properties().forEach(operation -> {
             String name = operation.getKey();
@@ -1281,11 +1297,50 @@ final class RequestResourceMembers {
                             + spec + ", no variable of a type with a format filled from a key its request carries, "
                             + "giving way to members it reads an ARN from, for its APIs");
                 }
-                keyed.add(new KeyResource(type, variable, key, unless, apis));
+                keyed.add(new KeyResource(type, variable, key, unless, apis, keyDefaults(name, spec.get("defaults"),
+                        formats.getOrDefault(name.substring(0, name.indexOf(':')), Map.of()),
+                        actsOn.getOrDefault(name, List.of()))));
             });
             found.put(name, List.copyOf(keyed));
         });
         return Map.copyOf(found);
+    }
+
+    /**
+     * What a {@link KeyResource} of {@code operation} records by default that a request leaving a member out uses
+     * ({@link KeyDefault}), as {@code given} lists it, none where it lists none: each of a type the operation acts on,
+     * with a format, read from a member of a description, for a request leaving out each member its {@code when} gives
+     * as {@code [null]}.
+     */
+    private static List<KeyDefault> keyDefaults(String operation, JsonNode given, Map<String, ArnFormat> formats,
+                                                List<String> types) {
+        if (given == null) {
+            return List.of();
+        }
+        if (!given.isArray() || given.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " the defaults " + given
+                    + ", no list of them");
+        }
+        List<KeyDefault> found = new ArrayList<>();
+        for (JsonNode spec : given.valueStream().toList()) {
+            String type = JsonNodes.asText(spec.path("type"), "");
+            String described = JsonNodes.asText(spec.path("described"), "");
+            JsonNode when = spec.path("when");
+            List<Member> absent = new ArrayList<>();
+            when.properties().forEach(member -> {
+                if (member.getValue().isArray() && member.getValue().size() == 1 && member.getValue().get(0).isNull()) {
+                    absent.add(conditionMember(member.getKey()));
+                }
+            });
+            if (!types.contains(type) || !formats.containsKey(type) || !RECORD_MEMBER.matcher(described).matches()
+                    || !when.isObject() || when.isEmpty() || absent.size() != when.size()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " the default " + spec
+                        + ", not one of a type it acts on read from a member of a description for a request leaving "
+                        + "members out");
+            }
+            found.add(new KeyDefault(type, described, List.copyOf(absent)));
+        }
+        return List.copyOf(found);
     }
 
     /**
