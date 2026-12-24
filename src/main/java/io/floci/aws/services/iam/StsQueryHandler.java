@@ -70,8 +70,6 @@ import java.util.regex.Pattern;
 public class StsQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(StsQueryHandler.class);
-    /** Why a log line says a request naming a role that does not exist was refused. */
-    private static final String UNKNOWN_ROLE = "which does not exist";
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     /** Where the five task policies the guide names for a privileged session live. */
     private static final String ROOT_TASK_POLICY_PATH = "/root-task/";
@@ -701,7 +699,7 @@ public class StsQueryHandler {
         String callerArn = caller.callerArn();
 
         if (role == null || !IamService.roleArnMatches(roleArn, role)) {
-            logStsRefusal(callerArn, null, "sts:AssumeRole", "role", roleArn, UNKNOWN_ROLE);
+            logStsRefusal(callerArn, null, "sts:AssumeRole", "role", roleArn, unmatchedRole(role));
             return notAuthorized(callerArn, "sts:AssumeRole", roleArn);
         }
         if (!config.services().iam().enforcementEnabled()) {
@@ -835,6 +833,17 @@ public class StsQueryHandler {
             LOG.infov("STS DENY: caller={0} subject={1} action={2}{3}, {4}", loggedCaller,
                     SigV4RequestValidator.sanitizeForLog(subject), action, named, loggedReason);
         }
+    }
+
+    /**
+     * Why a log line says a request was refused the role its ARN names, given {@code role}, the one the ARN's role name
+     * finds (null for none): there is none, or the ARN does not name it, as one with another path does not.
+     */
+    private static String unmatchedRole(IamRole role) {
+        if (role == null) {
+            return "which does not exist";
+        }
+        return "which does not match the role " + (role.getArn() != null ? role.getArn() : role.getRoleName());
     }
 
     /** The ARN STS names the caller by, as {@code GetCallerIdentity} reports it. */
@@ -989,7 +998,7 @@ public class StsQueryHandler {
                 logStsRefusal(tokenVerifier.peekIssuer(webIdentityToken).orElse("unknown"),
                         unverifiedClaims == null ? null
                                 : claimValues(unverifiedClaims.path("sub")).stream().findFirst().orElse(null),
-                        "sts:AssumeRoleWithWebIdentity", "role", roleArn, UNKNOWN_ROLE);
+                        "sts:AssumeRoleWithWebIdentity", "role", roleArn, unmatchedRole(role));
                 return accessDenied("sts:AssumeRoleWithWebIdentity", roleArn);
             }
         }
@@ -1220,7 +1229,7 @@ public class StsQueryHandler {
 
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
             logStsRefusal(oidcProviderArn, claims.subject(), "sts:AssumeRoleWithWebIdentity", "role", roleArn,
-                    UNKNOWN_ROLE);
+                    unmatchedRole(role.orElse(null)));
             return WebIdentityOutcome.deny(accessDenied("sts:AssumeRoleWithWebIdentity", roleArn));
         }
 
@@ -1479,7 +1488,7 @@ public class StsQueryHandler {
         IamRole role = iamService.findRole(accountId, roleName).orElse(null);
         if (role == null) {
             logStsRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", "role", roleArn,
-                    UNKNOWN_ROLE);
+                    unmatchedRole(role));
             throw new AwsException("AccessDenied", federatedRefusal("sts:AssumeRoleWithSAML", roleArn), 403);
         }
         Map<String, List<String>> assertionClaims = Map.of(

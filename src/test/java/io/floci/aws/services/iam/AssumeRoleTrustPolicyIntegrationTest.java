@@ -234,6 +234,29 @@ class AssumeRoleTrustPolicyIntegrationTest {
                 + roleArn + ", which does not exist"), logged);
     }
 
+    /** A role found by its name but at another path than the ARN gives is logged as the role it does not match. */
+    @Test
+    void aRoleTheArnDoesNotMatchIsLoggedWithTheRoleItFound() {
+        String role = "trust-path-" + UUID.randomUUID().toString().substring(0, 8);
+        String requested = "arn:aws:iam::" + ACCOUNT_B + ":role/" + role;
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateRole")
+            .formParam("RoleName", role)
+            .formParam("Path", "/team/")
+            .formParam("AssumeRolePolicyDocument", TRUST_ALLOW_A)
+            .header("Authorization", auth(ACCOUNT_B, "iam"))
+        .when().post("/")
+        .then().statusCode(200);
+
+        List<String> logged = loggedFor(StsQueryHandler.class, requested,
+                () -> assumeRole(ACCOUNT_B, requested).statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT_B + ":root action=sts:AssumeRole role="
+                + requested + ", which does not match the role arn:aws:iam::" + ACCOUNT_B + ":role/team/" + role),
+                logged);
+    }
+
     @Test
     void unknownRoleIsDenied() {
         String roleArn = "arn:aws:iam::" + ACCOUNT_B + ":role/never-created-"
