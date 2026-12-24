@@ -2,6 +2,7 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -43,6 +44,7 @@ import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -162,6 +164,103 @@ class S3TablesServiceTest {
 
         assertTrue(updated.getWarehouseLocation().matches("s3://[0-9a-f-]{36}--table-s3"), updated.getWarehouseLocation());
         Mockito.verify(s3Service, Mockito.times(3)).createBucket(Mockito.endsWith("--table-s3"), Mockito.eq(REGION));
+    }
+
+    @Test
+    void listTablesPagesByMaxTablesAndResumesWithTheTokenItIssued() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "tab3", "tab4")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> first = service.listTables(arn, "analytics", null, 2, null, REGION);
+        assertEquals(List.of("tab1", "tab2"), tableNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<S3Table> second = service.listTables(arn, "analytics", null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("tab3", "tab4"), tableNames(second.items()));
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void listTablesWithoutAPageSizeReturnsEveryTable() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "tab3")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> page = service.listTables(arn, "analytics", null, null, null, REGION);
+
+        assertEquals(List.of("tab1", "tab2", "tab3"), tableNames(page.items()));
+        assertNull(page.nextToken());
+    }
+
+    @Test
+    void listTablesRefusesAPageSizeOutsideTheModelledRange() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "tab1");
+
+        for (Integer maxTables : List.of(0, 1001)) {
+            assertError("BadRequestException",
+                    () -> service.listTables(arn, "analytics", null, maxTables, null, REGION));
+        }
+    }
+
+    @Test
+    void listTablesRefusesATokenItDidNotIssue() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "tab1");
+
+        assertError("BadRequestException",
+                () -> service.listTables(arn, "analytics", null, 1, "not-a-token", REGION));
+        assertEquals(List.of("tab1"), tableNames(service.listTables(arn, "analytics", null, null, null, REGION).items()));
+    }
+
+    @Test
+    void aListTablesTokenCarriesThePrefixThePageWasCutFrom() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "other")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> first = service.listTables(arn, "analytics", "tab", 1, null, REGION);
+        assertEquals(List.of("tab1"), tableNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        assertError("BadRequestException",
+                () -> service.listTables(arn, "analytics", null, 1, first.nextToken(), REGION));
+        assertEquals(List.of("tab2"),
+                tableNames(service.listTables(arn, "analytics", "tab", 1, first.nextToken(), REGION).items()));
+    }
+
+    @Test
+    void aBucketWidePageResumesBothTablesOfANameTwoNamespacesShare() {
+        String arn = createBucketWithNamespace("analytics");
+        service.createNamespace(arn, List.of("sales"), REGION);
+        createTable(arn, "analytics", "events");
+        createTable(arn, "analytics", "logs");
+        createTable(arn, "sales", "logs");
+
+        PaginatedResult<S3Table> first = service.listTables(arn, null, null, 2, null, REGION);
+        assertEquals(List.of("analytics/events", "analytics/logs"), qualifiedNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<S3Table> second = service.listTables(arn, null, null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("sales/logs"), qualifiedNames(second.items()));
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void aCursorNamedByNamespaceStillPagesInTableNameOrder() {
+        String arn = createBucketWithNamespace("first");
+        service.createNamespace(arn, List.of("second"), REGION);
+        createTable(arn, "second", "tab-x");
+        createTable(arn, "first", "tab");
+        createTable(arn, "first", "tab0");
+
+        PaginatedResult<S3Table> page = service.listTables(arn, null, null, null, null, REGION);
+
+        assertEquals(List.of("first/tab", "second/tab-x", "first/tab0"), qualifiedNames(page.items()));
     }
 
     @Test
@@ -673,6 +772,15 @@ class S3TablesServiceTest {
         TableBucket bucket = createBucket();
         service.createNamespace(bucket.getArn(), List.of(namespace), REGION);
         return bucket.getArn();
+    }
+
+    private List<String> tableNames(List<S3Table> tables) {
+        return tables.stream().map(S3Table::getName).toList();
+    }
+
+    /** A bucket-wide listing holds one name in several namespaces, so a page is told apart by both. */
+    private List<String> qualifiedNames(List<S3Table> tables) {
+        return tables.stream().map(table -> table.getNamespace() + "/" + table.getName()).toList();
     }
 
     private S3Table createTable(String arn, String namespace, String name) {
