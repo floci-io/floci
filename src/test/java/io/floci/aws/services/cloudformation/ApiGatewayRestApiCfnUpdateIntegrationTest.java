@@ -92,6 +92,10 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             ,
                 "Broken": {"Type":"AWS::ApiGateway::Resource", "DependsOn":"Items", "Properties":{
                   "RestApiId":{"Ref":"Api"}, "ParentId":"missing0", "PathPart":"broken"}}""";
+    /** An API document whose own policy names 444455556666. */
+    private static final String DOCUMENT_WITH_POLICY = """
+            ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
+              "x-amazon-apigateway-policy":%s}""".formatted(policy("444455556666"));
 
     @BeforeAll
     static void configureRestAssured() {
@@ -129,13 +133,12 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     @Test
     void theDeclaredPolicyIsTheApisUntilTheTemplateDropsIt() {
         String stack = "apigw-cfn-restapi-policy-it";
-        String declared = ",\"Policy\":" + policy("111122223333");
         try {
-            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(declared, ""));
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(declaredPolicy("111122223333"), ""));
             String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
             assertPolicyNames(apiId, "111122223333");
 
-            for (String failing : List.of("", ",\"Policy\":" + policy("444455556666"))) {
+            for (String failing : List.of("", declaredPolicy("444455556666"))) {
                 stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(failing, FAILING_RESOURCE));
                 outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
                 assertPolicyNames(apiId, "111122223333");
@@ -161,16 +164,11 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     @Test
     void theDeclaredPolicyTakesThePlaceOfTheDocuments() {
         String stack = "apigw-cfn-restapi-body-policy-it";
-        String body = """
-                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
-                  "x-amazon-apigateway-policy":%s}""".formatted(policy("444455556666"));
         try {
-            stackAction(stack, "CreateStack",
-                    API_AND_ITEMS_TEMPLATE.formatted(body + ",\"Policy\":" + policy("111122223333"), ""));
-            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            String apiId = createWithDocumentAndPolicy(stack);
             assertPolicyNames(apiId, "111122223333");
 
-            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(body, ""));
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, ""));
             outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
             assertPolicyNames(apiId, "444455556666");
         } finally {
@@ -181,15 +179,10 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     @Test
     void aFailedUpdatePutsThePolicyBackThoughItsDocumentStays() {
         String stack = "apigw-cfn-restapi-body-policy-rollback-it";
-        String body = """
-                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
-                  "x-amazon-apigateway-policy":%s}""".formatted(policy("444455556666"));
         try {
-            stackAction(stack, "CreateStack",
-                    API_AND_ITEMS_TEMPLATE.formatted(body + ",\"Policy\":" + policy("111122223333"), ""));
-            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            String apiId = createWithDocumentAndPolicy(stack);
 
-            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(body, FAILING_RESOURCE));
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, FAILING_RESOURCE));
             outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
             assertPolicyNames(apiId, "111122223333");
         } finally {
@@ -200,6 +193,17 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     private static String describedAs(String description, String endpointType) {
         return ",\"Description\":\"" + description
                 + "\",\"EndpointConfiguration\":{\"Types\":[\"" + endpointType + "\"]}";
+    }
+
+    /** Creates the stack with {@link #DOCUMENT_WITH_POLICY} and a declared policy that names 111122223333; returns the API's ID. */
+    private static String createWithDocumentAndPolicy(String stack) {
+        stackAction(stack, "CreateStack",
+                API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY + declaredPolicy("111122223333"), ""));
+        return outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+    }
+
+    private static String declaredPolicy(String deniedAccount) {
+        return ",\"Policy\":" + policy(deniedAccount);
     }
 
     private static String policy(String deniedAccount) {
