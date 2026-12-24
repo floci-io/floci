@@ -270,7 +270,7 @@ class EcsCodeDeployTaskSetServiceTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(task -> TaskStatus.RUNNING.name().equals(task.getLastStatus()))
                 .toList();
     }

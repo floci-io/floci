@@ -38,7 +38,6 @@ import io.floci.aws.services.ecs.model.MountPoint;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
-import io.floci.aws.services.ecs.model.ProtectedTask;
 import io.floci.aws.services.ecs.model.RegisterContainerInstanceRequest;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
@@ -511,28 +510,23 @@ public class EcsJsonHandler {
         boolean protectionEnabled = JsonNodes.asBoolean(req.path("protectionEnabled"), false);
         Integer expiresInMinutes = req.has("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
 
-        List<ProtectedTask> result = service.updateTaskProtection(cluster, taskRefs, protectionEnabled,
-                expiresInMinutes, region);
-
-        ObjectNode resp = objectMapper.createObjectNode();
-        ArrayNode arr = objectMapper.createArrayNode();
-        result.forEach(pt -> arr.add(writer.protectedTaskNode(pt)));
-        resp.set("protectedTasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
-        return Response.ok(resp).build();
+        return taskProtection(service.updateTaskProtection(cluster, taskRefs, protectionEnabled, expiresInMinutes,
+                region));
     }
 
     private Response handleGetTaskProtection(JsonNode req, String region) {
         String cluster = req.has("cluster") ? JsonNodes.asText(req.path("cluster")) : null;
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
 
-        List<ProtectedTask> result = service.getTaskProtection(cluster, taskRefs, region);
+        return taskProtection(service.getTaskProtection(cluster, taskRefs, region));
+    }
 
+    private Response taskProtection(EcsService.TaskProtectionResult result) {
         ObjectNode resp = objectMapper.createObjectNode();
-        ArrayNode arr = objectMapper.createArrayNode();
-        result.forEach(pt -> arr.add(writer.protectedTaskNode(pt)));
-        resp.set("protectedTasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode arr = resp.putArray("protectedTasks");
+        result.protectedTasks().forEach(task -> arr.add(writer.protectedTaskNode(task)));
+        ArrayNode failures = resp.putArray("failures");
+        result.failures().forEach(failure -> failures.add(writer.failureNode(failure)));
         return Response.ok(resp).build();
     }
 
