@@ -20,9 +20,6 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class BackupRegionSettingsService {
 
-    private static final List<String> OPT_IN_TYPES = List.of("Aurora", "CloudFormation", "DSQL", "DocumentDB",
-            "DynamoDB", "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
-            "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine");
     /** Types only some accounts answer. AWS takes them, so they are taken here, and answered once set. */
     private static final List<String> EXTERNAL_TYPES = List.of("BackupExternal-MSSQL_DATABASE",
             "BackupExternal-NAS_FILESYSTEM", "BackupExternal-ORACLEDB_DATABASE", "BackupExternal-SERVER_FILESYSTEM",
@@ -42,7 +39,8 @@ public class BackupRegionSettingsService {
     public RegionSettings describe(String region) {
         RegionSettings changed = store.get(region).orElseGet(RegionSettings::new);
         RegionSettings effective = new RegionSettings();
-        effective.setResourceTypeOptInPreference(over(OPT_IN_TYPES, changed.getResourceTypeOptInPreference()));
+        effective.setResourceTypeOptInPreference(over(BackupService.SUPPORTED_RESOURCE_TYPES,
+                changed.getResourceTypeOptInPreference()));
         effective.setResourceTypeManagementPreference(over(MANAGED_TYPES,
                 changed.getResourceTypeManagementPreference()));
         effective.setResourceTypeOptInIncremental(changed.getResourceTypeOptInIncremental());
@@ -52,7 +50,8 @@ public class BackupRegionSettingsService {
     /** Changes the types sent and keeps every other type; a null map changes nothing. */
     public void update(Map<String, Boolean> optIn, Map<String, Boolean> management, Map<String, Boolean> incremental,
                        String region) {
-        requireKnown(optIn, type -> OPT_IN_TYPES.contains(type) || EXTERNAL_TYPES.contains(type), "ERROR_41007",
+        requireKnown(optIn, type -> BackupService.SUPPORTED_RESOURCE_TYPES.contains(type)
+                || EXTERNAL_TYPES.contains(type), "ERROR_41007",
                 "Element present in resource type opt in preference has invalid values. Please use "
                         + "describeRegionSettings API to know the supported resource types");
         requireKnown(management, MANAGED_TYPES::contains, "ERROR_41014", "Management Preference contains resources "

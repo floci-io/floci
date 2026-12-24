@@ -219,9 +219,11 @@ publish failures do not undo the job or recovery point.
 
 ## Supported Resource Types
 
-`GetSupportedResourceTypes` returns the following resource type codes:
+`GetSupportedResourceTypes` returns the 19 resource types of AWS's recorded answer, the ones
+`DescribeRegionSettings` starts with opted in:
 
-`S3`, `RDS`, `DynamoDB`, `EFS`, `EC2`, `EBS`, `Aurora`, `DocumentDB`, `Neptune`, `FSx`, `VirtualMachine`
+`Aurora`, `CloudFormation`, `DSQL`, `DocumentDB`, `DynamoDB`, `EBS`, `EC2`, `EFS`, `EKS`, `FSx`, `Neptune`, `RDS`,
+`Redshift`, `Redshift Serverless`, `S3`, `SAP HANA on Amazon EC2`, `Storage Gateway`, `Timestream`, `VirtualMachine`
 
 Actual backup is simulated — no data is read from or written to the referenced resources.
 
