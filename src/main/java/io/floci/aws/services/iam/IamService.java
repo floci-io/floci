@@ -3308,12 +3308,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                     || !Objects.equals(expectedDocument, currentPolicies.get(policyName))) {
                                 throw inlinePolicyRollbackConflict(principal, policyName);
                             }
-                            if (previousDocument != null
-                                    && inlinePolicySize(currentPolicies, policyName, previousDocument) > limit) {
+                            if (previousDocument != null) {
                                 Map<String, String> currentSiblings = new LinkedHashMap<>(currentPolicies);
                                 currentSiblings.remove(policyName);
                                 if (!previousSiblings.equals(currentSiblings)) {
-                                    throw inlinePolicyRollbackConflict(principal, policyName);
+                                    checkInlinePolicyQuota(currentPolicies, policyName, previousDocument, limit,
+                                            principal);
                                 }
                             }
                             if (previousDocument == null) {
@@ -3363,7 +3363,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * and refused with ConcurrentModification. A policy that is as before already, one the change did not
      * alter, and one added to a principal that is gone or was recreated since have nothing to undo.
      * As in {@link InlinePolicyChange}, a document saved before the quotas were enforced can return, as
-     * long as the principal does not end up with more than it had.
+     * long as the principal does not end up with more than it had. Without the room it fails with
+     * LimitExceeded, and can be tried again once there is.
      */
     public void undoInlinePolicyChange(String kind, String principal, String policyName,
                                        StoredInlinePolicyChange change) {
@@ -3398,10 +3399,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (recreated ? before == null : Objects.equals(before, live)) {
                     return;
                 }
-                if (recreated || change.refused() || !Objects.equals(change.after(), live)
-                        || (before != null && inlinePolicySize(inlinePolicies, policyName, before)
-                                > Math.max(limit, change.previousSize()))) {
+                if (recreated || change.refused() || !Objects.equals(change.after(), live)) {
                     throw inlinePolicyRollbackConflict(principal, policyName);
+                }
+                if (before != null && inlinePolicySize(inlinePolicies, policyName, before) > change.previousSize()) {
+                    checkInlinePolicyQuota(inlinePolicies, policyName, before, limit, principal);
                 }
                 if (before == null) {
                     inlinePolicies.remove(policyName);

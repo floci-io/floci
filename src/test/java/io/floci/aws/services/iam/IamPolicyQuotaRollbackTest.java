@@ -144,7 +144,7 @@ class IamPolicyQuotaRollbackTest {
         String sibling = policy(limit - 648);
         put(kind, "first", "other", sibling);
         AwsException error = assertThrows(AwsException.class, () -> change.rollback().run());
-        assertEquals("ConcurrentModification", error.getErrorCode());
+        assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(409, error.getHttpStatus());
         assertEquals(sibling, get(kind, "first", "other"));
         if (deletion) {
