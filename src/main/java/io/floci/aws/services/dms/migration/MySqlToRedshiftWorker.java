@@ -6,6 +6,7 @@ import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.MySqlBinlogPosition.StartPoint;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.RowStreamer;
+import io.floci.aws.services.dms.migration.TaskSettings.RecoverableErrors;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -63,7 +64,8 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
     @FunctionalInterface
     interface ChangeSourceFactory {
         MySqlChangeSource open(SourceDatabase database, String taskArn, MySqlBinlogPosition startPosition,
-                               Map<TableName, MySqlTableLayout> layouts) throws Exception;
+                               Map<TableName, MySqlTableLayout> layouts, RecoverableErrors recovery)
+                throws Exception;
     }
 
     private final DmsEndpointResolver endpointResolver;
@@ -99,9 +101,9 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
                 MySqlBinlogChangeSource::requireRowBinlog,
                 MySqlBinlogChangeSource::currentPosition,
                 MySqlBinlogChangeSource::availableBinlogs,
-                (database, taskArn, startPosition, layouts) -> new MySqlBinlogChangeSource(
+                (database, taskArn, startPosition, layouts, recovery) -> new MySqlBinlogChangeSource(
                         endpointResolver.openSourceEndpoint(database), database, taskArn, startPosition, layouts,
-                        table -> readLayout(endpointResolver, database, table)));
+                        table -> readLayout(endpointResolver, database, table), recovery));
     }
 
     /** The layout {@code table} has on the source now, or {@code null} when it no longer exists. */
@@ -215,7 +217,8 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
         MySqlBinlogPosition initial = startPosition;
         Instant effectiveStartTime = startTime;
         return new MySqlChangeFeed(run, tables, layouts,
-                position -> changeSourceFactory.open(database, run.taskArn(), position, layouts),
+                position -> changeSourceFactory.open(database, run.taskArn(), position, layouts,
+                        run.settings().recoverableErrors()),
                 changeApplier, target, options, stop, initial, effectiveStartTime, run.settings().lobMaxSizeKb());
     }
 

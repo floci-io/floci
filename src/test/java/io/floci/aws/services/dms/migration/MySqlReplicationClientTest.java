@@ -1,8 +1,11 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.rds.proxy.MySqlProtocolHandler;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -27,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class MySqlReplicationClientTest {
 
     private static final byte[] NONCE = "abcdefgh0123456789AB".getBytes(StandardCharsets.US_ASCII);

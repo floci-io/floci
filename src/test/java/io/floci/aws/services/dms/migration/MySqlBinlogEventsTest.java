@@ -61,8 +61,8 @@ class MySqlBinlogEventsTest {
         assertEquals(List.of("id", "note"), tableMap.columnNames());
         assertEquals(100, tableMap.metadata()[1]);
 
-        byte[] before = concat(new byte[]{0}, longValue(5), varchar("old"));
-        byte[] after = concat(new byte[]{0b10}, longValue(6));
+        byte[] before = concat(new byte[]{(byte) 0b1111_1100}, longValue(5), varchar("old"));
+        byte[] after = concat(new byte[]{(byte) 0b1111_1110}, longValue(6));
         Rows rows = assertInstanceOf(Rows.class, MySqlBinlogEvents.decode(
                 MySqlBinlogTestEvents.rows(MySqlBinlogEvents.UPDATE_ROWS_V2, 77, 2, before, after), false));
         assertEquals(RowsKind.UPDATE, rows.kind());

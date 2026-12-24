@@ -136,9 +136,14 @@ final class MySqlBinlogBuffer {
         return length < 0 ? null : readString(toCount(length));
     }
 
-    /** Reads a bitmap of {@code bits} bits, lowest bit of the first byte first. */
+    /**
+     * Reads a bitmap of {@code bits} bits, lowest bit of the first byte first. The server sets the bits that pad the
+     * last byte, which stand for nothing and are cleared here.
+     */
     BitSet readBitmap(int bits) {
-        return BitSet.valueOf(readBytes((bits + 7) / 8));
+        BitSet bitmap = BitSet.valueOf(readBytes((bits + 7) / 8));
+        bitmap.clear(bits, Math.max(bits, bitmap.length()));
+        return bitmap;
     }
 
     static int toCount(long length) {

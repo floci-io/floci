@@ -32,6 +32,11 @@ final class MySqlChangeValues {
     /**
      * Converts {@code value} for {@code column} into staged CSV text, truncating LOB values according to
      * {@code lobMaxSizeKb}. Returns {@code null} for SQL {@code NULL} and zero dates.
+     *
+     * <p>{@code column} is as it was when the task started, {@code layout} as it is at this point of the log, so the
+     * type in {@code layout} says how to read the value.
+     *
+     * @throws IllegalStateException for a type change whose values the target column cannot take as they are
      */
     static String staged(SourceColumn column, Serializable value, MySqlTableLayout layout, int lobMaxSizeKb) {
         if (value == null) {
@@ -43,7 +48,9 @@ final class MySqlChangeValues {
     }
 
     private static String format(SourceColumn column, Serializable value, MySqlTableLayout layout) {
-        String sourceType = column.sourceType();
+        String currentType = layout == null ? null : layout.dataTypeOf(column.name());
+        String sourceType = currentType == null ? column.sourceType() : currentType;
+        requireSameText(column, sourceType);
         if (MySqlSourceTypes.isBinary(sourceType)) {
             return formatBinary(value);
         }
@@ -81,6 +88,24 @@ final class MySqlChangeValues {
         };
     }
 
+    /**
+     * Rejects a change to or from a binary or {@code BIT} type. Those are staged as hex, or as a boolean, which the
+     * target column of another type could load without an error as a different value.
+     */
+    private static void requireSameText(SourceColumn column, String currentType) {
+        boolean sameText = MySqlSourceTypes.isBinary(column.sourceType()) == MySqlSourceTypes.isBinary(currentType)
+                && "bit".equals(column.sourceType()) == "bit".equals(currentType);
+        if (!sameText) {
+            throw incompatibleChange(column, currentType);
+        }
+    }
+
+    private static IllegalStateException incompatibleChange(SourceColumn column, String currentType) {
+        return new IllegalStateException("Column " + column.name() + " changed on the source from "
+                + column.sourceType() + " to " + currentType + ", which its target column cannot take."
+                + " Start the task with reload-target.");
+    }
+
     private static String formatBinary(Serializable value) {
         if (value instanceof byte[] bytes) {
             return HEX.formatHex(bytes);
@@ -103,6 +128,9 @@ final class MySqlChangeValues {
             return value.toString();
         }
         if (column.type().name() == Name.BOOLEAN) {
+            if (bits.length() > 1) {
+                throw incompatibleChange(column, "a wider bit");
+            }
             return bits.get(0) ? "true" : "false";
         }
         int byteCount = Math.max(1, column.type().length());

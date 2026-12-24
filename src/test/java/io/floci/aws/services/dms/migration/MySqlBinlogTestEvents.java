@@ -2,6 +2,7 @@ package io.floci.aws.services.dms.migration;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.zip.CRC32;
 
@@ -53,6 +54,11 @@ final class MySqlBinlogTestEvents {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         le(body, 42, 8);
         return event(MySqlBinlogEvents.XID_EVENT, timestamp, nextPosition, body.toByteArray(), false);
+    }
+
+    /** What the server sends when it has no more events to send for a while. */
+    static byte[] heartbeat(String file, long position) {
+        return event(27, 0, position, file.getBytes(StandardCharsets.UTF_8), false);
     }
 
     /**
@@ -139,11 +145,10 @@ final class MySqlBinlogTestEvents {
         }
     }
 
+    /** Every column included, with the bits past the last column set too, as a MySQL server writes them. */
     private static byte[] allColumns(int columns) {
         byte[] bitmap = new byte[(columns + 7) / 8];
-        for (int i = 0; i < columns; i++) {
-            bitmap[i / 8] |= (byte) (1 << (i % 8));
-        }
+        Arrays.fill(bitmap, (byte) 0xFF);
         return bitmap;
     }
 }

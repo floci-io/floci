@@ -8,7 +8,7 @@ import java.util.zip.CRC32;
 
 /**
  * Decodes the MySQL and MariaDB binary log events change capture reads: {@code ROTATE}, {@code QUERY}, {@code XID},
- * {@code TABLE_MAP} and the row events, in both their v1 (MariaDB) and v2 (MySQL) forms. Every other event is
+ * {@code HEARTBEAT}, {@code TABLE_MAP} and the row events, in both their v1 (MariaDB) and v2 (MySQL) forms. Every other event is
  * {@link Other}, except the compressed forms neither DMS nor this reader supports, which fail with a clear message.
  */
 final class MySqlBinlogEvents {
@@ -20,6 +20,7 @@ final class MySqlBinlogEvents {
     static final int ROTATE_EVENT = 4;
     static final int XID_EVENT = 16;
     static final int TABLE_MAP_EVENT = 19;
+    static final int HEARTBEAT_EVENT = 27;
     static final int WRITE_ROWS_V1 = 23;
     static final int UPDATE_ROWS_V1 = 24;
     static final int DELETE_ROWS_V1 = 25;
@@ -51,6 +52,10 @@ final class MySqlBinlogEvents {
     record Xid(Header header) implements Event {
     }
 
+    /** Sent while the dump waits at the end of the log, so everything logged so far has been read. */
+    record Heartbeat(Header header) implements Event {
+    }
+
     /**
      * Which table a row event's table id names, and how its columns are stored.
      *
@@ -58,6 +63,15 @@ final class MySqlBinlogEvents {
      */
     record TableMap(Header header, long tableId, String database, String table, int[] types, int[] metadata,
                     List<String> columnNames) implements Event {
+
+        /** The column types with {@code ENUM} and {@code SET} told apart from the {@code CHAR} they are logged as. */
+        int[] realTypes() {
+            int[] real = new int[types.length];
+            for (int i = 0; i < real.length; i++) {
+                real[i] = MySqlBinlogValues.realType(types[i], metadata[i]);
+            }
+            return real;
+        }
     }
 
     enum RowsKind { WRITE, UPDATE, DELETE }
@@ -109,6 +123,7 @@ final class MySqlBinlogEvents {
             }
             case QUERY_EVENT -> query(header, body);
             case XID_EVENT -> new Xid(header);
+            case HEARTBEAT_EVENT -> new Heartbeat(header);
             case TABLE_MAP_EVENT -> tableMap(header, body);
             case WRITE_ROWS_V1, WRITE_ROWS_V2 -> rows(header, RowsKind.WRITE, body, event, end);
             case UPDATE_ROWS_V1, UPDATE_ROWS_V2 -> rows(header, RowsKind.UPDATE, body, event, end);

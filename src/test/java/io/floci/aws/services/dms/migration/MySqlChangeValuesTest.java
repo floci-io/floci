@@ -3,15 +3,19 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import org.junit.jupiter.api.Test;
 
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.BitSet;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MySqlChangeValuesTest {
 
@@ -123,6 +127,33 @@ class MySqlChangeValuesTest {
         byte[] utf16Bytes = "hi".getBytes(StandardCharsets.UTF_16BE);
         assertEquals("hi", MySqlChangeValues.staged(
                 col("wide", "varchar", DmsDataType.wstring(20)), utf16Bytes, layout, 32));
+    }
+
+    @Test
+    void formatsAValueByTheTypeItsColumnHasNow() {
+        assertEquals("small", MySqlChangeValues.staged(col("size", "char", DmsDataType.wstring(20)), 1,
+                layoutOf("size", "enum", List.of("small", "large")), 32));
+        assertEquals("small", MySqlChangeValues.staged(col("size", "enum", DmsDataType.wstring(5)),
+                "small".getBytes(StandardCharsets.UTF_8), layoutOf("size", "varchar", List.of()), 32));
+    }
+
+    @Test
+    void rejectsATypeChangeThatWouldWriteOtherTextThanTheTargetHolds() {
+        assertChangeRejected(col("note", "varchar", DmsDataType.wstring(20)), new byte[]{1}, "varbinary");
+        assertChangeRejected(col("token", "varbinary", new DmsDataType(Name.BYTES, 2, 0, 0)), new byte[]{1}, "varchar");
+        assertChangeRejected(col("mask", "int", DmsDataType.of(Name.INT4)), BitSet.valueOf(new byte[]{16}), "bit");
+        assertChangeRejected(col("paid", "bit", DmsDataType.of(Name.BOOLEAN)), BitSet.valueOf(new byte[]{2}), "bit");
+    }
+
+    private static void assertChangeRejected(SourceColumn column, Serializable value, String currentType) {
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> MySqlChangeValues.staged(
+                column, value, layoutOf(column.name(), currentType, List.of()), 32));
+        assertTrue(failure.getMessage().contains("reload-target"), failure.getMessage());
+    }
+
+    private static MySqlTableLayout layoutOf(String column, String dataType, List<String> members) {
+        return new MySqlTableLayout(Map.of(0, column), Map.of(column, members), Map.of(), Map.of(),
+                Map.of(0, dataType));
     }
 
     @Test

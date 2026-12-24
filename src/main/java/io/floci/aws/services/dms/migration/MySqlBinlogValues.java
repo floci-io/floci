@@ -74,9 +74,18 @@ final class MySqlBinlogValues {
         };
     }
 
+    /**
+     * The type of a column logged as {@code type}: {@code ENUM} and {@code SET} columns are logged as
+     * {@link #TYPE_STRING}, with their own type in the metadata.
+     */
+    static int realType(int type, int metadata) {
+        int inMetadata = metadata >> 8;
+        return type == TYPE_STRING && (inMetadata == TYPE_ENUM || inMetadata == TYPE_SET) ? inMetadata : type;
+    }
+
     /** Reads one non-NULL value of a column of {@code type} with {@code metadata}. */
     static Serializable read(MySqlBinlogBuffer buffer, int type, int metadata) {
-        return switch (type) {
+        return switch (realType(type, metadata)) {
             case TYPE_TINY -> (int) (byte) buffer.readUnsigned8();
             case TYPE_SHORT -> (int) (short) buffer.readUnsigned16();
             case TYPE_INT24 -> (buffer.readUnsigned24() << 8) >> 8;
@@ -168,12 +177,6 @@ final class MySqlBinlogValues {
     private static Serializable string(MySqlBinlogBuffer buffer, int metadata) {
         int realType = metadata >> 8;
         int length = metadata & 0xFF;
-        if (realType == TYPE_ENUM) {
-            return (int) buffer.readLittleEndian(length);
-        }
-        if (realType == TYPE_SET) {
-            return buffer.readLittleEndian(length);
-        }
         if ((realType & 0x30) != 0x30) {
             // A CHAR longer than 255 bytes keeps the top bits of its length in the real type byte.
             length |= ((realType & 0x30) ^ 0x30) << 4;

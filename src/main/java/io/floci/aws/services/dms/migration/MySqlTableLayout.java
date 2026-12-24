@@ -85,8 +85,18 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
         return columnNamesByIndex.containsValue(columnName);
     }
 
+    /** The {@code DATA_TYPE} of {@code columnName}, or {@code null} when this layout does not know it. */
+    String dataTypeOf(String columnName) {
+        for (Map.Entry<Integer, String> column : columnNamesByIndex.entrySet()) {
+            if (column.getValue().equals(columnName)) {
+                return dataTypesByIndex.get(column.getKey());
+            }
+        }
+        return null;
+    }
+
     /**
-     * Whether a {@code TABLE_MAP} event with column {@code binlogTypes}, and {@code binlogNames} unless the source
+     * Whether a {@code TABLE_MAP} event with column {@code binlogTypes}, {@code ENUM} and {@code SET} as such, and {@code binlogNames} unless the source
      * logs none, describes this layout. Names compare without case, as MySQL compares column names.
      */
     boolean matches(int[] binlogTypes, List<String> binlogNames) {
@@ -134,7 +144,9 @@ record MySqlTableLayout(Map<Integer, String> columnNamesByIndex,
                     || binlogType == MySqlBinlogValues.TYPE_DATETIME;
             case "timestamp" -> binlogType == MySqlBinlogValues.TYPE_TIMESTAMP2
                     || binlogType == MySqlBinlogValues.TYPE_TIMESTAMP;
-            case "char", "binary", "enum", "set" -> binlogType == MySqlBinlogValues.TYPE_STRING;
+            case "char", "binary" -> binlogType == MySqlBinlogValues.TYPE_STRING;
+            case "enum" -> binlogType == MySqlBinlogValues.TYPE_ENUM;
+            case "set" -> binlogType == MySqlBinlogValues.TYPE_SET;
             case "varchar", "varbinary" -> binlogType == MySqlBinlogValues.TYPE_VARCHAR;
             case "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob" ->
                     binlogType == MySqlBinlogValues.TYPE_BLOB;

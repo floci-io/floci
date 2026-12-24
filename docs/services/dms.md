@@ -273,6 +273,10 @@ From `ReplicationTaskSettings` the run reads these members:
 - `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
 - `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
   target without LOB types; 0 leaves only the target's own limit.
+- `ErrorBehavior.RecoverableErrorCount` (default -1), `RecoverableErrorInterval` (default 5 seconds),
+  `RecoverableErrorThrottling` (default `true`), `RecoverableErrorThrottlingMax` (default 1800 seconds)
+  and `RecoverableErrorStopRetryAfterThrottlingMax` (default `true`), for a lost binary log connection
+  of a MySQL or MariaDB source.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
@@ -401,7 +405,12 @@ load for `full-load-and-cdc`:
   `log_bin_compress = ON` on MariaDB) are not read, and the task fails on a source using them.
   The binary log of a MySQL source is read over TLS, like its full load.
 - A dropped binary log connection is opened again from the end of the last whole transaction
-  read, up to 5 times with a growing pause, before the task fails.
+  read, as the task's `ErrorBehavior` settings say: after `RecoverableErrorInterval` seconds, then
+  twice as long each time up to `RecoverableErrorThrottlingMax` while `RecoverableErrorThrottling` is
+  on. The task fails after `RecoverableErrorCount` attempts, 9 for the default of -1 as in AWS DMS, or
+  after the attempt that waited the maximum unless `RecoverableErrorStopRetryAfterThrottlingMax` is
+  `false`. The count starts again only once a whole transaction was read or the source had nothing
+  more to send. An error the source reports fails the task at once.
 - For `full-load-and-cdc`, Floci records the current binary log position before the full load
   begins (using `SHOW BINARY LOG STATUS` on MySQL 8.4+ or `SHOW MASTER STATUS` on MySQL 8.0 and
   MariaDB), so no change committed during the full load is lost.
@@ -426,7 +435,9 @@ load for `full-load-and-cdc`:
   that no longer matches, Floci reads the layout from the source again. A table map that still
   does not match, as when the task reads past an `ALTER TABLE` the source has since undone or
   changed again, fails the task with `Stop Reason FATAL_ERROR`, and so does a change to a table
-  that no longer has a column the task replicates; start it again with `reload-target`. A new
+  that no longer has a column the task replicates, or whose replicated column changed to or from a
+  binary or `BIT` type; start it again with `reload-target`. After any other type change the value is
+  written as its new type reads, so a `CHAR` column changed to an `ENUM` still replicates labels. A new
   source column is not added to the target. Set `binlog_row_metadata = FULL` so a column renamed
   without a type change is detected exactly.
 - `TRUNCATE TABLE` empties the target table. Other DDL statements are not replicated, so `Ddls`

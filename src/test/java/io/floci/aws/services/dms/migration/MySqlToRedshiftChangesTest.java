@@ -8,6 +8,7 @@ import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeFeed;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.MySqlTransaction;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.RowEvent;
+import io.floci.aws.services.dms.migration.TaskSettings.RecoverableErrors;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
@@ -41,6 +42,7 @@ class MySqlToRedshiftChangesTest {
     private MySqlBinlogPosition currentPosition;
     private SQLException checkerError;
     private AtomicReference<MySqlBinlogPosition> openedAt;
+    private AtomicReference<RecoverableErrors> openedWith;
     private MySqlToRedshiftWorker worker;
 
     @BeforeEach
@@ -51,6 +53,7 @@ class MySqlToRedshiftChangesTest {
         currentPosition = new MySqlBinlogPosition("mysql-bin.000002", 412);
         checkerError = null;
         openedAt = new AtomicReference<>();
+        openedWith = new AtomicReference<>();
 
         DmsEndpointResolver resolver = mock(DmsEndpointResolver.class);
         when(resolver.resolveMySqlSource(any())).thenReturn(
@@ -75,8 +78,9 @@ class MySqlToRedshiftChangesTest {
                 },
                 conn -> currentPosition,
                 conn -> availableBinlogs,
-                (db, taskArn, pos, layouts) -> {
+                (db, taskArn, pos, layouts, recovery) -> {
                     openedAt.set(pos);
+                    openedWith.set(recovery);
                     return mock(MySqlChangeSource.class);
                 });
     }
@@ -90,6 +94,17 @@ class MySqlToRedshiftChangesTest {
             feed.applyNext();
         }
         assertEquals(new MySqlBinlogPosition("mysql-bin.000002", 412), openedAt.get());
+    }
+
+    @Test
+    void opensTheBinlogWithTheTasksRecoverableErrorSettings() throws Exception {
+        run = new FakeMigrationRun(TaskSettings.parse(
+                "{\"ErrorBehavior\":{\"RecoverableErrorCount\":2,\"RecoverableErrorInterval\":1}}"), Set.of());
+        run.migrationType = "cdc";
+        try (ChangeFeed feed = worker.openChanges(run)) {
+            feed.applyNext();
+        }
+        assertEquals(new RecoverableErrors(2, 1, true, 1800, true), openedWith.get());
     }
 
     @Test
@@ -168,7 +183,7 @@ class MySqlToRedshiftChangesTest {
         MySqlToRedshiftWorker testWorker = new MySqlToRedshiftWorker(resolver, mock(RedshiftCsvStager.class),
                 mock(RedshiftTableLoader.class), applier, (conn, mappings) -> catalog,
                 (conn, table, lob) -> out -> 0L, (conn, tables) -> Map.of(), conn -> { },
-                conn -> currentPosition, conn -> availableBinlogs, (db, taskArn, pos, layouts) -> fakeSource);
+                conn -> currentPosition, conn -> availableBinlogs, (db, taskArn, pos, layouts, recovery) -> fakeSource);
 
         try (ChangeFeed feed = testWorker.openChanges(run)) {
             assertEquals(ChangeStep.IDLE, feed.applyNext());

@@ -4,11 +4,13 @@ import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceEndpoint;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Event;
+import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Heartbeat;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Query;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Rotate;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Rows;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.TableMap;
 import io.floci.aws.services.dms.migration.MySqlBinlogEvents.Xid;
+import io.floci.aws.services.dms.migration.TaskSettings.RecoverableErrors;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -28,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -47,15 +50,15 @@ import java.util.zip.CRC32;
  * tracked table, or a table map that no longer matches, makes the reader read the layout from the source again; a
  * table map that still does not match fails the task rather than writing values into the wrong columns.
  *
- * <p>A dropped connection is opened again from the end of the last whole transaction read, a few times with a
- * growing pause; an error the server reports, or a log the reader cannot decode, fails the task at once.
+ * <p>A dropped connection is opened again from the end of the last whole transaction read, as often and after the
+ * pauses the task's {@link RecoverableErrors} set. The attempts count from 1 again once a connection read a whole
+ * transaction or caught up with the log, not merely because it opened; an error the server reports, or a log the
+ * reader cannot decode, fails the task at once.
  */
 final class MySqlBinlogChangeSource implements MySqlChangeSource {
 
     static final int MAX_QUEUED_TRANSACTIONS = 256;
     static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
-    static final int MAX_RECONNECTS = 5;
-    static final Duration FIRST_RECONNECT_PAUSE = Duration.ofSeconds(1);
 
     private static final Logger LOG = Logger.getLogger(MySqlBinlogChangeSource.class);
     private static final Pattern TRUNCATE_PATTERN = Pattern.compile(
@@ -92,7 +95,7 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     private final BinlogConnector connector;
     private final AutoCloseable endpoint;
     private final LayoutRefresher refresher;
-    private final Duration firstReconnectPause;
+    private final RecoverableErrors recovery;
     private final Map<TableName, MySqlTableLayout> layouts;
     private final Set<TableName> stale = new HashSet<>();
     private final BlockingQueue<MySqlTransaction> queue = new ArrayBlockingQueue<>(MAX_QUEUED_TRANSACTIONS);
@@ -103,12 +106,13 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     private final CountDownLatch connected = new CountDownLatch(1);
     private final Thread reader;
     private MySqlBinlogPosition readThrough;
+    private int reconnects;
     private String currentFile;
     private volatile boolean closed;
 
     MySqlBinlogChangeSource(SourceEndpoint endpoint, SourceDatabase database, String taskArn,
                             MySqlBinlogPosition startPosition, Map<TableName, MySqlTableLayout> layouts,
-                            LayoutRefresher refresher) throws Exception {
+                            LayoutRefresher refresher, RecoverableErrors recovery) throws Exception {
         this(from -> {
             MySqlReplicationClient client = MySqlReplicationClient.connect(endpoint.endpoint().host(),
                     endpoint.endpoint().port(), database.username(), database.password(),
@@ -120,16 +124,16 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
                 throw e;
             }
             return client;
-        }, endpoint, startPosition, layouts, refresher, FIRST_RECONNECT_PAUSE);
+        }, endpoint, startPosition, layouts, refresher, recovery);
     }
 
     MySqlBinlogChangeSource(BinlogConnector connector, AutoCloseable endpoint, MySqlBinlogPosition startPosition,
                             Map<TableName, MySqlTableLayout> layouts, LayoutRefresher refresher,
-                            Duration firstReconnectPause) throws Exception {
+                            RecoverableErrors recovery) throws Exception {
         this.connector = connector;
         this.endpoint = endpoint;
         this.refresher = refresher;
-        this.firstReconnectPause = firstReconnectPause;
+        this.recovery = recovery;
         this.layouts = new HashMap<>(layouts);
         this.readThrough = startPosition;
         this.currentFile = startPosition.file();
@@ -298,7 +302,6 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     }
 
     private void read() {
-        int reconnects = 0;
         while (!closed) {
             try (BinlogConnection open = connector.open(readThrough)) {
                 if (!connection.compareAndSet(null, open) || closed) {
@@ -310,7 +313,6 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
                 tableMaps.clear();
                 while (!closed) {
                     accept(MySqlBinlogEvents.decode(open.nextEvent(), open.checksumEnabled()));
-                    reconnects = 0;
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -319,15 +321,15 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
                 if (closed) {
                     return;
                 }
-                if (e instanceof MySqlReplicationClient.ServerError || connected.getCount() > 0
-                        || reconnects >= MAX_RECONNECTS) {
+                Optional<Duration> pause = recovery.pauseBefore(reconnects + 1);
+                if (e instanceof MySqlReplicationClient.ServerError || connected.getCount() > 0 || pause.isEmpty()) {
                     fail(e);
                     return;
                 }
                 reconnects++;
-                LOG.warnv("Lost the MySQL binary log connection ({0}); reconnecting from {1}, attempt {2} of {3}",
-                        e.getMessage(), readThrough.format(), reconnects, MAX_RECONNECTS);
-                if (!pause(firstReconnectPause.multipliedBy(1L << (reconnects - 1)))) {
+                LOG.warnv("Lost the MySQL binary log connection ({0}); reconnecting from {1} in {2} s, attempt {3}",
+                        e.getMessage(), readThrough.format(), pause.get().toSeconds(), reconnects);
+                if (!pause(pause.get())) {
                     return;
                 }
             } catch (Exception e) {
@@ -354,6 +356,7 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
             case Rotate rotate -> currentFile = rotate.file();
             case Query query -> handleQuery(query);
             case Xid xid -> commit(xid.header());
+            case Heartbeat ignored -> reconnects = 0;
             case TableMap map -> {
                 tableMaps.put(map.tableId(), map);
                 TableName name = new TableName(map.database(), map.table());
@@ -399,11 +402,11 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
     private void checkLayout(TableName name, TableMap map) throws Exception {
         MySqlTableLayout layout = layouts.get(name);
         boolean altered = stale.remove(name);
-        if (!altered && layout.matches(map.types(), map.columnNames())) {
+        if (!altered && layout.matches(map.realTypes(), map.columnNames())) {
             return;
         }
         MySqlTableLayout current = refresher.refresh(name);
-        if (current == null || !current.matches(map.types(), map.columnNames())) {
+        if (current == null || !current.matches(map.realTypes(), map.columnNames())) {
             throw new IllegalStateException("The structure of source table " + name.schema() + "." + name.table()
                     + " in the binary log at " + currentFile + ":" + map.header().nextPosition() + " ("
                     + map.types().length + " columns) does not match the table on the source now ("
@@ -463,6 +466,7 @@ final class MySqlBinlogChangeSource implements MySqlChangeSource {
         while (!closed) {
             if (queue.offer(transaction, 100, TimeUnit.MILLISECONDS)) {
                 readThrough = transaction.endPosition();
+                reconnects = 0;
                 return;
             }
         }

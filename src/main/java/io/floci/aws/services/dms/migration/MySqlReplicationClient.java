@@ -59,6 +59,7 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
     private static final int CLIENT_PLUGIN_AUTH = 0x0008_0000;
     private static final int CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA = 0x0020_0000;
     private static final int MAX_PACKET = 0xFF_FFFF;
+    private static final int HEADER_LENGTH = 4;
     private static final int UTF8MB4_GENERAL_CI = 45;
     private static final int COM_QUERY = 0x03;
     private static final int COM_BINLOG_DUMP = 0x12;
@@ -108,7 +109,7 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
             secured.setSoTimeout((int) READ_TIMEOUT.toMillis());
             return new MySqlReplicationClient(secured, session.in, session.out, checksum);
         } catch (IOException | RuntimeException e) {
-            closeQuietly(socket);
+            MySqlProtocolHandler.closeQuietly(socket);
             throw e;
         }
     }
@@ -156,7 +157,7 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
 
     @Override
     public void close() {
-        closeQuietly(socket);
+        MySqlProtocolHandler.closeQuietly(socket);
     }
 
     private boolean binlogChecksum() throws IOException {
@@ -248,26 +249,21 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
     }
 
     private static Frame readFrame(InputStream from) throws IOException {
-        int packetSequence;
         ByteArrayOutputStream joined = null;
         while (true) {
-            byte[] header = from.readNBytes(4);
-            if (header.length < 4) {
+            byte[] raw = MySqlProtocolHandler.readMysqlPacketRaw(from);
+            if (raw == null) {
                 throw new EOFException("The MySQL server closed the connection.");
             }
-            int length = (header[0] & 0xFF) | (header[1] & 0xFF) << 8 | (header[2] & 0xFF) << 16;
-            packetSequence = header[3] & 0xFF;
-            byte[] payload = from.readNBytes(length);
-            if (payload.length < length) {
-                throw new EOFException("The MySQL server closed the connection inside a packet.");
-            }
+            int length = raw.length - HEADER_LENGTH;
+            int packetSequence = raw[3] & 0xFF;
             if (length < MAX_PACKET && joined == null) {
-                return new Frame(packetSequence, payload);
+                return new Frame(packetSequence, Arrays.copyOfRange(raw, HEADER_LENGTH, raw.length));
             }
             if (joined == null) {
                 joined = new ByteArrayOutputStream(length * 2);
             }
-            joined.writeBytes(payload);
+            joined.write(raw, HEADER_LENGTH, length);
             if (length < MAX_PACKET) {
                 return new Frame(packetSequence, joined.toByteArray());
             }
@@ -280,20 +276,7 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
     }
 
     private static void writePacket(OutputStream to, int sequence, byte[] payload) throws IOException {
-        int offset = 0;
-        int seq = sequence;
-        do {
-            int length = Math.min(MAX_PACKET, payload.length - offset);
-            to.write(length & 0xFF);
-            to.write((length >> 8) & 0xFF);
-            to.write((length >> 16) & 0xFF);
-            to.write(seq++ & 0xFF);
-            to.write(payload, offset, length);
-            offset += length;
-            if (length < MAX_PACKET) {
-                break;
-            }
-        } while (true);
+        MySqlProtocolHandler.writeMysqlPacket(to, sequence, payload);
         to.flush();
     }
 
@@ -310,14 +293,6 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
     private static void writeLittleEndian(ByteArrayOutputStream to, long value, int bytes) {
         for (int i = 0; i < bytes; i++) {
             to.write((int) (value >> (8 * i)) & 0xFF);
-        }
-    }
-
-    private static void closeQuietly(Socket socket) {
-        try {
-            socket.close();
-        } catch (IOException ignored) {
-            // Closing a socket that is already broken has nothing left to report.
         }
     }
 
@@ -397,7 +372,7 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
             response.write(0);
             byte[] auth = authResponse(plugin, password, nonce, tls);
             if ((client & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
-                writeLengthEncoded(response, auth.length);
+                MySqlProtocolHandler.writeLenencInt(response, auth.length);
             } else {
                 response.write(auth.length);
             }
@@ -473,18 +448,6 @@ final class MySqlReplicationClient implements MySqlBinlogChangeSource.BinlogConn
         private static byte[] nulTerminated(String password) {
             byte[] bytes = password.getBytes(StandardCharsets.UTF_8);
             return Arrays.copyOf(bytes, bytes.length + 1);
-        }
-
-        private static void writeLengthEncoded(ByteArrayOutputStream to, int value) {
-            if (value < 0xFB) {
-                to.write(value);
-            } else if (value < 0x1_0000) {
-                to.write(0xFC);
-                writeLittleEndian(to, value, 2);
-            } else {
-                to.write(0xFD);
-                writeLittleEndian(to, value, 3);
-            }
         }
 
         private static Socket upgrade(Socket plain, String host, int port) throws IOException {

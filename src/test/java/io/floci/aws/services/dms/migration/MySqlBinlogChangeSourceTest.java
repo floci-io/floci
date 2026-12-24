@@ -6,6 +6,7 @@ import io.floci.aws.services.dms.migration.MySqlBinlogChangeSource.BinlogConnect
 import io.floci.aws.services.dms.migration.MySqlBinlogChangeSource.LayoutRefresher;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.MySqlTransaction;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.RowEvent;
+import io.floci.aws.services.dms.migration.TaskSettings.RecoverableErrors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -41,6 +42,10 @@ class MySqlBinlogChangeSourceTest {
     private static final MySqlTableLayout THREE_COLUMNS = new MySqlTableLayout(
             Map.of(0, "id", 1, "extra", 2, "note"), Map.of(), Map.of(), Map.of(),
             Map.of(0, "bigint", 1, "int", 2, "varchar"));
+    private static final MySqlTableLayout CHAR_SIZE = new MySqlTableLayout(Map.of(0, "id", 1, "size"),
+            Map.of(), Map.of(), Map.of(), Map.of(0, "bigint", 1, "char"));
+    private static final MySqlTableLayout ENUM_SIZE = new MySqlTableLayout(Map.of(0, "id", 1, "size"),
+            Map.of("size", List.of("small", "large")), Map.of(), Map.of(), Map.of(0, "bigint", 1, "enum"));
     private static final int[] TWO_TYPES = {MySqlBinlogValues.TYPE_LONGLONG, MySqlBinlogValues.TYPE_VARCHAR};
     private static final int[] THREE_TYPES = {MySqlBinlogValues.TYPE_LONGLONG, MySqlBinlogValues.TYPE_LONG,
             MySqlBinlogValues.TYPE_VARCHAR};
@@ -159,13 +164,117 @@ class MySqlBinlogChangeSourceTest {
         script(MySqlBinlogTestEvents.rotate(FILE, 4),
                 new MySqlReplicationClient.ServerError(1236, "MySQL error 1236: could not find first log file"));
         script(MySqlBinlogTestEvents.rotate(FILE, 4));
-        open(table -> TWO_COLUMNS);
 
-        assertThrows(MySqlReplicationClient.ServerError.class, () -> poll(1));
+        // The reader may fail before the constructor returns or after it; either way the caller gets the error.
+        assertThrows(MySqlReplicationClient.ServerError.class, () -> {
+            open(table -> TWO_COLUMNS);
+            poll(1);
+        });
         assertEquals(1, opened.size());
     }
 
+    @Test
+    void givesUpWhenEveryConnectionDropsInsideTheSameTransaction() {
+        for (int i = 0; i < 20; i++) {
+            script(MySqlBinlogTestEvents.rotate(FILE, 4),
+                    MySqlBinlogTestEvents.query(100, 300, "shop", "BEGIN"),
+                    twoColumnMap(List.of()),
+                    twoColumnInsert(1, "a"),
+                    new IOException("connection reset"));
+        }
+
+        assertThrows(IOException.class, () -> {
+            open(table -> TWO_COLUMNS, attempts(5));
+            poll(1);
+        });
+        assertEquals(6, opened.size());
+    }
+
+    @Test
+    void countsAttemptsAgainAfterAWholeTransaction() throws Exception {
+        for (int end = 500; end <= 900; end += 200) {
+            script(MySqlBinlogTestEvents.rotate(FILE, 4),
+                    MySqlBinlogTestEvents.query(100, end - 100, "shop", "BEGIN"),
+                    twoColumnMap(List.of()),
+                    twoColumnInsert(end, "a"),
+                    MySqlBinlogTestEvents.xid(100, end),
+                    new IOException("connection reset"));
+        }
+        script();
+        open(table -> TWO_COLUMNS, attempts(1));
+
+        assertEquals(new MySqlBinlogPosition(FILE, 900), poll(3).getLast().endPosition());
+    }
+
+    @Test
+    void countsAttemptsAgainAfterCatchingUpWithAQuietSource() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            script(MySqlBinlogTestEvents.rotate(FILE, 4), MySqlBinlogTestEvents.heartbeat(FILE, 4),
+                    new IOException("connection reset"));
+        }
+        script(MySqlBinlogTestEvents.query(100, 300, "shop", "BEGIN"), MySqlBinlogTestEvents.xid(100, 500));
+        open(table -> TWO_COLUMNS, attempts(1));
+
+        assertEquals(new MySqlBinlogPosition(FILE, 500), poll(1).getFirst().endPosition());
+        assertEquals(4, opened.size());
+    }
+
+    @Test
+    void doesNotReconnectWhenRecoverableErrorCountIsZero() {
+        script(MySqlBinlogTestEvents.rotate(FILE, 4), new IOException("connection reset"));
+        script(MySqlBinlogTestEvents.rotate(FILE, 4));
+
+        assertThrows(IOException.class, () -> {
+            open(table -> TWO_COLUMNS, attempts(0));
+            poll(1);
+        });
+        assertEquals(1, opened.size());
+    }
+
+    @Test
+    void aCharColumnChangedToAnEnumKeepsItsLabels() throws Exception {
+        script(MySqlBinlogTestEvents.rotate(FILE, 4),
+                MySqlBinlogTestEvents.query(101, 400, "shop", "BEGIN"),
+                sizeMap(MySqlBinlogValues.TYPE_ENUM, 1),
+                sizeInsert((byte) 1),
+                MySqlBinlogTestEvents.xid(101, 700));
+        open(table -> ENUM_SIZE, attempts(0), CHAR_SIZE);
+
+        RowEvent.Insert insert = assertInstanceOf(RowEvent.Insert.class, poll(1).getFirst().events().getFirst());
+        assertSame(ENUM_SIZE, insert.layout());
+        SourceColumn atTaskStart = new SourceColumn("size", "char", DmsDataType.wstring(20), true, 0);
+        assertEquals("small", MySqlChangeValues.staged(atTaskStart, insert.row().get("size"), insert.layout(), 32));
+    }
+
+    @Test
+    void enumRowsAreNotReadWithACharLayout() {
+        script(MySqlBinlogTestEvents.rotate(FILE, 4),
+                MySqlBinlogTestEvents.query(101, 400, "shop", "BEGIN"),
+                sizeMap(MySqlBinlogValues.TYPE_ENUM, 1),
+                sizeInsert((byte) 1),
+                MySqlBinlogTestEvents.xid(101, 700));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> {
+            open(table -> CHAR_SIZE, attempts(0), CHAR_SIZE);
+            poll(1);
+        });
+        assertTrue(failure.getMessage().contains("reload-target"), failure.getMessage());
+    }
+
+    private static RecoverableErrors attempts(int count) {
+        return new RecoverableErrors(count, 0, true, 1800, true);
+    }
+
     private void open(LayoutRefresher refresher) throws Exception {
+        open(refresher, attempts(5));
+    }
+
+    private void open(LayoutRefresher refresher, RecoverableErrors recovery) throws Exception {
+        open(refresher, recovery, TWO_COLUMNS);
+    }
+
+    private void open(LayoutRefresher refresher, RecoverableErrors recovery, MySqlTableLayout atStart)
+            throws Exception {
         BinlogConnector connector = from -> {
             opened.add(from);
             FakeConnection next = scripts.poll();
@@ -175,7 +284,7 @@ class MySqlBinlogChangeSourceTest {
             return next;
         };
         source = new MySqlBinlogChangeSource(connector, () -> { }, new MySqlBinlogPosition(FILE, 4),
-                Map.of(ORDERS, TWO_COLUMNS), refresher, Duration.ofMillis(1));
+                Map.of(ORDERS, atStart), refresher, recovery);
     }
 
     private List<MySqlTransaction> poll(int count) throws Exception {
@@ -198,6 +307,18 @@ class MySqlBinlogChangeSourceTest {
 
     private static byte[] twoColumnMap(List<String> names) {
         return MySqlBinlogTestEvents.tableMap(9, "shop", "orders", TWO_TYPES, new byte[]{100, 0}, names);
+    }
+
+    /** A table map of {@code id} and a {@code size} column logged as {@code realType} in a type STRING column. */
+    private static byte[] sizeMap(int realType, int length) {
+        return MySqlBinlogTestEvents.tableMap(9, "shop", "orders",
+                new int[]{MySqlBinlogValues.TYPE_LONGLONG, MySqlBinlogValues.TYPE_STRING},
+                new byte[]{(byte) realType, (byte) length}, List.of());
+    }
+
+    private static byte[] sizeInsert(byte... size) {
+        return MySqlBinlogTestEvents.rows(MySqlBinlogEvents.WRITE_ROWS_V2, 9, 2,
+                concat(new byte[]{0}, longValue(1), size));
     }
 
     private static byte[] threeColumnMap(List<String> names) {
