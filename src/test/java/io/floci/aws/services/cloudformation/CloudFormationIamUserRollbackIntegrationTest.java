@@ -24,6 +24,14 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.ADMIN;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.OUTSIDE;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.POWER_USER;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.READ_ONLY;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.boundary;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.inline;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -33,10 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class CloudFormationIamUserRollbackIntegrationTest {
 
-    private static final String READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
-    private static final String POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
-    private static final String ADMIN = "arn:aws:iam::aws:policy/AdministratorAccess";
-    private static final String OUTSIDE = "arn:aws:iam::aws:policy/SecurityAudit";
     private static final String MANAGED = managed(READ_ONLY, POWER_USER);
     private static final String INLINE = inline(policy("kept", "s3:GetObject"), policy("dropped", "s3:ListBucket"));
     private static final String BOUNDARY = boundary(READ_ONLY);
@@ -179,24 +183,6 @@ class CloudFormationIamUserRollbackIntegrationTest {
 
     private static String properties(String... properties) {
         return String.join(", ", properties);
-    }
-
-    private static String managed(String... arns) {
-        return "\"ManagedPolicyArns\": [\"" + String.join("\", \"", arns) + "\"]";
-    }
-
-    private static String inline(String... policies) {
-        return "\"Policies\": [" + String.join(", ", policies) + "]";
-    }
-
-    private static String policy(String name, String action) {
-        return """
-                {"PolicyName": "%s", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
-                  {"Effect": "Allow", "Action": "%s", "Resource": "*"}]}}""".formatted(name, action);
-    }
-
-    private static String boundary(String arn) {
-        return "\"PermissionsBoundary\": \"" + arn + "\"";
     }
 
     private static String groups(String... names) {
