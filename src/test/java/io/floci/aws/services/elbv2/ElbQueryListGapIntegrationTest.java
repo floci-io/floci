@@ -12,7 +12,9 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /**
  * Both Elastic Load Balancing APIs apply every member a Query list numbers, past a gap and in the bare
@@ -93,6 +95,32 @@ class ElbQueryListGapIntegrationTest {
         } finally {
             query(V2, "Action", "DeleteLoadBalancer", "LoadBalancerArn", balancer).statusCode(200);
         }
+    }
+
+    @Test
+    void aMemberWithoutAFieldTheApiRequiresOrNumberedZeroIsRefused() {
+        String group = "CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn";
+        String arn = query(V2, "Action", "CreateTargetGroup", "Name", "gap-" + suffix(), "Protocol", "HTTP",
+                "Port", "80", "VpcId", Ec2Service.defaultVpcId("us-east-1", ACCOUNT)).statusCode(200)
+                .extract().path(group);
+        try {
+            query(V2, "Action", "RegisterTargets", "TargetGroupArn", arn, "Targets.member.1.Id", "10.0.0.10",
+                    "Targets.member.2.Port", "80").statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value null at "
+                            + "'targets.2.member.id' failed to satisfy constraint: Member must not be null"));
+            query(V2, "Action", "AddTags", "ResourceArns.member.0", arn, "Tags.member.1.Key", "team")
+                    .statusCode(400).body("ErrorResponse.Error.Code", equalTo("MalformedInput"));
+            query(V2, "Action", "DescribeTargetHealth", "TargetGroupArn", arn).statusCode(200)
+                    .body(not(containsString("10.0.0.10")));
+            query(V2, "Action", "DescribeTags", "ResourceArns.member.1", arn).statusCode(200)
+                    .body(not(containsString("team")));
+        } finally {
+            query(V2, "Action", "DeleteTargetGroup", "TargetGroupArn", arn).statusCode(200);
+        }
+        query(V1, "Action", "AddTags", "LoadBalancerNames.member.1", "missing-" + suffix(),
+                "Tags.member.1.Value", "blue").statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
     }
 
     /** A Query POST of the parameters given as name, value, name, value, declaring {@code version} unless null. */

@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -1935,7 +1936,7 @@ public final class RequestResources {
             return null;
         }
         String version = switch (claim.protocol()) {
-            case AWS_QUERY -> queryVersion(ctx);
+            case AWS_QUERY -> queryVersion(operation, ctx);
             case REST -> IamActionRegistry.routeMembers(operation, ctx).apiVersion();
             default -> null;
         };
@@ -1953,10 +1954,16 @@ public final class RequestResources {
 
     /**
      * The {@code Version} a Query request's handler dispatches it by, read as {@link AwsQueryController} reads it: a
-     * POST's from its form alone, never its URL, and a GET's from its query string, each its first value.
+     * POST's from its form alone, never its URL, and a GET's from its query string, each its first value. For Elastic
+     * Load Balancing, whose two APIs share one service, that of the API the controller runs the request in, whatever
+     * Version it declares, or none.
      */
-    private static String queryVersion(ContainerRequestContext ctx) {
-        return IamConditionContextResolver.formParameters(ctx).get("Version");
+    private static String queryVersion(String operation, ContainerRequestContext ctx) {
+        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
+        return operation.startsWith("elasticloadbalancing:")
+                ? AwsQueryController.elbApiVersion(operation.substring(operation.indexOf(':') + 1),
+                        new MultivaluedHashMap<>(form))
+                : form.get("Version");
     }
 
     /**

@@ -99,6 +99,7 @@ public class ElbClassicQueryHandler {
                             + "(floci.services.elb.enabled=false).", 503);
         }
         try {
+            AwsQueryLists.requireIndexes(params);
             return switch (action) {
                 case "CreateLoadBalancer"        -> createLoadBalancer(params, region);
                 case "DeleteLoadBalancer"        -> deleteLoadBalancer(params, region);
@@ -539,14 +540,9 @@ public class ElbClassicQueryHandler {
         List<ClassicListener> result = new ArrayList<>();
         for (IndexedMember member : AwsQueryLists.members(p, list, null)) {
             String base = member.prefix() + ".";
-            String protocol = p.getFirst(base + "Protocol");
-            String lbPort = p.getFirst(base + "LoadBalancerPort");
-            if (protocol == null && lbPort == null) {
-                continue;
-            }
             ClassicListener listener = new ClassicListener();
-            listener.setProtocol(protocol);
-            listener.setLoadBalancerPort(intOrNull(lbPort));
+            listener.setProtocol(p.getFirst(base + "Protocol"));
+            listener.setLoadBalancerPort(intOrNull(p.getFirst(base + "LoadBalancerPort")));
             listener.setInstanceProtocol(p.getFirst(base + "InstanceProtocol"));
             listener.setInstancePort(intOrNull(p.getFirst(base + "InstancePort")));
             listener.setSslCertificateId(p.getFirst(base + "SSLCertificateId"));
@@ -556,14 +552,8 @@ public class ElbClassicQueryHandler {
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> p) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (IndexedMember tag : AwsQueryLists.members(p, "Tags", null)) {
-            String key = p.getFirst(tag.prefix() + ".Key");
-            if (key != null) {
-                tags.put(key, Objects.requireNonNullElse(p.getFirst(tag.prefix() + ".Value"), ""));
-            }
-        }
-        return tags;
+        AwsQueryLists.requireField(p, "Tags", "Key");
+        return AwsQueryLists.keyValues(p, "Tags");
     }
 
     private static Integer intOrNull(String s) {

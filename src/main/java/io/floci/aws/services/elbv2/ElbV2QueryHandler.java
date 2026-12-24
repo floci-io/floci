@@ -81,6 +81,7 @@ public class ElbV2QueryHandler {
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         LOG.debugv("ELBv2 action: {0}", action);
         try {
+            AwsQueryLists.requireIndexes(params);
             return switch (action) {
                 // Load Balancers
                 case "CreateLoadBalancer"            -> handleCreateLoadBalancer(params, region);
@@ -196,7 +197,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyLoadBalancerAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyLoadBalancerAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -397,7 +398,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyTargetGroupAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("TargetGroupArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyTargetGroupAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -521,7 +522,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyListenerAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("ListenerArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyListenerAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -1170,18 +1171,8 @@ public class ElbV2QueryHandler {
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> p) {
-        return parseAttributes(p, "Tags");
-    }
-
-    private static Map<String, String> parseAttributes(MultivaluedMap<String, String> p, String list) {
-        Map<String, String> result = new LinkedHashMap<>();
-        for (IndexedMember pair : AwsQueryLists.members(p, list, null)) {
-            String key = p.getFirst(pair.prefix() + ".Key");
-            if (key != null) {
-                result.put(key, Objects.requireNonNullElse(p.getFirst(pair.prefix() + ".Value"), ""));
-            }
-        }
-        return result;
+        AwsQueryLists.requireField(p, "Tags", "Key");
+        return AwsQueryLists.keyValues(p, "Tags");
     }
 
     private static List<String> parseCertificateList(MultivaluedMap<String, String> p, String list) {
@@ -1202,13 +1193,11 @@ public class ElbV2QueryHandler {
      */
     private List<Action> parseActions(MultivaluedMap<String, String> p, String prefix,
                                       boolean creating) {
+        AwsQueryLists.requireField(p, prefix, "Type");
         List<Action> result = new ArrayList<>();
         for (Map.Entry<String, List<String>> member : AwsQueryLists.keysByMember(p.keySet(), prefix).entrySet()) {
             String action = member.getKey();
             String type = p.getFirst(action + ".Type");
-            if (type == null) {
-                continue;
-            }
             Action a = new Action();
             a.setType(type);
             String orderStr = p.getFirst(action + ".Order");
@@ -1426,14 +1415,11 @@ public class ElbV2QueryHandler {
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {
+        AwsQueryLists.requireField(p, "Targets", "Id");
         List<TargetDescription> result = new ArrayList<>();
         for (IndexedMember target : AwsQueryLists.members(p, "Targets", null)) {
-            String id = p.getFirst(target.prefix() + ".Id");
-            if (id == null) {
-                continue;
-            }
             TargetDescription t = new TargetDescription();
-            t.setId(id);
+            t.setId(p.getFirst(target.prefix() + ".Id"));
             String port = p.getFirst(target.prefix() + ".Port");
             if (port != null) {
                 t.setPort(Integer.parseInt(port));

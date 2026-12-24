@@ -268,6 +268,19 @@ class NamedRequestConditionKeysIntegrationTest {
         Map<String, String> classic = Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
                 "Subnets.member.1", "subnet-allowed", "SubnetMappings.member.1.SubnetId", "subnet-denied");
         elb(creating, "2012-06-01", classic).body(not(containsString("AccessDenied")));
+        // With no Version the LoadBalancerName sends it to the Classic API, so its mapping counts for nothing there
+        // either: it is no way to meet an allow the subnet it attaches does not.
+        elb(creating, null, classic).body(not(containsString("AccessDenied")));
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "only-" + suffix();
+        UserCredentials onlyDenied = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"elasticloadbalancing:CreateLoadBalancer","Resource":"*","Condition":%s}]}"""
+                .formatted(onSubnet));
+        for (String version : new String[]{"2012-06-01", null, "2011-01-01"}) {
+            elb(onlyDenied.accessKeyId(), version, classic).statusCode(403).body(containsString("AccessDenied"));
+        }
         elb(creating, "2012-06-01", Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
                 "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
                 .statusCode(403).body(containsString("AccessDenied"));
