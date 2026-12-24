@@ -8,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -203,36 +205,42 @@ class EsmIntegrationTest {
             .statusCode(400);
     }
 
-    private static String batchSizeViolation(int batchSize) {
-        String bound = batchSize < 1 ? "greater than or equal to 1" : "less than or equal to 10000";
-        return "1 validation error detected: Value '" + batchSize
-                + "' at 'batchSize' failed to satisfy constraint: Member must have value " + bound;
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0|1 validation error detected: Value '0' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "-1|1 validation error detected: Value '-1' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "10001|1 validation error detected: Value '10001' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value less than or equal to 10000"})
+    void createEventSourceMappingRejectsBatchSizeOutsideRange(int batchSize, String message) {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "Enabled": false,
+                    "BatchSize": %d
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN, batchSize))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
     }
 
-    @Test
-    void createEventSourceMappingRejectsBatchSizeOutsideRange() {
-        for (int batchSize : new int[] {0, -1, 10001}) {
-            given()
-                .contentType("application/json")
-                .body("""
-                    {
-                        "FunctionName": "%s",
-                        "EventSourceArn": "%s",
-                        "Enabled": false,
-                        "BatchSize": %d
-                    }
-                    """.formatted(FUNCTION_NAME, QUEUE_ARN, batchSize))
-            .when()
-                .post(LAMBDA_BASE + "/event-source-mappings")
-            .then()
-                .statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo(batchSizeViolation(batchSize)));
-        }
-    }
-
-    @Test
-    void updateEventSourceMappingRejectsBatchSizeOutsideRangeAndKeepsStoredValue() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0|1 validation error detected: Value '0' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "-1|1 validation error detected: Value '-1' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "10001|1 validation error detected: Value '10001' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value less than or equal to 10000"})
+    void updateEventSourceMappingRejectsBatchSizeOutsideRangeAndKeepsStoredValue(int batchSize, String message) {
         String uuid = given()
             .contentType("application/json")
             .body("""
@@ -249,17 +257,15 @@ class EsmIntegrationTest {
             .statusCode(202)
             .extract().path("UUID");
 
-        for (int batchSize : new int[] {0, -1, 10001}) {
-            given()
-                .contentType("application/json")
-                .body("{\"BatchSize\": " + batchSize + "}")
-            .when()
-                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
-            .then()
-                .statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo(batchSizeViolation(batchSize)));
-        }
+        given()
+            .contentType("application/json")
+            .body("{\"BatchSize\": " + batchSize + "}")
+        .when()
+            .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
 
         given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
             .then().statusCode(200).body("BatchSize", equalTo(5));
