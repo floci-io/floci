@@ -37,7 +37,8 @@ from functools import partial
 from pathlib import Path
 
 import vendored_sources
-from fetch_aps_kms_permissions import code, fetch_url, one as guide_one, section as guide_section, text
+from fetch_aps_kms_permissions import code, fetch_url, one as guide_one, section as guide_section
+from regen_aps_prometheus_apis import inline_text
 
 PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-kafka-exporter.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -66,7 +67,7 @@ SENTENCE_RE = re.compile(r"(?<=[.:])\s+(?=[A-Z])")
 def sentences(fragment: str) -> list[str]:
     """Each sentence of a fragment's paragraphs, those of its list items too."""
     return [sentence for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", fragment, re.S)
-            for sentence in SENTENCE_RE.split(text(paragraph))]
+            for sentence in SENTENCE_RE.split(inline_text(paragraph))]
 
 
 # The page's sections and the one sentence saying a thing, read as the AMP user guide's KMS fetcher reads its page.
@@ -94,10 +95,10 @@ def access(page: str) -> dict:
                          f"layout changed")
     grants = []
     for item in re.findall(r"<li\b[^>]*>(.*?)</li>", lists[0], re.S):
-        match = GRANT_RE.fullmatch(text(item))
+        match = GRANT_RE.fullmatch(inline_text(item))
         if match is None:
-            raise ValueError(f"{PAGE} lists {text(item)!r} among the actions the scraper's role needs, not an action "
-                             f"and what it is on: its wording changed")
+            raise ValueError(f"{PAGE} lists {inline_text(item)!r} among the actions the scraper's role needs, not an "
+                             f"action and what it is on: its wording changed")
         grants.append({"action": match.group("action"), "on": match.group("on")})
     actions = [grant["action"] for grant in grants]
     if not actions or len(set(actions)) != len(actions):

@@ -37,6 +37,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * AMP's anomaly detectors: a PromQL query a Random Cut Forest scores every {@code evaluationIntervalInSeconds}, writing
@@ -89,6 +90,8 @@ public class ApsAnomalyDetectorService {
     private final Supplier<String> cortexUrl;
     private final Evaluations evaluations;
     private final LongSupplier clock;
+    /** What each detector's evaluations came to, for its CloudWatch metrics. */
+    private final AnomalyDetectorActivity activity;
     private final boolean enabled;
     private final long maxQuerySeconds;
     /** The evaluations scheduled, by account and detector key, each for the revision it evaluates. */
@@ -104,21 +107,28 @@ public class ApsAnomalyDetectorService {
     private record Schedule(String revision, Future<?> future) {
     }
 
+    /** A detector of {@code accountId} in {@code region}, and what its evaluations came to since last asked. */
+    record DetectorActivity(String accountId, String region, AnomalyDetector detector,
+                            AnomalyDetectorActivity.Snapshot activity) {
+    }
+
     @Inject
     public ApsAnomalyDetectorService(ApsAnomalyDetectorStore store, ApsService workspaces,
                                      RegionResolver regionResolver, AnomalyDetectorScoring scoring,
                                      EmulatorConfig config) {
         this(store, workspaces, regionResolver, scoring, workspaces::syncedCortex, evaluationThread(),
-                System::currentTimeMillis, config.services().aps().enabled());
+                System::currentTimeMillis, new AnomalyDetectorActivity(ApsAnomalyDetectorMetrics.enabled(config)),
+                config.services().aps().enabled());
     }
 
     /**
      * With {@code cortexUrl} giving the Cortex an evaluation queries and writes to, {@code evaluations} running the
-     * evaluations and {@code clock} telling the time in milliseconds.
+     * evaluations, {@code clock} telling the time in milliseconds and {@code activity} counting what the evaluations
+     * come to.
      */
     ApsAnomalyDetectorService(ApsAnomalyDetectorStore store, ApsService workspaces, RegionResolver regionResolver,
                               AnomalyDetectorScoring scoring, Supplier<String> cortexUrl, Evaluations evaluations,
-                              LongSupplier clock, boolean enabled) {
+                              LongSupplier clock, AnomalyDetectorActivity activity, boolean enabled) {
         this.store = store;
         this.workspaces = workspaces;
         this.regionResolver = regionResolver;
@@ -126,6 +136,7 @@ public class ApsAnomalyDetectorService {
         this.cortexUrl = cortexUrl;
         this.evaluations = evaluations;
         this.clock = clock;
+        this.activity = activity;
         this.enabled = enabled;
         this.maxQuerySeconds = TimeUnit.DAYS.toSeconds(ApsQuotas.table().value("Query time range in days"));
     }
@@ -317,6 +328,8 @@ public class ApsAnomalyDetectorService {
     private void schedule(String accountId, String key, AnomalyDetector detector) {
         String id = scheduleId(accountId, key);
         String revision = detector.getRevision();
+        // The first evaluation is due now: the executor runs it without delay.
+        activity.scheduled(id, revision, clock.getAsLong(), detector.getEvaluationIntervalInSeconds());
         Future<?> future = evaluations.every(() -> evaluate(accountId, key, revision),
                 detector.getEvaluationIntervalInSeconds());
         Schedule previous = schedules.put(id, new Schedule(revision, future));
@@ -351,12 +364,21 @@ public class ApsAnomalyDetectorService {
     }
 
     private void evaluateInAccount(String accountId, String key, String revision) {
+        String id = scheduleId(accountId, key);
         AnomalyDetector detector;
+        long started = 0;
         synchronized (store.lock()) {
-            detector = store.detectorIn(accountId, key).map(ApsAnomalyDetectorService::copy).orElse(null);
+            detector = store.detectorIn(accountId, key).map(ApsAnomalyDetectorService::copy)
+                    .filter(found -> revision.equals(found.getRevision()) && evaluates(found.getStatus()))
+                    .orElse(null);
+            if (detector != null) {
+                // Under the lock a Put reschedules under, so this start never lands on a later revision's schedule.
+                started = clock.getAsLong();
+                activity.started(id, revision, started, detector.getEvaluationIntervalInSeconds());
+            }
         }
-        if (detector == null || !revision.equals(detector.getRevision()) || !evaluates(detector.getStatus())) {
-            unschedule(scheduleId(accountId, key), revision);
+        if (detector == null) {
+            unschedule(id, revision);
             return;
         }
         String failure = null;
@@ -373,6 +395,7 @@ public class ApsAnomalyDetectorService {
                 LOG.warnv(e, "AMP anomaly detector {0} could not evaluate", detector.getAnomalyDetectorId());
             }
         }
+        activity.ended(id, failure != null, clock.getAsLong() - started);
         if (!ACTIVE.equals(detector.getStatus())) {
             settle(accountId, key, revision, failure);
         }
@@ -429,6 +452,26 @@ public class ApsAnomalyDetectorService {
             if (stored) {
                 scoring.write(() -> cortex, tenant, samples);
             }
+        }
+    }
+
+    /**
+     * Every detector of every account, each with what its evaluations came to since this was last asked, which is
+     * counted again from nothing; the counts of a detector deleted meanwhile are dropped.
+     */
+    List<DetectorActivity> collectActivity() {
+        synchronized (store.lock()) {
+            List<AccountEntry<AnomalyDetector>> detectors = store.everyDetector(regionResolver.getDefaultAccountId());
+            Map<String, String> evaluating = new HashMap<>();
+            detectors.stream().filter(entry -> evaluates(entry.value().getStatus())).forEach(entry ->
+                    evaluating.put(scheduleId(entry.accountId(), entry.key()), entry.value().getRevision()));
+            Map<String, AnomalyDetectorActivity.Snapshot> drained = activity.drain(detectors.stream()
+                    .map(entry -> scheduleId(entry.accountId(), entry.key())).collect(Collectors.toSet()), evaluating,
+                    clock.getAsLong());
+            return detectors.stream().map(entry -> new DetectorActivity(entry.accountId(),
+                    ApsAnomalyDetectorStore.regionOf(entry.key()), copy(entry.value()),
+                    drained.getOrDefault(scheduleId(entry.accountId(), entry.key()),
+                            AnomalyDetectorActivity.Snapshot.NONE))).toList();
         }
     }
 
@@ -560,7 +603,7 @@ public class ApsAnomalyDetectorService {
         return BigDecimal.valueOf(millis, 3).toPlainString();
     }
 
-    private static String scheduleId(String accountId, String key) {
+    static String scheduleId(String accountId, String key) {
         return accountId + "|" + key;
     }
 }

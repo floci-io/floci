@@ -1,0 +1,1020 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html",
+    "generator": "tools/aws/regen_aps_cloudwatch_metrics.py",
+    "retrieved": "2026-12-24",
+    "note": "Each metric the page's table lists, with its footnote mark, its Resource name cell, namespace, description, unit and valid statistics, as printed; its dimensions as cloudwatch-otel-enrichment.json gives them, or its Resource name cell read as that file reads the same names; the footnotes, the reasons a sample is discarded for, the Percentile values and the notes."
+  },
+  "metrics": [
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "CreateAlertManagerAlertsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of CreateAlertManagerAlerts API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "DeleteAlertManagerSilencesTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of DeleteAlertManagerSilences API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "GetAlertManagerSilenceTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of GetAlertManagerSilence API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "GetAlertManagerStatusTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of GetAlertManagerStatus API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "GetLabelsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of GetLabels API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "GetMetricMetadataTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of GetMetricMetadata API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "GetSeriesTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of GetSeries API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "InhibitionRulesInAlertManagerDefinition"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of inhibition rules in alert manager definition file.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertManagerAlertGroupInfosTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlertManagerAlertGroupInfos API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertManagerAlertGroupsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlertManagerAlertGroups API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertManagerAlertsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlertManagerAlerts API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertManagerReceiversTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlertManagerReceivers API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertManagerSilencesTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlertManagerSilences API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListAlertsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListAlerts API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "ListRulesTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of ListRules API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "PutAlertManagerSilencesTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of PutAlertManagerSilences API operations per second, per workspace",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "HAReplicaGroupCount"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of high availability replica groups",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "QueryMetricsTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Query operations per second",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": "*",
+      "resource": [
+        "RemoteWriteTPS"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Remote write operations per second",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "ActiveAlerts"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of active alerts per workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "ActiveSeries"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of active series per workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "AlertAggregationGroupSize"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum size of an alert aggregation group in alert manager definition file. Each label value combination of group_by would create an aggregation group.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "AlertManagerDefinitionSizeBytes"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum size of an alert manager definition file, in bytes.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "AllSilences"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Maximum number of silences, including expired, active, and pending silences, per workspace.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "IngestionRate"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Sample ingestion rate",
+      "unit": "Count per second",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "RuleEvaluationInterval"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The minimum rule evaluation interval",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "RuleGroupNamespaceDefinitionSizeBytes"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum size of a rule group namespace definition file, in bytes.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "TemplatesInAlertManagerDefinition"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of templates in the alert manager definition file.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "WorkspaceCount"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The maximum number of workspaces per Region, per accountc.",
+      "unit": null,
+      "statistics": [],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "SizeOfAlerts"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Total size of all alerts in the workspace, in bytes",
+      "unit": "Bytes",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "SuppressedAlerts"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of alerts in suppressed state per workspace. An alert can be suppressed by a silence or inhibition.",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "UnprocessedAlerts"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of alerts in unprocessed state per workspace. An alert is in unprocessed state once it is received by AlertManager, but is waiting for the next aggregation group evaluation.",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "AllAlerts"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of alerts in any state per workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "AllRules"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Number of rules in any state per workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "NativeHistogramActiveSeries"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "The number of unique native histogram active series per workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ResourceCount",
+      "footnote": null,
+      "resource": [
+        "NativeHistogramIngestionRate"
+      ],
+      "namespace": "AWS/Usage",
+      "description": "Native histogram sample ingestion rate per workspace per second",
+      "unit": "Count per second",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "ActiveSeriesPerLabelSet",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The current active series usage for each user-defined label set",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "LabelSet",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "ActiveSeriesLimitPerLabelSet",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The current active series limit value for each user-defined label set",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "LabelSet",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AlertManagerAlertsReceived",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Total successful alerts received by alert manager",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AlertManagerNotificationsFailed",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of failed alert deliveries",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AlertManagerNotificationsThrottled",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of throttled alerts",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AnomalyDetectors",
+      "footnote": null,
+      "resource": [
+        "WorkspaceId"
+      ],
+      "namespace": "AWS/Prometheus",
+      "description": "Total number of anomaly detectors for a given workspace",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": [
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AnomalyDetectorEvaluations",
+      "footnote": null,
+      "resource": [
+        "WorkspaceId",
+        "AnomalyDetectorId"
+      ],
+      "namespace": "AWS/Prometheus",
+      "description": "Total number of anomaly detector evaluations",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "AnomalyDetectorId",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AnomalyDetectorEvaluationFailures",
+      "footnote": null,
+      "resource": [
+        "WorkspaceId",
+        "AnomalyDetectorId"
+      ],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of anomaly detector failures in the interval",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "AnomalyDetectorId",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AnomalyDetectorLastEvaluationDuration",
+      "footnote": null,
+      "resource": [
+        "WorkspaceId",
+        "AnomalyDetectorId"
+      ],
+      "namespace": "AWS/Prometheus",
+      "description": "Duration of an anomaly detector’s last evaluation",
+      "unit": "Seconds",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "AnomalyDetectorId",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "AnomalyDetectorMissedEvaluations",
+      "footnote": null,
+      "resource": [
+        "WorkspaceId",
+        "AnomalyDetectorId"
+      ],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of missed anomaly detector evaluations in the interval",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Workspace",
+        "AnomalyDetectorId"
+      ]
+    },
+    {
+      "metric": "DiscardedSamples",
+      "footnote": "**",
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of discarded samples by reason",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Reason",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "DiscardedSeries",
+      "footnote": "**",
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of series that contain a discarded sample by reason",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Reason",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "DiscardedSamplesPerLabelSet",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The count of discarded samples for each user-defined label set",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "LabelSet",
+        "Reason",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "DiscardedSeriesPerLabelSet",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The count of series that contain a discarded sample for each user-defined label set",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "LabelSet",
+        "Reason",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "IngestionRatePerLabelSet",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The ingestion rate for each user-defined label set",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "LabelSet",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "NativeHistogramIngestedBucketsRate",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Rate of populated buckets received per second across all native histogram samples. Excludes rejected buckets.",
+      "unit": "Count per second",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "NativeHistogramReducedResolutionCount",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Count of native histogram samples with automatically reduced bucket resolution. Resolution is reduced when a sample exceeds the maximum bucket count limit.",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "OutOfOrderIngestionRate",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Out-of-order sample ingestion rate",
+      "unit": "Count per second",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "OutOfOrderSampleAge",
+      "footnote": "***",
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "The difference between an out-of-order sample's timestamp and its ingestion time, which indicates how old the sample is when ingested.",
+      "unit": "Seconds",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": null
+    },
+    {
+      "metric": "QuerySamplesProcessed",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of query samples processed",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "RuleEvaluations",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Total number of rule evaluations",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "RuleGroup",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "RuleEvaluationFailures",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of rule evaluation failures in the interval",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "RuleGroup",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "RuleGroupIterationsMissed",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Number of Rule Group iterations missed in the interval.",
+      "unit": "Count",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "RuleGroup",
+        "Workspace"
+      ]
+    },
+    {
+      "metric": "RuleGroupLastEvaluationDuration",
+      "footnote": null,
+      "resource": [],
+      "namespace": "AWS/Prometheus",
+      "description": "Duration of a rule group's last evaluation.",
+      "unit": "Seconds",
+      "statistics": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "Sum"
+      ],
+      "dimensions": [
+        "RuleGroup",
+        "Workspace"
+      ]
+    }
+  ],
+  "footnotes": {
+    "*": "TPS metrics are generated every minute and are a per-second average over that minute. Short burst periods will not be captured in the TPS metrics.",
+    "**": "Some of the reasons that cause samples to be discarded are as follows. Not all reasons below appear in the DiscardedSeries metric.",
+    "***": "The OutOfOrderSampleAge metric includes a Percentile dimension. You can use this metric to determine the appropriate out of order time window for your workspace. The valid values for the Percentile dimension are as follows."
+  },
+  "discardReasons": [
+    {
+      "reason": "greater_than_max_sample_age",
+      "meaning": "Discarding samples which are older than one hour."
+    },
+    {
+      "reason": "new-value-for-timestamp",
+      "meaning": "Duplicate samples are sent with the same timestamp as the previous sample but with different values."
+    },
+    {
+      "reason": "per_labelset_series_limit",
+      "meaning": "User has hit the total number of active series per label set limit."
+    },
+    {
+      "reason": "per_metric_series_limit",
+      "meaning": "User has hit the active series per metric limit."
+    },
+    {
+      "reason": "per_user_series_limit",
+      "meaning": "User has hit the total number of active series limit."
+    },
+    {
+      "reason": "rate_limited",
+      "meaning": "Ingestion rate limited."
+    },
+    {
+      "reason": "sample-out-of-order",
+      "meaning": "Samples are sent out of order and cannot be processed."
+    },
+    {
+      "reason": "sample-too-old",
+      "meaning": "Sample is older than the configured out-of-order time window and cannot be processed."
+    },
+    {
+      "reason": "out-of-order-rate-limit",
+      "meaning": "Out-of-order ingestion rate limit was reached and the sample cannot be processed. For more information, see Amazon Managed Service for Prometheus service quotas."
+    },
+    {
+      "reason": "label_value_too_long",
+      "meaning": "Label value is longer than allowed character limit."
+    },
+    {
+      "reason": "max_label_names_per_series",
+      "meaning": "User has hit the label names per metric."
+    },
+    {
+      "reason": "missing_metric_name",
+      "meaning": "Metric name is not provided."
+    },
+    {
+      "reason": "metric_name_invalid",
+      "meaning": "Invalid metric name provided."
+    },
+    {
+      "reason": "label_invalid",
+      "meaning": "Invalid label provided."
+    },
+    {
+      "reason": "duplicate_label_names",
+      "meaning": "Duplicate label names provided."
+    },
+    {
+      "reason": "native_histogram_sample_size_bytes_exceeded",
+      "meaning": "Native histogram sample exceeds the maximum allowed sample size in bytes."
+    },
+    {
+      "reason": "native_histogram_invalid_schema",
+      "meaning": "Native histogram has an invalid schema value. Valid schemas range from -4 to 8."
+    },
+    {
+      "reason": "native_histogram_invalid",
+      "meaning": "Native histogram fails validation (for example, negative bucket counts, mismatched bucket counts, or malformed bucket spans)."
+    },
+    {
+      "reason": "native_histogram_buckets_exceeded",
+      "meaning": "Native histogram exceeds the maximum bucket count limit and resolution cannot be automatically reduced."
+    },
+    {
+      "reason": "native_histogram_rate_limited",
+      "meaning": "Native histogram sample was rejected because the native histogram ingestion rate limit was reached."
+    },
+    {
+      "reason": "per_user_native_histogram_series_limit",
+      "meaning": "User has hit the native histogram active series limit per workspace."
+    }
+  ],
+  "percentiles": [
+    {
+      "percentile": "p50",
+      "description": "The 50th percentile age of out-of-order samples."
+    },
+    {
+      "percentile": "p99",
+      "description": "The 99th percentile age of out-of-order samples."
+    },
+    {
+      "percentile": "max",
+      "description": "The maximum age of out-of-order samples."
+    }
+  ],
+  "notes": [
+    "A metric not existing or missing is the same as the value of that metric being 0.",
+    "RuleGroupIterationsMissed, RuleEvaluations, RuleEvaluationFailures, and RuleGroupLastEvaluationDuration have the RuleGroup dimension of the following structure: RuleGroupNamespace;RuleGroup"
+  ]
+}

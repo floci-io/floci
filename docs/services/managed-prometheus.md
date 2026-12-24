@@ -369,16 +369,30 @@ it then.
   scores is bounded by the workspace's query quotas, which Cortex applies to its range query
   (`Query samples`, `Query series fetched`, the query bytes and time range), and by Cortex's
   11,000 points per series; Floci adds no limit of its own, as AWS documents none.
+- **CloudWatch metrics.** Once a minute Floci sends the detector metrics the AMP user guide's
+  [CloudWatch metrics page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html)
+  lists to `AWS/Prometheus`: `AnomalyDetectors` for each workspace that has detectors, and for each
+  detector `AnomalyDetectorEvaluations`, `AnomalyDetectorEvaluationFailures`,
+  `AnomalyDetectorMissedEvaluations` and `AnomalyDetectorLastEvaluationDuration` (seconds, one
+  sample per evaluation) of the minute's evaluations, in the units the page gives. Its Resource
+  name column gives them `WorkspaceId` and `AnomalyDetectorId`; their dimensions are `Workspace`
+  and `AnomalyDetectorId`, the names CloudWatch's
+  [OTel enrichment page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html)
+  gives the three of these metrics it lists. An evaluation is missed when a whole interval passes
+  without one starting, such as when an evaluation runs longer than the interval, counting from
+  when a create or put schedules the evaluations. It is counted in the minute that interval ends,
+  even while the long evaluation still runs. The page notes
+  that a missing metric is the same as `0`, so a minute with nothing to count sends nothing.
 - **Not yet.** AWS documents no alias for a detector `PutAnomalyDetector` creates, so Floci gives
   it the detector's ID. Neither does it say whether an alias must be unique in its workspace, or
   what a detector without `missingDataAction` does: Floci lets two detectors share an alias, and
-  one without the action skips missing data. The detector metrics AMP sends to CloudWatch are not
-  sent.
+  one without the action skips missing data.
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Random Cut Forest sidecar image the managed container runs |
 | `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of a Random Cut Forest sidecar to use instead. Floci then manages no container |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the anomaly detectors' `AWS/Prometheus` metrics once a minute |
 
 ## Scrapers
 
