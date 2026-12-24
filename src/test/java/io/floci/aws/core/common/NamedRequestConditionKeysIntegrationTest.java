@@ -548,6 +548,11 @@ class NamedRequestConditionKeysIntegrationTest {
                 "{\"StringEquals\":{\"bedrock-agentcore:sessionId\":\"s1\"}}").accessKeyId();
         agentCore(bySession, true, "POST", memory + "/actor/bob/sessions/s1", "{}");
         agentCore(bySession, false, "POST", memory + "/actor/bob/sessions/s2", "{}");
+        String written = "{\"actorId\":\"%s\",\"sessionId\":\"%s\",\"eventTimestamp\":1700000000,\"payload\":[]}";
+        agentCore(byActor, true, "POST", memory + "/events", written.formatted("team/alice", "s1"));
+        agentCore(byActor, false, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, true, "POST", memory + "/events", written.formatted("bob", "s1"));
+        agentCore(bySession, false, "POST", memory + "/events", written.formatted("bob", "s2"));
 
         String byTenant = deniedWhen("bedrock-agentcore:CreateEvent",
                 "{\"StringNotEquals\":{\"bedrock-agentcore:namespaceVariable/orgname\":\"acme\"}}").accessKeyId();

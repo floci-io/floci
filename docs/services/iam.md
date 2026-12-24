@@ -5922,7 +5922,7 @@ floci populates:
   names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
   `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or
   `BatchUpdateMemoryRecords` is each record's `namespaces`, `bedrock-agentcore:sourceNamespace` its
-  `sourceNamespaces`, `bedrock-agentcore:strategyId` the `memoryStrategyId` a `ListMemoryRecords` or
+  `sourceNamespaces`, lists AWS bounds at one value, `bedrock-agentcore:strategyId` the `memoryStrategyId` a `ListMemoryRecords` or
   `RetrieveMemoryRecords` names, and `bedrock-agentcore:namespaceVariable/orgname` the value of `orgname` in the
   `extractionConfig.namespaceVariables` of a `CreateEvent` or `IngestData`. No member is named as these four are, so a
   vendored source, `tools/aws/sources/bedrock-agentcore-condition-keys.json`, written by

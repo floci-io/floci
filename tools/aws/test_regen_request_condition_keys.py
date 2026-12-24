@@ -1255,6 +1255,15 @@ def test_the_vendored_table_reads_every_agentcore_memory_key_a_request_carries()
     assert "StartMemoryExtractionJob" not in read
 
 
+def test_an_agentcore_memory_record_has_at_most_one_namespace_of_each_kind():
+    """The keys are single-valued and read from lists: each record's holds one value, as botocore bounds them."""
+    shapes = r._models(r.resolve_botocore_data(None)[0], "bedrock-agentcore")["bedrock-agentcore"]["shapes"]
+    for record, members in (("MemoryRecordCreateInput", ["namespaces"]),
+                            ("MemoryRecordUpdateInput", ["namespaces", "sourceNamespaces"])):
+        for member in members:
+            assert shapes[shapes[record]["members"][member]["shape"]]["max"] == 1
+
+
 def test_the_vendored_table_reads_each_marketplace_changes_type():
     document = json.loads(OUTPUT.read_text())
     assert "catalog:ChangeType" in document["actions"]["aws-marketplace:StartChangeSet"]
