@@ -8259,3 +8259,38 @@ def test_a_row_read_for_a_route_is_a_path_beside_a_fixed_resource():
                 {"type": "dataset", "fill": {"DatasetId": "Name"}, "route": "/v1/metrics"},
                 {"type": "dataset", "fill": {}, "route": "/v1/metrics"}):
         assert r._resource_problems("cloudwatch:PutMetricData", bad, types, formats), bad
+
+
+def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_policy_on_its_arn(monkeypatch, tmp_path):
+    source = tmp_path / "roles.json"
+    formats = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${EnvironmentName}",
+               "rbac-role": "arn:${Partition}:svc:${Region}:${Account}:role/${EnvironmentName}/${RoleName}"}
+    entry = {"placeholder": "{role}", "values": ["Admin", "Viewer"], "actions": ["svc:Login"],
+             "resource": "arn:aws:svc:us-east-1:111122223333:role/{your-environment}/{role}"}
+    document = {"entries": [entry], "oneOrMore": "Amazon MWAA manages access to your environment by mapping your IAM "
+                                                 "principals to one or more of Apache Airflow's default roles."}
+    monkeypatch.setattr(r, "VALUE_SOURCES", {"svc": source})
+    monkeypatch.setattr(r, "VALUE_FETCHERS", {"svc": r.fetch_mwaa_airflow_roles})
+    monkeypatch.setattr(r, "read_resources", lambda operation, types, *_: [
+        {"type": "environment", "fill": {"EnvironmentName": "Name"}}] if types == ["environment"] else [])
+
+    def given(changed=None, action="svc:Login", operation="svc:Login"):
+        source.write_text(json.dumps({**document, **(changed or {})}), encoding="utf-8")
+        return r.with_one_of(operation, action, [], ["rbac-role"], formats, {})
+
+    row = {"type": "rbac-role", "fill": {"EnvironmentName": "Name"}, "oneOf": {"RoleName": ["Admin", "Viewer"]}}
+    assert given() == [row]
+    # Two pages saying the same give one resource; another action, or a namespace with no source, none.
+    assert given({"entries": [entry, dict(entry)]}) == [row]
+    assert given(action="svc:Other") == []
+    assert given(operation="other:Login") == []
+    for changed, refusal in (({"oneOrMore": "A principal has a role."}, "no longer gives a caller one or more"),
+                             ({"entries": [entry, {**entry, "values": ["Admin"]}]}, "not one resource"),
+                             ({"entries": [{**entry, "resource": "arn:aws:svc:us-east-1:111122223333:other/{role}"}]},
+                              "not one resource")):
+        with pytest.raises(ValueError, match=refusal):
+            given(changed)
+    assert r._resource_problems("svc:Login", row, {"rbac-role"}, formats) == []
+    for wrong in ({"RoleName": []}, {"RoleName": ["Admin", "Admin"]}, {"EnvironmentName": ["a"]}, {}):
+        assert any("takes one of" in problem for problem in
+                   r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong

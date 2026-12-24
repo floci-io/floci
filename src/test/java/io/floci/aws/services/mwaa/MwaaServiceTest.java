@@ -22,6 +22,7 @@ import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.UpdateTeamsInput;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
+import io.floci.aws.services.mwaa.proxy.AirflowUser;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
@@ -950,7 +951,7 @@ class MwaaServiceTest {
     void createWebLoginTokenReturnsTokenAndHostname() {
         mwaaService.createEnvironment("web-token-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
-        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env", "root");
+        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env", "root", AirflowUser.ADMIN);
         assertNotNull(response.get("WebToken"));
         assertNotNull(response.get("WebServerHostname"));
         assertEquals("root", response.get("IamIdentity"));
@@ -961,7 +962,8 @@ class MwaaServiceTest {
     void webLoginTokenIsValidForSixtySecondsAndOnlyForItsEnvironment() {
         mwaaService.createEnvironment("web-login-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("web-login-env"));
-        String token = (String) mwaaService.createWebLoginToken("web-login-env", "root").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("web-login-env", "root", AirflowUser.ADMIN)
+                .get("WebToken");
 
         assertTrue(mwaaService.isValidWebToken(identity, token));
         assertFalse(mwaaService.isValidWebToken("other-env", token));
@@ -977,7 +979,8 @@ class MwaaServiceTest {
         mwaaService.createEnvironment("two-tokens-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("two-tokens-env"));
         String cliToken = (String) mwaaService.createCliToken("two-tokens-env").get("CliToken");
-        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env", "root").get("WebToken");
+        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env", "root", AirflowUser.ADMIN)
+                .get("WebToken");
 
         assertFalse(mwaaService.isValidWebToken(identity, cliToken));
         assertFalse(mwaaService.isValidCliToken(identity, webToken));
@@ -987,7 +990,8 @@ class MwaaServiceTest {
     void deletingAnEnvironmentDropsItsWebLoginTokens() {
         mwaaService.createEnvironment("deleted-web-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("deleted-web-env"));
-        String token = (String) mwaaService.createWebLoginToken("deleted-web-env", "root").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("deleted-web-env", "root", AirflowUser.ADMIN)
+                .get("WebToken");
 
         mwaaService.deleteEnvironment("deleted-web-env");
 
@@ -1102,6 +1106,9 @@ class MwaaServiceTest {
             return environment;
         }
 
+        private static final AirflowUser ANA = new AirflowUser("user/ana", List.of("Viewer"),
+                List.of("Admin", "Viewer"));
+
         private static JsonNode json(String text) {
             return new ObjectMapper().readTree(text);
         }
@@ -1110,29 +1117,29 @@ class MwaaServiceTest {
         void invokeRestApiReturnsAirflowsAnswer() throws Exception {
             Environment environment = availableEnvironment("rest-env");
             InvokeRestApiRequest request = new InvokeRestApiRequest("/dags", "GET", null, null);
-            when(proxyManager.callRestApi(realModeService.environmentIdentity(environment), request))
+            when(proxyManager.callRestApi(realModeService.environmentIdentity(environment), request, ANA))
                     .thenReturn(new AirflowRestResponse(200, json("{\"dags\":[]}")), new AirflowRestResponse(204, null));
 
             assertEquals(Map.of("RestApiStatusCode", 200, "RestApiResponse", json("{\"dags\":[]}")),
-                    realModeService.invokeRestApi("rest-env", request));
-            assertEquals(Map.of("RestApiStatusCode", 204), realModeService.invokeRestApi("rest-env", request));
+                    realModeService.invokeRestApi("rest-env", request, ANA));
+            assertEquals(Map.of("RestApiStatusCode", 204), realModeService.invokeRestApi("rest-env", request, ANA));
         }
 
         @Test
         void invokeRestApiReportsAirflowsErrorsAsItsOwnWithTheAnswer() throws Exception {
             availableEnvironment("rest-env");
             InvokeRestApiRequest request = new InvokeRestApiRequest("/dags/x", "GET", null, null);
-            when(proxyManager.callRestApi(any(), any()))
+            when(proxyManager.callRestApi(any(), any(), any()))
                     .thenReturn(new AirflowRestResponse(404, json("{\"detail\":\"none\"}")),
                             new AirflowRestResponse(503, json("{}")))
                     .thenThrow(new IOException("did not answer"));
 
             AwsException client = assertThrows(AwsException.class,
-                    () -> realModeService.invokeRestApi("rest-env", request));
+                    () -> realModeService.invokeRestApi("rest-env", request, AirflowUser.ADMIN));
             AwsException server = assertThrows(AwsException.class,
-                    () -> realModeService.invokeRestApi("rest-env", request));
+                    () -> realModeService.invokeRestApi("rest-env", request, AirflowUser.ADMIN));
             AwsException unanswered = assertThrows(AwsException.class,
-                    () -> realModeService.invokeRestApi("rest-env", request));
+                    () -> realModeService.invokeRestApi("rest-env", request, AirflowUser.ADMIN));
 
             assertEquals("RestApiClientException", client.getErrorCode());
             assertEquals(400, client.getHttpStatus());
@@ -1149,11 +1156,11 @@ class MwaaServiceTest {
             realModeService.createEnvironment("starting-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
             AwsException error = assertThrows(AwsException.class, () -> realModeService.invokeRestApi("starting-env",
-                    new InvokeRestApiRequest("/dags", "GET", null, null)));
+                    new InvokeRestApiRequest("/dags", "GET", null, null), AirflowUser.ADMIN));
 
             assertEquals("ResourceNotFoundException", error.getErrorCode());
             assertTrue(error.getMessage().contains("CREATING"), error.getMessage());
-            verify(proxyManager, Mockito.never()).callRestApi(any(), any());
+            verify(proxyManager, Mockito.never()).callRestApi(any(), any(), any());
         }
 
         @Test
@@ -1166,10 +1173,10 @@ class MwaaServiceTest {
             realModeService.putEnvironment(environment);
 
             AwsException error = assertThrows(AwsException.class, () -> realModeService.invokeRestApi("sso-env",
-                    new InvokeRestApiRequest("/dags", "GET", null, null)));
+                    new InvokeRestApiRequest("/dags", "GET", null, null), AirflowUser.ADMIN));
 
             assertEquals("ValidationException", error.getErrorCode());
-            verify(proxyManager, Mockito.never()).callRestApi(any(), any());
+            verify(proxyManager, Mockito.never()).callRestApi(any(), any(), any());
             verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), eq(signIn));
         }
 
@@ -1214,38 +1221,55 @@ class MwaaServiceTest {
 
             Environment environment = realModeService.createEnvironment("login-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String token = (String) realModeService.createWebLoginToken("login-env", "root").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("login-env", "root", AirflowUser.ADMIN)
+                    .get("WebToken");
 
-            ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokenValidator =
-                    ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
+            ArgumentCaptor<MwaaWebProxy.WebLogins> webTokenValidator =
+                    ArgumentCaptor.forClass(MwaaWebProxy.WebLogins.class);
             ArgumentCaptor<MwaaWebProxy.AirflowAccount> account = ArgumentCaptor.forClass(MwaaWebProxy.AirflowAccount.class);
             verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), webTokenValidator.capture(),
                     account.capture(), any());
             assertEquals(new MwaaWebProxy.AirflowAccount("admin", "generated-pw", "2.10.5"), account.getValue());
             String identity = realModeService.environmentIdentity(environment);
-            assertTrue(webTokenValidator.getValue().isValid(identity, token));
-            assertFalse(webTokenValidator.getValue().isValid(identity, "not-a-real-token"));
+            assertEquals(Optional.of(AirflowUser.ADMIN), webTokenValidator.getValue().userOf(identity, token));
+            assertEquals(Optional.empty(), webTokenValidator.getValue().userOf(identity, "not-a-real-token"));
+        }
+
+        @Test
+        void aCallersWebLoginTokenSignsInTheirOwnAirflowUser() {
+            Environment environment = realModeService.createEnvironment("roles-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+            Map<String, Object> response = realModeService.createWebLoginToken("roles-env", "user/ana", ANA);
+
+            ArgumentCaptor<MwaaWebProxy.WebLogins> webLogins = ArgumentCaptor.forClass(MwaaWebProxy.WebLogins.class);
+            verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), webLogins.capture(), any(),
+                    any());
+            assertEquals("user:ana", response.get("AirflowIdentity"));
+            assertEquals(Optional.of(ANA), webLogins.getValue().userOf(realModeService.environmentIdentity(environment),
+                    (String) response.get("WebToken")));
         }
 
         @Test
         void eachProxyAcceptsOnlyTheTokensOfItsOwnEnvironmentNotOfALaterOneOfTheSameName() {
-            ArgumentCaptor<MwaaWebProxy.TokenValidator> validators =
-                    ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
+            ArgumentCaptor<MwaaWebProxy.WebLogins> validators =
+                    ArgumentCaptor.forClass(MwaaWebProxy.WebLogins.class);
             Environment first = realModeService.createEnvironment("reused-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
             String identity = realModeService.environmentIdentity(first);
-            String firstToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
+            String firstToken = (String) realModeService.createWebLoginToken("reused-env", "root", AirflowUser.ADMIN)
+                    .get("WebToken");
             realModeService.deleteEnvironment("reused-env");
             realModeService.createEnvironment("reused-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
+            String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root", AirflowUser.ADMIN)
+                    .get("WebToken");
 
             verify(proxyManager, Mockito.times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
                     validators.capture(), any(), any());
-            MwaaWebProxy.TokenValidator firstProxy = validators.getAllValues().get(0);
-            MwaaWebProxy.TokenValidator secondProxy = validators.getAllValues().get(1);
-            assertTrue(secondProxy.isValid(identity, secondToken));
-            assertFalse(secondProxy.isValid(identity, firstToken));
-            assertFalse(firstProxy.isValid(identity, secondToken));
+            MwaaWebProxy.WebLogins firstProxy = validators.getAllValues().get(0);
+            MwaaWebProxy.WebLogins secondProxy = validators.getAllValues().get(1);
+            assertEquals(Optional.of(AirflowUser.ADMIN), secondProxy.userOf(identity, secondToken));
+            assertEquals(Optional.empty(), secondProxy.userOf(identity, firstToken));
+            assertEquals(Optional.empty(), firstProxy.userOf(identity, secondToken));
         }
 
         @Test
@@ -1686,7 +1710,8 @@ class MwaaServiceTest {
         void anAvailableEnvironmentWhoseContainerExitedComesBackOnItsOwnProxyPort() {
             Environment stored = storedEnvironment("killed-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
-            String token = (String) realModeService.createWebLoginToken("killed-env", "root").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("killed-env", "root", AirflowUser.ADMIN)
+                    .get("WebToken");
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
 
             realModeService.checkReadiness(stored);
@@ -1695,11 +1720,12 @@ class MwaaServiceTest {
             verify(proxyManager).stopProxy(realModeService.environmentIdentity(stored));
             verify(environmentManager, Mockito.timeout(10_000)).restartEnvironment(any(), eq("2.10.5"), isNull(),
                     isNull(), isNull());
-            ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokens =
-                    ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
+            ArgumentCaptor<MwaaWebProxy.WebLogins> webTokens =
+                    ArgumentCaptor.forClass(MwaaWebProxy.WebLogins.class);
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8705), any(), anyInt(), any(), any(),
                     webTokens.capture(), any(), any());
-            assertTrue(webTokens.getValue().isValid(realModeService.environmentIdentity(stored), token));
+            assertEquals(Optional.of(AirflowUser.ADMIN),
+                    webTokens.getValue().userOf(realModeService.environmentIdentity(stored), token));
         }
 
         @Test

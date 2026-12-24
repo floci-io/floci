@@ -2341,6 +2341,51 @@ class IamEnforcementFilterTest {
         verify(containerRequest, never()).abortWith(any());
     }
 
+    /**
+     * Of the resources a caller needs only one of, those their policies refuse are left out and the handler is given
+     * the values of the ones they allow; with every one refused the request is.
+     */
+    @Test
+    void oneAllowedResourceOfThoseARequestNeedsOneOfIsEnough() {
+        String roles = "arn:aws:airflow:us-east-1:000000000000:role/etl/";
+        when(arnBuilder.buildResources(any(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(roles + "Admin", roles + "Op", roles + "Viewer"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        ContainerRequestContext allowed = webLogin();
+
+        newFilter().filter(allowed);
+
+        verify(allowed, never()).abortWith(any());
+        assertEquals(new AuthorizedValues(List.of("Viewer"), List.of("Admin", "Op", "Viewer")),
+                requestContext.getAuthorizedValues());
+
+        requestContext.setAuthorizedValues(null);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        ContainerRequestContext refused = webLogin();
+
+        newFilter().filter(refused);
+
+        verify(refused).abortWith(any(Response.class));
+        assertNull(requestContext.getAuthorizedValues());
+    }
+
+    private ContainerRequestContext webLogin() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAMWAA/20261223/us-east-1/airflow/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAMWAA");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("airflow", containerRequest)).thenReturn("airflow:CreateWebLoginToken");
+        when(iamService.resolveCallerContext(eq("AKIAMWAA"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
+    }
+
     @Test
     void filterDeniesWhenALaterTargetOfAMultiResourceRequestFailsThePolicy() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);

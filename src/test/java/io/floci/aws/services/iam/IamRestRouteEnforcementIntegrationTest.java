@@ -42,6 +42,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -3189,6 +3190,38 @@ class IamRestRouteEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
         as(user, "airflow").get("/environments/" + data).then().statusCode(200);
         refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+    }
+
+    /**
+     * A web login and a REST API call are checked on the ARN of each Airflow role of the environment, one a policy
+     * allows being enough: the caller signs in as an Airflow user of their own, and another environment's role, or a
+     * denial of every role, refuses them.
+     */
+    @Test
+    void anMwaaLoginNeedsOneOfTheEnvironmentsAirflowRoles() {
+        String user = user("route-mwaa-role");
+        String name = mwaaEnvironment("route-mwaa-role-" + suffix(), "data");
+        String other = mwaaEnvironment("route-mwaa-role-" + suffix(), "web");
+        String role = "arn:aws:airflow:us-east-1:" + ACCOUNT + ":role/";
+        String call = "{\"Path\":\"/dags\",\"Method\":\"GET\"}";
+
+        policy(user, allow("airflow:GetEnvironment", "*"));
+        refused(as(user, "airflow").post("/webtoken/" + name).then(), "airflow:CreateWebLoginToken");
+        refused(as(user, "airflow").body(call).post("/restapi/" + name).then(), "airflow:InvokeRestApi");
+
+        policy(user, allow("airflow:CreateWebLoginToken", role + name + "/Viewer") + ","
+                + allow("airflow:InvokeRestApi", role + name + "/Op"));
+        as(user, "airflow").post("/webtoken/" + name).then().statusCode(200)
+                .body("AirflowIdentity", startsWith("user:route-mwaa-role-"));
+        // The mocked environment has no Airflow to call.
+        as(user, "airflow").body(call).post("/restapi/" + name).then()
+                .statusCode(404).body(containsString("mock mode"));
+        refused(as(user, "airflow").post("/webtoken/" + other).then(), "airflow:CreateWebLoginToken");
+        refused(as(user, "airflow").body(call).post("/restapi/" + other).then(), "airflow:InvokeRestApi");
+
+        policy(user, allow("airflow:CreateWebLoginToken", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"airflow:*\","
+                + "\"Resource\":\"" + role + name + "/*\"}");
+        refused(as(user, "airflow").post("/webtoken/" + name).then(), "airflow:CreateWebLoginToken");
     }
 
     /**

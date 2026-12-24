@@ -990,7 +990,11 @@ class MwaaEnvironmentManagerTest {
 
         assertEquals(List.of("AIRFLOW__API__SECRET_KEY", "AIRFLOW__API_AUTH__JWT_SECRET",
                 "AIRFLOW__CORE__AUTH_MANAGER", "AIRFLOW__CORE__EXECUTION_API_SERVER_URL",
-                "AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME"), names);
+                "AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME", "AIRFLOW__FAB__CACHE_TTL", "AIRFLOW__FAB__AUTH_BACKENDS"),
+                names);
+        List<String> set = MwaaEnvironmentManager.webserverEnv("3.3.1",
+                Map.of("fab.cache_ttl", "30", "fab.auth_backends", "session"), false);
+        assertTrue(set.stream().noneMatch(entry -> entry.startsWith("AIRFLOW__FAB__")), set.toString());
         assertTrue(MwaaEnvironmentManager.webserverEnv("3.3.1", null, false)
                 .contains("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=43200"));
         assertFalse(MwaaEnvironmentManager.webserverEnv("3.3.1", Map.of("api_auth.jwt_expiration_time", "60"), false)
@@ -1444,6 +1448,7 @@ class MwaaEnvironmentManagerTest {
         void anEnvironment() {
             environment = new Environment();
             environment.setName("my-env");
+            environment.setAirflowVersion("2.10.3");
             docker = dockerTakingCopies();
             when(lifecycleManager.getDockerClient()).thenReturn(docker);
             // Docker has no container of any name a test does not give one.
@@ -1922,6 +1927,24 @@ class MwaaEnvironmentManagerTest {
 
             verify(lifecycleManager, never()).adopt(anyString(), any(), any());
             assertNull(environment.getAirflowContainerId());
+        }
+
+        /** An older Floci started Airflow 3.0 with its users API taking no credentials the web proxy has. */
+        @ParameterizedTest
+        @CsvSource({"3.0.6, false, false", "3.0.6, true, true", "3.3.1, false, true", "2.11.2, false, true"})
+        void anAirflow30ContainerIsTakenOverOnlyWhenItsUsersCanBeSet(String version, boolean takesPasswords,
+                                                                    boolean takenOver) {
+            environment.setAirflowVersion(version);
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            if (takesPasswords) {
+                env.add("AIRFLOW__FAB__AUTH_BACKENDS=basic_auth");
+            }
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+
+            assertEquals(takenOver, manager.adoptRunningEnvironment(environment));
         }
 
         @Test

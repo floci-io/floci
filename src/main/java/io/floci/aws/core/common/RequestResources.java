@@ -1128,6 +1128,24 @@ public final class RequestResources {
     }
 
     /**
+     * Those of {@code resources} a caller of {@code operation} needs only one of, each with the value it is of: an
+     * Amazon MWAA login's Airflow roles by their name. Empty for an operation the table gives no such resource.
+     */
+    public static Map<String, String> oneOf(String operation, List<String> resources) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, String> found = new LinkedHashMap<>();
+        for (RequestResourceMembers.Resource row : operation == null
+                ? List.<RequestResourceMembers.Resource>of() : table.operations().getOrDefault(operation, List.of())) {
+            for (String variable : row.oneOf().keySet()) {
+                RequestResourceMembers.ArnFormat format = formats(table, operation).get(row.types().getFirst());
+                resources.stream().filter(resource -> format.pattern().matcher(resource).matches())
+                        .forEach(resource -> found.put(resource, format.variable(resource, variable)));
+            }
+        }
+        return found;
+    }
+
+    /**
      * Whether {@code resource} is one of the targets an {@code operation} read through them names: an ARN of a type it
      * reads them as, or {@code *} for an id of none. A resource its own rows give (the flow log
      * {@code CreateFlowLogs} makes) is of a type none of its targets is, as the table makes it.
@@ -2268,6 +2286,10 @@ public final class RequestResources {
             // A request leaving out every member naming the resource names none, unless a member's documentation says
             // its service uses its default then ({@code defaults}, above).
             return;
+        }
+        for (Map.Entry<String, List<String>> variable : resource.oneOf().entrySet()) {
+            fillings = fillings.stream().flatMap(filling -> variable.getValue().stream()
+                    .map(value -> filling.with(variable.getKey(), value, null))).toList();
         }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
