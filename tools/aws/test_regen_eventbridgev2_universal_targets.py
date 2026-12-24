@@ -238,3 +238,12 @@ def test_the_templated_targets_are_rendered_one_namespace_per_line():
     text = r.render(doc)
     assert json.loads(text)["templatedTargets"] == {"sqs": ["sqs:sendMessage"]}
     assert '  "sqs": ["sqs:sendMessage"]\n }\n}\n' in text
+
+
+@pytest.mark.parametrize("member, named", [
+    ("QueueUrl", "QueueUrl"), ("taskDefinition", "TaskDefinition"), ("AWSAccountIds", "AwsAccountIds"),
+    ("IPAddressVersion", "IpAddressVersion"), ("SSHPublicKey", "SshPublicKey"), ("VPCId", "VpcId"),
+    ("InstanceOSUser", "InstanceOSUser"), ("SSECustomerKeyMD5", "SseCustomerKeyMD5"), ("ACL", "Acl"), ("S", "S"),
+    ("NULL", "Nul")])
+def test_a_member_is_named_as_the_java_sdk_names_it(member, named):
+    assert r.member_name(member) == named
